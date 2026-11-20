@@ -255,6 +255,14 @@ def commit_worktree_changes(worktree_path: Path, message: str) -> str | None:
         detail = add_proc.stderr.strip() or add_proc.stdout.strip()
         raise WorktreeError(f"Failed to stage worktree changes: {detail}")
 
+    for bootstrap_link in (".venv", "node_modules"):
+        if (resolved_wt / bootstrap_link).is_symlink():
+            _run_git(resolved_wt, ["reset", "-q", "HEAD", "--", bootstrap_link])
+
+    staged_proc = _run_git(resolved_wt, ["diff", "--cached", "--quiet"])
+    if staged_proc.returncode == 0:
+        return None
+
     commit_proc = _run_git(
         resolved_wt,
         [

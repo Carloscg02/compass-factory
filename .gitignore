@@ -1,5 +1,5 @@
-.venv/
-.worktrees/
+.venv
+.worktrees
 __pycache__/
 *.py[cod]
 *.egg-info/
