@@ -1,0 +1,296 @@
+"""Cascaded configuration loader reading YAML files and compass-harness architecture docs."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, validate_pipeline_stages
+from compass_factory.core.models import (
+    FactoryConfig,
+    PipelineStageConfig,
+    RiskPolicyConfig,
+    RoleRoutingConfig,
+    StageKind,
+    TimeoutConfig,
+    VerificationCommands,
+)
+
+
+class ConfigLoadError(ValueError):
+    """Raised when configuration files are missing, malformed, or schema-invalid."""
+
+
+_ARCH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "test_cmd",
+        re.compile(r"Unit\s*&\s*Integration\s+Tests[^:]*:\s*`?([^`\n]+?)`?\s*$", re.IGNORECASE),
+    ),
+    (
+        "lint_cmd",
+        re.compile(r"Static\s*/\s*Lint\s+Gate[^:]*:\s*`?([^`\n]+?)`?\s*$", re.IGNORECASE),
+    ),
+    (
+        "e2e_cmd",
+        re.compile(r"E2E\s*/\s*Browser\s+UI\s+Tests[^:]*:\s*`?([^`\n]+?)`?\s*$", re.IGNORECASE),
+    ),
+)
+
+_DEFAULT_ROLES: dict[str, RoleRoutingConfig] = {
+    "spec_writer": RoleRoutingConfig(runner="agy", model="default"),
+    "builder": RoleRoutingConfig(runner="agy", model="default"),
+    "auditor": RoleRoutingConfig(runner="opencode", model="default"),
+}
+
+
+def parse_architecture_commands(arch_path: Path) -> dict[str, str]:
+    """Extract verification commands from a compass-harness architecture.md file."""
+    if not arch_path.is_file():
+        return {}
+
+    content = arch_path.read_text(encoding="utf-8")
+    extracted: dict[str, str] = {}
+    for line in content.splitlines():
+        stripped = line.strip()
+        for key, pattern in _ARCH_PATTERNS:
+            match = pattern.search(stripped)
+            if match:
+                value = match.group(1).strip().strip("`").strip()
+                if value:
+                    extracted[key] = value
+    return extracted
+
+
+def _load_yaml_mapping(yaml_path: Path) -> dict[str, Any]:
+    """Read a YAML file and ensure its root is a mapping."""
+    try:
+        raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigLoadError(f"Invalid YAML in {yaml_path}: {exc}") from exc
+
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigLoadError(f"Expected YAML mapping at root of {yaml_path}.")
+    return raw
+
+
+def _parse_stage(item: Any) -> PipelineStageConfig:
+    """Parse a single stage mapping into PipelineStageConfig."""
+    if not isinstance(item, dict):
+        raise ConfigLoadError("Each stage entry must be a mapping.")
+    stage_id = item.get("id")
+    raw_kind = item.get("kind")
+    if not isinstance(stage_id, str) or not stage_id.strip():
+        raise ConfigLoadError("Stage entry must define a string 'id'.")
+    try:
+        kind = StageKind(str(raw_kind))
+    except ValueError as exc:
+        raise ConfigLoadError(f"Invalid stage kind '{raw_kind}' for stage '{stage_id}'.") from exc
+
+    skills = tuple(str(s) for s in item.get("skills", ()) or ())
+    commands = tuple(str(c) for c in item.get("commands", ()) or ())
+    return PipelineStageConfig(
+        id=stage_id,
+        kind=kind,
+        enabled=bool(item.get("enabled", True)),
+        role=str(item["role"]) if item.get("role") is not None else None,
+        skills=skills,
+        commands=commands,
+        read_only=bool(item.get("read_only", False)),
+        on_failure_goto=(
+            str(item["on_failure_goto"]) if item.get("on_failure_goto") is not None else None
+        ),
+        on_escalate_goto=(
+            str(item["on_escalate_goto"]) if item.get("on_escalate_goto") is not None else None
+        ),
+        max_retries=int(item.get("max_retries", 3)),
+    )
+
+
+def _apply_stage_overrides(
+    stages: tuple[PipelineStageConfig, ...],
+    overrides: dict[str, Any],
+) -> tuple[PipelineStageConfig, ...]:
+    """Apply partial per-stage overrides by stage id."""
+    known_ids = {stage.id for stage in stages}
+    for stage_id in overrides:
+        if stage_id not in known_ids:
+            raise ConfigLoadError(f"stage_overrides references unknown stage '{stage_id}'.")
+
+    updated: list[PipelineStageConfig] = []
+    for stage in stages:
+        patch = overrides.get(stage.id)
+        if patch is None:
+            updated.append(stage)
+            continue
+        if not isinstance(patch, dict):
+            raise ConfigLoadError(f"stage_overrides['{stage.id}'] must be a mapping.")
+        kwargs: dict[str, Any] = {}
+        for field_name in (
+            "enabled",
+            "role",
+            "read_only",
+            "on_failure_goto",
+            "on_escalate_goto",
+            "max_retries",
+        ):
+            if field_name in patch:
+                kwargs[field_name] = patch[field_name]
+        if "kind" in patch:
+            try:
+                kwargs["kind"] = StageKind(str(patch["kind"]))
+            except ValueError as exc:
+                raise ConfigLoadError(
+                    f"Invalid kind '{patch['kind']}' in stage_overrides['{stage.id}']."
+                ) from exc
+        if "skills" in patch:
+            kwargs["skills"] = tuple(str(s) for s in (patch["skills"] or ()))
+        if "commands" in patch:
+            kwargs["commands"] = tuple(str(c) for c in (patch["commands"] or ()))
+        updated.append(replace(stage, **kwargs))
+    return tuple(updated)
+
+
+def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryConfig:
+    """Overlay a parsed YAML layer onto an existing FactoryConfig."""
+    db_path = Path(str(data["db_path"])) if data.get("db_path") is not None else config.db_path
+    worktree_base_dir = (
+        Path(str(data["worktree_base_dir"]))
+        if data.get("worktree_base_dir") is not None
+        else config.worktree_base_dir
+    )
+    brain_path = (
+        Path(str(data["brain_path"])) if data.get("brain_path") is not None else config.brain_path
+    )
+
+    commands = config.commands
+    if isinstance(data.get("commands"), dict):
+        raw_cmds = data["commands"]
+        commands = VerificationCommands(
+            worktree_setup_cmd=str(
+                raw_cmds.get("worktree_setup_cmd", commands.worktree_setup_cmd)
+            ),
+            test_cmd=str(raw_cmds.get("test_cmd", commands.test_cmd)),
+            lint_cmd=str(raw_cmds.get("lint_cmd", commands.lint_cmd)),
+            e2e_cmd=str(raw_cmds.get("e2e_cmd", commands.e2e_cmd)),
+        )
+
+    roles = dict(config.roles)
+    if isinstance(data.get("roles"), dict):
+        for role_name, role_data in data["roles"].items():
+            if not isinstance(role_data, dict):
+                raise ConfigLoadError(f"Role '{role_name}' must be a mapping.")
+            prev = roles.get(role_name)
+            runner = str(role_data.get("runner", prev.runner if prev else ""))
+            model = str(role_data.get("model", prev.model if prev else "default"))
+            if not runner:
+                raise ConfigLoadError(f"Role '{role_name}' must define 'runner'.")
+            roles[str(role_name)] = RoleRoutingConfig(runner=runner, model=model)
+
+    timeouts = config.timeouts
+    if isinstance(data.get("timeouts"), dict):
+        raw_t = data["timeouts"]
+        timeouts = TimeoutConfig(
+            agent_timeout_sec=int(raw_t.get("agent_timeout_sec", timeouts.agent_timeout_sec)),
+            command_timeout_sec=int(
+                raw_t.get("command_timeout_sec", timeouts.command_timeout_sec)
+            ),
+        )
+
+    risk_policy = config.risk_policy
+    if isinstance(data.get("risk_policy"), dict):
+        raw_r = data["risk_policy"]
+        protected = (
+            tuple(str(p) for p in raw_r["protected_paths"])
+            if "protected_paths" in raw_r and raw_r["protected_paths"] is not None
+            else risk_policy.protected_paths
+        )
+        risk_policy = RiskPolicyConfig(
+            auto_merge_low_risk=bool(
+                raw_r.get("auto_merge_low_risk", risk_policy.auto_merge_low_risk)
+            ),
+            protected_paths=protected,
+            max_diff_lines=int(raw_r.get("max_diff_lines", risk_policy.max_diff_lines)),
+        )
+
+    stages = config.stages
+    if "stages" in data and data["stages"] is not None:
+        raw_stages = data["stages"]
+        if not isinstance(raw_stages, list):
+            raise ConfigLoadError("'stages' must be a list.")
+        stages = tuple(_parse_stage(item) for item in raw_stages)
+
+    if "stage_overrides" in data and data["stage_overrides"] is not None:
+        if not isinstance(data["stage_overrides"], dict):
+            raise ConfigLoadError("'stage_overrides' must be a mapping.")
+        stages = _apply_stage_overrides(stages, data["stage_overrides"])
+
+    return FactoryConfig(
+        db_path=db_path,
+        worktree_base_dir=worktree_base_dir,
+        brain_path=brain_path,
+        commands=commands,
+        roles=roles,
+        stages=stages,
+        timeouts=timeouts,
+        risk_policy=risk_policy,
+    )
+
+
+def load_factory_config(
+    repo_path: Path,
+    global_config_path: Path | None = None,
+) -> FactoryConfig:
+    """Resolve effective FactoryConfig using cascade precedence and validate stages."""
+    if not repo_path.is_dir():
+        raise ConfigLoadError(f"Repository path does not exist or is not a directory: {repo_path}")
+
+    config = FactoryConfig(
+        db_path=Path("factory.db"),
+        worktree_base_dir=Path(".worktrees"),
+        brain_path=None,
+        commands=VerificationCommands(),
+        roles=dict(_DEFAULT_ROLES),
+        stages=DEFAULT_PIPELINE_STAGES,
+        timeouts=TimeoutConfig(),
+        risk_policy=RiskPolicyConfig(),
+    )
+
+    if global_config_path is not None and global_config_path.is_file():
+        config = _apply_yaml_layer(config, _load_yaml_mapping(global_config_path))
+
+    arch_cmds = parse_architecture_commands(repo_path / "docs" / "brain" / "architecture.md")
+    if arch_cmds:
+        config = replace(
+            config,
+            commands=VerificationCommands(
+                worktree_setup_cmd=config.commands.worktree_setup_cmd,
+                test_cmd=arch_cmds.get("test_cmd", config.commands.test_cmd),
+                lint_cmd=arch_cmds.get("lint_cmd", config.commands.lint_cmd),
+                e2e_cmd=arch_cmds.get("e2e_cmd", config.commands.e2e_cmd),
+            ),
+        )
+
+    repo_yaml = repo_path / "factory.yaml"
+    if repo_yaml.is_file():
+        config = _apply_yaml_layer(config, _load_yaml_mapping(repo_yaml))
+
+    validated_stages = validate_pipeline_stages(config.stages)
+    return replace(config, stages=validated_stages)
+
+
+class CascadeConfigLoader:
+    """ConfigLoaderPort implementation backed by load_factory_config."""
+
+    def load(
+        self,
+        repo_path: Path,
+        global_config_path: Path | None = None,
+    ) -> FactoryConfig:
+        """Resolve effective FactoryConfig for a repository."""
+        return load_factory_config(repo_path=repo_path, global_config_path=global_config_path)

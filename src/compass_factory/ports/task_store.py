@@ -1,0 +1,85 @@
+"""Port protocol for persistent task queue and step execution tracking."""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+from compass_factory.core.models import StepRunInput, StepRunRecord, TaskRecord, TaskStatus
+
+
+class TaskStorePort(Protocol):
+    """Contract for transactional task queue and step run persistence."""
+
+    def initialize(self) -> None:
+        """Create database schema and configure concurrency pragmas."""
+        ...
+
+    def create_task(
+        self,
+        task_id: str,
+        repo_path: str,
+        title: str,
+        initial_stage: str = "spec",
+    ) -> TaskRecord:
+        """Insert a new task in QUEUED status."""
+        ...
+
+    def get_task(self, task_id: str) -> TaskRecord | None:
+        """Fetch a task by id or return None."""
+        ...
+
+    def list_tasks(
+        self,
+        status: TaskStatus | None = None,
+        limit: int = 50,
+    ) -> list[TaskRecord]:
+        """List tasks optionally filtered by TaskStatus."""
+        ...
+
+    def transition_task(
+        self,
+        task_id: str,
+        target_status: TaskStatus,
+        current_stage: str | None = None,
+        error: str | None = None,
+        worktree_path: str | None = None,
+        branch_name: str | None = None,
+    ) -> TaskRecord:
+        """Validate and persist a task status transition."""
+        ...
+
+    def pause_for_cooldown(
+        self,
+        task_id: str,
+        retry_after: str,
+        reason: str | None = None,
+    ) -> TaskRecord:
+        """Transition a RUNNING task to PAUSED_COOLDOWN keeping its current stage."""
+        ...
+
+    def resume_from_cooldown(self, task_id: str) -> TaskRecord:
+        """Resume a PAUSED_COOLDOWN task back to RUNNING at its saved stage."""
+        ...
+
+    def claim_next_runnable_task(self, now_iso: str | None = None) -> TaskRecord | None:
+        """Atomically claim the next expired cooldown task or oldest queued task."""
+        ...
+
+    def record_step_run(self, task_id: str, step_input: StepRunInput) -> StepRunRecord:
+        """Record a pipeline stage execution and accumulate parent task metrics."""
+        ...
+
+    def list_step_runs(self, task_id: str) -> list[StepRunRecord]:
+        """List recorded stage executions for a task in chronological order."""
+        ...
+
+    def update_task_progress(
+        self,
+        task_id: str,
+        *,
+        current_stage: str | None = None,
+        worktree_path: str | None = None,
+        branch_name: str | None = None,
+    ) -> TaskRecord:
+        """Update active stage or worktree metadata on a RUNNING task."""
+        ...

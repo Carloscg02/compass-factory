@@ -1,0 +1,200 @@
+from pathlib import Path
+
+import pytest
+
+from compass_factory.adapters.config_loader import (
+    CascadeConfigLoader,
+    ConfigLoadError,
+    load_factory_config,
+    parse_architecture_commands,
+)
+from compass_factory.core.fsm import InvalidPipelineConfigError
+from compass_factory.core.models import StageKind
+
+
+def test_load_factory_config_defaults_have_no_personal_data(tmp_path: Path) -> None:
+    repo = tmp_path / "sample-repo"
+    repo.mkdir()
+
+    cfg = load_factory_config(repo)
+
+    assert cfg.commands.worktree_setup_cmd == "N/A"
+    assert cfg.commands.test_cmd == "pytest"
+    assert cfg.commands.lint_cmd == "ruff check src tests"
+    assert cfg.commands.e2e_cmd == "N/A"
+    assert "/home/" not in str(cfg.db_path)
+    assert "/home/" not in str(cfg.worktree_base_dir)
+    assert cfg.brain_path is None
+    assert cfg.risk_policy.auto_merge_low_risk is False
+    assert [stage.id for stage in cfg.stages] == [
+        "spec",
+        "build",
+        "check",
+        "code_audit",
+        "consolidate",
+        "risk_gate",
+    ]
+
+
+def test_parse_architecture_commands_from_compass_harness_markdown(tmp_path: Path) -> None:
+    arch = tmp_path / "architecture.md"
+    arch.write_text(
+        """# Arquitectura
+
+## 2. Verification Commands
+- **Unit & Integration Tests (In-Loop TDD)**: `pytest -q`
+- **Static / Lint Gate**: `ruff check src`
+- **E2E / Browser UI Tests (Optional)**: `playwright test`
+""",
+        encoding="utf-8",
+    )
+
+    cmds = parse_architecture_commands(arch)
+    assert cmds == {
+        "test_cmd": "pytest -q",
+        "lint_cmd": "ruff check src",
+        "e2e_cmd": "playwright test",
+    }
+
+
+def test_cascade_precedence_defaults_global_arch_repo(tmp_path: Path) -> None:
+    global_cfg = tmp_path / "global.yaml"
+    global_cfg.write_text(
+        """
+commands:
+  worktree_setup_cmd: "npm ci"
+  test_cmd: "global-test"
+  lint_cmd: "global-lint"
+roles:
+  builder:
+    runner: "opencode"
+    model: "free-tier"
+risk_policy:
+  max_diff_lines: 250
+""",
+        encoding="utf-8",
+    )
+
+    repo = tmp_path / "target-repo"
+    (repo / "docs" / "brain").mkdir(parents=True)
+    (repo / "docs" / "brain" / "architecture.md").write_text(
+        """## 2. Verification Commands
+- **Unit & Integration Tests (In-Loop TDD)**: `arch-test`
+- **Static / Lint Gate**: `arch-lint`
+- **E2E / Browser UI Tests (Optional)**: `arch-e2e`
+""",
+        encoding="utf-8",
+    )
+    (repo / "factory.yaml").write_text(
+        """
+commands:
+  worktree_setup_cmd: "python3 -m venv .venv && .venv/bin/pip install -e .[dev]"
+  test_cmd: "repo-test"
+roles:
+  auditor:
+    runner: "agy"
+    model: "audit-model"
+risk_policy:
+  auto_merge_low_risk: true
+""",
+        encoding="utf-8",
+    )
+
+    loader = CascadeConfigLoader()
+    cfg = loader.load(repo, global_config_path=global_cfg)
+
+    # repo factory.yaml overrides architecture.md and global
+    assert (
+        cfg.commands.worktree_setup_cmd
+        == "python3 -m venv .venv && .venv/bin/pip install -e .[dev]"
+    )
+    assert cfg.commands.test_cmd == "repo-test"
+    # architecture.md overrides global
+    assert cfg.commands.lint_cmd == "arch-lint"
+    assert cfg.commands.e2e_cmd == "arch-e2e"
+    # roles merged across global + defaults + repo
+    assert cfg.roles["builder"].runner == "opencode"
+    assert cfg.roles["builder"].model == "free-tier"
+    assert cfg.roles["auditor"].runner == "agy"
+    assert cfg.roles["spec_writer"].runner == "agy"
+    # risk policy merged
+    assert cfg.risk_policy.max_diff_lines == 250
+    assert cfg.risk_policy.auto_merge_low_risk is True
+
+
+def test_load_factory_config_supports_custom_stages_and_stage_overrides(tmp_path: Path) -> None:
+    global_cfg = tmp_path / "global.yaml"
+    global_cfg.write_text(
+        """
+stages:
+  - id: "spec"
+    kind: "agent"
+    role: "spec_writer"
+  - id: "build"
+    kind: "agent"
+    role: "builder"
+  - id: "security_sast"
+    kind: "command"
+    commands: ["bandit -r src"]
+    on_failure_goto: "build"
+  - id: "security_audit"
+    kind: "agent"
+    role: "auditor"
+    skills: ["cybersecurity-review"]
+    read_only: true
+    on_failure_goto: "build"
+  - id: "risk_gate"
+    kind: "gate"
+    read_only: true
+""",
+        encoding="utf-8",
+    )
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "factory.yaml").write_text(
+        """
+stage_overrides:
+  spec:
+    enabled: false
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_factory_config(repo, global_config_path=global_cfg)
+    by_id = {s.id: s for s in cfg.stages}
+
+    assert by_id["spec"].enabled is False
+    assert by_id["security_sast"].kind == StageKind.COMMAND
+    assert by_id["security_audit"].skills == ("cybersecurity-review",)
+    assert by_id["security_audit"].read_only is True
+
+
+def test_load_factory_config_rejects_malformed_yaml_and_invalid_pipeline(tmp_path: Path) -> None:
+    repo = tmp_path / "bad-yaml-repo"
+    repo.mkdir()
+    (repo / "factory.yaml").write_text("commands: [unclosed", encoding="utf-8")
+
+    with pytest.raises(ConfigLoadError):
+        load_factory_config(repo)
+
+    repo_bad_graph = tmp_path / "bad-graph-repo"
+    repo_bad_graph.mkdir()
+    (repo_bad_graph / "factory.yaml").write_text(
+        """
+stages:
+  - id: "check"
+    kind: "command"
+    commands: ["pytest"]
+    on_failure_goto: "nonexistent"
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InvalidPipelineConfigError):
+        load_factory_config(repo_bad_graph)
+
+
+def test_load_factory_config_rejects_missing_repo_path(tmp_path: Path) -> None:
+    with pytest.raises(ConfigLoadError):
+        load_factory_config(tmp_path / "does-not-exist")

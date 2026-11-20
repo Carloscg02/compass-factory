@@ -1,0 +1,478 @@
+"""SQLite WAL implementation of TaskStorePort."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from compass_factory.core.fsm import InvalidStateTransitionError, validate_status_transition
+from compass_factory.core.models import (
+    StepRunInput,
+    StepRunRecord,
+    TaskRecord,
+    TaskStatus,
+)
+
+
+class TaskNotFoundError(LookupError):
+    """Raised when referencing a task_id that does not exist in the store."""
+
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id TEXT PRIMARY KEY,
+    repo_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    current_stage TEXT NOT NULL,
+    paused_from_stage TEXT,
+    retry_after TEXT,
+    worktree_path TEXT,
+    branch_name TEXT,
+    error TEXT,
+    total_input_tokens INTEGER NOT NULL DEFAULT 0,
+    total_output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_status_created
+ON tasks (status, created_at);
+
+CREATE TABLE IF NOT EXISTS step_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
+    stage_id TEXT NOT NULL,
+    role TEXT,
+    runner TEXT,
+    model TEXT,
+    attempt INTEGER NOT NULL,
+    exit_code INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    duration_sec REAL NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    summary TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_step_runs_task_id
+ON step_runs (task_id, id);
+"""
+
+
+def _utc_now_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(UTC).isoformat()
+
+
+def _parse_iso_utc(value: str) -> datetime:
+    """Parse an ISO-8601 timestamp into a timezone-aware UTC datetime."""
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _row_to_task(row: sqlite3.Row) -> TaskRecord:
+    """Convert a SQLite row into a TaskRecord."""
+    return TaskRecord(
+        task_id=str(row["task_id"]),
+        repo_path=str(row["repo_path"]),
+        title=str(row["title"]),
+        status=TaskStatus(str(row["status"])),
+        current_stage=str(row["current_stage"]),
+        paused_from_stage=(
+            str(row["paused_from_stage"]) if row["paused_from_stage"] is not None else None
+        ),
+        retry_after=str(row["retry_after"]) if row["retry_after"] is not None else None,
+        worktree_path=str(row["worktree_path"]) if row["worktree_path"] is not None else None,
+        branch_name=str(row["branch_name"]) if row["branch_name"] is not None else None,
+        error=str(row["error"]) if row["error"] is not None else None,
+        total_input_tokens=int(row["total_input_tokens"]),
+        total_output_tokens=int(row["total_output_tokens"]),
+        total_cached_tokens=int(row["total_cached_tokens"]),
+        total_cost_usd=float(row["total_cost_usd"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+def _row_to_step_run(row: sqlite3.Row) -> StepRunRecord:
+    """Convert a SQLite row into a StepRunRecord."""
+    return StepRunRecord(
+        id=int(row["id"]),
+        task_id=str(row["task_id"]),
+        stage_id=str(row["stage_id"]),
+        role=str(row["role"]) if row["role"] is not None else None,
+        runner=str(row["runner"]) if row["runner"] is not None else None,
+        model=str(row["model"]) if row["model"] is not None else None,
+        attempt=int(row["attempt"]),
+        exit_code=int(row["exit_code"]),
+        status=str(row["status"]),
+        duration_sec=float(row["duration_sec"]),
+        input_tokens=int(row["input_tokens"]),
+        output_tokens=int(row["output_tokens"]),
+        cached_tokens=int(row["cached_tokens"]),
+        cost_usd=float(row["cost_usd"]),
+        summary=str(row["summary"]) if row["summary"] is not None else None,
+        error=str(row["error"]) if row["error"] is not None else None,
+        created_at=str(row["created_at"]),
+    )
+
+
+class SqliteTaskStore:
+    """Queue-first SQLite WAL persistence adapter for tasks and step runs."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    @contextmanager
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys=ON;")
+            if write:
+                conn.execute("BEGIN IMMEDIATE;")
+            yield conn
+            if write:
+                conn.execute("COMMIT;")
+        except Exception:
+            if write and conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.close()
+
+    def _require_task_row(self, conn: sqlite3.Connection, task_id: str) -> sqlite3.Row:
+        row = conn.execute(
+            "SELECT * FROM tasks WHERE task_id = ?;",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            raise TaskNotFoundError(f"Task '{task_id}' was not found.")
+        return row
+
+    def initialize(self) -> None:
+        """Create parent directories, enable WAL mode, and initialize tables."""
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.executescript(_SCHEMA_SQL)
+
+    def create_task(
+        self,
+        task_id: str,
+        repo_path: str,
+        title: str,
+        initial_stage: str = "spec",
+    ) -> TaskRecord:
+        """Insert a new task in QUEUED status."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO tasks (
+                    task_id, repo_path, title, status, current_stage,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                (task_id, repo_path, title, TaskStatus.QUEUED.value, initial_stage, now, now),
+            )
+            row = self._require_task_row(conn, task_id)
+            return _row_to_task(row)
+
+    def get_task(self, task_id: str) -> TaskRecord | None:
+        """Fetch a task by id or return None."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE task_id = ?;",
+                (task_id,),
+            ).fetchone()
+            return _row_to_task(row) if row is not None else None
+
+    def list_tasks(
+        self,
+        status: TaskStatus | None = None,
+        limit: int = 50,
+    ) -> list[TaskRecord]:
+        """List tasks ordered by most recently created first."""
+        with self._connect() as conn:
+            if status is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM tasks
+                    WHERE status = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?;
+                    """,
+                    (status.value, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM tasks
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?;
+                    """,
+                    (limit,),
+                ).fetchall()
+            return [_row_to_task(row) for row in rows]
+
+    def transition_task(
+        self,
+        task_id: str,
+        target_status: TaskStatus,
+        current_stage: str | None = None,
+        error: str | None = None,
+        worktree_path: str | None = None,
+        branch_name: str | None = None,
+    ) -> TaskRecord:
+        """Validate and persist a Level-1 TaskStatus transition."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing = _row_to_task(self._require_task_row(conn, task_id))
+            validate_status_transition(existing.status, target_status)
+
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = ?,
+                    current_stage = COALESCE(?, current_stage),
+                    error = COALESCE(?, error),
+                    worktree_path = COALESCE(?, worktree_path),
+                    branch_name = COALESCE(?, branch_name),
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (
+                    target_status.value,
+                    current_stage,
+                    error,
+                    worktree_path,
+                    branch_name,
+                    now,
+                    task_id,
+                ),
+            )
+            return _row_to_task(self._require_task_row(conn, task_id))
+
+    def pause_for_cooldown(
+        self,
+        task_id: str,
+        retry_after: str,
+        reason: str | None = None,
+    ) -> TaskRecord:
+        """Transition a RUNNING task to PAUSED_COOLDOWN preserving its active stage."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing = _row_to_task(self._require_task_row(conn, task_id))
+            validate_status_transition(existing.status, TaskStatus.PAUSED_COOLDOWN)
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = ?,
+                    paused_from_stage = ?,
+                    retry_after = ?,
+                    error = ?,
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (
+                    TaskStatus.PAUSED_COOLDOWN.value,
+                    existing.current_stage,
+                    retry_after,
+                    reason if reason is not None else existing.error,
+                    now,
+                    task_id,
+                ),
+            )
+            return _row_to_task(self._require_task_row(conn, task_id))
+
+    def _activate_cooldown_task(
+        self,
+        conn: sqlite3.Connection,
+        task: TaskRecord,
+        updated_at: str,
+    ) -> TaskRecord:
+        """Transition a PAUSED_COOLDOWN task to RUNNING at its saved stage."""
+        restored_stage = task.paused_from_stage or task.current_stage
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = ?,
+                current_stage = ?,
+                paused_from_stage = NULL,
+                retry_after = NULL,
+                updated_at = ?
+            WHERE task_id = ?;
+            """,
+            (TaskStatus.RUNNING.value, restored_stage, updated_at, task.task_id),
+        )
+        return _row_to_task(self._require_task_row(conn, task.task_id))
+
+    def resume_from_cooldown(self, task_id: str) -> TaskRecord:
+        """Resume a PAUSED_COOLDOWN task back to RUNNING at its saved stage."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing = _row_to_task(self._require_task_row(conn, task_id))
+            if existing.status != TaskStatus.PAUSED_COOLDOWN:
+                raise InvalidStateTransitionError(
+                    f"Cannot resume_from_cooldown from status {existing.status.value}."
+                )
+            validate_status_transition(existing.status, TaskStatus.RUNNING)
+            return self._activate_cooldown_task(conn, existing, now)
+
+    def claim_next_runnable_task(self, now_iso: str | None = None) -> TaskRecord | None:
+        """Atomically claim an expired PAUSED_COOLDOWN task or the oldest QUEUED task."""
+        effective_now_iso = now_iso or _utc_now_iso()
+        now_dt = _parse_iso_utc(effective_now_iso)
+        updated_at = _utc_now_iso()
+
+        with self._connect(write=True) as conn:
+            cooldown_rows = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE status = ? AND retry_after IS NOT NULL
+                ORDER BY retry_after ASC, created_at ASC, rowid ASC;
+                """,
+                (TaskStatus.PAUSED_COOLDOWN.value,),
+            ).fetchall()
+
+            for row in cooldown_rows:
+                retry_dt = _parse_iso_utc(str(row["retry_after"]))
+                if retry_dt <= now_dt:
+                    return self._activate_cooldown_task(conn, _row_to_task(row), updated_at)
+
+            queued_row = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE status = ?
+                ORDER BY created_at ASC, rowid ASC
+                LIMIT 1;
+                """,
+                (TaskStatus.QUEUED.value,),
+            ).fetchone()
+            if queued_row is None:
+                return None
+
+            queued_task_id = str(queued_row["task_id"])
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = ?,
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (TaskStatus.RUNNING.value, updated_at, queued_task_id),
+            )
+            return _row_to_task(self._require_task_row(conn, queued_task_id))
+
+    def record_step_run(self, task_id: str, step_input: StepRunInput) -> StepRunRecord:
+        """Insert a step_runs entry and atomically update parent token/cost totals."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            self._require_task_row(conn, task_id)
+            cursor = conn.execute(
+                """
+                INSERT INTO step_runs (
+                    task_id, stage_id, role, runner, model, attempt, exit_code,
+                    status, duration_sec, input_tokens, output_tokens, cached_tokens,
+                    cost_usd, summary, error, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    task_id,
+                    step_input.stage_id,
+                    step_input.role,
+                    step_input.runner,
+                    step_input.model,
+                    step_input.attempt,
+                    step_input.exit_code,
+                    step_input.status,
+                    step_input.duration_sec,
+                    step_input.input_tokens,
+                    step_input.output_tokens,
+                    step_input.cached_tokens,
+                    step_input.cost_usd,
+                    step_input.summary,
+                    step_input.error,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET total_input_tokens = total_input_tokens + ?,
+                    total_output_tokens = total_output_tokens + ?,
+                    total_cached_tokens = total_cached_tokens + ?,
+                    total_cost_usd = total_cost_usd + ?,
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (
+                    step_input.input_tokens,
+                    step_input.output_tokens,
+                    step_input.cached_tokens,
+                    step_input.cost_usd,
+                    now,
+                    task_id,
+                ),
+            )
+            step_row = conn.execute(
+                "SELECT * FROM step_runs WHERE id = ?;",
+                (cursor.lastrowid,),
+            ).fetchone()
+            assert step_row is not None
+            return _row_to_step_run(step_row)
+
+    def list_step_runs(self, task_id: str) -> list[StepRunRecord]:
+        """List step_runs for a task in insertion order."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM step_runs
+                WHERE task_id = ?
+                ORDER BY id ASC;
+                """,
+                (task_id,),
+            ).fetchall()
+            return [_row_to_step_run(row) for row in rows]
+
+    def update_task_progress(
+        self,
+        task_id: str,
+        *,
+        current_stage: str | None = None,
+        worktree_path: str | None = None,
+        branch_name: str | None = None,
+    ) -> TaskRecord:
+        """Update active stage or worktree metadata on a RUNNING task."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing = _row_to_task(self._require_task_row(conn, task_id))
+            if existing.status != TaskStatus.RUNNING:
+                raise InvalidStateTransitionError(
+                    f"Cannot update progress from status {existing.status.value}."
+                )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET current_stage = COALESCE(?, current_stage),
+                    worktree_path = COALESCE(?, worktree_path),
+                    branch_name = COALESCE(?, branch_name),
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (current_stage, worktree_path, branch_name, now, task_id),
+            )
+            return _row_to_task(self._require_task_row(conn, task_id))

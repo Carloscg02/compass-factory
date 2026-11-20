@@ -1,0 +1,109 @@
+# Compass Factory - Generic Configuration Template
+# Copy to ~/.config/compass-factory/factory.yaml (global) or <repo>/factory.yaml (per-repo).
+# All paths and models are generic; configure personal runners/paths outside version control.
+
+db_path: "./factory.db"
+worktree_base_dir: "./.worktrees"
+brain_path: "./factory-brain"
+
+commands:
+  # Command executed after creating a git worktree (e.g., "python3 -m venv .venv && .venv/bin/pip install -e .[dev]")
+  worktree_setup_cmd: "N/A"
+  test_cmd: "pytest"
+  lint_cmd: "ruff check src tests"
+  e2e_cmd: "N/A"
+
+roles:
+  spec_writer:
+    runner: "agy"
+    model: "default"
+  builder:
+    runner: "agy"
+    model: "default"
+  auditor:
+    runner: "opencode"
+    model: "default"
+
+timeouts:
+  agent_timeout_sec: 900
+  command_timeout_sec: 300
+
+risk_policy:
+  auto_merge_low_risk: false
+  protected_paths:
+    - "AGENTS.md"
+    - "pyproject.toml"
+    - ".github/"
+  max_diff_lines: 400
+
+# Declarative pipeline stages (Level 2).
+# Add, reorder, or disable stages without modifying core Python code or SQLite schema.
+stages:
+  - id: "spec"
+    kind: "agent"
+    enabled: true
+    role: "spec_writer"
+    skills: ["sdd-workflow"]
+    read_only: false
+    max_retries: 2
+
+  - id: "build"
+    kind: "agent"
+    enabled: true
+    role: "builder"
+    skills: ["tdd"]
+    read_only: false
+    max_retries: 3
+
+  - id: "check"
+    kind: "command"
+    enabled: true
+    commands: ["test_cmd", "lint_cmd", "compass check"]
+    on_failure_goto: "build"
+    max_retries: 2
+
+  - id: "code_audit"
+    kind: "agent"
+    enabled: true
+    role: "auditor"
+    skills: ["sdd-workflow"]
+    read_only: true
+    on_failure_goto: "build"
+    on_escalate_goto: "spec"
+    max_retries: 2
+
+  # Example optional cybersecurity stages (uncomment to enable in a repo or globally):
+  # - id: "security_sast"
+  #   kind: "command"
+  #   enabled: true
+  #   commands: ["bandit -r src"]
+  #   on_failure_goto: "build"
+  #   max_retries: 2
+  #
+  # - id: "security_audit"
+  #   kind: "agent"
+  #   enabled: true
+  #   role: "auditor"
+  #   skills: ["cybersecurity-review"]
+  #   read_only: true
+  #   on_failure_goto: "build"
+  #   max_retries: 1
+
+  - id: "consolidate"
+    kind: "agent"
+    enabled: true
+    role: "spec_writer"
+    skills: ["sdd-workflow"]
+    read_only: false
+    max_retries: 2
+
+  - id: "risk_gate"
+    kind: "gate"
+    enabled: true
+    read_only: true
+    max_retries: 1
+
+# Per-repo overrides example (can be placed in <repo>/factory.yaml without redefining all stages):
+# stage_overrides:
+#   consolidate:
+#     enabled: false
