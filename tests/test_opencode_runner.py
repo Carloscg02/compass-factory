@@ -74,6 +74,8 @@ print(json.dumps({{
         "run",
         "--format",
         "json",
+        "--dir",
+        str(workspace),
         "--auto",
         "-m",
         "openai/gpt-5",
@@ -123,7 +125,7 @@ print(json.dumps({{"type": "text", "part": {{"text": "APPROVED"}}}}))
     argv = json.loads(capture_file.read_text(encoding="utf-8"))
     assert "--auto" not in argv
     assert "-m" not in argv
-    assert argv == ["run", "--format", "json", "audit repo"]
+    assert argv == ["run", "--format", "json", "--dir", str(workspace), "audit repo"]
     assert result.status == RunStatus.SUCCESS
     assert result.output == "APPROVED"
 

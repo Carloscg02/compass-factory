@@ -108,8 +108,15 @@ class OpenCodeCliRunner:
         self._default_cooldown_sec = default_cooldown_sec
 
     def build_command(self, request: RunRequest) -> list[str]:
-        """Build CLI argument vector for `opencode` honoring read_only and model defaults."""
-        cmd = [self._binary, "run", "--format", "json"]
+        """Build CLI argument vector for `opencode` honoring dir, read_only, and model defaults."""
+        cmd = [
+            self._binary,
+            "run",
+            "--format",
+            "json",
+            "--dir",
+            str(request.workspace_dir),
+        ]
         if not request.read_only:
             cmd.append("--auto")
         model = request.model.strip()
