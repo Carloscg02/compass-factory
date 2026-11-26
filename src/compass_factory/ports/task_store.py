@@ -65,6 +65,14 @@ class TaskStorePort(Protocol):
         """Atomically claim the next expired cooldown task or oldest queued task."""
         ...
 
+    def recover_stale_running_tasks(
+        self,
+        reason: str = "Worker restarted while task was RUNNING",
+        now_iso: str | None = None,
+    ) -> list[TaskRecord]:
+        """Recover orphaned RUNNING tasks into PAUSED_COOLDOWN for immediate resumption."""
+        ...
+
     def record_step_run(self, task_id: str, step_input: StepRunInput) -> StepRunRecord:
         """Record a pipeline stage execution and accumulate parent task metrics."""
         ...

@@ -377,6 +377,78 @@ class SqliteTaskStore:
             )
             return _row_to_task(self._require_task_row(conn, queued_task_id))
 
+    def recover_stale_running_tasks(
+        self,
+        reason: str = "Worker restarted while task was RUNNING",
+        now_iso: str | None = None,
+    ) -> list[TaskRecord]:
+        """Recover orphaned RUNNING tasks into PAUSED_COOLDOWN for immediate resumption."""
+        effective_retry_after = now_iso or _utc_now_iso()
+        updated_at = _utc_now_iso()
+
+        with self._connect(write=True) as conn:
+            stale_rows = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE status = ?
+                ORDER BY created_at ASC, rowid ASC;
+                """,
+                (TaskStatus.RUNNING.value,),
+            ).fetchall()
+
+            recovered: list[TaskRecord] = []
+            for row in stale_rows:
+                existing = _row_to_task(row)
+                validate_status_transition(existing.status, TaskStatus.PAUSED_COOLDOWN)
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET status = ?,
+                        paused_from_stage = ?,
+                        retry_after = ?,
+                        error = ?,
+                        updated_at = ?
+                    WHERE task_id = ?;
+                    """,
+                    (
+                        TaskStatus.PAUSED_COOLDOWN.value,
+                        existing.current_stage,
+                        effective_retry_after,
+                        reason,
+                        updated_at,
+                        existing.task_id,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO step_runs (
+                        task_id, stage_id, role, runner, model, attempt, exit_code,
+                        status, duration_sec, input_tokens, output_tokens, cached_tokens,
+                        cost_usd, summary, error, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        existing.task_id,
+                        existing.current_stage,
+                        None,
+                        "worker_recovery",
+                        None,
+                        0,
+                        0,
+                        "recovered",
+                        0.0,
+                        0,
+                        0,
+                        0,
+                        0.0,
+                        reason,
+                        None,
+                        updated_at,
+                    ),
+                )
+                recovered.append(_row_to_task(self._require_task_row(conn, existing.task_id)))
+            return recovered
+
     def record_step_run(self, task_id: str, step_input: StepRunInput) -> StepRunRecord:
         """Insert a step_runs entry and atomically update parent token/cost totals."""
         now = _utc_now_iso()

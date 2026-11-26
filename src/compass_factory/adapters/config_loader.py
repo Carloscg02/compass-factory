@@ -109,6 +109,7 @@ def _parse_stage(item: Any) -> PipelineStageConfig:
             str(item["on_escalate_goto"]) if item.get("on_escalate_goto") is not None else None
         ),
         max_retries=int(item.get("max_retries", 3)),
+        require_approval=bool(item.get("require_approval", False)),
     )
 
 
@@ -138,6 +139,7 @@ def _apply_stage_overrides(
             "on_failure_goto",
             "on_escalate_goto",
             "max_retries",
+            "require_approval",
         ):
             if field_name in patch:
                 kwargs[field_name] = patch[field_name]

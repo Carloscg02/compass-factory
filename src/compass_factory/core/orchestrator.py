@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,9 +15,11 @@ from compass_factory.core.fsm import (
     get_first_enabled_stage,
     resolve_next_stage,
     validate_pipeline_stages,
+    validate_status_transition,
 )
 from compass_factory.core.models import (
     FactoryConfig,
+    NotificationEvent,
     PipelineStageConfig,
     RiskLevel,
     RunRequest,
@@ -32,6 +35,7 @@ from compass_factory.core.models import (
 from compass_factory.core.registry import RunnerRegistry
 from compass_factory.core.risk_gate import evaluate_risk
 from compass_factory.ports.deterministic_checker import DeterministicCheckerPort
+from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.task_store import TaskStorePort
 from compass_factory.ports.worktree_manager import WorktreeManagerPort
 
@@ -136,11 +140,33 @@ class SddPipelineOrchestrator:
         worktree_manager: WorktreeManagerPort,
         runner_registry: RunnerRegistry,
         checker: DeterministicCheckerPort,
+        notifier: NotifierPort | None = None,
     ) -> None:
         self._store = store
         self._worktree_manager = worktree_manager
         self._runner_registry = runner_registry
         self._checker = checker
+        self._notifier = notifier
+
+    def _emit_notification(self, task: TaskRecord, event_type: str, message: str) -> None:
+        """Best-effort emission of lifecycle NotificationEvent without aborting transitions."""
+        if self._notifier is None:
+            return
+        event = NotificationEvent(
+            event_type=event_type,
+            task_id=task.task_id,
+            repo_path=task.repo_path,
+            title=task.title,
+            status=task.status,
+            stage_id=task.current_stage,
+            total_cost_usd=task.total_cost_usd,
+            message=message,
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        try:
+            self._notifier.notify(event)
+        except Exception:
+            pass
 
     def enqueue_task(
         self,
@@ -161,21 +187,41 @@ class SddPipelineOrchestrator:
 
     def run_next_from_queue(
         self,
-        repo_path: Path,
-        config: FactoryConfig,
+        repo_path: Path | None = None,
+        config: FactoryConfig | None = None,
         *,
         now_iso: str | None = None,
         base_ref: str = "HEAD",
         auto_commit: bool = True,
+        config_resolver: Callable[[Path], FactoryConfig] | None = None,
     ) -> TaskRecord | None:
         """Claim the next runnable task (expired cooldown or queued FIFO) and execute it."""
         claimed = self._store.claim_next_runnable_task(now_iso=now_iso)
         if claimed is None:
             return None
+        claimed_repo = Path(claimed.repo_path)
+        if config_resolver is not None:
+            effective_repo = claimed_repo
+            try:
+                effective_config = config_resolver(claimed_repo)
+            except Exception as exc:
+                failed = self._store.transition_task(
+                    claimed.task_id,
+                    TaskStatus.FAILED,
+                    current_stage=claimed.current_stage,
+                    error=str(exc),
+                )
+                self._emit_notification(failed, "task_failed", str(exc))
+                return failed
+        else:
+            if config is None:
+                raise ValueError("Either config or config_resolver must be provided.")
+            effective_repo = repo_path if repo_path is not None else claimed_repo
+            effective_config = config
         return self.run_task(
             task_id=claimed.task_id,
-            repo_path=repo_path,
-            config=config,
+            repo_path=effective_repo,
+            config=effective_config,
             base_ref=base_ref,
             auto_commit=auto_commit,
         )
@@ -215,13 +261,180 @@ class SddPipelineOrchestrator:
         except Exception as exc:
             latest = self._store.get_task(task_id)
             if latest is not None and latest.status == TaskStatus.RUNNING:
-                return self._store.transition_task(
+                failed = self._store.transition_task(
                     task_id,
                     TaskStatus.FAILED,
                     current_stage=latest.current_stage,
                     error=str(exc),
                 )
+                self._emit_notification(failed, "task_failed", str(exc))
+                return failed
             raise
+
+    def approve_task(
+        self,
+        task_id: str,
+        note: str | None = None,
+        *,
+        config: FactoryConfig | None = None,
+    ) -> TaskRecord:
+        """Approve a task paused in AWAITING_APPROVAL to continue or complete."""
+        task = self._store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        if task.status != TaskStatus.AWAITING_APPROVAL:
+            raise InvalidStateTransitionError(
+                f"Task '{task_id}' cannot be approved from status {task.status.value}."
+            )
+
+        summary = note.strip() if note and note.strip() else "Approved by human operator"
+        self._store.record_step_run(
+            task_id,
+            StepRunInput(
+                stage_id=task.current_stage,
+                runner="human_governance",
+                status="approved",
+                summary=summary,
+            ),
+        )
+
+        next_stage: PipelineStageConfig | None = None
+        if config is not None:
+            validated = validate_pipeline_stages(config.stages)
+            next_stage = resolve_next_stage(validated, task.current_stage, StageOutcome.SUCCESS)
+
+        if next_stage is not None:
+            updated = self._store.transition_task(
+                task_id,
+                TaskStatus.QUEUED,
+                current_stage=next_stage.id,
+            )
+            self._emit_notification(
+                updated,
+                "task_approved",
+                f"Approved stage '{task.current_stage}', queued for '{next_stage.id}'.",
+            )
+            return updated
+
+        completed = self._store.transition_task(
+            task_id,
+            TaskStatus.COMPLETED,
+            current_stage=task.current_stage,
+        )
+        self._emit_notification(completed, "task_approved", summary)
+        return completed
+
+    def feedback_task(
+        self,
+        task_id: str,
+        feedback: str,
+        *,
+        target_stage: str | None = None,
+        config: FactoryConfig | None = None,
+    ) -> TaskRecord:
+        """Return an AWAITING_APPROVAL task to QUEUED with human feedback for re-execution."""
+        cleaned_feedback = feedback.strip()
+        if not cleaned_feedback:
+            raise ValueError("Feedback message must not be empty.")
+
+        task = self._store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        if task.status != TaskStatus.AWAITING_APPROVAL:
+            raise InvalidStateTransitionError(
+                f"Task '{task_id}' cannot receive feedback from status {task.status.value}."
+            )
+
+        if target_stage is not None:
+            if config is not None:
+                validated = validate_pipeline_stages(config.stages)
+                enabled_ids = {stage.id for stage in validated if stage.enabled}
+                if target_stage not in enabled_ids:
+                    raise InvalidPipelineConfigError(
+                        f"Target stage '{target_stage}' does not exist or is disabled."
+                    )
+            resolved_stage = target_stage
+        elif task.current_stage == "spec":
+            resolved_stage = "spec"
+        elif config is not None:
+            validated = validate_pipeline_stages(config.stages)
+            enabled_ids = {stage.id for stage in validated if stage.enabled}
+            resolved_stage = "build" if "build" in enabled_ids else task.current_stage
+        else:
+            resolved_stage = "build"
+
+        self._store.record_step_run(
+            task_id,
+            StepRunInput(
+                stage_id=task.current_stage,
+                runner="human_governance",
+                status="feedback",
+                summary=cleaned_feedback,
+            ),
+        )
+        updated = self._store.transition_task(
+            task_id,
+            TaskStatus.QUEUED,
+            current_stage=resolved_stage,
+        )
+        self._emit_notification(updated, "task_feedback", cleaned_feedback)
+        return updated
+
+    def cancel_task(
+        self,
+        task_id: str,
+        reason: str | None = None,
+        *,
+        cleanup_worktree: bool = False,
+    ) -> TaskRecord:
+        """Cancel a non-terminal task and optionally remove its isolated Git worktree."""
+        task = self._store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        validate_status_transition(task.status, TaskStatus.CANCELLED)
+
+        resolved_reason = (
+            reason.strip() if reason and reason.strip() else "Cancelled by human operator"
+        )
+        if cleanup_worktree and task.repo_path:
+            self._cleanup_task_worktree(Path(task.repo_path), task)
+
+        self._store.record_step_run(
+            task_id,
+            StepRunInput(
+                stage_id=task.current_stage,
+                runner="human_governance",
+                status="cancelled",
+                error=resolved_reason,
+            ),
+        )
+        cancelled = self._store.transition_task(
+            task_id,
+            TaskStatus.CANCELLED,
+            current_stage=task.current_stage,
+            error=resolved_reason,
+        )
+        self._emit_notification(cancelled, "task_cancelled", resolved_reason)
+        return cancelled
+
+    def _cleanup_task_worktree(self, repo_path: Path, task: TaskRecord) -> None:
+        if not repo_path.is_dir():
+            return
+        try:
+            target_wt: Path | None = None
+            if task.worktree_path:
+                candidate = Path(task.worktree_path)
+                if candidate.exists():
+                    target_wt = candidate
+            if target_wt is None:
+                for info in self._worktree_manager.list_worktrees(repo_path):
+                    if info.task_id == task.task_id:
+                        target_wt = info.worktree_path
+                        break
+            if target_wt is not None:
+                self._worktree_manager.remove_worktree(repo_path, target_wt, delete_branch=False)
+        except Exception:
+            pass
 
     def _activate_task(self, task_id: str) -> TaskRecord:
         task = self._store.get_task(task_id)
@@ -281,8 +494,19 @@ class SddPipelineOrchestrator:
 
         prior_steps = self._store.list_step_runs(task.task_id)
         attempt_counts: Counter[str] = Counter(step.stage_id for step in prior_steps)
+        last_feedback_idx = max(
+            (
+                idx
+                for idx, step in enumerate(prior_steps)
+                if step.runner == "human_governance" and step.status == "feedback"
+            ),
+            default=-1,
+        )
+        steps_since_feedback = (
+            prior_steps[last_feedback_idx + 1 :] if last_feedback_idx >= 0 else prior_steps
+        )
         failure_counts: Counter[str] = Counter(
-            step.stage_id for step in prior_steps if step.status in {"failure", "escalate"}
+            step.stage_id for step in steps_since_feedback if step.status in {"failure", "escalate"}
         )
 
         current_stage = stage_map[task.current_stage]
@@ -294,7 +518,13 @@ class SddPipelineOrchestrator:
                 )
             current_stage = next_enabled
 
-        feedback: str | None = None
+        feedback: str | None = (
+            prior_steps[-1].summary
+            if prior_steps
+            and prior_steps[-1].runner == "human_governance"
+            and prior_steps[-1].status == "feedback"
+            else None
+        )
         while True:
             task = self._store.update_task_progress(task.task_id, current_stage=current_stage.id)
             attempt_counts[current_stage.id] += 1
@@ -341,16 +571,40 @@ class SddPipelineOrchestrator:
                 next_stage = resolve_next_stage(stages, current_stage.id, outcome)
                 exceeded = failure_counts[current_stage.id] > current_stage.max_retries
                 if next_stage is None or exceeded:
-                    return self._store.transition_task(
+                    err_text = feedback or f"Stage '{current_stage.id}' failed."
+                    failed = self._store.transition_task(
                         task.task_id,
                         TaskStatus.FAILED,
                         current_stage=current_stage.id,
-                        error=feedback or f"Stage '{current_stage.id}' failed.",
+                        error=err_text,
                     )
+                    self._emit_notification(failed, "task_failed", err_text)
+                    return failed
                 current_stage = next_stage
                 continue
 
             next_stage = resolve_next_stage(stages, current_stage.id, StageOutcome.SUCCESS)
+            if (
+                current_stage.kind != StageKind.GATE
+                and current_stage.require_approval
+                and next_stage is not None
+            ):
+                if auto_commit:
+                    self._worktree_manager.commit_changes(
+                        worktree_path, f"factory({task.task_id}): {task.title}"
+                    )
+                awaiting = self._store.transition_task(
+                    task.task_id,
+                    TaskStatus.AWAITING_APPROVAL,
+                    current_stage=current_stage.id,
+                )
+                self._emit_notification(
+                    awaiting,
+                    "task_awaiting_approval",
+                    f"Checkpoint reached after stage '{current_stage.id}'.",
+                )
+                return awaiting
+
             if next_stage is None:
                 return self._finalize_completed(
                     task.task_id,
@@ -453,6 +707,7 @@ class SddPipelineOrchestrator:
                 retry_after=_compute_retry_after_iso(result.retry_after_sec),
                 reason=reason,
             )
+            self._emit_notification(paused, "task_paused_cooldown", reason)
             return StageOutcome.FAILURE, result.error, paused
 
         if result.status in {RunStatus.ERROR, RunStatus.TIMEOUT}:
@@ -567,11 +822,13 @@ class SddPipelineOrchestrator:
                 self._worktree_manager.commit_changes(
                     worktree_path, f"factory({task.task_id}): {task.title}"
                 )
-            return self._store.transition_task(
+            awaiting = self._store.transition_task(
                 task.task_id,
                 TaskStatus.AWAITING_APPROVAL,
                 current_stage=stage.id,
             )
+            self._emit_notification(awaiting, "task_awaiting_approval", summary)
+            return awaiting
         return None
 
     def _finalize_completed(
@@ -585,8 +842,10 @@ class SddPipelineOrchestrator:
     ) -> TaskRecord:
         if auto_commit:
             self._worktree_manager.commit_changes(worktree_path, f"factory({task_id}): {title}")
-        return self._store.transition_task(
+        completed = self._store.transition_task(
             task_id,
             TaskStatus.COMPLETED,
             current_stage=final_stage,
         )
+        self._emit_notification(completed, "task_completed", f"Task '{task_id}' completed.")
+        return completed

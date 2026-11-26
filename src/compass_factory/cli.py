@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import signal
+import threading
 from dataclasses import asdict, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -15,12 +17,21 @@ from rich.table import Table
 from compass_factory import __version__
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
+from compass_factory.adapters.notifiers import JsonlFileNotifier, NullNotifier
 from compass_factory.adapters.runner_factory import build_default_runner_registry
 from compass_factory.adapters.sqlite_store import SqliteTaskStore, TaskNotFoundError
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
-from compass_factory.core.models import FactoryConfig, StepRunRecord, TaskRecord, TaskStatus
+from compass_factory.core.models import (
+    FactoryConfig,
+    StepRunRecord,
+    TaskRecord,
+    TaskStatus,
+    WorkerRunSummary,
+)
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.core.worker import FactoryWorker
+from compass_factory.ports.notifier import NotifierPort
 
 app = typer.Typer(
     name="factory",
@@ -256,8 +267,19 @@ def _load_effective_config(
     return cfg
 
 
-def _build_orchestrator(cfg: FactoryConfig) -> tuple[SqliteTaskStore, SddPipelineOrchestrator]:
-    """Wire persistence, worktrees, runners, and deterministic checker into orchestrator."""
+def _build_notifier(events_file: Path | None) -> NotifierPort:
+    """Build JsonlFileNotifier when events_file is set, otherwise NullNotifier."""
+    if events_file is not None:
+        return JsonlFileNotifier(events_file)
+    return NullNotifier()
+
+
+def _build_orchestrator(
+    cfg: FactoryConfig,
+    *,
+    events_file: Path | None = None,
+) -> tuple[SqliteTaskStore, SddPipelineOrchestrator]:
+    """Wire persistence, worktrees, runners, checker, and notifier into orchestrator."""
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
     orchestrator = SddPipelineOrchestrator(
@@ -265,8 +287,52 @@ def _build_orchestrator(cfg: FactoryConfig) -> tuple[SqliteTaskStore, SddPipelin
         worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
         runner_registry=build_default_runner_registry(),
         checker=SubprocessChecker(),
+        notifier=_build_notifier(events_file),
     )
     return store, orchestrator
+
+
+def _with_spec_checkpoint(cfg: FactoryConfig) -> FactoryConfig:
+    """Return a copy of FactoryConfig with require_approval=True on the spec stage."""
+    updated_stages = tuple(
+        replace(stage, require_approval=True) if stage.id == "spec" else stage
+        for stage in cfg.stages
+    )
+    return replace(cfg, stages=updated_stages)
+
+
+def _resolve_governance_config(
+    task_id: str,
+    repo: Path | None,
+    global_config: Path | None,
+    db: Path | None,
+) -> FactoryConfig:
+    """Resolve effective FactoryConfig for governance commands, inferring repo from task row."""
+    if repo is not None:
+        return _load_effective_config(repo=repo, global_config=global_config, db=db)
+
+    effective_db = db or Path("factory.db")
+    task, _ = _require_task_with_steps(effective_db, task_id)
+    candidate_repo = Path(task.repo_path)
+    target_repo = candidate_repo if candidate_repo.is_dir() else Path(".")
+    return _load_effective_config(repo=target_repo, global_config=global_config, db=effective_db)
+
+
+def _render_worker_summary(summary: WorkerRunSummary) -> None:
+    """Render WorkerRunSummary as a Rich table."""
+    table = Table(title="Worker Run Summary")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value")
+    table.add_row("recovered_tasks", str(summary.recovered_tasks))
+    table.add_row("processed_tasks", str(summary.processed_tasks))
+    table.add_row("completed_tasks", str(summary.completed_tasks))
+    table.add_row("failed_tasks", str(summary.failed_tasks))
+    table.add_row("paused_tasks", str(summary.paused_tasks))
+    table.add_row("awaiting_approval_tasks", str(summary.awaiting_approval_tasks))
+    table.add_row("idle_cycles", str(summary.idle_cycles))
+    table.add_row("stopped_by_signal", str(summary.stopped_by_signal))
+    table.add_row("last_task_id", summary.last_task_id or "-")
+    console.print(table)
 
 
 def _emit_task_output(
@@ -309,6 +375,17 @@ def run_command(
         bool,
         typer.Option("--enqueue-only", help="Enqueue task without executing immediately."),
     ] = False,
+    pause_after_spec: Annotated[
+        bool,
+        typer.Option(
+            "--pause-after-spec",
+            help="Pause for human approval after the spec stage completes.",
+        ),
+    ] = False,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Emit task state and step runs as JSON."),
@@ -316,7 +393,9 @@ def run_command(
 ) -> None:
     """Enqueue and optionally execute an autonomous SDD task."""
     cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
-    store, orchestrator = _build_orchestrator(cfg)
+    if pause_after_spec:
+        cfg = _with_spec_checkpoint(cfg)
+    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
 
     queued = orchestrator.enqueue_task(
         repo_path=repo,
@@ -417,3 +496,248 @@ def logs_command(
         typer.echo(json.dumps(payload, indent=2))
         return
     _render_task_detail(task, steps)
+
+
+@app.command("approve")
+def approve_command(
+    task_id: Annotated[str, typer.Argument(help="Task ID awaiting human approval.")],
+    repo: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Optional target repository directory."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    note: Annotated[
+        str | None,
+        typer.Option("--note", help="Optional approval note recorded in step_runs."),
+    ] = None,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit task state and step runs as JSON."),
+    ] = False,
+) -> None:
+    """Approve an AWAITING_APPROVAL checkpoint or final risk gate."""
+    cfg = _resolve_governance_config(task_id, repo, global_config, db)
+    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    try:
+        updated = orchestrator.approve_task(task_id, note=note, config=cfg)
+    except (
+        LookupError,
+        TaskNotFoundError,
+        InvalidStateTransitionError,
+        InvalidPipelineConfigError,
+    ) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    _emit_task_output(updated, store.list_step_runs(updated.task_id), json_output=json_output)
+
+
+@app.command("feedback")
+def feedback_command(
+    task_id: Annotated[str, typer.Argument(help="Task ID awaiting human approval.")],
+    message: Annotated[
+        str,
+        typer.Option("--message", help="Human feedback message for re-execution."),
+    ],
+    stage: Annotated[
+        str | None,
+        typer.Option("--stage", help="Optional target pipeline stage to re-run."),
+    ] = None,
+    repo: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Optional target repository directory."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit task state and step runs as JSON."),
+    ] = False,
+) -> None:
+    """Return an AWAITING_APPROVAL task to QUEUED with human feedback."""
+    cfg = _resolve_governance_config(task_id, repo, global_config, db)
+    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    try:
+        updated = orchestrator.feedback_task(
+            task_id,
+            message,
+            target_stage=stage,
+            config=cfg,
+        )
+    except (
+        ValueError,
+        LookupError,
+        TaskNotFoundError,
+        InvalidStateTransitionError,
+        InvalidPipelineConfigError,
+    ) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    _emit_task_output(updated, store.list_step_runs(updated.task_id), json_output=json_output)
+
+
+@app.command("cancel")
+def cancel_command(
+    task_id: Annotated[str, typer.Argument(help="Task ID to cancel.")],
+    repo: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Optional target repository directory."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    reason: Annotated[
+        str | None,
+        typer.Option("--reason", help="Optional cancellation reason."),
+    ] = None,
+    cleanup_worktree: Annotated[
+        bool,
+        typer.Option("--cleanup-worktree", help="Remove isolated Git worktree if present."),
+    ] = False,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit task state and step runs as JSON."),
+    ] = False,
+) -> None:
+    """Cancel a non-terminal task and optionally clean up its worktree."""
+    cfg = _resolve_governance_config(task_id, repo, global_config, db)
+    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    try:
+        cancelled = orchestrator.cancel_task(
+            task_id,
+            reason=reason,
+            cleanup_worktree=cleanup_worktree,
+        )
+    except (LookupError, TaskNotFoundError, InvalidStateTransitionError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    _emit_task_output(cancelled, store.list_step_runs(cancelled.task_id), json_output=json_output)
+
+
+@app.command("worker")
+def worker_command(
+    repo: Annotated[
+        Path,
+        typer.Option("--repo", help="Default repository directory for base configuration."),
+    ] = Path("."),
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    poll_interval: Annotated[
+        float,
+        typer.Option("--poll-interval", help="Polling interval in seconds when queue is empty."),
+    ] = 5.0,
+    once: Annotated[
+        bool,
+        typer.Option("--once", help="Process at most one runnable task/cycle and exit."),
+    ] = False,
+    max_tasks: Annotated[
+        int | None,
+        typer.Option("--max-tasks", help="Optional maximum number of tasks to process."),
+    ] = None,
+    max_cycles: Annotated[
+        int | None,
+        typer.Option("--max-cycles", help="Optional maximum number of polling cycles."),
+    ] = None,
+    recover_running: Annotated[
+        bool,
+        typer.Option(
+            "--recover-running/--no-recover-running",
+            help="Recover orphaned RUNNING tasks on startup.",
+        ),
+    ] = True,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
+    base_ref: Annotated[
+        str,
+        typer.Option("--base-ref", help="Git ref to branch task worktrees from."),
+    ] = "HEAD",
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit WorkerRunSummary as JSON."),
+    ] = False,
+) -> None:
+    """Run the continuous concurrency=1 worker daemon."""
+    cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    loader = CascadeConfigLoader()
+
+    def _resolve_repo_config(task_repo: Path) -> FactoryConfig:
+        resolved = loader.load(repo_path=task_repo, global_config_path=global_config)
+        return replace(resolved, db_path=cfg.db_path)
+
+    worker = FactoryWorker(
+        store=store,
+        orchestrator=orchestrator,
+        config_resolver=_resolve_repo_config,
+    )
+
+    stop_flag = False
+
+    def _handle_stop_signal(_signum: int, _frame: Any) -> None:
+        nonlocal stop_flag
+        stop_flag = True
+
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    prev_sigint: Any = None
+    prev_sigterm: Any = None
+    if in_main_thread:
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGINT, _handle_stop_signal)
+        signal.signal(signal.SIGTERM, _handle_stop_signal)
+
+    try:
+        summary = worker.run_loop(
+            poll_interval_sec=poll_interval,
+            max_tasks=1 if once else max_tasks,
+            max_cycles=1 if once else max_cycles,
+            recover_on_start=recover_running,
+            base_ref=base_ref,
+            stop_requested=lambda: stop_flag,
+        )
+    finally:
+        if in_main_thread:
+            signal.signal(signal.SIGINT, prev_sigint)
+            signal.signal(signal.SIGTERM, prev_sigterm)
+
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(summary), indent=2))
+        return
+    _render_worker_summary(summary)

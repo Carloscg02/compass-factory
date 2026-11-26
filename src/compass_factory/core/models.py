@@ -67,6 +67,7 @@ class PipelineStageConfig:
     on_failure_goto: str | None = None
     on_escalate_goto: str | None = None
     max_retries: int = 3
+    require_approval: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,3 +268,33 @@ class RunResult:
     error: str | None = None
     runner: str = ""
     model: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class NotificationEvent:
+    """Lifecycle event emitted by the orchestrator for external notifiers."""
+
+    event_type: str
+    task_id: str
+    repo_path: str
+    title: str
+    status: TaskStatus
+    stage_id: str
+    total_cost_usd: float
+    message: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerRunSummary:
+    """Aggregated telemetry returned by FactoryWorker.run_loop."""
+
+    recovered_tasks: int = 0
+    processed_tasks: int = 0
+    completed_tasks: int = 0
+    failed_tasks: int = 0
+    paused_tasks: int = 0
+    awaiting_approval_tasks: int = 0
+    idle_cycles: int = 0
+    stopped_by_signal: bool = False
+    last_task_id: str | None = None
