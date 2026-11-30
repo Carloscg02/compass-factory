@@ -31,6 +31,7 @@ from compass_factory.adapters.runner_factory import build_default_runner_registr
 from compass_factory.adapters.sqlite_store import SqliteTaskStore, TaskNotFoundError
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.adapters.telegram_client import UrllibTelegramClient
+from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
 from compass_factory.core.models import (
     FactoryConfig,
@@ -148,6 +149,12 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
     detail.add_row("branch_name", task.branch_name or "-")
     if task.pr_url:
         detail.add_row("pr_url", task.pr_url)
+    if task.pause_after_spec:
+        detail.add_row("pause_after_spec", "True")
+    if task.context_brief:
+        brief = task.context_brief.strip()
+        rendered_brief = f"{brief[:400]}..." if len(brief) > 400 else brief
+        detail.add_row("context_brief", rendered_brief)
     detail.add_row(
         "tokens (in/out/cached)",
         f"{task.total_input_tokens}/{task.total_output_tokens}/{task.total_cached_tokens}",
@@ -875,6 +882,12 @@ def telegram_command(
     token = _require_telegram_runtime(cfg)
     client = UrllibTelegramClient(token, api_base_url=cfg.telegram.api_base_url)
     store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    discovery_service = DiscoveryService(
+        store=store,
+        orchestrator=orchestrator,
+        runner_registry=build_default_runner_registry(),
+        worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
+    )
     loader = CascadeConfigLoader()
 
     def _resolve_repo_config(task_repo: Path) -> FactoryConfig:
@@ -892,6 +905,7 @@ def telegram_command(
         poll_timeout_sec=(
             poll_timeout if poll_timeout is not None else cfg.telegram.poll_timeout_sec
         ),
+        discovery_service=discovery_service,
     )
 
     with _stop_signal_flag() as stop_requested:

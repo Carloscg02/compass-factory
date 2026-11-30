@@ -108,6 +108,8 @@ def build_stage_prompt(
             "Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to "
             "reflect the completed task, and ensure all tests and compass check still pass."
         )
+    if task.context_brief and task.context_brief.strip() and stage.id in {"spec", "build"}:
+        lines.extend(["", f"Agreed Pre-Spec Discovery Brief:\n{task.context_brief.strip()}"])
     if feedback:
         lines.extend(["", "Previous Stage Feedback / Failure Details:", feedback.strip()])
     return "\n".join(lines)
@@ -178,6 +180,9 @@ class SddPipelineOrchestrator:
         title: str,
         config: FactoryConfig,
         task_id: str | None = None,
+        *,
+        context_brief: str | None = None,
+        pause_after_spec: bool = False,
     ) -> TaskRecord:
         """Create a new task in QUEUED status starting at the first enabled stage."""
         first_stage = get_first_enabled_stage(config.stages)
@@ -187,6 +192,8 @@ class SddPipelineOrchestrator:
             repo_path=str(repo_path.resolve()),
             title=title,
             initial_stage=first_stage.id,
+            context_brief=context_brief,
+            pause_after_spec=pause_after_spec,
         )
 
     def run_next_from_queue(
@@ -635,11 +642,10 @@ class SddPipelineOrchestrator:
                 continue
 
             next_stage = resolve_next_stage(stages, current_stage.id, StageOutcome.SUCCESS)
-            if (
-                current_stage.kind != StageKind.GATE
-                and current_stage.require_approval
-                and next_stage is not None
-            ):
+            should_pause = current_stage.require_approval or (
+                task.pause_after_spec and current_stage.id == "spec"
+            )
+            if current_stage.kind != StageKind.GATE and should_pause and next_stage is not None:
                 if auto_commit:
                     self._worktree_manager.commit_changes(
                         worktree_path, f"factory({task.task_id}): {task.title}"

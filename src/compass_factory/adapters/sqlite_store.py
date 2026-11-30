@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from compass_factory.core.fsm import InvalidStateTransitionError, validate_status_transition
 from compass_factory.core.models import (
+    DiscoverySessionRecord,
+    DiscoveryStatus,
+    DiscoveryTurn,
     StepRunInput,
     StepRunRecord,
     TaskRecord,
@@ -19,6 +23,10 @@ from compass_factory.core.models import (
 
 class TaskNotFoundError(LookupError):
     """Raised when referencing a task_id that does not exist in the store."""
+
+
+class DiscoverySessionNotFoundError(LookupError):
+    """Raised when referencing a discovery session_id that does not exist in the store."""
 
 
 _SCHEMA_SQL = """
@@ -39,7 +47,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     total_cost_usd REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    pr_url TEXT
+    pr_url TEXT,
+    context_brief TEXT,
+    pause_after_spec INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -67,6 +77,27 @@ CREATE TABLE IF NOT EXISTS step_runs (
 
 CREATE INDEX IF NOT EXISTS idx_step_runs_task_id
 ON step_runs (task_id, id);
+
+CREATE TABLE IF NOT EXISTS discovery_sessions (
+    session_id TEXT PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    repo_alias TEXT NOT NULL,
+    repo_path TEXT NOT NULL,
+    initial_idea TEXT NOT NULL,
+    status TEXT NOT NULL,
+    turns_json TEXT NOT NULL DEFAULT '[]',
+    latest_brief TEXT,
+    created_task_id TEXT,
+    total_input_tokens INTEGER NOT NULL DEFAULT 0,
+    total_output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_discovery_sessions_chat_status
+ON discovery_sessions (chat_id, status, updated_at);
 """
 
 
@@ -105,6 +136,40 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         pr_url=str(row["pr_url"]) if row["pr_url"] is not None else None,
+        context_brief=str(row["context_brief"]) if row["context_brief"] is not None else None,
+        pause_after_spec=bool(row["pause_after_spec"]),
+    )
+
+
+def _row_to_discovery_session(row: sqlite3.Row) -> DiscoverySessionRecord:
+    """Convert a SQLite row into a DiscoverySessionRecord."""
+    raw_turns = json.loads(str(row["turns_json"] or "[]"))
+    turns = tuple(
+        DiscoveryTurn(
+            role=str(item["role"]),
+            content=str(item["content"]),
+            created_at=str(item["created_at"]),
+        )
+        for item in raw_turns
+    )
+    return DiscoverySessionRecord(
+        session_id=str(row["session_id"]),
+        chat_id=int(row["chat_id"]),
+        repo_alias=str(row["repo_alias"]),
+        repo_path=str(row["repo_path"]),
+        initial_idea=str(row["initial_idea"]),
+        status=DiscoveryStatus(str(row["status"])),
+        turns=turns,
+        latest_brief=str(row["latest_brief"]) if row["latest_brief"] is not None else None,
+        created_task_id=(
+            str(row["created_task_id"]) if row["created_task_id"] is not None else None
+        ),
+        total_input_tokens=int(row["total_input_tokens"]),
+        total_output_tokens=int(row["total_output_tokens"]),
+        total_cached_tokens=int(row["total_cached_tokens"]),
+        total_cost_usd=float(row["total_cost_usd"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
     )
 
 
@@ -176,6 +241,12 @@ class SqliteTaskStore:
             }
             if "pr_url" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN pr_url TEXT;")
+            if "context_brief" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN context_brief TEXT;")
+            if "pause_after_spec" not in columns:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN pause_after_spec INTEGER NOT NULL DEFAULT 0;"
+                )
 
     def create_task(
         self,
@@ -183,6 +254,9 @@ class SqliteTaskStore:
         repo_path: str,
         title: str,
         initial_stage: str = "spec",
+        *,
+        context_brief: str | None = None,
+        pause_after_spec: bool = False,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         now = _utc_now_iso()
@@ -191,10 +265,20 @@ class SqliteTaskStore:
                 """
                 INSERT INTO tasks (
                     task_id, repo_path, title, status, current_stage,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                    context_brief, pause_after_spec, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
-                (task_id, repo_path, title, TaskStatus.QUEUED.value, initial_stage, now, now),
+                (
+                    task_id,
+                    repo_path,
+                    title,
+                    TaskStatus.QUEUED.value,
+                    initial_stage,
+                    context_brief,
+                    1 if pause_after_spec else 0,
+                    now,
+                    now,
+                ),
             )
             row = self._require_task_row(conn, task_id)
             return _row_to_task(row)
@@ -561,3 +645,189 @@ class SqliteTaskStore:
                 (current_stage, worktree_path, branch_name, pr_url, now, task_id),
             )
             return _row_to_task(self._require_task_row(conn, task_id))
+
+    def _require_discovery_row(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+    ) -> sqlite3.Row:
+        row = conn.execute(
+            "SELECT * FROM discovery_sessions WHERE session_id = ?;",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            raise DiscoverySessionNotFoundError(
+                f"Discovery session '{session_id}' was not found."
+            )
+        return row
+
+    def create_discovery_session(
+        self,
+        session_id: str,
+        chat_id: int,
+        repo_alias: str,
+        repo_path: str,
+        initial_idea: str,
+    ) -> DiscoverySessionRecord:
+        """Insert a new Discovery session in ACTIVE status."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO discovery_sessions (
+                    session_id, chat_id, repo_alias, repo_path, initial_idea,
+                    status, turns_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?);
+                """,
+                (
+                    session_id,
+                    chat_id,
+                    repo_alias,
+                    repo_path,
+                    initial_idea,
+                    DiscoveryStatus.ACTIVE.value,
+                    now,
+                    now,
+                ),
+            )
+            row = self._require_discovery_row(conn, session_id)
+            return _row_to_discovery_session(row)
+
+    def get_discovery_session(self, session_id: str) -> DiscoverySessionRecord | None:
+        """Fetch a Discovery session by id or return None."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM discovery_sessions WHERE session_id = ?;",
+                (session_id,),
+            ).fetchone()
+            return _row_to_discovery_session(row) if row is not None else None
+
+    def get_active_discovery_session(self, chat_id: int) -> DiscoverySessionRecord | None:
+        """Fetch the active Discovery session for a chat_id or return None."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM discovery_sessions
+                WHERE chat_id = ? AND status = ?
+                ORDER BY updated_at DESC, rowid DESC
+                LIMIT 1;
+                """,
+                (chat_id, DiscoveryStatus.ACTIVE.value),
+            ).fetchone()
+            return _row_to_discovery_session(row) if row is not None else None
+
+    def append_discovery_turn(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        *,
+        latest_brief: str | None = None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_tokens: int = 0,
+        cost_usd: float = 0.0,
+    ) -> DiscoverySessionRecord:
+        """Append a turn to an ACTIVE Discovery session and accumulate metrics."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing_row = self._require_discovery_row(conn, session_id)
+            existing = _row_to_discovery_session(existing_row)
+            if existing.status != DiscoveryStatus.ACTIVE:
+                raise InvalidStateTransitionError(
+                    f"Cannot append turn to Discovery session in status {existing.status.value}."
+                )
+            raw_turns = json.loads(str(existing_row["turns_json"] or "[]"))
+            raw_turns.append({"role": role, "content": content, "created_at": now})
+            conn.execute(
+                """
+                UPDATE discovery_sessions
+                SET turns_json = ?,
+                    latest_brief = COALESCE(?, latest_brief),
+                    total_input_tokens = total_input_tokens + ?,
+                    total_output_tokens = total_output_tokens + ?,
+                    total_cached_tokens = total_cached_tokens + ?,
+                    total_cost_usd = total_cost_usd + ?,
+                    updated_at = ?
+                WHERE session_id = ?;
+                """,
+                (
+                    json.dumps(raw_turns, ensure_ascii=False),
+                    latest_brief,
+                    input_tokens,
+                    output_tokens,
+                    cached_tokens,
+                    cost_usd,
+                    now,
+                    session_id,
+                ),
+            )
+            return _row_to_discovery_session(self._require_discovery_row(conn, session_id))
+
+    def complete_discovery_session(
+        self,
+        session_id: str,
+        status: DiscoveryStatus,
+        *,
+        created_task_id: str | None = None,
+    ) -> DiscoverySessionRecord:
+        """Transition an ACTIVE Discovery session to CONFIRMED or DISCARDED."""
+        if status not in {DiscoveryStatus.CONFIRMED, DiscoveryStatus.DISCARDED}:
+            raise InvalidStateTransitionError(
+                f"Invalid target DiscoveryStatus '{status.value}'; expected CONFIRMED or DISCARDED."
+            )
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing = _row_to_discovery_session(self._require_discovery_row(conn, session_id))
+            if existing.status != DiscoveryStatus.ACTIVE:
+                raise InvalidStateTransitionError(
+                    f"Cannot transition Discovery session from {existing.status.value} "
+                    f"to {status.value}."
+                )
+            conn.execute(
+                """
+                UPDATE discovery_sessions
+                SET status = ?,
+                    created_task_id = COALESCE(?, created_task_id),
+                    updated_at = ?
+                WHERE session_id = ?;
+                """,
+                (status.value, created_task_id, now, session_id),
+            )
+            return _row_to_discovery_session(self._require_discovery_row(conn, session_id))
+
+    def prune_discovery_sessions(
+        self,
+        *,
+        older_than_days: int = 30,
+        now_iso: str | None = None,
+    ) -> int:
+        """Delete closed Discovery sessions older than older_than_days, preserving ACTIVE."""
+        if older_than_days < 0:
+            raise ValueError("older_than_days must be non-negative.")
+        if older_than_days == 0:
+            return 0
+        now_dt = _parse_iso_utc(now_iso) if now_iso is not None else datetime.now(UTC)
+        cutoff_dt = now_dt - timedelta(days=older_than_days)
+        with self._connect(write=True) as conn:
+            rows = conn.execute(
+                """
+                SELECT session_id, updated_at
+                FROM discovery_sessions
+                WHERE status IN (?, ?);
+                """,
+                (DiscoveryStatus.CONFIRMED.value, DiscoveryStatus.DISCARDED.value),
+            ).fetchall()
+            to_delete = [
+                str(row["session_id"])
+                for row in rows
+                if _parse_iso_utc(str(row["updated_at"])) < cutoff_dt
+            ]
+            if not to_delete:
+                return 0
+            placeholders = ", ".join("?" for _ in to_delete)
+            cursor = conn.execute(
+                f"DELETE FROM discovery_sessions WHERE session_id IN ({placeholders});",
+                tuple(to_delete),
+            )
+            return int(cursor.rowcount)

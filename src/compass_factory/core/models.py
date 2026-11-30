@@ -149,6 +149,46 @@ class TaskRecord:
     created_at: str
     updated_at: str
     pr_url: str | None = None
+    context_brief: str | None = None
+    pause_after_spec: bool = False
+
+
+class DiscoveryStatus(StrEnum):
+    """Lifecycle states for a pre-spec conversational Discovery session."""
+
+    ACTIVE = "ACTIVE"
+    CONFIRMED = "CONFIRMED"
+    DISCARDED = "DISCARDED"
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveryTurn:
+    """Single conversational turn recorded in a Discovery session."""
+
+    role: str
+    content: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoverySessionRecord:
+    """Persistent pre-spec Discovery session stored in SQLite."""
+
+    session_id: str
+    chat_id: int
+    repo_alias: str
+    repo_path: str
+    initial_idea: str
+    status: DiscoveryStatus
+    turns: tuple[DiscoveryTurn, ...]
+    latest_brief: str | None
+    created_task_id: str | None
+    total_input_tokens: int
+    total_output_tokens: int
+    total_cached_tokens: int
+    total_cost_usd: float
+    created_at: str
+    updated_at: str
 
 
 @dataclass(frozen=True, slots=True)

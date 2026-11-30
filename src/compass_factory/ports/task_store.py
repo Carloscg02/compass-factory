@@ -20,6 +20,9 @@ class TaskStorePort(Protocol):
         repo_path: str,
         title: str,
         initial_stage: str = "spec",
+        *,
+        context_brief: str | None = None,
+        pause_after_spec: bool = False,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         ...
