@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -16,22 +19,32 @@ from rich.table import Table
 
 from compass_factory import __version__
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
+from compass_factory.adapters.gh_pr_delivery import GhPrDelivery, PrDeliveryError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
-from compass_factory.adapters.notifiers import JsonlFileNotifier, NullNotifier
+from compass_factory.adapters.notifiers import (
+    CompositeNotifier,
+    JsonlFileNotifier,
+    NullNotifier,
+    TelegramNotifier,
+)
 from compass_factory.adapters.runner_factory import build_default_runner_registry
 from compass_factory.adapters.sqlite_store import SqliteTaskStore, TaskNotFoundError
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
+from compass_factory.adapters.telegram_client import UrllibTelegramClient
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
 from compass_factory.core.models import (
     FactoryConfig,
     StepRunRecord,
     TaskRecord,
     TaskStatus,
+    TelegramPollSummary,
     WorkerRunSummary,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.core.telegram_bot import TelegramBotService
 from compass_factory.core.worker import FactoryWorker
 from compass_factory.ports.notifier import NotifierPort
+from compass_factory.ports.pr_delivery import PrDeliveryPort
 
 app = typer.Typer(
     name="factory",
@@ -133,6 +146,8 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
     detail.add_row("paused_from_stage", task.paused_from_stage or "-")
     detail.add_row("retry_after", task.retry_after or "-")
     detail.add_row("branch_name", task.branch_name or "-")
+    if task.pr_url:
+        detail.add_row("pr_url", task.pr_url)
     detail.add_row(
         "tokens (in/out/cached)",
         f"{task.total_input_tokens}/{task.total_output_tokens}/{task.total_cached_tokens}",
@@ -267,19 +282,51 @@ def _load_effective_config(
     return cfg
 
 
-def _build_notifier(events_file: Path | None) -> NotifierPort:
-    """Build JsonlFileNotifier when events_file is set, otherwise NullNotifier."""
+def _require_telegram_runtime(cfg: FactoryConfig) -> str:
+    """Validate fail-closed Telegram allowlist and return bot token from env."""
+    if not cfg.telegram.allowed_chat_ids:
+        typer.echo(
+            "Error: telegram.allowed_chat_ids must not be empty (fail-closed).",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    token = os.environ.get(cfg.telegram.bot_token_env, "").strip()
+    if not token:
+        typer.echo(
+            f"Error: Missing Telegram bot token in env '{cfg.telegram.bot_token_env}'.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    return token
+
+
+def _build_notifier(
+    events_file: Path | None,
+    *,
+    telegram_client: UrllibTelegramClient | None = None,
+    telegram_chat_ids: tuple[int, ...] = (),
+) -> NotifierPort:
+    """Build single or composite NotifierPort for CLI commands."""
+    notifiers: list[NotifierPort] = []
     if events_file is not None:
-        return JsonlFileNotifier(events_file)
-    return NullNotifier()
+        notifiers.append(JsonlFileNotifier(events_file))
+    if telegram_client is not None and telegram_chat_ids:
+        notifiers.append(TelegramNotifier(telegram_client, telegram_chat_ids))
+    if not notifiers:
+        return NullNotifier()
+    if len(notifiers) == 1:
+        return notifiers[0]
+    return CompositeNotifier(notifiers)
 
 
 def _build_orchestrator(
     cfg: FactoryConfig,
     *,
     events_file: Path | None = None,
+    notifier: NotifierPort | None = None,
+    pr_delivery: PrDeliveryPort | None = None,
 ) -> tuple[SqliteTaskStore, SddPipelineOrchestrator]:
-    """Wire persistence, worktrees, runners, checker, and notifier into orchestrator."""
+    """Wire persistence, worktrees, runners, checker, PR delivery, and notifier."""
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
     orchestrator = SddPipelineOrchestrator(
@@ -287,9 +334,36 @@ def _build_orchestrator(
         worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
         runner_registry=build_default_runner_registry(),
         checker=SubprocessChecker(),
-        notifier=_build_notifier(events_file),
+        notifier=notifier if notifier is not None else _build_notifier(events_file),
+        pr_delivery=pr_delivery if pr_delivery is not None else GhPrDelivery(),
     )
     return store, orchestrator
+
+
+@contextmanager
+def _stop_signal_flag() -> Iterator[Callable[[], bool]]:
+    """Install SIGINT/SIGTERM handlers on main thread and yield stop_requested predicate."""
+    stop_flag = False
+
+    def _handle_stop_signal(_signum: int, _frame: Any) -> None:
+        nonlocal stop_flag
+        stop_flag = True
+
+    in_main_thread = threading.current_thread() is threading.main_thread()
+    prev_sigint: Any = None
+    prev_sigterm: Any = None
+    if in_main_thread:
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGINT, _handle_stop_signal)
+        signal.signal(signal.SIGTERM, _handle_stop_signal)
+
+    try:
+        yield lambda: stop_flag
+    finally:
+        if in_main_thread:
+            signal.signal(signal.SIGINT, prev_sigint)
+            signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def _with_spec_checkpoint(cfg: FactoryConfig) -> FactoryConfig:
@@ -386,6 +460,10 @@ def run_command(
         Path | None,
         typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
     ] = None,
+    pr: Annotated[
+        bool,
+        typer.Option("--pr", help="Push branch and create/update GitHub PR."),
+    ] = False,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Emit task state and step runs as JSON."),
@@ -395,6 +473,8 @@ def run_command(
     cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
     if pause_after_spec:
         cfg = _with_spec_checkpoint(cfg)
+    if pr:
+        cfg = replace(cfg, delivery=replace(cfg.delivery, enabled=True))
     store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
 
     queued = orchestrator.enqueue_task(
@@ -536,6 +616,7 @@ def approve_command(
         TaskNotFoundError,
         InvalidStateTransitionError,
         InvalidPipelineConfigError,
+        PrDeliveryError,
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -684,6 +765,10 @@ def worker_command(
         Path | None,
         typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
     ] = None,
+    telegram_notify: Annotated[
+        bool,
+        typer.Option("--telegram-notify", help="Push lifecycle events to Telegram chats."),
+    ] = False,
     base_ref: Annotated[
         str,
         typer.Option("--base-ref", help="Git ref to branch task worktrees from."),
@@ -695,7 +780,17 @@ def worker_command(
 ) -> None:
     """Run the continuous concurrency=1 worker daemon."""
     cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
-    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    tg_client: UrllibTelegramClient | None = None
+    if telegram_notify:
+        token = _require_telegram_runtime(cfg)
+        tg_client = UrllibTelegramClient(token, api_base_url=cfg.telegram.api_base_url)
+
+    notifier = _build_notifier(
+        events_file,
+        telegram_client=tg_client,
+        telegram_chat_ids=cfg.telegram.allowed_chat_ids,
+    )
+    store, orchestrator = _build_orchestrator(cfg, notifier=notifier)
     loader = CascadeConfigLoader()
 
     def _resolve_repo_config(task_repo: Path) -> FactoryConfig:
@@ -708,36 +803,104 @@ def worker_command(
         config_resolver=_resolve_repo_config,
     )
 
-    stop_flag = False
-
-    def _handle_stop_signal(_signum: int, _frame: Any) -> None:
-        nonlocal stop_flag
-        stop_flag = True
-
-    in_main_thread = threading.current_thread() is threading.main_thread()
-    prev_sigint: Any = None
-    prev_sigterm: Any = None
-    if in_main_thread:
-        prev_sigint = signal.getsignal(signal.SIGINT)
-        prev_sigterm = signal.getsignal(signal.SIGTERM)
-        signal.signal(signal.SIGINT, _handle_stop_signal)
-        signal.signal(signal.SIGTERM, _handle_stop_signal)
-
-    try:
+    with _stop_signal_flag() as stop_requested:
         summary = worker.run_loop(
             poll_interval_sec=poll_interval,
             max_tasks=1 if once else max_tasks,
             max_cycles=1 if once else max_cycles,
             recover_on_start=recover_running,
             base_ref=base_ref,
-            stop_requested=lambda: stop_flag,
+            stop_requested=stop_requested,
         )
-    finally:
-        if in_main_thread:
-            signal.signal(signal.SIGINT, prev_sigint)
-            signal.signal(signal.SIGTERM, prev_sigterm)
 
     if json_output:
         typer.echo(json.dumps(_to_jsonable(summary), indent=2))
         return
     _render_worker_summary(summary)
+
+
+def _render_telegram_summary(summary: TelegramPollSummary) -> None:
+    """Render TelegramPollSummary as a Rich table."""
+    table = Table(title="Telegram Bot Summary")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value")
+    table.add_row("cycles", str(summary.cycles))
+    table.add_row("updates_processed", str(summary.updates_processed))
+    table.add_row("commands_executed", str(summary.commands_executed))
+    table.add_row("callbacks_executed", str(summary.callbacks_executed))
+    table.add_row("unauthorized_ignored", str(summary.unauthorized_ignored))
+    table.add_row("errors", str(summary.errors))
+    table.add_row("stopped_by_signal", str(summary.stopped_by_signal))
+    table.add_row("last_update_id", str(summary.last_update_id) if summary.last_update_id else "-")
+    console.print(table)
+
+
+@app.command("telegram")
+def telegram_command(
+    repo: Annotated[
+        Path,
+        typer.Option("--repo", help="Base repository directory for Telegram configuration."),
+    ] = Path("."),
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    poll_timeout: Annotated[
+        int | None,
+        typer.Option("--poll-timeout", help="Long-polling timeout in seconds."),
+    ] = None,
+    once: Annotated[
+        bool,
+        typer.Option("--once", help="Process a single getUpdates poll cycle and exit."),
+    ] = False,
+    max_cycles: Annotated[
+        int | None,
+        typer.Option("--max-cycles", help="Optional maximum number of polling cycles."),
+    ] = None,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit TelegramPollSummary as JSON."),
+    ] = False,
+) -> None:
+    """Run the fail-closed bidirectional Telegram governance bot."""
+    cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    token = _require_telegram_runtime(cfg)
+    client = UrllibTelegramClient(token, api_base_url=cfg.telegram.api_base_url)
+    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    loader = CascadeConfigLoader()
+
+    def _resolve_repo_config(task_repo: Path) -> FactoryConfig:
+        resolved = loader.load(repo_path=task_repo, global_config_path=global_config)
+        return replace(resolved, db_path=cfg.db_path)
+
+    service = TelegramBotService(
+        client=client,
+        store=store,
+        orchestrator=orchestrator,
+        config_resolver=_resolve_repo_config,
+        allowed_chat_ids=cfg.telegram.allowed_chat_ids,
+        repo_aliases=cfg.telegram.repos,
+        default_repo=cfg.telegram.default_repo,
+        poll_timeout_sec=(
+            poll_timeout if poll_timeout is not None else cfg.telegram.poll_timeout_sec
+        ),
+    )
+
+    with _stop_signal_flag() as stop_requested:
+        summary = service.run_loop(
+            max_cycles=1 if once else max_cycles,
+            stop_requested=stop_requested,
+        )
+
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(summary), indent=2))
+        return
+    _render_telegram_summary(summary)

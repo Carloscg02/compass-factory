@@ -36,6 +36,7 @@ from compass_factory.core.registry import RunnerRegistry
 from compass_factory.core.risk_gate import evaluate_risk
 from compass_factory.ports.deterministic_checker import DeterministicCheckerPort
 from compass_factory.ports.notifier import NotifierPort
+from compass_factory.ports.pr_delivery import PrDeliveryError, PrDeliveryPort
 from compass_factory.ports.task_store import TaskStorePort
 from compass_factory.ports.worktree_manager import WorktreeManagerPort
 
@@ -141,12 +142,14 @@ class SddPipelineOrchestrator:
         runner_registry: RunnerRegistry,
         checker: DeterministicCheckerPort,
         notifier: NotifierPort | None = None,
+        pr_delivery: PrDeliveryPort | None = None,
     ) -> None:
         self._store = store
         self._worktree_manager = worktree_manager
         self._runner_registry = runner_registry
         self._checker = checker
         self._notifier = notifier
+        self._pr_delivery = pr_delivery
 
     def _emit_notification(self, task: TaskRecord, event_type: str, message: str) -> None:
         """Best-effort emission of lifecycle NotificationEvent without aborting transitions."""
@@ -162,6 +165,7 @@ class SddPipelineOrchestrator:
             total_cost_usd=task.total_cost_usd,
             message=message,
             created_at=datetime.now(UTC).isoformat(),
+            pr_url=task.pr_url,
         )
         try:
             self._notifier.notify(event)
@@ -316,10 +320,52 @@ class SddPipelineOrchestrator:
             )
             return updated
 
+        pr_url = task.pr_url
+        if (
+            self._pr_delivery is not None
+            and config is not None
+            and config.delivery.enabled
+            and task.worktree_path
+            and task.branch_name
+        ):
+            try:
+                res = self._pr_delivery.deliver_pr(
+                    worktree_path=Path(task.worktree_path),
+                    branch_name=task.branch_name,
+                    title=task.title,
+                    body=f"Task ID: {task.task_id}\n\nApproved: {summary}",
+                    delivery_config=config.delivery,
+                    draft=False,
+                    auto_merge=False,
+                    existing_pr_url=task.pr_url,
+                )
+            except PrDeliveryError as exc:
+                self._store.record_step_run(
+                    task_id,
+                    StepRunInput(
+                        stage_id=task.current_stage,
+                        runner="pr_delivery",
+                        status="failure",
+                        error=str(exc),
+                    ),
+                )
+                raise
+            pr_url = res.pr_url
+            self._store.record_step_run(
+                task_id,
+                StepRunInput(
+                    stage_id=task.current_stage,
+                    runner="pr_delivery",
+                    status="success",
+                    summary=f"{res.action}: {res.pr_url}",
+                ),
+            )
+
         completed = self._store.transition_task(
             task_id,
             TaskStatus.COMPLETED,
             current_stage=task.current_stage,
+            pr_url=pr_url,
         )
         self._emit_notification(completed, "task_approved", summary)
         return completed
@@ -514,7 +560,11 @@ class SddPipelineOrchestrator:
             next_enabled = resolve_next_stage(stages, current_stage.id, StageOutcome.SUCCESS)
             if next_enabled is None:
                 return self._finalize_completed(
-                    task.task_id, task.title, worktree_path, auto_commit
+                    task.task_id,
+                    task.title,
+                    worktree_path,
+                    auto_commit,
+                    config=config,
                 )
             current_stage = next_enabled
 
@@ -526,6 +576,7 @@ class SddPipelineOrchestrator:
             else None
         )
         while True:
+            auto_merge_allowed = False
             task = self._store.update_task_progress(task.task_id, current_stage=current_stage.id)
             attempt_counts[current_stage.id] += 1
             attempt = attempt_counts[current_stage.id]
@@ -550,7 +601,7 @@ class SddPipelineOrchestrator:
                     config=config,
                 )
             elif current_stage.kind == StageKind.GATE:
-                gate_result = self._run_gate_stage(
+                gate_result, auto_merge_allowed = self._run_gate_stage(
                     task=task,
                     stage=current_stage,
                     attempt=attempt,
@@ -612,6 +663,8 @@ class SddPipelineOrchestrator:
                     worktree_path,
                     auto_commit,
                     final_stage=current_stage.id,
+                    config=config,
+                    auto_merge=auto_merge_allowed,
                 )
             current_stage = next_stage
 
@@ -789,7 +842,7 @@ class SddPipelineOrchestrator:
         config: FactoryConfig,
         base_ref: str,
         auto_commit: bool,
-    ) -> TaskRecord | None:
+    ) -> tuple[TaskRecord | None, bool]:
         changed_files, added_lines, deleted_lines = self._worktree_manager.inspect_diff(
             worktree_path, base_ref=base_ref
         )
@@ -822,14 +875,57 @@ class SddPipelineOrchestrator:
                 self._worktree_manager.commit_changes(
                     worktree_path, f"factory({task.task_id}): {task.title}"
                 )
+            pr_url = task.pr_url
+            notify_msg = summary
+            if (
+                self._pr_delivery is not None
+                and config.delivery.enabled
+                and config.delivery.draft_on_high_risk
+                and task.branch_name
+            ):
+                try:
+                    res = self._pr_delivery.deliver_pr(
+                        worktree_path=worktree_path,
+                        branch_name=task.branch_name,
+                        title=task.title,
+                        body=f"Task ID: {task.task_id}\n\n{summary}",
+                        delivery_config=config.delivery,
+                        draft=True,
+                        auto_merge=False,
+                        existing_pr_url=task.pr_url,
+                    )
+                except PrDeliveryError as exc:
+                    self._store.record_step_run(
+                        task.task_id,
+                        StepRunInput(
+                            stage_id=stage.id,
+                            runner="pr_delivery",
+                            status="failure",
+                            error=str(exc),
+                        ),
+                    )
+                    notify_msg = f"{summary} (PR delivery warning: {exc})"
+                else:
+                    pr_url = res.pr_url
+                    self._store.record_step_run(
+                        task.task_id,
+                        StepRunInput(
+                            stage_id=stage.id,
+                            runner="pr_delivery",
+                            status="success",
+                            summary=f"{res.action}: {res.pr_url}",
+                        ),
+                    )
+
             awaiting = self._store.transition_task(
                 task.task_id,
                 TaskStatus.AWAITING_APPROVAL,
                 current_stage=stage.id,
+                pr_url=pr_url,
             )
-            self._emit_notification(awaiting, "task_awaiting_approval", summary)
-            return awaiting
-        return None
+            self._emit_notification(awaiting, "task_awaiting_approval", notify_msg)
+            return awaiting, False
+        return None, evaluation.auto_merge_allowed
 
     def _finalize_completed(
         self,
@@ -839,13 +935,68 @@ class SddPipelineOrchestrator:
         auto_commit: bool,
         *,
         final_stage: str | None = None,
+        config: FactoryConfig | None = None,
+        auto_merge: bool = False,
     ) -> TaskRecord:
         if auto_commit:
             self._worktree_manager.commit_changes(worktree_path, f"factory({task_id}): {title}")
+
+        current_task = self._store.get_task(task_id)
+        pr_url = current_task.pr_url if current_task is not None else None
+        if (
+            self._pr_delivery is not None
+            and config is not None
+            and config.delivery.enabled
+            and current_task is not None
+            and current_task.branch_name
+        ):
+            stage_id = final_stage or current_task.current_stage
+            try:
+                res = self._pr_delivery.deliver_pr(
+                    worktree_path=worktree_path,
+                    branch_name=current_task.branch_name,
+                    title=title,
+                    body=f"Task ID: {task_id}\n\nCompleted via compass-factory.",
+                    delivery_config=config.delivery,
+                    draft=False,
+                    auto_merge=auto_merge,
+                    existing_pr_url=current_task.pr_url,
+                )
+            except PrDeliveryError as exc:
+                err_msg = f"PR delivery failed: {exc}"
+                self._store.record_step_run(
+                    task_id,
+                    StepRunInput(
+                        stage_id=stage_id,
+                        runner="pr_delivery",
+                        status="failure",
+                        error=str(exc),
+                    ),
+                )
+                failed = self._store.transition_task(
+                    task_id,
+                    TaskStatus.FAILED,
+                    current_stage=stage_id,
+                    error=err_msg,
+                )
+                self._emit_notification(failed, "task_failed", err_msg)
+                return failed
+            pr_url = res.pr_url
+            self._store.record_step_run(
+                task_id,
+                StepRunInput(
+                    stage_id=stage_id,
+                    runner="pr_delivery",
+                    status="success",
+                    summary=f"{res.action}: {res.pr_url}",
+                ),
+            )
+
         completed = self._store.transition_task(
             task_id,
             TaskStatus.COMPLETED,
             current_stage=final_stage,
+            pr_url=pr_url,
         )
         self._emit_notification(completed, "task_completed", f"Task '{task_id}' completed.")
         return completed

@@ -88,6 +88,31 @@ class TimeoutConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class DeliveryConfig:
+    """Remote Git push and GitHub Pull Request delivery settings."""
+
+    enabled: bool = False
+    remote: str = "origin"
+    base_branch: str | None = None
+    draft_on_high_risk: bool = True
+    merge_method: str = "squash"
+    delete_branch_on_merge: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramConfig:
+    """Telegram Bot API long-polling and authorization settings."""
+
+    enabled: bool = False
+    bot_token_env: str = "COMPASS_TELEGRAM_BOT_TOKEN"
+    allowed_chat_ids: tuple[int, ...] = ()
+    poll_timeout_sec: int = 20
+    api_base_url: str = "https://api.telegram.org"
+    default_repo: Path | None = None
+    repos: dict[str, Path] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class FactoryConfig:
     """Effective resolved configuration for a target repository."""
 
@@ -99,6 +124,8 @@ class FactoryConfig:
     stages: tuple[PipelineStageConfig, ...] = ()
     timeouts: TimeoutConfig = field(default_factory=TimeoutConfig)
     risk_policy: RiskPolicyConfig = field(default_factory=RiskPolicyConfig)
+    delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
+    telegram: TelegramConfig = field(default_factory=TelegramConfig)
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +148,7 @@ class TaskRecord:
     total_cost_usd: float
     created_at: str
     updated_at: str
+    pr_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +311,52 @@ class NotificationEvent:
     total_cost_usd: float
     message: str
     created_at: str
+    pr_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PrDeliveryResult:
+    """Outcome emitted by a PrDeliveryPort implementation."""
+
+    branch_name: str
+    pr_url: str | None
+    draft: bool = False
+    merged: bool = False
+    action: str = "noop"
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramInlineButton:
+    """Inline keyboard button attached to an outbound Telegram message."""
+
+    text: str
+    callback_data: str
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramUpdate:
+    """Normalized inbound message or callback_query update from Telegram Bot API."""
+
+    update_id: int
+    chat_id: int
+    text: str | None = None
+    callback_query_id: str | None = None
+    callback_data: str | None = None
+    message_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramPollSummary:
+    """Aggregated telemetry returned by TelegramBotService.run_loop."""
+
+    cycles: int = 0
+    updates_processed: int = 0
+    commands_executed: int = 0
+    callbacks_executed: int = 0
+    unauthorized_ignored: int = 0
+    errors: int = 0
+    stopped_by_signal: bool = False
+    last_update_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

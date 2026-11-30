@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     total_cached_tokens INTEGER NOT NULL DEFAULT 0,
     total_cost_usd REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    pr_url TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -103,6 +104,7 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         total_cost_usd=float(row["total_cost_usd"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        pr_url=str(row["pr_url"]) if row["pr_url"] is not None else None,
     )
 
 
@@ -168,6 +170,12 @@ class SqliteTaskStore:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(_SCHEMA_SQL)
+            columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(tasks);").fetchall()
+            }
+            if "pr_url" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN pr_url TEXT;")
 
     def create_task(
         self,
@@ -236,6 +244,7 @@ class SqliteTaskStore:
         error: str | None = None,
         worktree_path: str | None = None,
         branch_name: str | None = None,
+        pr_url: str | None = None,
     ) -> TaskRecord:
         """Validate and persist a Level-1 TaskStatus transition."""
         now = _utc_now_iso()
@@ -251,6 +260,7 @@ class SqliteTaskStore:
                     error = COALESCE(?, error),
                     worktree_path = COALESCE(?, worktree_path),
                     branch_name = COALESCE(?, branch_name),
+                    pr_url = COALESCE(?, pr_url),
                     updated_at = ?
                 WHERE task_id = ?;
                 """,
@@ -260,6 +270,7 @@ class SqliteTaskStore:
                     error,
                     worktree_path,
                     branch_name,
+                    pr_url,
                     now,
                     task_id,
                 ),
@@ -527,6 +538,7 @@ class SqliteTaskStore:
         current_stage: str | None = None,
         worktree_path: str | None = None,
         branch_name: str | None = None,
+        pr_url: str | None = None,
     ) -> TaskRecord:
         """Update active stage or worktree metadata on a RUNNING task."""
         now = _utc_now_iso()
@@ -542,9 +554,10 @@ class SqliteTaskStore:
                 SET current_stage = COALESCE(?, current_stage),
                     worktree_path = COALESCE(?, worktree_path),
                     branch_name = COALESCE(?, branch_name),
+                    pr_url = COALESCE(?, pr_url),
                     updated_at = ?
                 WHERE task_id = ?;
                 """,
-                (current_stage, worktree_path, branch_name, now, task_id),
+                (current_stage, worktree_path, branch_name, pr_url, now, task_id),
             )
             return _row_to_task(self._require_task_row(conn, task_id))

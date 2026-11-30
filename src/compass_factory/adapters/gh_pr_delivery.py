@@ -1,0 +1,176 @@
+"""GitHub CLI (gh) + safe git push implementation of PrDeliveryPort."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from compass_factory.core.models import DeliveryConfig, PrDeliveryResult
+from compass_factory.ports.pr_delivery import PrDeliveryError
+
+_FACTORY_BRANCH_PREFIX = "factory/"
+
+
+def _validate_factory_branch(branch_name: str) -> None:
+    """Enforce that only safe factory/* branches can ever be pushed remotely."""
+    if not branch_name.startswith(_FACTORY_BRANCH_PREFIX):
+        raise PrDeliveryError(
+            f"Refusing to push non-factory branch '{branch_name}'. "
+            "Branch must start with 'factory/'."
+        )
+    if len(branch_name) <= len(_FACTORY_BRANCH_PREFIX):
+        raise PrDeliveryError("Refusing to push empty factory branch name.")
+    if any(ch.isspace() for ch in branch_name) or ".." in branch_name:
+        raise PrDeliveryError(f"Unsafe branch name '{branch_name}' rejected.")
+
+
+class GhPrDelivery:
+    """Safe remote delivery adapter using `git push` (no --force) and `gh pr`."""
+
+    def __init__(self, timeout_sec: int = 120) -> None:
+        self._timeout_sec = timeout_sec
+
+    def _run_cmd(
+        self,
+        cmd: list[str],
+        *,
+        cwd: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                cmd,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=self._timeout_sec,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PrDeliveryError(f"Command failed ({' '.join(cmd)}): {exc}") from exc
+
+    def _run_checked(self, cmd: list[str], *, cwd: Path | None = None) -> str:
+        proc = self._run_cmd(cmd, cwd=cwd)
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+            raise PrDeliveryError(f"Command failed ({' '.join(cmd)}): {detail}")
+        return proc.stdout.strip()
+
+    def _push_branch(self, worktree_path: Path, remote: str, branch_name: str) -> None:
+        cmd = ["git", "-C", str(worktree_path), "push", "-u", remote, branch_name]
+        self._run_checked(cmd)
+
+    def _view_existing_pr(
+        self, worktree_path: Path, branch_name: str
+    ) -> tuple[str, bool] | None:
+        proc = self._run_cmd(
+            ["gh", "pr", "view", branch_name, "--json", "url,isDraft"],
+            cwd=worktree_path,
+        )
+        if proc.returncode != 0:
+            return None
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise PrDeliveryError(f"Invalid JSON from `gh pr view`: {exc}") from exc
+        if not isinstance(payload, dict) or not payload.get("url"):
+            return None
+        return str(payload["url"]), bool(payload.get("isDraft", False))
+
+    def _create_pr(
+        self,
+        *,
+        worktree_path: Path,
+        branch_name: str,
+        title: str,
+        body: str,
+        delivery_config: DeliveryConfig,
+        draft: bool,
+    ) -> str:
+        cmd = [
+            "gh",
+            "pr",
+            "create",
+            "--head",
+            branch_name,
+            "--title",
+            title,
+            "--body",
+            body,
+        ]
+        if delivery_config.base_branch:
+            cmd.extend(["--base", delivery_config.base_branch])
+        if draft:
+            cmd.append("--draft")
+        stdout = self._run_checked(cmd, cwd=worktree_path)
+        lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+        if not lines:
+            raise PrDeliveryError("`gh pr create` succeeded without returning a PR URL.")
+        return lines[-1]
+
+    def deliver_pr(
+        self,
+        *,
+        worktree_path: Path,
+        branch_name: str,
+        title: str,
+        body: str,
+        delivery_config: DeliveryConfig,
+        draft: bool,
+        auto_merge: bool,
+        existing_pr_url: str | None = None,
+    ) -> PrDeliveryResult:
+        """Push branch safely and create, promote, or merge the Pull Request."""
+        _validate_factory_branch(branch_name)
+        self._push_branch(worktree_path, delivery_config.remote, branch_name)
+
+        pr_url = existing_pr_url
+        is_draft = False
+        existed = existing_pr_url is not None
+
+        if pr_url is None:
+            viewed = self._view_existing_pr(worktree_path, branch_name)
+            if viewed is not None:
+                pr_url, is_draft = viewed
+                existed = True
+
+        if not existed or pr_url is None:
+            pr_url = self._create_pr(
+                worktree_path=worktree_path,
+                branch_name=branch_name,
+                title=title,
+                body=body,
+                delivery_config=delivery_config,
+                draft=draft,
+            )
+            current_draft = draft
+            action = "draft_created" if draft else "pr_created"
+        else:
+            if (is_draft or existing_pr_url is not None) and not draft:
+                self._run_checked(["gh", "pr", "ready", pr_url], cwd=worktree_path)
+                current_draft = False
+                action = "pr_ready"
+            else:
+                current_draft = is_draft if existing_pr_url is None else draft
+                action = "pr_updated"
+
+        if auto_merge and not draft and not current_draft:
+            merge_cmd = ["gh", "pr", "merge", pr_url, f"--{delivery_config.merge_method}"]
+            if delivery_config.delete_branch_on_merge:
+                merge_cmd.append("--delete-branch")
+            self._run_checked(merge_cmd, cwd=worktree_path)
+            return PrDeliveryResult(
+                branch_name=branch_name,
+                pr_url=pr_url,
+                draft=False,
+                merged=True,
+                action="pr_merged",
+            )
+
+        return PrDeliveryResult(
+            branch_name=branch_name,
+            pr_url=pr_url,
+            draft=current_draft,
+            merged=False,
+            action=action,
+        )

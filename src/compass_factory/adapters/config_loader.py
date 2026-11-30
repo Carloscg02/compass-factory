@@ -11,14 +11,18 @@ import yaml
 
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, validate_pipeline_stages
 from compass_factory.core.models import (
+    DeliveryConfig,
     FactoryConfig,
     PipelineStageConfig,
     RiskPolicyConfig,
     RoleRoutingConfig,
     StageKind,
+    TelegramConfig,
     TimeoutConfig,
     VerificationCommands,
 )
+
+_VALID_MERGE_METHODS = frozenset({"squash", "merge", "rebase"})
 
 
 class ConfigLoadError(ValueError):
@@ -158,6 +162,90 @@ def _apply_stage_overrides(
     return tuple(updated)
 
 
+def _parse_delivery(prev: DeliveryConfig, raw: Any) -> DeliveryConfig:
+    """Merge a delivery YAML mapping onto an existing DeliveryConfig."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'delivery' must be a mapping.")
+    merge_method = str(raw.get("merge_method", prev.merge_method)).strip()
+    if merge_method not in _VALID_MERGE_METHODS:
+        raise ConfigLoadError(
+            f"Invalid delivery.merge_method '{merge_method}'. "
+            "Must be one of: merge, rebase, squash."
+        )
+    if "base_branch" in raw:
+        base_branch = str(raw["base_branch"]) if raw["base_branch"] is not None else None
+    else:
+        base_branch = prev.base_branch
+    return DeliveryConfig(
+        enabled=bool(raw.get("enabled", prev.enabled)),
+        remote=str(raw.get("remote", prev.remote)),
+        base_branch=base_branch,
+        draft_on_high_risk=bool(raw.get("draft_on_high_risk", prev.draft_on_high_risk)),
+        merge_method=merge_method,
+        delete_branch_on_merge=bool(
+            raw.get("delete_branch_on_merge", prev.delete_branch_on_merge)
+        ),
+    )
+
+
+def _parse_telegram(prev: TelegramConfig, raw: Any) -> TelegramConfig:
+    """Merge a telegram YAML mapping onto an existing TelegramConfig."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'telegram' must be a mapping.")
+
+    allowed_chat_ids = prev.allowed_chat_ids
+    if "allowed_chat_ids" in raw:
+        raw_ids = raw["allowed_chat_ids"]
+        if raw_ids is None:
+            allowed_chat_ids = ()
+        elif not isinstance(raw_ids, (list, tuple)):
+            raise ConfigLoadError("'telegram.allowed_chat_ids' must be a list of integers.")
+        else:
+            parsed_ids: list[int] = []
+            for item in raw_ids:
+                if isinstance(item, bool):
+                    raise ConfigLoadError("Boolean values are not valid chat IDs.")
+                try:
+                    parsed_ids.append(int(item))
+                except (TypeError, ValueError) as exc:
+                    raise ConfigLoadError(
+                        f"Invalid integer chat_id '{item}' in telegram.allowed_chat_ids."
+                    ) from exc
+            allowed_chat_ids = tuple(parsed_ids)
+
+    bot_token_env = str(raw.get("bot_token_env", prev.bot_token_env)).strip()
+    if not bot_token_env:
+        raise ConfigLoadError("'telegram.bot_token_env' must be a non-empty string.")
+
+    poll_timeout_sec = int(raw.get("poll_timeout_sec", prev.poll_timeout_sec))
+    if poll_timeout_sec < 0:
+        raise ConfigLoadError("'telegram.poll_timeout_sec' must be >= 0.")
+
+    api_base_url = str(raw.get("api_base_url", prev.api_base_url)).strip().rstrip("/")
+    if "default_repo" in raw:
+        default_repo = Path(str(raw["default_repo"])) if raw["default_repo"] is not None else None
+    else:
+        default_repo = prev.default_repo
+
+    repos = dict(prev.repos)
+    if "repos" in raw and raw["repos"] is not None:
+        raw_repos = raw["repos"]
+        if not isinstance(raw_repos, dict):
+            raise ConfigLoadError("'telegram.repos' must be a mapping of alias -> path.")
+        for alias, repo_val in raw_repos.items():
+            repos[str(alias)] = Path(str(repo_val))
+
+    return TelegramConfig(
+        enabled=bool(raw.get("enabled", prev.enabled)),
+        bot_token_env=bot_token_env,
+        allowed_chat_ids=allowed_chat_ids,
+        poll_timeout_sec=poll_timeout_sec,
+        api_base_url=api_base_url,
+        default_repo=default_repo,
+        repos=repos,
+    )
+
+
 def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryConfig:
     """Overlay a parsed YAML layer onto an existing FactoryConfig."""
     db_path = Path(str(data["db_path"])) if data.get("db_path") is not None else config.db_path
@@ -232,6 +320,14 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
             raise ConfigLoadError("'stage_overrides' must be a mapping.")
         stages = _apply_stage_overrides(stages, data["stage_overrides"])
 
+    delivery = config.delivery
+    if "delivery" in data and data["delivery"] is not None:
+        delivery = _parse_delivery(delivery, data["delivery"])
+
+    telegram = config.telegram
+    if "telegram" in data and data["telegram"] is not None:
+        telegram = _parse_telegram(telegram, data["telegram"])
+
     return FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -241,6 +337,8 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
         stages=stages,
         timeouts=timeouts,
         risk_policy=risk_policy,
+        delivery=delivery,
+        telegram=telegram,
     )
 
 
@@ -261,6 +359,8 @@ def load_factory_config(
         stages=DEFAULT_PIPELINE_STAGES,
         timeouts=TimeoutConfig(),
         risk_policy=RiskPolicyConfig(),
+        delivery=DeliveryConfig(),
+        telegram=TelegramConfig(),
     )
 
     if global_config_path is not None and global_config_path.is_file():

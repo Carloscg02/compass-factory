@@ -3,10 +3,23 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
-from compass_factory.core.models import NotificationEvent
+from compass_factory.core.models import NotificationEvent, TelegramInlineButton
+from compass_factory.ports.notifier import NotifierPort
+from compass_factory.ports.telegram import TelegramClientPort
+
+_EVENT_ICONS: dict[str, str] = {
+    "task_awaiting_approval": "⏸️",
+    "task_completed": "✅",
+    "task_approved": "👍",
+    "task_failed": "❌",
+    "task_cancelled": "🛑",
+    "task_paused_cooldown": "⏳",
+    "task_feedback": "💬",
+}
 
 
 class NullNotifier:
@@ -30,3 +43,60 @@ class JsonlFileNotifier:
         payload["status"] = event.status.value
         with self._file_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+class CompositeNotifier:
+    """Fan-out notifier dispatching events to multiple notifiers with fault isolation."""
+
+    def __init__(self, notifiers: Sequence[NotifierPort]) -> None:
+        self._notifiers = tuple(notifiers)
+
+    def notify(self, event: NotificationEvent) -> None:
+        """Send event to every configured notifier without propagating individual errors."""
+        for notifier in self._notifiers:
+            try:
+                notifier.notify(event)
+            except Exception:
+                pass
+
+
+class TelegramNotifier:
+    """Push task lifecycle notifications and inline approval buttons to Telegram chats."""
+
+    def __init__(self, client: TelegramClientPort, chat_ids: Sequence[int]) -> None:
+        self._client = client
+        self._chat_ids = tuple(chat_ids)
+
+    def _format_event(self, event: NotificationEvent) -> str:
+        icon = _EVENT_ICONS.get(event.event_type, "ℹ️")
+        lines = [
+            f"{icon} [{event.event_type}] {event.title}",
+            f"Task: {event.task_id} | Status: {event.status.value} | Stage: {event.stage_id}",
+            f"Cost: ${event.total_cost_usd:.4f}",
+        ]
+        if event.pr_url:
+            lines.append(f"PR: {event.pr_url}")
+        if event.message:
+            lines.append(event.message)
+        return "\n".join(lines)
+
+    def notify(self, event: NotificationEvent) -> None:
+        """Format and send NotificationEvent to all authorized Telegram chat IDs."""
+        text = self._format_event(event)
+        keyboard: tuple[tuple[TelegramInlineButton, ...], ...] = ()
+        if event.event_type == "task_awaiting_approval":
+            keyboard = (
+                (
+                    TelegramInlineButton(
+                        text="✅ Aprobar", callback_data=f"approve:{event.task_id}"
+                    ),
+                    TelegramInlineButton(
+                        text="💬 Feedback", callback_data=f"feedback:{event.task_id}"
+                    ),
+                    TelegramInlineButton(
+                        text="❌ Cancelar", callback_data=f"cancel:{event.task_id}"
+                    ),
+                ),
+            )
+        for chat_id in self._chat_ids:
+            self._client.send_message(chat_id, text, inline_keyboard=keyboard)

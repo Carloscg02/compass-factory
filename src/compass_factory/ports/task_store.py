@@ -44,6 +44,7 @@ class TaskStorePort(Protocol):
         error: str | None = None,
         worktree_path: str | None = None,
         branch_name: str | None = None,
+        pr_url: str | None = None,
     ) -> TaskRecord:
         """Validate and persist a task status transition."""
         ...
@@ -88,6 +89,7 @@ class TaskStorePort(Protocol):
         current_stage: str | None = None,
         worktree_path: str | None = None,
         branch_name: str | None = None,
+        pr_url: str | None = None,
     ) -> TaskRecord:
         """Update active stage or worktree metadata on a RUNNING task."""
         ...
