@@ -242,3 +242,37 @@ def test_sqlite_store_migrates_legacy_db_and_clears_pending_decision(tmp_path: P
     assert awaiting_again.pending_decision_json == payload
     cancelled = store.transition_task("task-legacy", TaskStatus.CANCELLED, current_stage="spec")
     assert cancelled.pending_decision_json is None
+
+
+def test_parse_spec_decision_filters_none_with_parenthetical_and_strips_file_links() -> None:
+    output = (
+        "SPEC_DECISION: NEEDS_HUMAN_DECISION\n"
+        "---HUMAN_DECISION---\n"
+        "ADRs: none (creates new persistence ADR)\n"
+        "Update [calculator.py](file:///tmp/worktree/src/sandbox_app/calculator.py) "
+        "and file:///tmp/worktree/store.py for history.\n"
+        "1. Use SQLite in [db.py](file:///tmp/worktree/db.py)\n"
+        "2. Use JSON storage\n"
+        "---END_HUMAN_DECISION---\n"
+    )
+    outcome, prompt = parse_spec_decision(output)
+    assert outcome == SpecDecisionOutcome.NEEDS_HUMAN_DECISION
+    assert prompt is not None
+    assert prompt.affected_adrs == ()
+    assert "file://" not in prompt.summary
+    assert "calculator.py" in prompt.summary
+    assert "store.py" in prompt.summary
+    assert prompt.options == ("Use SQLite in db.py", "Use JSON storage")
+
+    output_real_adrs = """
+SPEC_DECISION: NEEDS_HUMAN_DECISION
+---HUMAN_DECISION---
+ADRs: ADR-0001 (hexagonal), ADR-0002 (FSM)
+Need decision on core boundary.
+1. Keep boundary
+---END_HUMAN_DECISION---
+"""
+    outcome2, prompt2 = parse_spec_decision(output_real_adrs)
+    assert outcome2 == SpecDecisionOutcome.NEEDS_HUMAN_DECISION
+    assert prompt2 is not None
+    assert prompt2.affected_adrs == ("ADR-0001 (hexagonal)", "ADR-0002 (FSM)")

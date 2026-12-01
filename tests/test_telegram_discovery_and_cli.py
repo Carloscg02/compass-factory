@@ -554,3 +554,26 @@ telegram:
     assert "True" in status_res.output
     assert "context_brief" in status_res.output
     assert "..." in status_res.output
+
+
+def test_format_task_launched_is_compact_without_brief_dump(tmp_path: Path) -> None:
+    repo = tmp_path / "sandbox"
+    _init_git_repo(repo)
+    bot, client, store, _orch, discovery = _build_stack(tmp_path, repo_aliases={"sandbox": repo})
+
+    client.batches.append(
+        [
+            TelegramUpdate(update_id=1, chat_id=1001, text="/new sandbox Add calculator multiply"),
+            TelegramUpdate(update_id=2, chat_id=1001, text="/confirm"),
+        ]
+    )
+    bot.poll_once()
+    launch_msg = client.sent_messages[1]["text"]
+    tasks = store.list_tasks()
+    assert len(tasks) == 1
+    assert f"🚀 Encolada: {tasks[0].task_id} (sandbox)" in launch_msg
+    assert "📌 " in launch_msg
+    assert "⏸️ Pausa tras spec: No" in launch_msg
+    assert "Initial Idea:" not in launch_msg
+    assert "Latest Structured Brief:" not in launch_msg
+    assert discovery.get_active_session(1001) is None

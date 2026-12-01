@@ -299,3 +299,27 @@ def test_telegram_bot_handles_decide_callback_command_errors_and_allowlist(
     texts = [msg["text"] for msg in client.sent_messages]
     assert any("Error:" in text and "out of range" in text for text in texts)
     assert any("/decide" in text for text in texts)
+
+
+def test_telegram_notifier_formats_decision_card_header() -> None:
+    client = FakeTelegramClient()
+    notifier = TelegramNotifier(client, chat_ids=(1001,))
+    notifier.notify(
+        NotificationEvent(
+            event_type="task_awaiting_approval",
+            task_id="task-dec99",
+            repo_path="/tmp/sandbox",
+            title="Persist history",
+            status=TaskStatus.AWAITING_APPROVAL,
+            stage_id="spec",
+            total_cost_usd=0.0,
+            message="Elige almacenamiento.\n\nOpciones:\n1. SQLite\n2. JSON",
+            created_at="2026-12-01T00:00:00+00:00",
+            decision_options=("SQLite", "JSON"),
+        )
+    )
+    sent = client.sent_messages[0]["text"]
+    assert "⏸️ Decisión requerida · sandbox" in sent
+    assert "[task_awaiting_approval]" not in sent
+    assert "Status: AWAITING_APPROVAL" not in sent
+    assert "task-dec99" in sent

@@ -471,3 +471,64 @@ def test_discovery_service_multi_turn_resilience_pruning_and_confirm_discard(
     discarded = service.discard_session(s_disc.session_id)
     assert discarded.status == DiscoveryStatus.DISCARDED
     assert service.get_active_session(888) is None
+
+
+def test_discovery_strips_file_links_and_extracts_title_from_brief(tmp_path: Path) -> None:
+    repo_path = tmp_path / "repo"
+    _init_git_repo(repo_path)
+    store = SqliteTaskStore(tmp_path / "factory.db")
+    store.initialize()
+
+    prompt = build_discovery_prompt(
+        repo_path=repo_path,
+        initial_idea="Quiero añadir operaciones avanzadas en calculator",
+        turns=[],
+        user_message="Quiero añadir operaciones avanzadas en calculator",
+    )
+    assert "NEVER emit file:// links" in prompt
+    assert "Title:" in prompt
+
+    raw = (
+        "Todo claro en [calculator.py](file:///tmp/repo/src/app/calculator.py) "
+        "y file:///tmp/repo/helper.py.\n"
+        "- Añadir multiply y divide\n"
+        "- Usar ZeroDivisionError\n"
+        "---DISCOVERY_BRIEF---\n"
+        "Title: Add multiply and divide operations to calculator\n"
+        "Modify [calculator.py](file:///tmp/repo/src/app/calculator.py).\n"
+        "---END_DISCOVERY_BRIEF---"
+    )
+    visible, brief = parse_discovery_response(raw)
+    assert "file://" not in visible
+    assert "calculator.py" in visible
+    assert "helper.py" in visible
+    assert brief is not None
+    assert "file://" not in brief
+    assert "Modify calculator.py." in brief
+
+    def _run(req: RunRequest, _call: int) -> RunResult:
+        return RunResult(
+            status=RunStatus.SUCCESS,
+            exit_code=0,
+            output=raw,
+            runner="spec-runner",
+            model=req.model,
+        )
+
+    config = _make_config(tmp_path)
+    registry = RunnerRegistry()
+    registry.register("spec-runner", _FakeDiscoveryRunner("spec-runner", _run))
+    service = DiscoveryService(
+        store=store,
+        orchestrator=_build_orchestrator(store, config, registry),
+        runner_registry=registry,
+    )
+    session, _reply = service.start_session(
+        chat_id=999,
+        repo_alias="demo",
+        repo_path=repo_path,
+        initial_idea="Quiero añadir operaciones avanzadas en calculator",
+        config=config,
+    )
+    _confirmed, task = service.confirm_session(session_id=session.session_id, config=config)
+    assert task.title == "Add multiply and divide operations to calculator"

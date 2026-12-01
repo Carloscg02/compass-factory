@@ -238,3 +238,54 @@ def test_composite_notifier_isolates_failures() -> None:
     )
     composite.notify(evt)
     assert delivered == ["first:t-1", "second:t-1"]
+
+
+def test_telegram_notifier_formats_clean_mobile_cards() -> None:
+    token = "111:TOKEN_FOR_CARDS"
+    with _local_telegram_server() as (base_url, state):
+        client = UrllibTelegramClient(token, api_base_url=base_url, request_timeout_sec=5.0)
+        notifier = TelegramNotifier(client=client, chat_ids=[42])
+
+        notifier.notify(
+            NotificationEvent(
+                event_type="task_awaiting_approval",
+                task_id="task-pr1",
+                repo_path="/home/factory/repos/sandbox",
+                title="Update pyproject description",
+                status=TaskStatus.AWAITING_APPROVAL,
+                stage_id="risk_gate",
+                total_cost_usd=0.0,
+                message="high_risk: 3 file(s), 32 line(s)",
+                created_at="2026-11-30T00:00:00+00:00",
+                pr_url="https://github.com/org/sandbox/pull/4",
+            )
+        )
+        notifier.notify(
+            NotificationEvent(
+                event_type="task_completed",
+                task_id="task-done1",
+                repo_path="/home/factory/repos/sandbox",
+                title="Add multiply and divide",
+                status=TaskStatus.COMPLETED,
+                stage_id="risk_gate",
+                total_cost_usd=0.0,
+                message="Task 'task-done1' completed.",
+                created_at="2026-11-30T00:00:00+00:00",
+                pr_url="https://github.com/org/sandbox/pull/3",
+            )
+        )
+
+    risk_text = state.requests[0][1]["text"]
+    assert "Revisión requerida (PR en borrador) · sandbox" in risk_text
+    assert "[task_awaiting_approval]" not in risk_text
+    assert "Status: AWAITING_APPROVAL" not in risk_text
+    assert "https://github.com/org/sandbox/pull/4" in risk_text
+    assert "task-pr1" in risk_text
+
+    done_text = state.requests[1][1]["text"]
+    assert "✅ Completada · sandbox" in done_text
+    assert "[task_completed]" not in done_text
+    assert "Task 'task-done1' completed." not in done_text
+    assert "Add multiply and divide" in done_text
+    assert "https://github.com/org/sandbox/pull/3" in done_text
+    assert "task-done1" in done_text

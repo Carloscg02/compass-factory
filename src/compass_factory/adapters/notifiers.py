@@ -68,17 +68,38 @@ class TelegramNotifier:
         self._client = client
         self._chat_ids = tuple(chat_ids)
 
-    def _format_event(self, event: NotificationEvent) -> str:
+    def _format_header(self, event: NotificationEvent) -> str:
+        repo_name = Path(event.repo_path).name or event.repo_path
+        if event.event_type == "task_awaiting_approval":
+            if event.decision_options:
+                return f"⏸️ Decisión requerida · {repo_name}"
+            if event.stage_id == "risk_gate":
+                return f"⏸️ Revisión requerida (PR en borrador) · {repo_name}"
+            return f"⏸️ Checkpoint tras {event.stage_id} · {repo_name}"
+
+        labels: dict[str, str] = {
+            "task_completed": "✅ Completada",
+            "task_approved": "👍 Aprobada",
+            "task_failed": "❌ Fallida",
+            "task_cancelled": "🛑 Cancelada",
+            "task_paused_cooldown": "⏳ Pausada (cooldown)",
+            "task_feedback": "💬 Feedback enviado",
+        }
+        prefix = labels.get(event.event_type)
+        if prefix is not None:
+            return f"{prefix} · {repo_name}"
         icon = _EVENT_ICONS.get(event.event_type, "ℹ️")
-        lines = [
-            f"{icon} [{event.event_type}] {event.title}",
-            f"Task: {event.task_id} | Status: {event.status.value} | Stage: {event.stage_id}",
-            f"Cost: ${event.total_cost_usd:.4f}",
-        ]
+        return f"{icon} {event.event_type} · {repo_name}"
+
+    def _format_event(self, event: NotificationEvent) -> str:
+        lines = [self._format_header(event), event.title]
+        msg = event.message.strip() if event.message else ""
+        redundant_done = f"Task '{event.task_id}' completed."
+        if msg and not (event.event_type == "task_completed" and msg == redundant_done):
+            lines.extend(["", msg])
         if event.pr_url:
-            lines.append(f"PR: {event.pr_url}")
-        if event.message:
-            lines.append(event.message)
+            lines.append(f"🔗 {event.pr_url}")
+        lines.append(f"🆔 {event.task_id} · 💰 ${event.total_cost_usd:.4f}")
         return "\n".join(lines)
 
     def notify(self, event: NotificationEvent) -> None:

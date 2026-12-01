@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
+from compass_factory.core.decision_gate import sanitize_mobile_links
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import (
     DiscoverySessionRecord,
@@ -29,7 +30,16 @@ _BRIEF_BLOCK_RE = re.compile(
     r"---DISCOVERY_BRIEF---\s*(.*?)\s*---END_DISCOVERY_BRIEF---",
     re.DOTALL,
 )
+_BRIEF_TITLE_RE = re.compile(
+    r"^\s*(?:[-*]\s+)?(?:\*{1,2})?(?:Title|T[ií]tulo)(?:\*{1,2})?\s*:\s*(.+)$",
+    re.IGNORECASE,
+)
 _MAX_TITLE_LEN = 120
+
+
+def sanitize_mobile_text(text: str) -> str:
+    """Strip IDE file:// links for clean Telegram mobile rendering."""
+    return sanitize_mobile_links(text)
 
 
 def build_discovery_prompt(
@@ -54,12 +64,18 @@ def build_discovery_prompt(
             "in plain human language and recommend choosing `⏸️ Lanzar + pausa Spec`."
         ),
         (
-            "3. Keep your reply concise for a mobile screen: ask 2-4 focused clarifying questions "
-            "if key scope/edge cases are still open, or confirm that the brief is ready to launch."
+            "3. Plain text for Telegram mobile: NEVER emit file:// links or absolute host paths; "
+            "reference files by short relative path (e.g. src/app/calculator.py)."
         ),
         (
-            "4. End your response with an updated structured brief delimited exactly like this:\n"
+            "4. Keep your reply concise for a mobile screen: ask 2-4 focused clarifying questions "
+            "if key scope/edge cases are still open; when everything is clear, provide a short "
+            "2-3 bullet recap of the agreed scope before confirming readiness to launch."
+        ),
+        (
+            "5. End your response with an updated structured brief delimited exactly like this:\n"
             "---DISCOVERY_BRIEF---\n"
+            "Title: <concise imperative task/PR title in repo language>\n"
             "<concise technical summary, likely files, and key acceptance criteria>\n"
             "---END_DISCOVERY_BRIEF---"
         ),
@@ -78,30 +94,41 @@ def parse_discovery_response(raw_output: str) -> tuple[str, str | None]:
     """Separate the visible conversational reply from the optional structured brief block."""
     matches = list(_BRIEF_BLOCK_RE.finditer(raw_output))
     if not matches:
-        return raw_output.strip(), None
+        return sanitize_mobile_text(raw_output.strip()), None
 
     last_match = matches[-1]
-    brief_text = last_match.group(1).strip()
+    brief_text = sanitize_mobile_text(last_match.group(1).strip())
     latest_brief: str | None = brief_text if brief_text else None
-    visible = (raw_output[: last_match.start()] + raw_output[last_match.end() :]).strip()
+    visible = sanitize_mobile_text(
+        (raw_output[: last_match.start()] + raw_output[last_match.end() :]).strip()
+    )
     if not visible:
         visible = brief_text or "Brief updated. Ready to launch."
     return visible, latest_brief
 
 
-def _synthesize_title(initial_idea: str) -> str:
-    """Derive a clean, bounded single-line task/PR title from the initial idea."""
-    first_line = ""
-    for line in initial_idea.splitlines():
-        cleaned = " ".join(line.split())
-        if cleaned:
-            first_line = cleaned
-            break
-    if not first_line:
+def _synthesize_title(initial_idea: str, latest_brief: str | None = None) -> str:
+    """Derive a clean, bounded task/PR title from the brief's Title line or initial idea."""
+    candidate = ""
+    if latest_brief:
+        for line in latest_brief.splitlines():
+            match = _BRIEF_TITLE_RE.match(line)
+            if match:
+                cleaned = " ".join(match.group(1).strip().strip("`'\"").split())
+                if cleaned:
+                    candidate = cleaned
+                    break
+    if not candidate:
+        for line in initial_idea.splitlines():
+            cleaned = " ".join(line.split())
+            if cleaned:
+                candidate = cleaned
+                break
+    if not candidate:
         return "Discovery task"
-    if len(first_line) <= _MAX_TITLE_LEN:
-        return first_line
-    return f"{first_line[: _MAX_TITLE_LEN - 3].rstrip()}..."
+    if len(candidate) <= _MAX_TITLE_LEN:
+        return candidate
+    return f"{candidate[: _MAX_TITLE_LEN - 3].rstrip()}..."
 
 
 def _synthesize_context_brief(session: DiscoverySessionRecord) -> str:
@@ -307,7 +334,7 @@ class DiscoveryService:
                 f"Discovery session '{session_id}' is {session.status.value}, not ACTIVE."
             )
 
-        title = _synthesize_title(session.initial_idea)
+        title = _synthesize_title(session.initial_idea, session.latest_brief)
         context_brief = _synthesize_context_brief(session)
         task = self._orchestrator.enqueue_task(
             repo_path=Path(session.repo_path),

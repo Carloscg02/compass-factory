@@ -38,18 +38,16 @@ def _discovery_keyboard(session_id: str) -> tuple[tuple[TelegramInlineButton, ..
 
 
 def _format_task_launched(task: TaskRecord) -> str:
-    """Format a concise confirmation message when a Discovery session enqueues a task."""
-    pause_label = "Yes (pause after spec)" if task.pause_after_spec else "No"
-    lines = [
-        f"🚀 Enqueued {task.task_id} [{task.status.value}]",
-        f"Title: {task.title}",
-        f"Pause after spec: {pause_label}",
-    ]
-    if task.context_brief:
-        brief = task.context_brief.strip()
-        summary = f"{brief[:300]}..." if len(brief) > 300 else brief
-        lines.append(f"Brief:\n{summary}")
-    return "\n".join(lines)
+    """Format a compact confirmation message when a Discovery session enqueues a task."""
+    repo_name = Path(task.repo_path).name or task.repo_path
+    pause_label = "Sí (pausa tras spec)" if task.pause_after_spec else "No"
+    return "\n".join(
+        [
+            f"🚀 Encolada: {task.task_id} ({repo_name})",
+            f"📌 {task.title}",
+            f"⏸️ Pausa tras spec: {pause_label}",
+        ]
+    )
 
 
 class TelegramBotService:

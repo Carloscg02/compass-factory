@@ -26,6 +26,15 @@ _SUMMARY_PREFIX_RE = re.compile(r"^\s*(?:Summary|Resumen)\s*:\s*", re.IGNORECASE
 _START_DELIM = "---HUMAN_DECISION---"
 _END_DELIM = "---END_HUMAN_DECISION---"
 _IGNORED_ADR_VALUES = frozenset({"none", "ninguno", "ninguna", "-", "n/a", "na"})
+_IGNORED_ADR_PREFIXES = ("none", "ninguno", "ninguna", "n/a", "no adr")
+_MD_FILE_LINK_RE = re.compile(r"\[([^\]]+)\]\(file://[^)]+\)")
+_BARE_FILE_LINK_RE = re.compile(r"file://\S+/([^/\s)]+)")
+
+
+def sanitize_mobile_links(text: str) -> str:
+    """Replace IDE file:// links with short readable names for Telegram mobile screens."""
+    cleaned = _MD_FILE_LINK_RE.sub(r"\1", text)
+    return _BARE_FILE_LINK_RE.sub(r"\1", cleaned)
 
 
 def _extract_block(output: str, marker_end: int) -> str:
@@ -52,8 +61,20 @@ def _parse_adrs(raw_value: str) -> tuple[str, ...]:
     """Split comma/semicolon-separated ADR identifiers ignoring placeholders."""
     adrs: list[str] = []
     for part in re.split(r"[,;]", raw_value):
-        cleaned = part.strip().strip("`[]()")
-        if not cleaned or cleaned.lower() in _IGNORED_ADR_VALUES:
+        cleaned = part.strip().strip("`")
+        if (cleaned.startswith("(") and cleaned.endswith(")")) or (
+            cleaned.startswith("[") and cleaned.endswith("]")
+        ):
+            cleaned = cleaned[1:-1].strip()
+        lower = cleaned.lower()
+        if (
+            not cleaned
+            or lower in _IGNORED_ADR_VALUES
+            or any(
+                lower == prefix or lower.startswith(f"{prefix} ") or lower.startswith(f"{prefix}(")
+                for prefix in _IGNORED_ADR_PREFIXES
+            )
+        ):
             continue
         if cleaned not in adrs:
             adrs.append(cleaned)
@@ -98,7 +119,7 @@ def parse_spec_decision(output: str) -> tuple[SpecDecisionOutcome, HumanDecision
         opt_match = _OPTION_LINE_RE.match(line)
         if opt_match:
             if len(options) < 3:
-                opt_text = opt_match.group(2).strip()
+                opt_text = sanitize_mobile_links(opt_match.group(2).strip())
                 if opt_text:
                     options.append(opt_text)
             continue
@@ -110,7 +131,7 @@ def parse_spec_decision(output: str) -> tuple[SpecDecisionOutcome, HumanDecision
         if cleaned_line:
             summary_lines.append(cleaned_line)
 
-    summary = "\n".join(summary_lines).strip()
+    summary = sanitize_mobile_links("\n".join(summary_lines).strip())
     if not summary:
         return SpecDecisionOutcome.PROCEED, None
 
