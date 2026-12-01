@@ -35,6 +35,23 @@ class StageOutcome(StrEnum):
     ESCALATE = "escalate"
 
 
+class SpecDecisionOutcome(StrEnum):
+    """Semantic / ADR decision gate outcome parsed from spec stage output."""
+
+    PROCEED = "PROCEED"
+    NEEDS_HUMAN_DECISION = "NEEDS_HUMAN_DECISION"
+
+
+@dataclass(frozen=True, slots=True)
+class HumanDecisionPrompt:
+    """Structured human decision prompt extracted from spec output."""
+
+    summary: str
+    affected_adrs: tuple[str, ...] = ()
+    options: tuple[str, ...] = ()
+    raw_block: str = ""
+
+
 @dataclass(frozen=True, slots=True)
 class RoleRoutingConfig:
     """Runner and model mapping for an abstract agent role."""
@@ -151,6 +168,7 @@ class TaskRecord:
     pr_url: str | None = None
     context_brief: str | None = None
     pause_after_spec: bool = False
+    pending_decision_json: str | None = None
 
 
 class DiscoveryStatus(StrEnum):
@@ -352,6 +370,7 @@ class NotificationEvent:
     message: str
     created_at: str
     pr_url: str | None = None
+    decision_options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

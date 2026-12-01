@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at TEXT NOT NULL,
     pr_url TEXT,
     context_brief TEXT,
-    pause_after_spec INTEGER NOT NULL DEFAULT 0
+    pause_after_spec INTEGER NOT NULL DEFAULT 0,
+    pending_decision_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -138,6 +139,11 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         pr_url=str(row["pr_url"]) if row["pr_url"] is not None else None,
         context_brief=str(row["context_brief"]) if row["context_brief"] is not None else None,
         pause_after_spec=bool(row["pause_after_spec"]),
+        pending_decision_json=(
+            str(row["pending_decision_json"])
+            if row["pending_decision_json"] is not None
+            else None
+        ),
     )
 
 
@@ -247,6 +253,8 @@ class SqliteTaskStore:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN pause_after_spec INTEGER NOT NULL DEFAULT 0;"
                 )
+            if "pending_decision_json" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN pending_decision_json TEXT;")
 
     def create_task(
         self,
@@ -329,12 +337,21 @@ class SqliteTaskStore:
         worktree_path: str | None = None,
         branch_name: str | None = None,
         pr_url: str | None = None,
+        pending_decision_json: str | None = None,
     ) -> TaskRecord:
         """Validate and persist a Level-1 TaskStatus transition."""
         now = _utc_now_iso()
         with self._connect(write=True) as conn:
             existing = _row_to_task(self._require_task_row(conn, task_id))
             validate_status_transition(existing.status, target_status)
+            if target_status == TaskStatus.AWAITING_APPROVAL:
+                next_pending = (
+                    pending_decision_json
+                    if pending_decision_json is not None
+                    else existing.pending_decision_json
+                )
+            else:
+                next_pending = None
 
             conn.execute(
                 """
@@ -345,6 +362,7 @@ class SqliteTaskStore:
                     worktree_path = COALESCE(?, worktree_path),
                     branch_name = COALESCE(?, branch_name),
                     pr_url = COALESCE(?, pr_url),
+                    pending_decision_json = ?,
                     updated_at = ?
                 WHERE task_id = ?;
                 """,
@@ -355,6 +373,7 @@ class SqliteTaskStore:
                     worktree_path,
                     branch_name,
                     pr_url,
+                    next_pending,
                     now,
                     task_id,
                 ),

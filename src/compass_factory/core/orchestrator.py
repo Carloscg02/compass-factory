@@ -9,6 +9,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from compass_factory.core.decision_gate import (
+    deserialize_human_decision,
+    extract_decision_context_from_texts,
+    format_decision_for_notification,
+    parse_spec_decision,
+    serialize_human_decision,
+)
 from compass_factory.core.fsm import (
     InvalidPipelineConfigError,
     InvalidStateTransitionError,
@@ -19,12 +26,14 @@ from compass_factory.core.fsm import (
 )
 from compass_factory.core.models import (
     FactoryConfig,
+    HumanDecisionPrompt,
     NotificationEvent,
     PipelineStageConfig,
     RiskLevel,
     RunRequest,
     RunResult,
     RunStatus,
+    SpecDecisionOutcome,
     StageKind,
     StageOutcome,
     StepRunInput,
@@ -67,10 +76,28 @@ def parse_audit_outcome(output: str) -> StageOutcome:
     return StageOutcome.FAILURE
 
 
+def _read_optional_text(path: Path) -> str | None:
+    """Read a UTF-8 file if present, returning None on missing or unreadable files."""
+    try:
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return None
+
+
+def _load_worktree_decision_context(worktree_path: Path) -> str | None:
+    """Load bounded ADR and architecture context from a task worktree (best-effort)."""
+    decisions_md = _read_optional_text(worktree_path / "docs" / "brain" / "decisions" / "index.md")
+    architecture_md = _read_optional_text(worktree_path / "docs" / "brain" / "architecture.md")
+    return extract_decision_context_from_texts(decisions_md, architecture_md, max_chars=2000)
+
+
 def build_stage_prompt(
     stage: PipelineStageConfig,
     task: TaskRecord,
     feedback: str | None = None,
+    decision_context: str | None = None,
 ) -> str:
     """Construct a contextual prompt for an AGENT pipeline stage."""
     lines = [
@@ -92,9 +119,33 @@ def build_stage_prompt(
             ]
         )
     elif stage.id == "spec":
-        lines.append(
-            "Instructions: Analyze the repository and task goal. Outline the design/spec briefly. "
-            "Do NOT modify production code or mark tasks as [x] without observed test output."
+        lines.extend(
+            [
+                (
+                    "Instructions: Analyze the repository and task goal. "
+                    "Outline the design/spec briefly. Do NOT modify production code "
+                    "or mark tasks as [x] without observed test output."
+                ),
+                (
+                    "Semantic / ADR Decision Gate (High-Threshold): "
+                    "If the task is routine or the choice is already settled in the Discovery "
+                    "Brief or Previous Stage Feedback, emit `SPEC_DECISION: PROCEED`. "
+                    "ONLY emit `SPEC_DECISION: NEEDS_HUMAN_DECISION` when there is genuine risk of "
+                    "contradicting/modifying/creating an ADR, introducing a new external "
+                    "dependency, altering architecture boundaries, or making an irreversible "
+                    "product/UX choice."
+                ),
+                (
+                    "If and only if emitting `SPEC_DECISION: NEEDS_HUMAN_DECISION`, append:\n"
+                    "---HUMAN_DECISION---\n"
+                    "Affected ADRs: <ADR IDs or none>\n"
+                    "<Plain-language summary for human operator>\n"
+                    "1. <Option 1 (Recommended)>\n"
+                    "2. <Option 2>\n"
+                    "3. <Option 3 (optional, max 3)>\n"
+                    "---END_HUMAN_DECISION---"
+                ),
+            ]
         )
     elif stage.id == "build":
         lines.append(
@@ -108,6 +159,8 @@ def build_stage_prompt(
             "Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to "
             "reflect the completed task, and ensure all tests and compass check still pass."
         )
+    if decision_context and decision_context.strip() and stage.id == "spec" and not stage.read_only:
+        lines.extend(["", f"Decision & Architecture Context:\n{decision_context.strip()}"])
     if task.context_brief and task.context_brief.strip() and stage.id in {"spec", "build"}:
         lines.extend(["", f"Agreed Pre-Spec Discovery Brief:\n{task.context_brief.strip()}"])
     if feedback:
@@ -153,7 +206,14 @@ class SddPipelineOrchestrator:
         self._notifier = notifier
         self._pr_delivery = pr_delivery
 
-    def _emit_notification(self, task: TaskRecord, event_type: str, message: str) -> None:
+    def _emit_notification(
+        self,
+        task: TaskRecord,
+        event_type: str,
+        message: str,
+        *,
+        decision_options: tuple[str, ...] = (),
+    ) -> None:
         """Best-effort emission of lifecycle NotificationEvent without aborting transitions."""
         if self._notifier is None:
             return
@@ -168,6 +228,7 @@ class SddPipelineOrchestrator:
             message=message,
             created_at=datetime.now(UTC).isoformat(),
             pr_url=task.pr_url,
+            decision_options=decision_options,
         )
         try:
             self._notifier.notify(event)
@@ -433,6 +494,39 @@ class SddPipelineOrchestrator:
         self._emit_notification(updated, "task_feedback", cleaned_feedback)
         return updated
 
+    def choose_decision_option(
+        self,
+        task_id: str,
+        option_index: int,
+        *,
+        config: FactoryConfig | None = None,
+    ) -> TaskRecord:
+        """Select a numbered pending decision option and requeue the spec stage."""
+        task = self._store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        if task.status != TaskStatus.AWAITING_APPROVAL:
+            raise InvalidStateTransitionError(
+                f"Task '{task_id}' cannot choose a decision option from status "
+                f"{task.status.value}."
+            )
+        if not task.pending_decision_json:
+            raise ValueError(f"Task '{task_id}' has no pending decision.")
+
+        decision = deserialize_human_decision(task.pending_decision_json)
+        if option_index < 1 or option_index > len(decision.options):
+            raise ValueError(
+                f"Decision option {option_index} out of range (1..{len(decision.options)})."
+            )
+
+        chosen_text = decision.options[option_index - 1]
+        return self.feedback_task(
+            task_id,
+            f"Human decision selected (Option {option_index}): {chosen_text}",
+            target_stage=task.current_stage,
+            config=config,
+        )
+
     def cancel_task(
         self,
         task_id: str,
@@ -584,18 +678,21 @@ class SddPipelineOrchestrator:
         )
         while True:
             auto_merge_allowed = False
+            pending_decision: HumanDecisionPrompt | None = None
             task = self._store.update_task_progress(task.task_id, current_stage=current_stage.id)
             attempt_counts[current_stage.id] += 1
             attempt = attempt_counts[current_stage.id]
 
             if current_stage.kind == StageKind.AGENT:
-                outcome, feedback, paused_task = self._run_agent_stage(
-                    task=task,
-                    stage=current_stage,
-                    attempt=attempt,
-                    worktree_path=worktree_path,
-                    config=config,
-                    feedback=feedback,
+                outcome, feedback, paused_task, pending_decision = (
+                    self._run_agent_stage_with_decision(
+                        task=task,
+                        stage=current_stage,
+                        attempt=attempt,
+                        worktree_path=worktree_path,
+                        config=config,
+                        feedback=feedback,
+                    )
                 )
                 if paused_task is not None:
                     return paused_task
@@ -642,6 +739,39 @@ class SddPipelineOrchestrator:
                 continue
 
             next_stage = resolve_next_stage(stages, current_stage.id, StageOutcome.SUCCESS)
+            if (
+                current_stage.id == "spec"
+                and not current_stage.read_only
+                and pending_decision is not None
+                and next_stage is not None
+            ):
+                self._store.record_step_run(
+                    task.task_id,
+                    StepRunInput(
+                        stage_id=current_stage.id,
+                        runner="semantic_decision_gate",
+                        status="awaiting_decision",
+                        summary=_summarize_text(pending_decision.summary),
+                    ),
+                )
+                if auto_commit:
+                    self._worktree_manager.commit_changes(
+                        worktree_path, f"factory({task.task_id}): {task.title}"
+                    )
+                awaiting = self._store.transition_task(
+                    task.task_id,
+                    TaskStatus.AWAITING_APPROVAL,
+                    current_stage=current_stage.id,
+                    pending_decision_json=serialize_human_decision(pending_decision),
+                )
+                self._emit_notification(
+                    awaiting,
+                    "task_awaiting_approval",
+                    format_decision_for_notification(pending_decision),
+                    decision_options=pending_decision.options,
+                )
+                return awaiting
+
             should_pause = current_stage.require_approval or (
                 task.pause_after_spec and current_stage.id == "spec"
             )
@@ -717,11 +847,43 @@ class SddPipelineOrchestrator:
         config: FactoryConfig,
         feedback: str | None,
     ) -> tuple[StageOutcome, str | None, TaskRecord | None]:
+        outcome, next_feedback, paused_task, _pending_decision = (
+            self._run_agent_stage_with_decision(
+                task=task,
+                stage=stage,
+                attempt=attempt,
+                worktree_path=worktree_path,
+                config=config,
+                feedback=feedback,
+            )
+        )
+        return outcome, next_feedback, paused_task
+
+    def _run_agent_stage_with_decision(
+        self,
+        *,
+        task: TaskRecord,
+        stage: PipelineStageConfig,
+        attempt: int,
+        worktree_path: Path,
+        config: FactoryConfig,
+        feedback: str | None,
+    ) -> tuple[StageOutcome, str | None, TaskRecord | None, HumanDecisionPrompt | None]:
         runner, model = self._runner_registry.resolve_for_role(stage.role or "", config.roles)
         snapshot: WorktreeSnapshot | None = (
             self._worktree_manager.capture_snapshot(worktree_path) if stage.read_only else None
         )
-        prompt = build_stage_prompt(stage, task, feedback=feedback)
+        decision_context = (
+            _load_worktree_decision_context(worktree_path)
+            if stage.id == "spec" and not stage.read_only
+            else None
+        )
+        prompt = build_stage_prompt(
+            stage,
+            task,
+            feedback=feedback,
+            decision_context=decision_context,
+        )
         result: RunResult = runner.run(
             RunRequest(
                 workspace_dir=worktree_path,
@@ -747,7 +909,7 @@ class SddPipelineOrchestrator:
                     summary=f"Reverted illegal changes: {', '.join(violations)}",
                     error=violation_msg,
                 )
-                return StageOutcome.FAILURE, violation_msg, None
+                return StageOutcome.FAILURE, violation_msg, None, None
 
         if result.status == RunStatus.COOLDOWN:
             reason = result.error or "Rate limit / cooldown"
@@ -767,7 +929,7 @@ class SddPipelineOrchestrator:
                 reason=reason,
             )
             self._emit_notification(paused, "task_paused_cooldown", reason)
-            return StageOutcome.FAILURE, result.error, paused
+            return StageOutcome.FAILURE, result.error, paused, None
 
         if result.status in {RunStatus.ERROR, RunStatus.TIMEOUT}:
             err_msg = result.error or result.output or f"Agent stage '{stage.id}' failed."
@@ -782,7 +944,7 @@ class SddPipelineOrchestrator:
                 summary=_summarize_text(result.output),
                 error=err_msg,
             )
-            return StageOutcome.FAILURE, err_msg, None
+            return StageOutcome.FAILURE, err_msg, None, None
 
         outcome = parse_audit_outcome(result.output) if stage.read_only else StageOutcome.SUCCESS
         step_status = "success" if outcome == StageOutcome.SUCCESS else outcome.value
@@ -796,8 +958,13 @@ class SddPipelineOrchestrator:
             status=step_status,
             summary=_summarize_text(result.output),
         )
+        pending_decision: HumanDecisionPrompt | None = None
+        if outcome == StageOutcome.SUCCESS and stage.id == "spec" and not stage.read_only:
+            decision_outcome, parsed_decision = parse_spec_decision(result.output)
+            if decision_outcome == SpecDecisionOutcome.NEEDS_HUMAN_DECISION:
+                pending_decision = parsed_decision
         next_feedback = result.output if outcome != StageOutcome.SUCCESS else None
-        return outcome, next_feedback, None
+        return outcome, next_feedback, None, pending_decision
 
     def _run_command_stage(
         self,

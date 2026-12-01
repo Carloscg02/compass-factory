@@ -48,6 +48,7 @@ class TaskStorePort(Protocol):
         worktree_path: str | None = None,
         branch_name: str | None = None,
         pr_url: str | None = None,
+        pending_decision_json: str | None = None,
     ) -> TaskRecord:
         """Validate and persist a task status transition."""
         ...

@@ -31,6 +31,10 @@ from compass_factory.adapters.runner_factory import build_default_runner_registr
 from compass_factory.adapters.sqlite_store import SqliteTaskStore, TaskNotFoundError
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.adapters.telegram_client import UrllibTelegramClient
+from compass_factory.core.decision_gate import (
+    deserialize_human_decision,
+    format_decision_for_notification,
+)
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
 from compass_factory.core.models import (
@@ -155,6 +159,14 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
         brief = task.context_brief.strip()
         rendered_brief = f"{brief[:400]}..." if len(brief) > 400 else brief
         detail.add_row("context_brief", rendered_brief)
+    if task.pending_decision_json:
+        try:
+            rendered_decision = format_decision_for_notification(
+                deserialize_human_decision(task.pending_decision_json)
+            )
+        except ValueError:
+            rendered_decision = task.pending_decision_json
+        detail.add_row("pending_decision", rendered_decision)
     detail.add_row(
         "tokens (in/out/cached)",
         f"{task.total_input_tokens}/{task.total_output_tokens}/{task.total_cached_tokens}",
@@ -624,6 +636,48 @@ def approve_command(
         InvalidStateTransitionError,
         InvalidPipelineConfigError,
         PrDeliveryError,
+    ) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    _emit_task_output(updated, store.list_step_runs(updated.task_id), json_output=json_output)
+
+
+@app.command("decide")
+def decide_command(
+    task_id: Annotated[str, typer.Argument(help="Task ID awaiting a human decision.")],
+    option_num: Annotated[int, typer.Argument(help="1-based decision option number.")],
+    repo: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Optional target repository directory."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit task state and step runs as JSON."),
+    ] = False,
+) -> None:
+    """Select a numbered pending decision option and requeue the spec stage."""
+    cfg = _resolve_governance_config(task_id, repo, global_config, db)
+    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    try:
+        updated = orchestrator.choose_decision_option(task_id, option_num, config=cfg)
+    except (
+        ValueError,
+        LookupError,
+        TaskNotFoundError,
+        InvalidStateTransitionError,
+        InvalidPipelineConfigError,
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc

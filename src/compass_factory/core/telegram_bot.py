@@ -117,6 +117,7 @@ class TelegramBotService:
         lines.extend(
             [
                 "/approve <task_id> [note] - Approve awaiting task",
+                "/decide <task_id> <option_num> - Select pending decision option",
                 "/feedback <task_id> <message> - Request changes on awaiting task",
                 "/cancel <task_id> [reason] - Cancel a task",
                 "/abort - Cancel pending interactive feedback",
@@ -315,6 +316,22 @@ class TelegramBotService:
             f"stage '{updated.current_stage}' ({updated.status.value})."
         )
 
+    def _cmd_decide(self, arg: str) -> str:
+        parts = arg.strip().split()
+        if len(parts) != 2:
+            raise ValueError("Usage: /decide <task_id> <option_num>")
+        task_id, raw_option = parts[0], parts[1]
+        try:
+            option_num = int(raw_option)
+        except ValueError as exc:
+            raise ValueError("Usage: /decide <task_id> <option_num>") from exc
+        cfg = self._resolve_task_config(task_id)
+        updated = self._orchestrator.choose_decision_option(task_id, option_num, config=cfg)
+        return (
+            f"🎯 Decision option {option_num} queued for {updated.task_id} -> "
+            f"stage '{updated.current_stage}' ({updated.status.value})."
+        )
+
     def _cmd_cancel(self, arg: str) -> str:
         parts = arg.strip().split(None, 1)
         if not parts:
@@ -349,6 +366,8 @@ class TelegramBotService:
             return self._cmd_discard(chat_id), _NO_KEYBOARD
         if cmd == "/approve":
             return self._cmd_approve(arg), _NO_KEYBOARD
+        if cmd == "/decide":
+            return self._cmd_decide(arg), _NO_KEYBOARD
         if cmd == "/feedback":
             return self._cmd_feedback(arg), _NO_KEYBOARD
         if cmd == "/cancel":
@@ -394,6 +413,29 @@ class TelegramBotService:
             )
             self._safe_answer_callback(callback_id, f"Launched {task.task_id}")
             self._client.send_message(update.chat_id, _format_task_launched(task))
+            return
+
+        if action == "decide":
+            subparts = item_id.split(":", 1)
+            if len(subparts) != 2 or not subparts[1].strip():
+                raise ValueError(f"Invalid decide callback payload '{raw_data}'.")
+            try:
+                option_num = int(subparts[0].strip())
+            except ValueError as exc:
+                raise ValueError(f"Invalid option index in callback '{raw_data}'.") from exc
+            target_task_id = subparts[1].strip()
+            cfg = self._resolve_task_config(target_task_id)
+            updated = self._orchestrator.choose_decision_option(
+                target_task_id, option_num, config=cfg
+            )
+            self._safe_answer_callback(
+                callback_id, f"Selected option {option_num} for {target_task_id}"
+            )
+            self._client.send_message(
+                update.chat_id,
+                f"🎯 Decision option {option_num} queued for {updated.task_id} -> "
+                f"stage '{updated.current_stage}' ({updated.status.value}).",
+            )
             return
 
         task_id = item_id

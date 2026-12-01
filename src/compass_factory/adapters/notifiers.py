@@ -20,6 +20,7 @@ _EVENT_ICONS: dict[str, str] = {
     "task_paused_cooldown": "⏳",
     "task_feedback": "💬",
 }
+_DECISION_OPTION_LABELS: tuple[str, ...] = ("1️⃣ Opción 1", "2️⃣ Opción 2", "3️⃣ Opción 3")
 
 
 class NullNotifier:
@@ -85,18 +86,42 @@ class TelegramNotifier:
         text = self._format_event(event)
         keyboard: tuple[tuple[TelegramInlineButton, ...], ...] = ()
         if event.event_type == "task_awaiting_approval":
-            keyboard = (
-                (
+            if event.decision_options:
+                option_row = tuple(
                     TelegramInlineButton(
-                        text="✅ Aprobar", callback_data=f"approve:{event.task_id}"
+                        text=_DECISION_OPTION_LABELS[idx],
+                        callback_data=f"decide:{idx + 1}:{event.task_id}",
+                    )
+                    for idx in range(min(len(_DECISION_OPTION_LABELS), len(event.decision_options)))
+                )
+                action_row = (
+                    TelegramInlineButton(
+                        text="✅ Aprobar recomendada",
+                        callback_data=f"approve:{event.task_id}",
                     ),
                     TelegramInlineButton(
-                        text="💬 Feedback", callback_data=f"feedback:{event.task_id}"
+                        text="💬 Responder",
+                        callback_data=f"feedback:{event.task_id}",
                     ),
                     TelegramInlineButton(
-                        text="❌ Cancelar", callback_data=f"cancel:{event.task_id}"
+                        text="❌ Cancelar",
+                        callback_data=f"cancel:{event.task_id}",
                     ),
-                ),
-            )
+                )
+                keyboard = (option_row, action_row)
+            else:
+                keyboard = (
+                    (
+                        TelegramInlineButton(
+                            text="✅ Aprobar", callback_data=f"approve:{event.task_id}"
+                        ),
+                        TelegramInlineButton(
+                            text="💬 Feedback", callback_data=f"feedback:{event.task_id}"
+                        ),
+                        TelegramInlineButton(
+                            text="❌ Cancelar", callback_data=f"cancel:{event.task_id}"
+                        ),
+                    ),
+                )
         for chat_id in self._chat_ids:
             self._client.send_message(chat_id, text, inline_keyboard=keyboard)
