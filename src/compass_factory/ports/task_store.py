@@ -23,8 +23,13 @@ class TaskStorePort(Protocol):
         *,
         context_brief: str | None = None,
         pause_after_spec: bool = False,
+        depends_on_task_id: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
+        ...
+
+    def list_dependent_tasks(self, parent_task_id: str) -> list[TaskRecord]:
+        """List tasks whose depends_on_task_id equals parent_task_id."""
         ...
 
     def get_task(self, task_id: str) -> TaskRecord | None:

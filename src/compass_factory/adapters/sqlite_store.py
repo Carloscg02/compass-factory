@@ -9,7 +9,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from compass_factory.core.fsm import InvalidStateTransitionError, validate_status_transition
+from compass_factory.core.fsm import (
+    InvalidDependencyError,
+    InvalidStateTransitionError,
+    validate_status_transition,
+)
 from compass_factory.core.models import (
     DiscoverySessionRecord,
     DiscoveryStatus,
@@ -50,7 +54,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     pr_url TEXT,
     context_brief TEXT,
     pause_after_spec INTEGER NOT NULL DEFAULT 0,
-    pending_decision_json TEXT
+    pending_decision_json TEXT,
+    depends_on_task_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -142,6 +147,11 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         pending_decision_json=(
             str(row["pending_decision_json"])
             if row["pending_decision_json"] is not None
+            else None
+        ),
+        depends_on_task_id=(
+            str(row["depends_on_task_id"])
+            if row["depends_on_task_id"] is not None
             else None
         ),
     )
@@ -255,6 +265,11 @@ class SqliteTaskStore:
                 )
             if "pending_decision_json" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN pending_decision_json TEXT;")
+            if "depends_on_task_id" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN depends_on_task_id TEXT;")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_depends_on ON tasks (depends_on_task_id);"
+            )
 
     def create_task(
         self,
@@ -265,16 +280,54 @@ class SqliteTaskStore:
         *,
         context_brief: str | None = None,
         pause_after_spec: bool = False,
+        depends_on_task_id: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         now = _utc_now_iso()
         with self._connect(write=True) as conn:
+            normalized_dep: str | None = None
+            if depends_on_task_id is not None:
+                normalized_dep = depends_on_task_id.strip()
+                if not normalized_dep:
+                    raise InvalidDependencyError("depends_on_task_id must not be empty.")
+                if normalized_dep == task_id:
+                    raise InvalidDependencyError(
+                        f"Task '{task_id}' cannot depend on itself."
+                    )
+                parent_row = self._require_task_row(conn, normalized_dep)
+                parent = _row_to_task(parent_row)
+                if parent.status in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
+                    raise InvalidDependencyError(
+                        f"Cannot depend on task '{normalized_dep}' with terminal status "
+                        f"{parent.status.value}."
+                    )
+                visited: set[str] = {task_id, normalized_dep}
+                cursor_id = parent.depends_on_task_id
+                while cursor_id is not None:
+                    if cursor_id in visited:
+                        raise InvalidDependencyError(
+                            f"Dependency cycle detected involving task '{cursor_id}'."
+                        )
+                    visited.add(cursor_id)
+                    ancestor_row = conn.execute(
+                        "SELECT depends_on_task_id FROM tasks WHERE task_id = ?;",
+                        (cursor_id,),
+                    ).fetchone()
+                    if ancestor_row is None:
+                        break
+                    cursor_id = (
+                        str(ancestor_row["depends_on_task_id"])
+                        if ancestor_row["depends_on_task_id"] is not None
+                        else None
+                    )
+
             conn.execute(
                 """
                 INSERT INTO tasks (
                     task_id, repo_path, title, status, current_stage,
-                    context_brief, pause_after_spec, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    context_brief, pause_after_spec, depends_on_task_id,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     task_id,
@@ -284,12 +337,26 @@ class SqliteTaskStore:
                     initial_stage,
                     context_brief,
                     1 if pause_after_spec else 0,
+                    normalized_dep,
                     now,
                     now,
                 ),
             )
             row = self._require_task_row(conn, task_id)
             return _row_to_task(row)
+
+    def list_dependent_tasks(self, parent_task_id: str) -> list[TaskRecord]:
+        """List tasks whose depends_on_task_id equals parent_task_id."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE depends_on_task_id = ?
+                ORDER BY created_at ASC, rowid ASC;
+                """,
+                (parent_task_id,),
+            ).fetchall()
+            return [_row_to_task(row) for row in rows]
 
     def get_task(self, task_id: str) -> TaskRecord | None:
         """Fetch a task by id or return None."""
@@ -455,11 +522,15 @@ class SqliteTaskStore:
         with self._connect(write=True) as conn:
             cooldown_rows = conn.execute(
                 """
-                SELECT * FROM tasks
-                WHERE status = ? AND retry_after IS NOT NULL
-                ORDER BY retry_after ASC, created_at ASC, rowid ASC;
+                SELECT t.*
+                FROM tasks t
+                LEFT JOIN tasks dep ON t.depends_on_task_id = dep.task_id
+                WHERE t.status = ?
+                  AND t.retry_after IS NOT NULL
+                  AND (t.depends_on_task_id IS NULL OR dep.status = ?)
+                ORDER BY t.retry_after ASC, t.created_at ASC, t.rowid ASC;
                 """,
-                (TaskStatus.PAUSED_COOLDOWN.value,),
+                (TaskStatus.PAUSED_COOLDOWN.value, TaskStatus.COMPLETED.value),
             ).fetchall()
 
             for row in cooldown_rows:
@@ -469,12 +540,15 @@ class SqliteTaskStore:
 
             queued_row = conn.execute(
                 """
-                SELECT * FROM tasks
-                WHERE status = ?
-                ORDER BY created_at ASC, rowid ASC
+                SELECT t.*
+                FROM tasks t
+                LEFT JOIN tasks dep ON t.depends_on_task_id = dep.task_id
+                WHERE t.status = ?
+                  AND (t.depends_on_task_id IS NULL OR dep.status = ?)
+                ORDER BY t.created_at ASC, t.rowid ASC
                 LIMIT 1;
                 """,
-                (TaskStatus.QUEUED.value,),
+                (TaskStatus.QUEUED.value, TaskStatus.COMPLETED.value),
             ).fetchone()
             if queued_row is None:
                 return None

@@ -101,7 +101,7 @@ class TelegramBotService:
             "Compass Factory Bot Commands:",
             "/status [limit] - List recent tasks",
             "/logs <task_id> - Show task details and step runs",
-            "/run <alias> <title> - Enqueue a new task",
+            "/run <alias> [--depends-on <task_id>] <title> - Enqueue a new task",
         ]
         if self._discovery_service is not None:
             lines.extend(
@@ -140,8 +140,11 @@ class TelegramBotService:
         for task in tasks:
             line = (
                 f"- {task.task_id} [{task.status.value}] stage={task.current_stage} "
-                f"cost=${task.total_cost_usd:.4f} | {task.title}"
+                f"cost=${task.total_cost_usd:.4f}"
             )
+            if task.depends_on_task_id:
+                line += f" depends_on={task.depends_on_task_id}"
+            line += f" | {task.title}"
             if task.pr_url:
                 line += f" (PR: {task.pr_url})"
             lines.append(line)
@@ -162,6 +165,8 @@ class TelegramBotService:
         ]
         if task.pr_url:
             lines.append(f"PR: {task.pr_url}")
+        if task.depends_on_task_id:
+            lines.append(f"Depends on: {task.depends_on_task_id}")
         if task.error:
             lines.append(f"Error: {task.error}")
         if not steps:
@@ -211,9 +216,42 @@ class TelegramBotService:
         valid = ", ".join(sorted(self._repo_aliases)) or "(none)"
         raise ValueError(f"Unknown repo alias '{first}'. Valid aliases: {valid}")
 
+    @staticmethod
+    def _extract_depends_on_flag(raw_arg: str) -> tuple[str | None, str]:
+        """Extract `--depends-on <task_id>` from anywhere before/after the repo alias."""
+        tokens = raw_arg.split()
+        depends_on: str | None = None
+        remaining: list[str] = []
+        idx = 0
+        while idx < len(tokens):
+            token = tokens[idx]
+            if token == "--depends-on":
+                if idx + 1 >= len(tokens) or not tokens[idx + 1].strip():
+                    raise ValueError(
+                        "Missing value for --depends-on. "
+                        "Usage: /run <alias> [--depends-on <task_id>] <title>"
+                    )
+                depends_on = tokens[idx + 1].strip()
+                idx += 2
+                continue
+            if token.startswith("--depends-on="):
+                val = token.split("=", 1)[1].strip()
+                if not val:
+                    raise ValueError(
+                        "Missing value for --depends-on. "
+                        "Usage: /run <alias> [--depends-on <task_id>] <title>"
+                    )
+                depends_on = val
+                idx += 1
+                continue
+            remaining.append(token)
+            idx += 1
+        return depends_on, " ".join(remaining)
+
     def _cmd_run(self, arg: str) -> str:
+        depends_on_task_id, cleaned_arg = self._extract_depends_on_flag(arg)
         _alias, target_repo, title = self._resolve_repo_target(
-            arg,
+            cleaned_arg,
             cmd_name="/run",
             body_label="title",
         )
@@ -222,10 +260,16 @@ class TelegramBotService:
             repo_path=target_repo,
             title=title,
             config=cfg,
+            depends_on_task_id=depends_on_task_id,
+        )
+        dep_note = (
+            f" (depends_on={created.depends_on_task_id})"
+            if created.depends_on_task_id
+            else ""
         )
         return (
             f"Enqueued {created.task_id} [{created.status.value}] "
-            f"on {target_repo.name}: {created.title}"
+            f"on {target_repo.name}{dep_note}: {created.title}"
         )
 
     def _require_discovery(self) -> DiscoveryService:

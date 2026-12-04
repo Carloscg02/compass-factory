@@ -21,6 +21,7 @@ from compass_factory.core.models import (
     DockerMountSpec,
     DockerRunnerConfig,
     FactoryConfig,
+    GitSyncConfig,
     PipelineStageConfig,
     RiskPolicyConfig,
     RoleRoutingConfig,
@@ -436,6 +437,94 @@ def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
     return docker_cfg
 
 
+def _validate_git_ref_field(value: str, field_name: str) -> None:
+    """Reject empty, whitespace-containing, '..'-containing, or '-' prefixed Git ref tokens."""
+    if not value or any(ch.isspace() for ch in value) or ".." in value or value.startswith("-"):
+        raise ConfigLoadError(
+            f"'{field_name}' must be a non-empty Git ref token without "
+            "whitespace, '..', or leading '-'."
+        )
+
+
+def _validate_git_sync_config(config: GitSyncConfig) -> None:
+    """Enforce invariants on a GitSyncConfig."""
+    _validate_git_ref_field(config.remote, "git_sync.remote")
+    if config.default_branch is not None:
+        _validate_git_ref_field(config.default_branch, "git_sync.default_branch")
+    if config.max_conflict_resolve_attempts < 0:
+        raise ConfigLoadError("'git_sync.max_conflict_resolve_attempts' must be >= 0.")
+    if not config.conflict_resolver_role.strip():
+        raise ConfigLoadError("'git_sync.conflict_resolver_role' must be a non-empty string.")
+    if config.prune_retention_days < 0:
+        raise ConfigLoadError("'git_sync.prune_retention_days' must be >= 0.")
+
+
+def _parse_git_sync(prev: GitSyncConfig, raw: Any) -> GitSyncConfig:
+    """Merge and validate a git_sync YAML mapping onto an existing GitSyncConfig."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'git_sync' must be a mapping.")
+
+    if "remote" in raw:
+        raw_remote = raw["remote"]
+        if isinstance(raw_remote, bool) or not isinstance(raw_remote, str):
+            raise ConfigLoadError("'git_sync.remote' must be a non-empty string.")
+        remote = raw_remote
+    else:
+        remote = prev.remote
+
+    if "default_branch" in raw:
+        raw_branch = raw["default_branch"]
+        if raw_branch is None:
+            default_branch = None
+        elif isinstance(raw_branch, bool) or not isinstance(raw_branch, str):
+            raise ConfigLoadError("'git_sync.default_branch' must be a string or null.")
+        else:
+            default_branch = raw_branch
+    else:
+        default_branch = prev.default_branch
+
+    max_conflict_resolve_attempts = (
+        _parse_strict_int(
+            raw["max_conflict_resolve_attempts"],
+            "git_sync.max_conflict_resolve_attempts",
+        )
+        if "max_conflict_resolve_attempts" in raw
+        else prev.max_conflict_resolve_attempts
+    )
+
+    if "conflict_resolver_role" in raw:
+        raw_role = raw["conflict_resolver_role"]
+        if isinstance(raw_role, bool) or not isinstance(raw_role, str):
+            raise ConfigLoadError("'git_sync.conflict_resolver_role' must be a non-empty string.")
+        conflict_resolver_role = raw_role.strip()
+    else:
+        conflict_resolver_role = prev.conflict_resolver_role
+
+    prune_retention_days = (
+        _parse_strict_int(
+            raw["prune_retention_days"],
+            "git_sync.prune_retention_days",
+        )
+        if "prune_retention_days" in raw
+        else prev.prune_retention_days
+    )
+
+    git_sync_cfg = GitSyncConfig(
+        fetch_before_worktree=bool(raw.get("fetch_before_worktree", prev.fetch_before_worktree)),
+        remote=remote,
+        default_branch=default_branch,
+        merge_before_push=bool(raw.get("merge_before_push", prev.merge_before_push)),
+        max_conflict_resolve_attempts=max_conflict_resolve_attempts,
+        conflict_resolver_role=conflict_resolver_role,
+        auto_prune_after_complete=bool(
+            raw.get("auto_prune_after_complete", prev.auto_prune_after_complete)
+        ),
+        prune_retention_days=prune_retention_days,
+    )
+    _validate_git_sync_config(git_sync_cfg)
+    return git_sync_cfg
+
+
 def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryConfig:
     """Overlay a parsed YAML layer onto an existing FactoryConfig."""
     db_path = Path(str(data["db_path"])) if data.get("db_path") is not None else config.db_path
@@ -522,6 +611,10 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
     if "docker" in data and data["docker"] is not None:
         docker = _parse_docker(docker, data["docker"])
 
+    git_sync = config.git_sync
+    if "git_sync" in data and data["git_sync"] is not None:
+        git_sync = _parse_git_sync(git_sync, data["git_sync"])
+
     return FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -534,6 +627,7 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
         delivery=delivery,
         telegram=telegram,
         docker=docker,
+        git_sync=git_sync,
     )
 
 
@@ -557,6 +651,7 @@ def load_factory_config(
         delivery=DeliveryConfig(),
         telegram=TelegramConfig(),
         docker=DockerRunnerConfig(),
+        git_sync=GitSyncConfig(),
     )
 
     if global_config_path is not None and global_config_path.is_file():

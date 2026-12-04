@@ -157,6 +157,74 @@ class DockerRunnerConfig:
     env_passthrough: tuple[str, ...] = ()
 
 
+class MergeSyncStatus(StrEnum):
+    """Outcome emitted by pre-push Git merge synchronization."""
+
+    SKIPPED_NO_REMOTE = "SKIPPED_NO_REMOTE"
+    UP_TO_DATE = "UP_TO_DATE"
+    MERGED = "MERGED"
+    CONFLICT = "CONFLICT"
+
+
+@dataclass(frozen=True, slots=True)
+class GitSyncConfig:
+    """Declarative Git remote synchronization and worktree hygiene settings."""
+
+    fetch_before_worktree: bool = True
+    remote: str = "origin"
+    default_branch: str | None = None
+    merge_before_push: bool = True
+    max_conflict_resolve_attempts: int = 1
+    conflict_resolver_role: str = "builder"
+    auto_prune_after_complete: bool = False
+    prune_retention_days: int = 7
+
+
+@dataclass(frozen=True, slots=True)
+class GitSyncResult:
+    """Result emitted when resolving a worktree base ref against a remote."""
+
+    remote: str
+    target_ref: str
+    resolved_sha: str
+    fetched: bool
+    default_branch: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MergeSyncResult:
+    """Result emitted by pre-push merge of the remote default branch."""
+
+    status: MergeSyncStatus
+    target_ref: str
+    commit_sha: str | None = None
+    conflicted_files: tuple[str, ...] = ()
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PruneItem:
+    """Per-worktree decision recorded by WorktreeHygieneService.prune."""
+
+    task_id: str | None
+    worktree_path: str
+    branch_name: str
+    action: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class PruneReport:
+    """Aggregated summary emitted by WorktreeHygieneService.prune."""
+
+    scanned: int
+    pruned: int
+    skipped: int
+    errors: int
+    dry_run: bool
+    items: tuple[PruneItem, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class FactoryConfig:
     """Effective resolved configuration for a target repository."""
@@ -172,6 +240,7 @@ class FactoryConfig:
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     docker: DockerRunnerConfig = field(default_factory=DockerRunnerConfig)
+    git_sync: GitSyncConfig = field(default_factory=GitSyncConfig)
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +267,7 @@ class TaskRecord:
     context_brief: str | None = None
     pause_after_spec: bool = False
     pending_decision_json: str | None = None
+    depends_on_task_id: str | None = None
 
 
 class DiscoveryStatus(StrEnum):

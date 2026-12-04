@@ -5,7 +5,20 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
-from compass_factory.core.models import WorktreeInfo, WorktreeSnapshot
+from compass_factory.core.models import (
+    GitSyncResult,
+    MergeSyncResult,
+    WorktreeInfo,
+    WorktreeSnapshot,
+)
+
+
+class WorktreeError(RuntimeError):
+    """Raised when Git worktree validation, creation, or removal fails."""
+
+
+class WorktreeSyncError(WorktreeError):
+    """Raised when remote Git sync, merge validation, or pruning fails."""
 
 
 class WorktreeManagerPort(Protocol):
@@ -57,4 +70,48 @@ class WorktreeManagerPort(Protocol):
 
     def commit_changes(self, worktree_path: Path, message: str) -> str | None:
         """Stage and commit pending worktree changes, returning commit SHA or None."""
+        ...
+
+    def resolve_base_ref(
+        self,
+        repo_path: Path,
+        requested_base_ref: str | None = None,
+        remote: str = "origin",
+        default_branch: str | None = None,
+        fetch: bool = True,
+        timeout_sec: int = 120,
+    ) -> GitSyncResult:
+        """Fetch remote (if configured) and resolve the effective base SHA for a new worktree."""
+        ...
+
+    def merge_remote_default(
+        self,
+        worktree_path: Path,
+        remote: str = "origin",
+        default_branch: str | None = None,
+        fetch: bool = True,
+        timeout_sec: int = 120,
+    ) -> MergeSyncResult:
+        """Merge remote default branch into the worktree using `git merge --no-edit`."""
+        ...
+
+    def complete_merge(
+        self,
+        worktree_path: Path,
+        conflicted_files: tuple[str, ...] = (),
+        message: str | None = None,
+    ) -> str:
+        """Verify zero unmerged files/conflict markers, stage, and commit an active merge."""
+        ...
+
+    def abort_merge(self, worktree_path: Path) -> None:
+        """Abort an active merge in the worktree (no-op if no merge is active)."""
+        ...
+
+    def is_worktree_dirty(self, worktree_path: Path) -> bool:
+        """Return True when the worktree has uncommitted tracked or untracked changes."""
+        ...
+
+    def prune_metadata(self, repo_path: Path) -> None:
+        """Prune stale Git worktree administrative metadata (`git worktree prune`)."""
         ...

@@ -36,9 +36,16 @@ from compass_factory.core.decision_gate import (
     format_decision_for_notification,
 )
 from compass_factory.core.discovery import DiscoveryService
-from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
+from compass_factory.core.fsm import (
+    DependencyNotMetError,
+    InvalidDependencyError,
+    InvalidPipelineConfigError,
+    InvalidStateTransitionError,
+)
+from compass_factory.core.hygiene import WorktreeHygieneService
 from compass_factory.core.models import (
     FactoryConfig,
+    PruneReport,
     StepRunRecord,
     TaskRecord,
     TaskStatus,
@@ -94,6 +101,20 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
     cmd_table.add_row("docker.memory_limit", cfg.docker.memory_limit)
     cmd_table.add_row("docker.cpus", str(cfg.docker.cpus))
     cmd_table.add_row("docker.pids_limit", str(cfg.docker.pids_limit))
+    cmd_table.add_row("git_sync.fetch_before_worktree", str(cfg.git_sync.fetch_before_worktree))
+    cmd_table.add_row("git_sync.remote", cfg.git_sync.remote)
+    cmd_table.add_row("git_sync.default_branch", cfg.git_sync.default_branch or "auto")
+    cmd_table.add_row("git_sync.merge_before_push", str(cfg.git_sync.merge_before_push))
+    cmd_table.add_row(
+        "git_sync.max_conflict_resolve_attempts",
+        str(cfg.git_sync.max_conflict_resolve_attempts),
+    )
+    cmd_table.add_row("git_sync.conflict_resolver_role", cfg.git_sync.conflict_resolver_role)
+    cmd_table.add_row(
+        "git_sync.auto_prune_after_complete",
+        str(cfg.git_sync.auto_prune_after_complete),
+    )
+    cmd_table.add_row("git_sync.prune_retention_days", str(cfg.git_sync.prune_retention_days))
     console.print(cmd_table)
 
     stage_table = Table(title="Pipeline Stages")
@@ -157,6 +178,8 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
     detail.add_row("paused_from_stage", task.paused_from_stage or "-")
     detail.add_row("retry_after", task.retry_after or "-")
     detail.add_row("branch_name", task.branch_name or "-")
+    if task.depends_on_task_id:
+        detail.add_row("depends_on_task_id", task.depends_on_task_id)
     if task.pr_url:
         detail.add_row("pr_url", task.pr_url)
     if task.pause_after_spec:
@@ -458,6 +481,13 @@ def run_command(
         str | None,
         typer.Option("--task-id", help="Optional explicit task ID."),
     ] = None,
+    depends_on: Annotated[
+        str | None,
+        typer.Option(
+            "--depends-on",
+            help="Optional parent task ID that must complete before this task runs.",
+        ),
+    ] = None,
     global_config: Annotated[
         Path | None,
         typer.Option("--global-config", help="Optional global factory.yaml path."),
@@ -467,9 +497,9 @@ def run_command(
         typer.Option("--db", help="Optional SQLite factory.db override."),
     ] = None,
     base_ref: Annotated[
-        str,
+        str | None,
         typer.Option("--base-ref", help="Git ref to branch the task worktree from."),
-    ] = "HEAD",
+    ] = None,
     enqueue_only: Annotated[
         bool,
         typer.Option("--enqueue-only", help="Enqueue task without executing immediately."),
@@ -502,22 +532,34 @@ def run_command(
         cfg = replace(cfg, delivery=replace(cfg.delivery, enabled=True))
     store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
 
-    queued = orchestrator.enqueue_task(
-        repo_path=repo,
-        title=task,
-        config=cfg,
-        task_id=task_id,
-    )
-    if enqueue_only:
-        _emit_task_output(queued, [], json_output=json_output)
-        return
+    try:
+        queued = orchestrator.enqueue_task(
+            repo_path=repo,
+            title=task,
+            config=cfg,
+            task_id=task_id,
+            depends_on_task_id=depends_on,
+        )
+        if enqueue_only:
+            _emit_task_output(queued, [], json_output=json_output)
+            return
 
-    final_task = orchestrator.run_task(
-        queued.task_id,
-        repo_path=repo,
-        config=cfg,
-        base_ref=base_ref,
-    )
+        final_task = orchestrator.run_task(
+            queued.task_id,
+            repo_path=repo,
+            config=cfg,
+            base_ref=base_ref,
+        )
+    except (
+        LookupError,
+        TaskNotFoundError,
+        InvalidDependencyError,
+        DependencyNotMetError,
+        InvalidStateTransitionError,
+        ValueError,
+    ) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     _emit_task_output(final_task, store.list_step_runs(final_task.task_id), json_output=json_output)
 
 
@@ -541,9 +583,9 @@ def resume_command(
         typer.Option("--now", help="Optional UTC ISO-8601 timestamp for cooldown evaluation."),
     ] = None,
     base_ref: Annotated[
-        str,
+        str | None,
         typer.Option("--base-ref", help="Git ref to branch from if worktree must be created."),
-    ] = "HEAD",
+    ] = None,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Emit resumed task state and step runs as JSON."),
@@ -568,7 +610,13 @@ def resume_command(
                 now_iso=now,
                 base_ref=base_ref,
             )
-    except (LookupError, TaskNotFoundError, InvalidStateTransitionError) as exc:
+    except (
+        LookupError,
+        TaskNotFoundError,
+        InvalidDependencyError,
+        DependencyNotMetError,
+        InvalidStateTransitionError,
+    ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
@@ -785,7 +833,13 @@ def cancel_command(
             reason=reason,
             cleanup_worktree=cleanup_worktree,
         )
-    except (LookupError, TaskNotFoundError, InvalidStateTransitionError) as exc:
+    except (
+        LookupError,
+        TaskNotFoundError,
+        InvalidDependencyError,
+        DependencyNotMetError,
+        InvalidStateTransitionError,
+    ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     _emit_task_output(cancelled, store.list_step_runs(cancelled.task_id), json_output=json_output)
@@ -837,9 +891,9 @@ def worker_command(
         typer.Option("--telegram-notify", help="Push lifecycle events to Telegram chats."),
     ] = False,
     base_ref: Annotated[
-        str,
+        str | None,
         typer.Option("--base-ref", help="Git ref to branch task worktrees from."),
-    ] = "HEAD",
+    ] = None,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Emit WorkerRunSummary as JSON."),
@@ -978,3 +1032,111 @@ def telegram_command(
         typer.echo(json.dumps(_to_jsonable(summary), indent=2))
         return
     _render_telegram_summary(summary)
+
+
+def _render_prune_report(report: PruneReport) -> None:
+    """Render a WorktreeHygieneService PruneReport as Rich tables."""
+    summary_table = Table(title="Worktree Prune Summary")
+    summary_table.add_column("Metric", style="cyan")
+    summary_table.add_column("Value")
+    summary_table.add_row("dry_run", str(report.dry_run))
+    summary_table.add_row("scanned", str(report.scanned))
+    summary_table.add_row("pruned", str(report.pruned))
+    summary_table.add_row("skipped", str(report.skipped))
+    summary_table.add_row("errors", str(report.errors))
+    console.print(summary_table)
+
+    if not report.items:
+        typer.echo("No factory worktrees found.")
+        return
+
+    items_table = Table(title="Worktree Prune Items")
+    items_table.add_column("Task ID", style="cyan")
+    items_table.add_column("Action", style="bold")
+    items_table.add_column("Reason")
+    items_table.add_column("Branch")
+    items_table.add_column("Worktree Path", overflow="fold")
+    for item in report.items:
+        items_table.add_row(
+            item.task_id or "-",
+            item.action,
+            item.reason,
+            item.branch_name,
+            item.worktree_path,
+        )
+    console.print(items_table)
+
+
+@app.command("prune")
+def prune_command(
+    repo: Annotated[
+        list[Path] | None,
+        typer.Option("--repo", help="Target repository directory (repeatable; defaults to '.')."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    older_than_days: Annotated[
+        int | None,
+        typer.Option(
+            "--older-than-days",
+            help="Retention window in days (defaults to git_sync.prune_retention_days).",
+        ),
+    ] = None,
+    delete_branches: Annotated[
+        bool,
+        typer.Option("--delete-branches", help="Also delete local factory/* branches."),
+    ] = False,
+    include_orphans: Annotated[
+        bool,
+        typer.Option("--include-orphans", help="Include orphan worktrees missing from SQLite."),
+    ] = False,
+    force_dirty: Annotated[
+        bool,
+        typer.Option(
+            "--force-dirty",
+            help="Allow pruning dirty terminal or orphan worktrees.",
+        ),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Preview prune actions without modifying disk or git."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit PruneReport as JSON."),
+    ] = False,
+) -> None:
+    """Safely prune expired terminal worktrees while protecting active tasks."""
+    target_repos = repo if repo else [Path(".")]
+    cfg = _load_effective_config(repo=target_repos[0], global_config=global_config, db=db)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    worktree_manager = GitWorktreeManager(cfg.worktree_base_dir)
+    service = WorktreeHygieneService(store=store, worktree_manager=worktree_manager)
+
+    retention = (
+        older_than_days if older_than_days is not None else cfg.git_sync.prune_retention_days
+    )
+    try:
+        report = service.prune(
+            target_repos,
+            retention_days=retention,
+            dry_run=dry_run,
+            delete_branches=delete_branches,
+            include_orphans=include_orphans,
+            force_dirty=force_dirty,
+        )
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(report), indent=2))
+        return
+    _render_prune_report(report)

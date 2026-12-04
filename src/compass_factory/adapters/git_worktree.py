@@ -9,14 +9,18 @@ import signal
 import subprocess
 from pathlib import Path
 
-from compass_factory.core.models import WorktreeInfo, WorktreeSnapshot
+from compass_factory.core.models import (
+    GitSyncResult,
+    MergeSyncResult,
+    MergeSyncStatus,
+    WorktreeInfo,
+    WorktreeSnapshot,
+)
+from compass_factory.ports.worktree_manager import WorktreeError, WorktreeSyncError
 
 _SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _FACTORY_BRANCH_PREFIX = "refs/heads/factory/"
-
-
-class WorktreeError(RuntimeError):
-    """Raised when Git worktree validation, creation, or removal fails."""
+_GIT_COMMIT_IDENTITY = ("-c", "user.name=Compass Factory", "-c", "user.email=factory@localhost")
 
 
 class WorktreeSetupError(WorktreeError):
@@ -37,14 +41,35 @@ def _sanitize_task_id(task_id: str) -> str:
     return stripped
 
 
-def _run_git(repo_path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+def _validate_git_ref_token(value: str, label: str) -> str:
+    """Validate a Git remote, branch, or ref token against unsafe forms."""
+    if not value or any(ch.isspace() for ch in value) or ".." in value or value.startswith("-"):
+        raise WorktreeSyncError(
+            f"Invalid Git {label}: {value!r} must be non-empty without "
+            "whitespace, '..', or '-' prefix."
+        )
+    return value
+
+
+def _run_git(
+    repo_path: Path,
+    args: list[str],
+    *,
+    timeout_sec: int | None = None,
+) -> subprocess.CompletedProcess[str]:
     """Execute a git command inside repo_path and return the completed process."""
-    return subprocess.run(
-        ["git", "-C", str(repo_path), *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo_path), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise WorktreeSyncError(
+            f"Git command 'git {' '.join(args)}' timed out after {timeout_sec}s."
+        ) from exc
 
 
 def _ensure_git_repo(repo_path: Path) -> Path:
@@ -240,6 +265,102 @@ def restore_worktree_snapshot(
     return tuple(sorted(violations))
 
 
+def _stage_worktree_changes(
+    resolved_wt: Path, error_cls: type[WorktreeError] = WorktreeError
+) -> None:
+    """Stage all changes in resolved_wt while keeping bootstrap symlinks untracked."""
+    add_proc = _run_git(resolved_wt, ["add", "-A"])
+    if add_proc.returncode != 0:
+        detail = add_proc.stderr.strip() or add_proc.stdout.strip()
+        raise error_cls(f"Failed to stage worktree changes: {detail}")
+
+    for bootstrap_link in (".venv", "node_modules"):
+        if (resolved_wt / bootstrap_link).is_symlink():
+            _run_git(resolved_wt, ["reset", "-q", "HEAD", "--", bootstrap_link])
+
+
+def _has_remote(repo_path: Path, remote: str) -> bool:
+    """Return True when the named Git remote is configured on repo_path."""
+    proc = _run_git(repo_path, ["remote"])
+    if proc.returncode != 0:
+        return False
+    return remote in {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+
+
+def _fetch_remote(repo_path: Path, remote: str, timeout_sec: int) -> None:
+    """Run `git fetch <remote> --prune` or raise WorktreeSyncError on failure."""
+    proc = _run_git(repo_path, ["fetch", remote, "--prune"], timeout_sec=timeout_sec)
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or "git fetch failed"
+        raise WorktreeSyncError(f"Failed to fetch from remote '{remote}': {detail}")
+
+
+def _remote_ref_exists(repo_path: Path, remote: str, branch: str) -> bool:
+    """Return True when refs/remotes/<remote>/<branch> exists."""
+    proc = _run_git(
+        repo_path,
+        ["show-ref", "--verify", "--quiet", f"refs/remotes/{remote}/{branch}"],
+    )
+    return proc.returncode == 0
+
+
+def _detect_remote_default_branch(
+    repo_path: Path,
+    remote: str,
+    default_branch: str | None,
+) -> str | None:
+    """Detect the remote default branch via explicit value, remote HEAD, main, master, or HEAD."""
+    if default_branch is not None:
+        return _validate_git_ref_token(default_branch, "default_branch")
+
+    head_sym = _run_git(repo_path, ["symbolic-ref", "--quiet", f"refs/remotes/{remote}/HEAD"])
+    if head_sym.returncode == 0:
+        ref = head_sym.stdout.strip()
+        prefix = f"refs/remotes/{remote}/"
+        if ref.startswith(prefix):
+            candidate = ref.removeprefix(prefix)
+            if candidate:
+                return candidate
+
+    for candidate in ("main", "master"):
+        if _remote_ref_exists(repo_path, remote, candidate):
+            return candidate
+
+    current_sym = _run_git(repo_path, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    if current_sym.returncode == 0:
+        current = current_sym.stdout.strip()
+        if current and _remote_ref_exists(repo_path, remote, current):
+            return current
+
+    return None
+
+
+def _resolve_commit_sha(repo_path: Path, ref: str) -> str:
+    """Resolve ref to a commit SHA or raise WorktreeSyncError."""
+    proc = _run_git(repo_path, ["rev-parse", "--verify", f"{ref}^{{commit}}"])
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"invalid ref {ref!r}"
+        raise WorktreeSyncError(f"Unable to resolve Git ref {ref!r}: {detail}")
+    return proc.stdout.strip()
+
+
+def _find_conflict_markers(worktree_path: Path, rel_paths: set[str]) -> str | None:
+    """Scan rel_paths line-by-line for Git merge conflict markers."""
+    for rel_path in sorted(rel_paths):
+        target = worktree_path / rel_path
+        if not target.is_file():
+            continue
+        text = target.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            if (
+                line.startswith("<<<<<<< ")
+                or line.startswith(">>>>>>> ")
+                or line.strip() == "======="
+            ):
+                return rel_path
+    return None
+
+
 def commit_worktree_changes(worktree_path: Path, message: str) -> str | None:
     """Stage and commit all pending worktree changes, returning the commit SHA or None."""
     resolved_wt = _ensure_git_repo(worktree_path)
@@ -250,14 +371,7 @@ def commit_worktree_changes(worktree_path: Path, message: str) -> str | None:
     if not status_proc.stdout.strip():
         return None
 
-    add_proc = _run_git(resolved_wt, ["add", "-A"])
-    if add_proc.returncode != 0:
-        detail = add_proc.stderr.strip() or add_proc.stdout.strip()
-        raise WorktreeError(f"Failed to stage worktree changes: {detail}")
-
-    for bootstrap_link in (".venv", "node_modules"):
-        if (resolved_wt / bootstrap_link).is_symlink():
-            _run_git(resolved_wt, ["reset", "-q", "HEAD", "--", bootstrap_link])
+    _stage_worktree_changes(resolved_wt, error_cls=WorktreeError)
 
     staged_proc = _run_git(resolved_wt, ["diff", "--cached", "--quiet"])
     if staged_proc.returncode == 0:
@@ -265,15 +379,7 @@ def commit_worktree_changes(worktree_path: Path, message: str) -> str | None:
 
     commit_proc = _run_git(
         resolved_wt,
-        [
-            "-c",
-            "user.name=Compass Factory",
-            "-c",
-            "user.email=factory@localhost",
-            "commit",
-            "-m",
-            message,
-        ],
+        [*_GIT_COMMIT_IDENTITY, "commit", "-m", message],
     )
     if commit_proc.returncode != 0:
         detail = commit_proc.stderr.strip() or commit_proc.stdout.strip()
@@ -442,3 +548,212 @@ class GitWorktreeManager:
     def commit_changes(self, worktree_path: Path, message: str) -> str | None:
         """Stage and commit all pending worktree changes, returning commit SHA or None."""
         return commit_worktree_changes(worktree_path=worktree_path, message=message)
+
+    def resolve_base_ref(
+        self,
+        repo_path: Path,
+        requested_base_ref: str | None = None,
+        remote: str = "origin",
+        default_branch: str | None = None,
+        fetch: bool = True,
+        timeout_sec: int = 120,
+    ) -> GitSyncResult:
+        """Fetch remote (if configured) and resolve the effective base SHA for a new worktree."""
+        resolved_repo = _ensure_git_repo(repo_path)
+        clean_remote = _validate_git_ref_token(remote, "remote")
+        clean_default = (
+            _validate_git_ref_token(default_branch, "default_branch")
+            if default_branch is not None
+            else None
+        )
+        clean_requested = (
+            _validate_git_ref_token(requested_base_ref, "base_ref")
+            if requested_base_ref is not None
+            else None
+        )
+
+        if not _has_remote(resolved_repo, clean_remote):
+            target = (
+                clean_requested
+                if clean_requested is not None and clean_requested.upper() != "AUTO"
+                else "HEAD"
+            )
+            sha = _resolve_commit_sha(resolved_repo, target)
+            return GitSyncResult(
+                remote=clean_remote,
+                target_ref=target,
+                resolved_sha=sha,
+                fetched=False,
+                default_branch=clean_default,
+            )
+
+        fetched = False
+        if fetch:
+            _fetch_remote(resolved_repo, clean_remote, timeout_sec)
+            fetched = True
+
+        detected_branch = _detect_remote_default_branch(resolved_repo, clean_remote, clean_default)
+        if clean_requested is not None and clean_requested.upper() != "AUTO":
+            target = clean_requested
+        elif detected_branch is not None and _remote_ref_exists(
+            resolved_repo, clean_remote, detected_branch
+        ):
+            target = f"{clean_remote}/{detected_branch}"
+        else:
+            target = "HEAD"
+
+        sha = _resolve_commit_sha(resolved_repo, target)
+        return GitSyncResult(
+            remote=clean_remote,
+            target_ref=target,
+            resolved_sha=sha,
+            fetched=fetched,
+            default_branch=detected_branch,
+        )
+
+    def merge_remote_default(
+        self,
+        worktree_path: Path,
+        remote: str = "origin",
+        default_branch: str | None = None,
+        fetch: bool = True,
+        timeout_sec: int = 120,
+    ) -> MergeSyncResult:
+        """Merge remote default branch into the worktree using `git merge --no-edit`."""
+        resolved_wt = _ensure_git_repo(worktree_path)
+        clean_remote = _validate_git_ref_token(remote, "remote")
+        clean_default = (
+            _validate_git_ref_token(default_branch, "default_branch")
+            if default_branch is not None
+            else None
+        )
+
+        if not _has_remote(resolved_wt, clean_remote):
+            return MergeSyncResult(
+                status=MergeSyncStatus.SKIPPED_NO_REMOTE,
+                target_ref=f"{clean_remote}/{clean_default or 'HEAD'}",
+                detail=f"Remote '{clean_remote}' is not configured.",
+            )
+
+        if fetch:
+            _fetch_remote(resolved_wt, clean_remote, timeout_sec)
+
+        detected_branch = _detect_remote_default_branch(resolved_wt, clean_remote, clean_default)
+        if detected_branch is None or not _remote_ref_exists(
+            resolved_wt, clean_remote, detected_branch
+        ):
+            return MergeSyncResult(
+                status=MergeSyncStatus.SKIPPED_NO_REMOTE,
+                target_ref=f"{clean_remote}/{clean_default or 'HEAD'}",
+                detail=f"No remote branch found for remote '{clean_remote}'.",
+            )
+
+        target_ref = f"{clean_remote}/{detected_branch}"
+        ancestor_proc = _run_git(resolved_wt, ["merge-base", "--is-ancestor", target_ref, "HEAD"])
+        if ancestor_proc.returncode == 0:
+            return MergeSyncResult(status=MergeSyncStatus.UP_TO_DATE, target_ref=target_ref)
+
+        merge_proc = _run_git(
+            resolved_wt,
+            [*_GIT_COMMIT_IDENTITY, "merge", "--no-edit", target_ref],
+            timeout_sec=timeout_sec,
+        )
+        if merge_proc.returncode == 0:
+            sha = _resolve_commit_sha(resolved_wt, "HEAD")
+            return MergeSyncResult(
+                status=MergeSyncStatus.MERGED,
+                target_ref=target_ref,
+                commit_sha=sha,
+            )
+
+        unmerged_proc = _run_git(resolved_wt, ["diff", "--name-only", "--diff-filter=U"])
+        conflicted = tuple(
+            sorted(line.strip() for line in unmerged_proc.stdout.splitlines() if line.strip())
+        )
+        if conflicted:
+            detail = merge_proc.stderr.strip() or merge_proc.stdout.strip()
+            return MergeSyncResult(
+                status=MergeSyncStatus.CONFLICT,
+                target_ref=target_ref,
+                conflicted_files=conflicted,
+                detail=detail,
+            )
+
+        self.abort_merge(resolved_wt)
+        detail = merge_proc.stderr.strip() or merge_proc.stdout.strip() or "git merge failed"
+        raise WorktreeSyncError(f"Failed to merge {target_ref}: {detail}")
+
+    def complete_merge(
+        self,
+        worktree_path: Path,
+        conflicted_files: tuple[str, ...] = (),
+        message: str | None = None,
+    ) -> str:
+        """Verify zero unmerged files/conflict markers, stage, and commit an active merge."""
+        resolved_wt = _ensure_git_repo(worktree_path)
+        unmerged_proc = _run_git(resolved_wt, ["diff", "--name-only", "--diff-filter=U"])
+        unmerged = [line.strip() for line in unmerged_proc.stdout.splitlines() if line.strip()]
+        if unmerged:
+            raise WorktreeSyncError(
+                f"Cannot complete merge; unmerged paths remain: {', '.join(sorted(unmerged))}"
+            )
+
+        candidates = set(conflicted_files)
+        status_proc = _run_git(resolved_wt, ["status", "--porcelain"])
+        if status_proc.returncode == 0:
+            for line in status_proc.stdout.splitlines():
+                if len(line) > 3:
+                    path_part = line[3:].strip()
+                    if " -> " in path_part:
+                        path_part = path_part.split(" -> ", 1)[1].strip()
+                    if path_part:
+                        candidates.add(path_part)
+        cached_proc = _run_git(resolved_wt, ["diff", "--name-only", "--cached"])
+        if cached_proc.returncode == 0:
+            for line in cached_proc.stdout.splitlines():
+                if line.strip():
+                    candidates.add(line.strip())
+
+        marker_file = _find_conflict_markers(resolved_wt, candidates)
+        if marker_file is not None:
+            raise WorktreeSyncError(
+                f"Cannot complete merge; conflict markers remain in '{marker_file}'."
+            )
+
+        _stage_worktree_changes(resolved_wt, error_cls=WorktreeSyncError)
+        commit_args = [*_GIT_COMMIT_IDENTITY, "commit"]
+        if message:
+            commit_args.extend(["-m", message])
+        else:
+            commit_args.append("--no-edit")
+
+        commit_proc = _run_git(resolved_wt, commit_args)
+        if commit_proc.returncode != 0:
+            detail = commit_proc.stderr.strip() or commit_proc.stdout.strip()
+            raise WorktreeSyncError(f"Failed to commit resolved merge: {detail}")
+
+        return _resolve_commit_sha(resolved_wt, "HEAD")
+
+    def abort_merge(self, worktree_path: Path) -> None:
+        """Abort an active merge in the worktree (no-op if no merge is active)."""
+        resolved_wt = _ensure_git_repo(worktree_path)
+        merge_head = _run_git(resolved_wt, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])
+        if merge_head.returncode == 0:
+            _run_git(resolved_wt, ["merge", "--abort"])
+
+    def is_worktree_dirty(self, worktree_path: Path) -> bool:
+        """Return True when the worktree has uncommitted tracked or untracked changes."""
+        resolved_wt = _ensure_git_repo(worktree_path)
+        proc = _run_git(resolved_wt, ["status", "--porcelain"])
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or proc.stdout.strip()
+            raise WorktreeSyncError(f"Failed to check worktree status: {detail}")
+        return bool(proc.stdout.strip())
+
+    def prune_metadata(self, repo_path: Path) -> None:
+        """Prune stale Git worktree administrative metadata (`git worktree prune`)."""
+        resolved_repo = _ensure_git_repo(repo_path)
+        proc = _run_git(resolved_repo, ["worktree", "prune"])
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or proc.stdout.strip()
+            raise WorktreeSyncError(f"Failed to prune worktree metadata: {detail}")

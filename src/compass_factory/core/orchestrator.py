@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +17,7 @@ from compass_factory.core.decision_gate import (
     serialize_human_decision,
 )
 from compass_factory.core.fsm import (
+    DependencyNotMetError,
     InvalidPipelineConfigError,
     InvalidStateTransitionError,
     get_first_enabled_stage,
@@ -27,6 +28,7 @@ from compass_factory.core.fsm import (
 from compass_factory.core.models import (
     FactoryConfig,
     HumanDecisionPrompt,
+    MergeSyncStatus,
     NotificationEvent,
     PipelineStageConfig,
     RiskLevel,
@@ -47,7 +49,7 @@ from compass_factory.ports.deterministic_checker import DeterministicCheckerPort
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryError, PrDeliveryPort
 from compass_factory.ports.task_store import TaskStorePort
-from compass_factory.ports.worktree_manager import WorktreeManagerPort
+from compass_factory.ports.worktree_manager import WorktreeError, WorktreeManagerPort
 
 _DEFAULT_COOLDOWN_SECONDS = 900
 _EXPLICIT_VERDICT_RE = re.compile(
@@ -168,6 +170,34 @@ def build_stage_prompt(
     return "\n".join(lines)
 
 
+def _build_conflict_resolution_prompt(
+    task: TaskRecord,
+    target_ref: str,
+    conflicted_files: tuple[str, ...],
+    feedback: str | None = None,
+) -> str:
+    """Construct a bounded prompt for resolving Git merge conflicts before PR push."""
+    files_list = ", ".join(conflicted_files) if conflicted_files else "(inspect git status)"
+    lines = [
+        f"Task ID: {task.task_id}",
+        f"Task Title: {task.title}",
+        f"Merge Target: {target_ref}",
+        f"Conflicted Files: {files_list}",
+        (
+            "Instructions: Resolve all Git merge conflict markers "
+            "(`<<<<<<< `, `=======`, `>>>>>>> `) preserving the valid intent of both branches, "
+            "and stage the resolved files with `git add`."
+        ),
+        (
+            "Constraints: Do NOT run `git commit`, `git rebase`, or `git push --force`. "
+            "After you finish, deterministic checks will run before completing the merge commit."
+        ),
+    ]
+    if feedback:
+        lines.extend(["", "Previous Attempt Failure Details:", feedback.strip()])
+    return "\n".join(lines)
+
+
 def _compute_retry_after_iso(retry_after_sec: int | None) -> str:
     """Compute a UTC ISO-8601 timestamp for cooldown resumption."""
     delay = (
@@ -244,6 +274,7 @@ class SddPipelineOrchestrator:
         *,
         context_brief: str | None = None,
         pause_after_spec: bool = False,
+        depends_on_task_id: str | None = None,
     ) -> TaskRecord:
         """Create a new task in QUEUED status starting at the first enabled stage."""
         first_stage = get_first_enabled_stage(config.stages)
@@ -255,7 +286,55 @@ class SddPipelineOrchestrator:
             initial_stage=first_stage.id,
             context_brief=context_brief,
             pause_after_spec=pause_after_spec,
+            depends_on_task_id=depends_on_task_id,
         )
+
+    def _cascade_dependency_failure(self, parent_task_id: str, reason: str) -> list[TaskRecord]:
+        """Transitively fail QUEUED/PAUSED_COOLDOWN tasks depending on a failed/cancelled parent."""
+        queue: deque[str] = deque([parent_task_id])
+        visited: set[str] = {parent_task_id}
+        cascaded: list[TaskRecord] = []
+        while queue:
+            current_id = queue.popleft()
+            for child in self._store.list_dependent_tasks(current_id):
+                if child.task_id in visited:
+                    continue
+                visited.add(child.task_id)
+                if child.status in {TaskStatus.QUEUED, TaskStatus.PAUSED_COOLDOWN}:
+                    dep_err = f"Blocked by failed/cancelled dependency '{parent_task_id}': {reason}"
+                    self._store.record_step_run(
+                        child.task_id,
+                        StepRunInput(
+                            stage_id="dependency_gate",
+                            runner="dependency_gate",
+                            status="failure",
+                            error=dep_err,
+                        ),
+                    )
+                    failed_child = self._store.transition_task(
+                        child.task_id,
+                        TaskStatus.FAILED,
+                        current_stage=child.current_stage,
+                        error=dep_err,
+                    )
+                    self._emit_notification(failed_child, "task_failed", dep_err)
+                    cascaded.append(failed_child)
+                    queue.append(child.task_id)
+                elif child.status in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
+                    queue.append(child.task_id)
+        return cascaded
+
+    def _fail_task(self, task_id: str, *, current_stage: str, error: str) -> TaskRecord:
+        """Transition a task to FAILED, emit notification, and cascade to dependents."""
+        failed = self._store.transition_task(
+            task_id,
+            TaskStatus.FAILED,
+            current_stage=current_stage,
+            error=error,
+        )
+        self._emit_notification(failed, "task_failed", error)
+        self._cascade_dependency_failure(task_id, error)
+        return failed
 
     def run_next_from_queue(
         self,
@@ -263,7 +342,7 @@ class SddPipelineOrchestrator:
         config: FactoryConfig | None = None,
         *,
         now_iso: str | None = None,
-        base_ref: str = "HEAD",
+        base_ref: str | None = None,
         auto_commit: bool = True,
         config_resolver: Callable[[Path], FactoryConfig] | None = None,
     ) -> TaskRecord | None:
@@ -277,14 +356,11 @@ class SddPipelineOrchestrator:
             try:
                 effective_config = config_resolver(claimed_repo)
             except Exception as exc:
-                failed = self._store.transition_task(
+                return self._fail_task(
                     claimed.task_id,
-                    TaskStatus.FAILED,
                     current_stage=claimed.current_stage,
                     error=str(exc),
                 )
-                self._emit_notification(failed, "task_failed", str(exc))
-                return failed
         else:
             if config is None:
                 raise ValueError("Either config or config_resolver must be provided.")
@@ -304,14 +380,14 @@ class SddPipelineOrchestrator:
         repo_path: Path,
         config: FactoryConfig,
         *,
-        base_ref: str = "HEAD",
+        base_ref: str | None = None,
         auto_commit: bool = True,
     ) -> TaskRecord:
         """Execute or resume a task across declarative Level-2 pipeline stages."""
         task = self._activate_task(task_id)
         try:
             validated_stages = validate_pipeline_stages(config.stages)
-            worktree_path, branch_name = self._ensure_worktree(
+            worktree_path, branch_name, effective_base_ref = self._ensure_worktree(
                 task=task,
                 repo_path=repo_path,
                 config=config,
@@ -327,20 +403,17 @@ class SddPipelineOrchestrator:
                 stages=validated_stages,
                 worktree_path=worktree_path,
                 config=config,
-                base_ref=base_ref,
+                base_ref=effective_base_ref,
                 auto_commit=auto_commit,
             )
         except Exception as exc:
             latest = self._store.get_task(task_id)
             if latest is not None and latest.status == TaskStatus.RUNNING:
-                failed = self._store.transition_task(
+                return self._fail_task(
                     task_id,
-                    TaskStatus.FAILED,
                     current_stage=latest.current_stage,
                     error=str(exc),
                 )
-                self._emit_notification(failed, "task_failed", str(exc))
-                return failed
             raise
 
     def approve_task(
@@ -396,6 +469,14 @@ class SddPipelineOrchestrator:
             and task.worktree_path
             and task.branch_name
         ):
+            synced, _paused, sync_err = self._sync_before_push(
+                task,
+                Path(task.worktree_path),
+                config,
+                allow_cooldown_pause=False,
+            )
+            if not synced:
+                raise PrDeliveryError(sync_err or "Pre-push Git sync failed.")
             try:
                 res = self._pr_delivery.deliver_pr(
                     worktree_path=Path(task.worktree_path),
@@ -436,6 +517,8 @@ class SddPipelineOrchestrator:
             pr_url=pr_url,
         )
         self._emit_notification(completed, "task_approved", summary)
+        if task.worktree_path:
+            self._maybe_auto_prune(completed, Path(task.worktree_path), config)
         return completed
 
     def feedback_task(
@@ -562,6 +645,7 @@ class SddPipelineOrchestrator:
             error=resolved_reason,
         )
         self._emit_notification(cancelled, "task_cancelled", resolved_reason)
+        self._cascade_dependency_failure(task_id, resolved_reason)
         return cancelled
 
     def _cleanup_task_worktree(self, repo_path: Path, task: TaskRecord) -> None:
@@ -587,6 +671,17 @@ class SddPipelineOrchestrator:
         task = self._store.get_task(task_id)
         if task is None:
             raise LookupError(f"Task '{task_id}' not found.")
+        if task.depends_on_task_id is not None and task.status in {
+            TaskStatus.QUEUED,
+            TaskStatus.PAUSED_COOLDOWN,
+        }:
+            parent = self._store.get_task(task.depends_on_task_id)
+            if parent is None or parent.status != TaskStatus.COMPLETED:
+                parent_state = parent.status.value if parent is not None else "MISSING"
+                raise DependencyNotMetError(
+                    f"Task '{task_id}' depends on '{task.depends_on_task_id}' "
+                    f"(status: {parent_state})."
+                )
         if task.status == TaskStatus.QUEUED:
             return self._store.transition_task(task_id, TaskStatus.RUNNING)
         if task.status == TaskStatus.PAUSED_COOLDOWN:
@@ -603,25 +698,36 @@ class SddPipelineOrchestrator:
         repo_path: Path,
         config: FactoryConfig,
         *,
-        base_ref: str,
-    ) -> tuple[Path, str]:
+        base_ref: str | None,
+    ) -> tuple[Path, str, str]:
+        fallback_base = base_ref if base_ref is not None else "HEAD"
         if task.worktree_path:
             existing_path = Path(task.worktree_path)
             if existing_path.is_dir():
-                return existing_path, task.branch_name or f"factory/{task.task_id}"
+                return existing_path, task.branch_name or f"factory/{task.task_id}", fallback_base
 
         for existing_wt in self._worktree_manager.list_worktrees(repo_path):
             if existing_wt.task_id == task.task_id and existing_wt.worktree_path.is_dir():
-                return existing_wt.worktree_path, existing_wt.branch_name
+                return existing_wt.worktree_path, existing_wt.branch_name, fallback_base
 
+        effective_default_branch = config.git_sync.default_branch or config.delivery.base_branch
+        sync = self._worktree_manager.resolve_base_ref(
+            repo_path=repo_path,
+            requested_base_ref=base_ref,
+            remote=config.git_sync.remote,
+            default_branch=effective_default_branch,
+            fetch=config.git_sync.fetch_before_worktree,
+            timeout_sec=config.timeouts.command_timeout_sec,
+        )
         created = self._worktree_manager.create_worktree(
             repo_path=repo_path,
             task_id=task.task_id,
-            base_ref=base_ref,
+            base_ref=sync.resolved_sha,
             setup_cmd=config.commands.worktree_setup_cmd,
             setup_timeout_sec=config.timeouts.command_timeout_sec,
         )
-        return created.worktree_path, created.branch_name
+        effective_base_ref = base_ref if base_ref is not None else sync.resolved_sha
+        return created.worktree_path, created.branch_name, effective_base_ref
 
     def _execute_stage_loop(
         self,
@@ -727,14 +833,11 @@ class SddPipelineOrchestrator:
                 exceeded = failure_counts[current_stage.id] > current_stage.max_retries
                 if next_stage is None or exceeded:
                     err_text = feedback or f"Stage '{current_stage.id}' failed."
-                    failed = self._store.transition_task(
+                    return self._fail_task(
                         task.task_id,
-                        TaskStatus.FAILED,
                         current_stage=current_stage.id,
                         error=err_text,
                     )
-                    self._emit_notification(failed, "task_failed", err_text)
-                    return failed
                 current_stage = next_stage
                 continue
 
@@ -1056,39 +1159,50 @@ class SddPipelineOrchestrator:
                 and config.delivery.draft_on_high_risk
                 and task.branch_name
             ):
-                try:
-                    res = self._pr_delivery.deliver_pr(
-                        worktree_path=worktree_path,
-                        branch_name=task.branch_name,
-                        title=task.title,
-                        body=f"Task ID: {task.task_id}\n\n{summary}",
-                        delivery_config=config.delivery,
-                        draft=True,
-                        auto_merge=False,
-                        existing_pr_url=task.pr_url,
-                    )
-                except PrDeliveryError as exc:
-                    self._store.record_step_run(
-                        task.task_id,
-                        StepRunInput(
-                            stage_id=stage.id,
-                            runner="pr_delivery",
-                            status="failure",
-                            error=str(exc),
-                        ),
-                    )
-                    notify_msg = f"{summary} (PR delivery warning: {exc})"
+                synced, paused_task, sync_err = self._sync_before_push(
+                    task,
+                    worktree_path,
+                    config,
+                    allow_cooldown_pause=True,
+                )
+                if paused_task is not None:
+                    return paused_task, False
+                if not synced:
+                    notify_msg = f"{summary} (PR delivery warning: {sync_err})"
                 else:
-                    pr_url = res.pr_url
-                    self._store.record_step_run(
-                        task.task_id,
-                        StepRunInput(
-                            stage_id=stage.id,
-                            runner="pr_delivery",
-                            status="success",
-                            summary=f"{res.action}: {res.pr_url}",
-                        ),
-                    )
+                    try:
+                        res = self._pr_delivery.deliver_pr(
+                            worktree_path=worktree_path,
+                            branch_name=task.branch_name,
+                            title=task.title,
+                            body=f"Task ID: {task.task_id}\n\n{summary}",
+                            delivery_config=config.delivery,
+                            draft=True,
+                            auto_merge=False,
+                            existing_pr_url=task.pr_url,
+                        )
+                    except PrDeliveryError as exc:
+                        self._store.record_step_run(
+                            task.task_id,
+                            StepRunInput(
+                                stage_id=stage.id,
+                                runner="pr_delivery",
+                                status="failure",
+                                error=str(exc),
+                            ),
+                        )
+                        notify_msg = f"{summary} (PR delivery warning: {exc})"
+                    else:
+                        pr_url = res.pr_url
+                        self._store.record_step_run(
+                            task.task_id,
+                            StepRunInput(
+                                stage_id=stage.id,
+                                runner="pr_delivery",
+                                status="success",
+                                summary=f"{res.action}: {res.pr_url}",
+                            ),
+                        )
 
             awaiting = self._store.transition_task(
                 task.task_id,
@@ -1099,6 +1213,297 @@ class SddPipelineOrchestrator:
             self._emit_notification(awaiting, "task_awaiting_approval", notify_msg)
             return awaiting, False
         return None, evaluation.auto_merge_allowed
+
+    def _run_enabled_command_checks(
+        self,
+        worktree_path: Path,
+        config: FactoryConfig,
+    ) -> tuple[bool, str | None]:
+        """Run all enabled StageKind.COMMAND stages before completing a conflict merge."""
+        for stage in config.stages:
+            if stage.enabled and stage.kind == StageKind.COMMAND:
+                report = self._checker.run_commands(
+                    workspace_dir=worktree_path,
+                    commands=stage.commands,
+                    command_config=config.commands,
+                    timeout_sec=config.timeouts.command_timeout_sec,
+                )
+                if not report.passed:
+                    return (
+                        False,
+                        report.failure_summary or f"Verification stage '{stage.id}' failed.",
+                    )
+        return True, None
+
+    def _sync_before_push(
+        self,
+        task: TaskRecord,
+        worktree_path: Path,
+        config: FactoryConfig,
+        *,
+        allow_cooldown_pause: bool,
+    ) -> tuple[bool, TaskRecord | None, str | None]:
+        """Safely merge remote default branch before pushing; resolve conflicts boundedly."""
+        if not config.git_sync.merge_before_push:
+            return True, None, None
+
+        effective_default_branch = config.git_sync.default_branch or config.delivery.base_branch
+        try:
+            merge_res = self._worktree_manager.merge_remote_default(
+                worktree_path=worktree_path,
+                remote=config.git_sync.remote,
+                default_branch=effective_default_branch,
+                fetch=True,
+                timeout_sec=config.timeouts.command_timeout_sec,
+            )
+        except WorktreeError as exc:
+            try:
+                self._worktree_manager.abort_merge(worktree_path)
+            except Exception:
+                pass
+            err_msg = str(exc)
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id="git_sync",
+                    runner="git_sync",
+                    status="failure",
+                    error=err_msg,
+                ),
+            )
+            return False, None, err_msg
+
+        if merge_res.status in {MergeSyncStatus.SKIPPED_NO_REMOTE, MergeSyncStatus.UP_TO_DATE}:
+            return True, None, None
+
+        if merge_res.status == MergeSyncStatus.MERGED:
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id="git_sync",
+                    runner="git_sync",
+                    status="success",
+                    summary=f"Merged {merge_res.target_ref} ({merge_res.commit_sha or ''})",
+                ),
+            )
+            return True, None, None
+
+        max_attempts = config.git_sync.max_conflict_resolve_attempts
+        if max_attempts <= 0:
+            self._worktree_manager.abort_merge(worktree_path)
+            err_msg = (
+                f"Merge conflict with {merge_res.target_ref} in "
+                f"{', '.join(merge_res.conflicted_files) or 'worktree'} (auto-resolve disabled)."
+            )
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id="git_sync",
+                    runner="git_sync",
+                    status="failure",
+                    error=err_msg,
+                ),
+            )
+            return False, None, err_msg
+
+        try:
+            runner, model = self._runner_registry.resolve_for_role(
+                config.git_sync.conflict_resolver_role,
+                config.roles,
+            )
+        except Exception as exc:
+            self._worktree_manager.abort_merge(worktree_path)
+            err_msg = str(exc)
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id="git_sync",
+                    runner="git_sync",
+                    status="failure",
+                    error=err_msg,
+                ),
+            )
+            return False, None, err_msg
+
+        last_feedback: str | None = None
+        for attempt in range(1, max_attempts + 1):
+            prompt = _build_conflict_resolution_prompt(
+                task=task,
+                target_ref=merge_res.target_ref,
+                conflicted_files=merge_res.conflicted_files,
+                feedback=last_feedback,
+            )
+            result: RunResult = runner.run(
+                RunRequest(
+                    workspace_dir=worktree_path,
+                    prompt=prompt,
+                    model=model,
+                    timeout_sec=config.timeouts.agent_timeout_sec,
+                    read_only=False,
+                )
+            )
+            if result.status == RunStatus.COOLDOWN:
+                self._worktree_manager.abort_merge(worktree_path)
+                reason = result.error or "Rate limit / cooldown"
+                self._store.record_step_run(
+                    task.task_id,
+                    StepRunInput(
+                        stage_id="git_sync",
+                        role=config.git_sync.conflict_resolver_role,
+                        runner=result.runner or runner.name,
+                        model=result.model or model,
+                        attempt=attempt,
+                        exit_code=result.exit_code,
+                        status="cooldown",
+                        duration_sec=result.duration_sec,
+                        input_tokens=result.input_tokens,
+                        output_tokens=result.output_tokens,
+                        cached_tokens=result.cached_tokens,
+                        cost_usd=result.cost_usd,
+                        error=reason,
+                    ),
+                )
+                if allow_cooldown_pause:
+                    paused = self._store.pause_for_cooldown(
+                        task.task_id,
+                        retry_after=_compute_retry_after_iso(result.retry_after_sec),
+                        reason=reason,
+                    )
+                    self._emit_notification(paused, "task_paused_cooldown", reason)
+                    return False, paused, reason
+                return False, None, reason
+
+            if result.status in {RunStatus.ERROR, RunStatus.TIMEOUT}:
+                last_feedback = (
+                    result.error or result.output or f"Conflict resolver '{runner.name}' failed."
+                )
+                self._store.record_step_run(
+                    task.task_id,
+                    StepRunInput(
+                        stage_id="git_sync",
+                        role=config.git_sync.conflict_resolver_role,
+                        runner=result.runner or runner.name,
+                        model=result.model or model,
+                        attempt=attempt,
+                        exit_code=result.exit_code,
+                        status="failure",
+                        duration_sec=result.duration_sec,
+                        input_tokens=result.input_tokens,
+                        output_tokens=result.output_tokens,
+                        cached_tokens=result.cached_tokens,
+                        cost_usd=result.cost_usd,
+                        error=last_feedback,
+                    ),
+                )
+                continue
+
+            checks_passed, check_err = self._run_enabled_command_checks(worktree_path, config)
+            if not checks_passed:
+                last_feedback = check_err or "Deterministic checks failed after conflict resolve."
+                self._store.record_step_run(
+                    task.task_id,
+                    StepRunInput(
+                        stage_id="git_sync",
+                        role=config.git_sync.conflict_resolver_role,
+                        runner=result.runner or runner.name,
+                        model=result.model or model,
+                        attempt=attempt,
+                        exit_code=result.exit_code,
+                        status="failure",
+                        duration_sec=result.duration_sec,
+                        input_tokens=result.input_tokens,
+                        output_tokens=result.output_tokens,
+                        cached_tokens=result.cached_tokens,
+                        cost_usd=result.cost_usd,
+                        error=last_feedback,
+                    ),
+                )
+                continue
+
+            try:
+                commit_sha = self._worktree_manager.complete_merge(
+                    worktree_path,
+                    conflicted_files=merge_res.conflicted_files,
+                )
+            except WorktreeError as exc:
+                last_feedback = str(exc)
+                self._store.record_step_run(
+                    task.task_id,
+                    StepRunInput(
+                        stage_id="git_sync",
+                        role=config.git_sync.conflict_resolver_role,
+                        runner=result.runner or runner.name,
+                        model=result.model or model,
+                        attempt=attempt,
+                        exit_code=result.exit_code,
+                        status="failure",
+                        duration_sec=result.duration_sec,
+                        input_tokens=result.input_tokens,
+                        output_tokens=result.output_tokens,
+                        cached_tokens=result.cached_tokens,
+                        cost_usd=result.cost_usd,
+                        error=last_feedback,
+                    ),
+                )
+                continue
+
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id="git_sync",
+                    role=config.git_sync.conflict_resolver_role,
+                    runner="git_sync",
+                    model=result.model or model,
+                    attempt=attempt,
+                    exit_code=result.exit_code,
+                    status="success",
+                    duration_sec=result.duration_sec,
+                    input_tokens=result.input_tokens,
+                    output_tokens=result.output_tokens,
+                    cached_tokens=result.cached_tokens,
+                    cost_usd=result.cost_usd,
+                    summary=f"Resolved conflicts with {merge_res.target_ref} ({commit_sha})",
+                ),
+            )
+            return True, None, None
+
+        self._worktree_manager.abort_merge(worktree_path)
+        err_msg = last_feedback or f"Failed to resolve conflicts with {merge_res.target_ref}."
+        self._store.record_step_run(
+            task.task_id,
+            StepRunInput(
+                stage_id="git_sync",
+                runner="git_sync",
+                status="failure",
+                error=err_msg,
+            ),
+        )
+        return False, None, err_msg
+
+    def _maybe_auto_prune(
+        self,
+        task: TaskRecord,
+        worktree_path: Path,
+        config: FactoryConfig | None,
+    ) -> None:
+        """Best-effort cleanup of a clean worktree after task completion when enabled."""
+        if config is None or not config.git_sync.auto_prune_after_complete:
+            return
+        if task.status != TaskStatus.COMPLETED:
+            return
+        try:
+            if not worktree_path.exists():
+                return
+            if self._worktree_manager.is_worktree_dirty(worktree_path):
+                return
+            repo_path = Path(task.repo_path) if task.repo_path else worktree_path.parent
+            self._worktree_manager.remove_worktree(
+                repo_path,
+                worktree_path,
+                delete_branch=False,
+            )
+        except Exception:
+            pass
 
     def _finalize_completed(
         self,
@@ -1124,6 +1529,17 @@ class SddPipelineOrchestrator:
             and current_task.branch_name
         ):
             stage_id = final_stage or current_task.current_stage
+            synced, paused_task, sync_err = self._sync_before_push(
+                current_task,
+                worktree_path,
+                config,
+                allow_cooldown_pause=True,
+            )
+            if paused_task is not None:
+                return paused_task
+            if not synced:
+                err_msg = sync_err or "Pre-push Git sync failed."
+                return self._fail_task(task_id, current_stage=stage_id, error=err_msg)
             try:
                 res = self._pr_delivery.deliver_pr(
                     worktree_path=worktree_path,
@@ -1146,14 +1562,7 @@ class SddPipelineOrchestrator:
                         error=str(exc),
                     ),
                 )
-                failed = self._store.transition_task(
-                    task_id,
-                    TaskStatus.FAILED,
-                    current_stage=stage_id,
-                    error=err_msg,
-                )
-                self._emit_notification(failed, "task_failed", err_msg)
-                return failed
+                return self._fail_task(task_id, current_stage=stage_id, error=err_msg)
             pr_url = res.pr_url
             self._store.record_step_run(
                 task_id,
@@ -1172,4 +1581,5 @@ class SddPipelineOrchestrator:
             pr_url=pr_url,
         )
         self._emit_notification(completed, "task_completed", f"Task '{task_id}' completed.")
+        self._maybe_auto_prune(completed, worktree_path, config)
         return completed

@@ -33,7 +33,7 @@ class FactoryWorker:
         self,
         *,
         now_iso: str | None = None,
-        base_ref: str = "HEAD",
+        base_ref: str | None = None,
         auto_commit: bool = True,
     ) -> TaskRecord | None:
         """Claim and execute at most one runnable task from the queue."""
@@ -51,7 +51,7 @@ class FactoryWorker:
         max_tasks: int | None = None,
         max_cycles: int | None = None,
         recover_on_start: bool = True,
-        base_ref: str = "HEAD",
+        base_ref: str | None = None,
         auto_commit: bool = True,
         stop_requested: Callable[[], bool] | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,

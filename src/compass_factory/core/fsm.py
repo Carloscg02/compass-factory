@@ -16,6 +16,14 @@ class InvalidStateTransitionError(ValueError):
     """Raised when attempting an illegal Level-1 TaskStatus transition."""
 
 
+class InvalidDependencyError(ValueError):
+    """Raised when creating a task with an invalid or cyclic dependency."""
+
+
+class DependencyNotMetError(InvalidStateTransitionError):
+    """Raised when attempting to run a task before its parent dependency completes."""
+
+
 class InvalidPipelineConfigError(ValueError):
     """Raised when the Level-2 declarative pipeline stage graph is invalid."""
 
