@@ -3,16 +3,35 @@
 from __future__ import annotations
 
 from compass_factory.adapters.agy_runner import AgyCliRunner
+from compass_factory.adapters.docker_runner import DockerAgentRunner
 from compass_factory.adapters.opencode_runner import OpenCodeCliRunner
+from compass_factory.adapters.runner_common import CliAgentRunnerProtocol
+from compass_factory.core.models import DockerRunnerConfig
 from compass_factory.core.registry import RunnerRegistry
 
 
 def build_default_runner_registry(
     agy_binary: str = "agy",
     opencode_binary: str = "opencode",
+    docker_config: DockerRunnerConfig | None = None,
+    docker_binary: str = "docker",
 ) -> RunnerRegistry:
     """Create a RunnerRegistry pre-populated with default CLI agent runners."""
     registry = RunnerRegistry()
-    registry.register("agy", AgyCliRunner(binary=agy_binary))
-    registry.register("opencode", OpenCodeCliRunner(binary=opencode_binary))
+    runners: list[CliAgentRunnerProtocol] = [
+        AgyCliRunner(binary=agy_binary),
+        OpenCodeCliRunner(binary=opencode_binary),
+    ]
+    for runner in runners:
+        if docker_config is not None and docker_config.enabled:
+            registry.register(
+                runner.name,
+                DockerAgentRunner(
+                    inner=runner,
+                    config=docker_config,
+                    docker_binary=docker_binary,
+                ),
+            )
+        else:
+            registry.register(runner.name, runner)
     return registry

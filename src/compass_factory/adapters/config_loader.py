@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
 
+from compass_factory.adapters.docker_runner import (
+    SECRET_ENV_DENYLIST,
+    is_forbidden_mount_path,
+    is_valid_seccomp_profile,
+)
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, validate_pipeline_stages
 from compass_factory.core.models import (
     DeliveryConfig,
+    DockerMountSpec,
+    DockerRunnerConfig,
     FactoryConfig,
     PipelineStageConfig,
     RiskPolicyConfig,
@@ -246,6 +254,188 @@ def _parse_telegram(prev: TelegramConfig, raw: Any) -> TelegramConfig:
     )
 
 
+def _parse_strict_float(value: Any, field_name: str) -> float:
+    """Parse a non-boolean float field or raise ConfigLoadError."""
+    if isinstance(value, bool):
+        raise ConfigLoadError(f"'{field_name}' must be a number, not a boolean.")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigLoadError(f"'{field_name}' must be a valid number.") from exc
+    if math.isnan(parsed) or math.isinf(parsed):
+        raise ConfigLoadError(f"'{field_name}' must be finite.")
+    return parsed
+
+
+def _parse_strict_int(value: Any, field_name: str) -> int:
+    """Parse a non-boolean, non-float integer field or raise ConfigLoadError."""
+    if isinstance(value, bool):
+        raise ConfigLoadError(f"'{field_name}' must be an integer, not a boolean.")
+    if isinstance(value, float):
+        raise ConfigLoadError(f"'{field_name}' must be an integer, not a float.")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigLoadError(f"'{field_name}' must be a valid integer.") from exc
+
+
+def _validate_docker_config(config: DockerRunnerConfig) -> None:
+    """Enforce security and resource invariants on a DockerRunnerConfig."""
+    if config.enabled and not config.image.strip():
+        raise ConfigLoadError("'docker.image' must be non-empty when docker.enabled is true.")
+    if not config.network.strip():
+        raise ConfigLoadError("'docker.network' must be non-empty.")
+    if not config.memory_limit.strip():
+        raise ConfigLoadError("'docker.memory_limit' must be non-empty.")
+    if config.cpus <= 0 or math.isnan(config.cpus) or math.isinf(config.cpus):
+        raise ConfigLoadError("'docker.cpus' must be > 0.")
+    if config.pids_limit < 16:
+        raise ConfigLoadError("'docker.pids_limit' must be >= 16.")
+    if config.cleanup_timeout_sec <= 0:
+        raise ConfigLoadError("'docker.cleanup_timeout_sec' must be > 0.")
+    if not config.workdir_container.strip() or not PurePosixPath(
+        config.workdir_container
+    ).is_absolute():
+        raise ConfigLoadError("'docker.workdir_container' must be a non-empty absolute path.")
+
+    for mount in config.extra_mounts:
+        for label, raw_path in (("source", mount.source), ("target", mount.target)):
+            if not raw_path.strip() or not PurePosixPath(raw_path).is_absolute():
+                raise ConfigLoadError(
+                    f"'docker.extra_mounts.{label}' must be a non-empty absolute path."
+                )
+            if is_forbidden_mount_path(raw_path):
+                raise ConfigLoadError(
+                    f"Forbidden docker mount path '{raw_path}' in docker.extra_mounts.{label}."
+                )
+
+    for env_name in config.env_passthrough:
+        stripped = env_name.strip()
+        if not stripped:
+            raise ConfigLoadError("'docker.env_passthrough' entries must be non-empty strings.")
+        if stripped.upper() in SECRET_ENV_DENYLIST:
+            raise ConfigLoadError(
+                f"Forbidden secret variable '{stripped}' in docker.env_passthrough."
+            )
+
+    if config.seccomp_profile is not None and not is_valid_seccomp_profile(config.seccomp_profile):
+        raise ConfigLoadError(
+            "'docker.seccomp_profile' must be 'unconfined' or a valid non-forbidden absolute path."
+        )
+
+
+def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
+    """Merge and validate a docker YAML mapping onto an existing DockerRunnerConfig."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'docker' must be a mapping.")
+
+    image = (
+        ""
+        if "image" in raw and raw["image"] is None
+        else str(raw.get("image", prev.image)).strip()
+    )
+    network = (
+        ""
+        if "network" in raw and raw["network"] is None
+        else str(raw.get("network", prev.network)).strip()
+    )
+    memory_limit = (
+        ""
+        if "memory_limit" in raw and raw["memory_limit"] is None
+        else str(raw.get("memory_limit", prev.memory_limit)).strip()
+    )
+    cpus = (
+        _parse_strict_float(raw["cpus"], "docker.cpus")
+        if "cpus" in raw
+        else prev.cpus
+    )
+    pids_limit = (
+        _parse_strict_int(raw["pids_limit"], "docker.pids_limit")
+        if "pids_limit" in raw
+        else prev.pids_limit
+    )
+    cleanup_timeout_sec = (
+        _parse_strict_int(raw["cleanup_timeout_sec"], "docker.cleanup_timeout_sec")
+        if "cleanup_timeout_sec" in raw
+        else prev.cleanup_timeout_sec
+    )
+    if "user" in raw:
+        raw_user = raw["user"]
+        user = str(raw_user).strip() or None if raw_user is not None else None
+    else:
+        user = prev.user
+
+    if "seccomp_profile" in raw:
+        raw_seccomp = raw["seccomp_profile"]
+        if raw_seccomp is None:
+            seccomp_profile = None
+        elif isinstance(raw_seccomp, bool) or not isinstance(raw_seccomp, str):
+            raise ConfigLoadError("'docker.seccomp_profile' must be a string or null.")
+        else:
+            seccomp_profile = raw_seccomp.strip()
+            if not seccomp_profile:
+                raise ConfigLoadError("'docker.seccomp_profile' must be non-empty when set.")
+    else:
+        seccomp_profile = prev.seccomp_profile
+
+    workdir_container = (
+        ""
+        if "workdir_container" in raw and raw["workdir_container"] is None
+        else str(raw.get("workdir_container", prev.workdir_container)).strip()
+    )
+
+    extra_mounts = prev.extra_mounts
+    if "extra_mounts" in raw:
+        raw_mounts = raw["extra_mounts"]
+        if raw_mounts is None:
+            extra_mounts = ()
+        elif not isinstance(raw_mounts, (list, tuple)):
+            raise ConfigLoadError("'docker.extra_mounts' must be a list of mappings.")
+        else:
+            parsed_mounts: list[DockerMountSpec] = []
+            for item in raw_mounts:
+                if not isinstance(item, dict):
+                    raise ConfigLoadError("Each entry in 'docker.extra_mounts' must be a mapping.")
+                src = "" if item.get("source") is None else str(item.get("source")).strip()
+                tgt = "" if item.get("target") is None else str(item.get("target")).strip()
+                parsed_mounts.append(
+                    DockerMountSpec(
+                        source=src,
+                        target=tgt,
+                        read_only=bool(item.get("read_only", False)),
+                    )
+                )
+            extra_mounts = tuple(parsed_mounts)
+
+    env_passthrough = prev.env_passthrough
+    if "env_passthrough" in raw:
+        raw_env = raw["env_passthrough"]
+        if raw_env is None:
+            env_passthrough = ()
+        elif not isinstance(raw_env, (list, tuple)):
+            raise ConfigLoadError("'docker.env_passthrough' must be a list of variable names.")
+        else:
+            env_passthrough = tuple("" if item is None else str(item).strip() for item in raw_env)
+
+    docker_cfg = DockerRunnerConfig(
+        enabled=bool(raw.get("enabled", prev.enabled)),
+        image=image,
+        network=network,
+        memory_limit=memory_limit,
+        cpus=cpus,
+        pids_limit=pids_limit,
+        user=user,
+        workdir_container=workdir_container,
+        remove_container=bool(raw.get("remove_container", prev.remove_container)),
+        cleanup_timeout_sec=cleanup_timeout_sec,
+        seccomp_profile=seccomp_profile,
+        extra_mounts=extra_mounts,
+        env_passthrough=env_passthrough,
+    )
+    _validate_docker_config(docker_cfg)
+    return docker_cfg
+
+
 def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryConfig:
     """Overlay a parsed YAML layer onto an existing FactoryConfig."""
     db_path = Path(str(data["db_path"])) if data.get("db_path") is not None else config.db_path
@@ -328,6 +518,10 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
     if "telegram" in data and data["telegram"] is not None:
         telegram = _parse_telegram(telegram, data["telegram"])
 
+    docker = config.docker
+    if "docker" in data and data["docker"] is not None:
+        docker = _parse_docker(docker, data["docker"])
+
     return FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -339,6 +533,7 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
         risk_policy=risk_policy,
         delivery=delivery,
         telegram=telegram,
+        docker=docker,
     )
 
 
@@ -361,6 +556,7 @@ def load_factory_config(
         risk_policy=RiskPolicyConfig(),
         delivery=DeliveryConfig(),
         telegram=TelegramConfig(),
+        docker=DockerRunnerConfig(),
     )
 
     if global_config_path is not None and global_config_path.is_file():

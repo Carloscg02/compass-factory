@@ -88,6 +88,12 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
     cmd_table.add_row("commands.e2e_cmd", cfg.commands.e2e_cmd)
     cmd_table.add_row("risk_policy.auto_merge_low_risk", str(cfg.risk_policy.auto_merge_low_risk))
     cmd_table.add_row("risk_policy.max_diff_lines", str(cfg.risk_policy.max_diff_lines))
+    cmd_table.add_row("docker.enabled", str(cfg.docker.enabled))
+    cmd_table.add_row("docker.image", cfg.docker.image)
+    cmd_table.add_row("docker.network", cfg.docker.network)
+    cmd_table.add_row("docker.memory_limit", cfg.docker.memory_limit)
+    cmd_table.add_row("docker.cpus", str(cfg.docker.cpus))
+    cmd_table.add_row("docker.pids_limit", str(cfg.docker.pids_limit))
     console.print(cmd_table)
 
     stage_table = Table(title="Pipeline Stages")
@@ -351,7 +357,7 @@ def _build_orchestrator(
     orchestrator = SddPipelineOrchestrator(
         store=store,
         worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
-        runner_registry=build_default_runner_registry(),
+        runner_registry=build_default_runner_registry(docker_config=cfg.docker),
         checker=SubprocessChecker(),
         notifier=notifier if notifier is not None else _build_notifier(events_file),
         pr_delivery=pr_delivery if pr_delivery is not None else GhPrDelivery(),
@@ -939,7 +945,7 @@ def telegram_command(
     discovery_service = DiscoveryService(
         store=store,
         orchestrator=orchestrator,
-        runner_registry=build_default_runner_registry(),
+        runner_registry=build_default_runner_registry(docker_config=cfg.docker),
         worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
     )
     loader = CascadeConfigLoader()

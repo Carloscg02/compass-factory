@@ -1,0 +1,66 @@
+# Multi-architecture isolated turn runner image for compass-factory (linux/amd64, linux/arm64)
+FROM ubuntu:24.04
+
+ARG TARGETARCH=""
+ARG RUNNER_UID=1000
+ARG RUNNER_GID=1000
+ARG RUNNER_USER=compass
+ARG INSTALL_OPENCODE=false
+ARG OPENCODE_INSTALL_CMD=""
+ARG INSTALL_AGY=false
+ARG AGY_INSTALL_CMD=""
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/compass-venv/bin:/usr/local/bin:${PATH}"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        python3 \
+        python3-pip \
+        python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv /opt/compass-venv \
+    && /opt/compass-venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/compass-venv/bin/pip install --no-cache-dir pytest ruff
+
+# Optional parametrized CLI agent runtime installation for opencode and agy
+RUN if [ "${INSTALL_OPENCODE}" = "true" ] && [ -n "${OPENCODE_INSTALL_CMD}" ]; then \
+        sh -c "${OPENCODE_INSTALL_CMD}"; \
+    fi \
+    && if [ "${INSTALL_AGY}" = "true" ] && [ -n "${AGY_INSTALL_CMD}" ]; then \
+        sh -c "${AGY_INSTALL_CMD}"; \
+    fi
+
+# Create configurable non-root user (handling ubuntu:24.04 default UID/GID 1000 if present)
+RUN existing_group="$(getent group "${RUNNER_GID}" | cut -d: -f1 || true)" \
+    && if [ -n "${existing_group}" ] && [ "${existing_group}" != "${RUNNER_USER}" ]; then \
+        groupmod -n "${RUNNER_USER}" "${existing_group}"; \
+    elif [ -z "${existing_group}" ]; then \
+        groupadd --gid "${RUNNER_GID}" "${RUNNER_USER}"; \
+    fi \
+    && existing_user="$(getent passwd "${RUNNER_UID}" | cut -d: -f1 || true)" \
+    && if [ -n "${existing_user}" ] && [ "${existing_user}" != "${RUNNER_USER}" ]; then \
+        usermod -l "${RUNNER_USER}" -d "/var/lib/${RUNNER_USER}" -m "${existing_user}"; \
+    elif [ -z "${existing_user}" ]; then \
+        useradd --uid "${RUNNER_UID}" --gid "${RUNNER_GID}" --create-home --home-dir "/var/lib/${RUNNER_USER}" --shell /bin/bash "${RUNNER_USER}"; \
+    fi \
+    && mkdir -p \
+        /workspace \
+        "/var/lib/${RUNNER_USER}/.local/share" \
+        "/var/lib/${RUNNER_USER}/.local/state" \
+        "/var/lib/${RUNNER_USER}/.config" \
+        "/var/lib/${RUNNER_USER}/.cache" \
+    && chown -R "${RUNNER_UID}:${RUNNER_GID}" /workspace "/var/lib/${RUNNER_USER}"
+
+LABEL org.opencontainers.image.title="compass-factory-runner" \
+      org.opencontainers.image.description="Hardened non-root ephemeral agent runner image" \
+      compass.target.arch="${TARGETARCH}"
+
+WORKDIR /workspace
+USER ${RUNNER_USER}

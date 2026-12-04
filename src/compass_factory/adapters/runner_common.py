@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from compass_factory.core.models import RunRequest, RunResult, RunStatus
 
@@ -242,23 +242,40 @@ class ParsedCliPayload:
     error_message: str | None
 
 
-def run_cli_command(
+@runtime_checkable
+class CliAgentRunnerProtocol(Protocol):
+    """Contract for headless CLI runners wrap-able by DockerAgentRunner."""
+
+    name: str
+
+    @property
+    def default_cooldown_sec(self) -> int:
+        """Default cooldown delay when a rate-limit signal lacks an explicit duration."""
+        ...
+
+    def build_command(self, request: RunRequest) -> list[str]:
+        """Build CLI argument vector for the target runner."""
+        ...
+
+    def parse_stdout(self, stdout: str) -> ParsedCliPayload:
+        """Parse runner-specific stdout payload into normalized metrics and text."""
+        ...
+
+    def run(self, request: RunRequest) -> RunResult:
+        """Execute the agent turn and return a normalized RunResult."""
+        ...
+
+
+def normalize_subprocess_outcome(
     *,
+    outcome: SubprocessOutcome,
     runner_name: str,
     binary: str,
-    cmd: list[str],
     request: RunRequest,
     parser: Callable[[str], ParsedCliPayload],
     default_cooldown_sec: int = DEFAULT_COOLDOWN_SEC,
 ) -> RunResult:
-    """Execute a CLI runner command and normalize timeout, cooldown, error, and success."""
-    outcome = execute_subprocess(
-        cmd=cmd,
-        cwd=request.workspace_dir,
-        timeout_sec=request.timeout_sec,
-        env_overrides=request.env_overrides,
-    )
-
+    """Normalize a raw SubprocessOutcome into RunResult with cooldown and payload parsing."""
     if outcome.not_found:
         return RunResult(
             status=RunStatus.ERROR,
@@ -352,4 +369,30 @@ def run_cli_command(
         cost_usd=parsed.cost_usd,
         runner=runner_name,
         model=request.model,
+    )
+
+
+def run_cli_command(
+    *,
+    runner_name: str,
+    binary: str,
+    cmd: list[str],
+    request: RunRequest,
+    parser: Callable[[str], ParsedCliPayload],
+    default_cooldown_sec: int = DEFAULT_COOLDOWN_SEC,
+) -> RunResult:
+    """Execute a CLI runner command and normalize timeout, cooldown, error, and success."""
+    outcome = execute_subprocess(
+        cmd=cmd,
+        cwd=request.workspace_dir,
+        timeout_sec=request.timeout_sec,
+        env_overrides=request.env_overrides,
+    )
+    return normalize_subprocess_outcome(
+        outcome=outcome,
+        runner_name=runner_name,
+        binary=binary,
+        request=request,
+        parser=parser,
+        default_cooldown_sec=default_cooldown_sec,
     )

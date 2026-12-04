@@ -130,6 +130,34 @@ class TelegramConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class DockerMountSpec:
+    """Explicit host-to-container bind mount specification."""
+
+    source: str
+    target: str
+    read_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class DockerRunnerConfig:
+    """Per-turn container isolation settings for DockerAgentRunner."""
+
+    enabled: bool = False
+    image: str = "compass-factory-runner:latest"
+    network: str = "bridge"
+    memory_limit: str = "2g"
+    cpus: float = 1.0
+    pids_limit: int = 256
+    user: str | None = None
+    workdir_container: str = "/workspace"
+    remove_container: bool = True
+    cleanup_timeout_sec: int = 5
+    seccomp_profile: str | None = None
+    extra_mounts: tuple[DockerMountSpec, ...] = ()
+    env_passthrough: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class FactoryConfig:
     """Effective resolved configuration for a target repository."""
 
@@ -143,6 +171,7 @@ class FactoryConfig:
     risk_policy: RiskPolicyConfig = field(default_factory=RiskPolicyConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
+    docker: DockerRunnerConfig = field(default_factory=DockerRunnerConfig)
 
 
 @dataclass(frozen=True, slots=True)

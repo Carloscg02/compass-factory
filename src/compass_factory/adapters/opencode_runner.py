@@ -107,6 +107,15 @@ class OpenCodeCliRunner:
         self._binary = binary
         self._default_cooldown_sec = default_cooldown_sec
 
+    @property
+    def default_cooldown_sec(self) -> int:
+        """Default cooldown delay in seconds for rate-limited turns."""
+        return self._default_cooldown_sec
+
+    def parse_stdout(self, stdout: str) -> ParsedCliPayload:
+        """Parse raw `opencode` NDJSON stdout into a normalized ParsedCliPayload."""
+        return _parse_opencode_ndjson(stdout)
+
     def build_command(self, request: RunRequest) -> list[str]:
         """Build CLI argument vector for `opencode` honoring dir, read_only, and model defaults."""
         cmd = [
@@ -132,6 +141,6 @@ class OpenCodeCliRunner:
             binary=self._binary,
             cmd=self.build_command(request),
             request=request,
-            parser=_parse_opencode_ndjson,
+            parser=self.parse_stdout,
             default_cooldown_sec=self._default_cooldown_sec,
         )
