@@ -83,7 +83,7 @@ app = typer.Typer(
     help="Compass Factory: Orquestador SDD autónomo y auditable.",
     no_args_is_help=True,
 )
-console = Console(width=140)
+console = Console(width=140, markup=False)
 
 
 def _to_jsonable(value: Any) -> Any:

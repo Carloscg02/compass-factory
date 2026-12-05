@@ -95,3 +95,21 @@ def test_cli_status_lists_tasks_shows_detail_with_steps_and_handles_missing_task
 
     missing_res = runner.invoke(app, ["status", "task-999", "--db", str(db_path)])
     assert missing_res.exit_code != 0
+
+
+def test_cli_status_preserves_square_brackets_in_titles_without_rich_markup_stripping(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "factory.db"
+    store = SqliteTaskStore(db_path)
+    store.initialize()
+    title = "Add format_summary(stats: dict[str, float | int]) -> str"
+    store.create_task("task-brackets", repo_path="/repos/demo", title=title)
+
+    list_res = runner.invoke(app, ["status", "--db", str(db_path)])
+    assert list_res.exit_code == 0
+    assert "dict[str, float | int]" in list_res.stdout
+
+    detail_res = runner.invoke(app, ["status", "task-brackets", "--db", str(db_path)])
+    assert detail_res.exit_code == 0
+    assert "dict[str, float | int]" in detail_res.stdout
