@@ -9,6 +9,8 @@ factory.db*
 factory.yaml
 dist/
 build/
-docs/
+guides/
+docs/PRIVATE_LOCAL.md
+*.private.md
 .env
 .env.*

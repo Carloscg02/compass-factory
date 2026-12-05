@@ -30,4 +30,8 @@
    factory config
    factory workflows
    ```
-4. Consulta [`guides/`](guides/) y [`specs/`](specs/) para guías técnicas detalladas y especificaciones del proyecto.
+4. Consulta la memoria y especificaciones del proyecto:
+   - [`docs/brain/index.md`](docs/brain/index.md) — Mapa del proyecto, arquitectura ([`architecture.md`](docs/brain/architecture.md)) y módulos.
+   - [`docs/PRODUCT_INTENT.md`](docs/PRODUCT_INTENT.md) · [`docs/RESEARCH_NOTES.md`](docs/RESEARCH_NOTES.md) · [`docs/USER_FLOWS.md`](docs/USER_FLOWS.md) — Visión de producto, investigación técnica y flujos operativos.
+   - [`specs/`](specs/) — Especificaciones SDD, planes técnicos y tareas verificadas.
+   - *(Opcional en entorno local)*: [`docs/PRIVATE_LOCAL.md`](docs/PRIVATE_LOCAL.md) y `guides/` están excluidos de Git mediante `.gitignore` para mantener datos personales y guías de estudio fuera del remoto.
