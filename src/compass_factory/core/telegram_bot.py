@@ -19,6 +19,10 @@ from compass_factory.core.models import (
     TelegramUpdate,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.core.verification import (
+    deserialize_verification_evidence,
+    format_evidence_compact_summary,
+)
 from compass_factory.core.workflows import (
     RUNTIME_KEY_ACTIVE_PRESET,
     RUNTIME_KEY_ROLE_OVERRIDES,
@@ -125,7 +129,7 @@ class TelegramBotService:
         default_line = str(self._default_repo) if self._default_repo is not None else "(none)"
         lines = [
             "Compass Factory Bot Commands:",
-            "/status [limit] - List recent tasks",
+            "/status [limit | task_id] - List recent tasks or inspect a task",
             "/logs <task_id> - Show task details and step runs",
             (
                 "/run <alias> [--workflow <name>] [--preset <name>] "
@@ -159,13 +163,29 @@ class TelegramBotService:
         return "\n".join(lines)
 
     def _cmd_status(self, arg: str) -> str:
-        limit = 10
-        if arg:
+        cleaned = arg.strip()
+        if cleaned:
             try:
-                limit = int(arg)
-            except ValueError as exc:
-                raise ValueError("Usage: /status [limit]") from exc
+                limit = int(cleaned)
+            except ValueError:
+                task = self._store.get_task(cleaned)
+                if task is None:
+                    raise LookupError(f"Task '{cleaned}' not found.") from None
+                evidence = deserialize_verification_evidence(task.verification_evidence_json)
+                lines = [
+                    f"Task {task.task_id}: {task.title}",
+                    f"Workflow: {task.workflow_name} | Status: {task.status.value} | "
+                    f"Stage: {task.current_stage} | Cost: ${task.total_cost_usd:.4f}",
+                ]
+                if task.pr_url:
+                    lines.append(f"PR: {task.pr_url}")
+                if task.error:
+                    lines.append(f"Error: {task.error}")
+                lines.append(f"Evidence: {format_evidence_compact_summary(evidence)}")
+                return "\n".join(lines)
             limit = max(1, min(limit, 50))
+        else:
+            limit = 10
         tasks = self._store.list_tasks(limit=limit)
         if not tasks:
             return "No tasks found."
@@ -208,6 +228,9 @@ class TelegramBotService:
             lines.append(f"Depends on: {task.depends_on_task_id}")
         if task.error:
             lines.append(f"Error: {task.error}")
+        evidence = deserialize_verification_evidence(task.verification_evidence_json)
+        if evidence is not None:
+            lines.append(f"Evidence: {format_evidence_compact_summary(evidence)}")
         if not steps:
             lines.append("No step runs recorded.")
         else:

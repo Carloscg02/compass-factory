@@ -370,7 +370,7 @@ def test_builtin_compass_odd_profile_and_brain_alignment_prompts() -> None:
     ]
     by_id = {s.id: s for s in compass_odd.stages}
     assert by_id["explore"].handoff_output is True
-    assert by_id["verify"].commands == ("test_cmd", "lint_cmd", "compass check")
+    assert by_id["verify"].commands == ("test_cmd", "lint_cmd", "e2e_cmd", "compass check")
     assert by_id["review"].risk_tiered_review is True
     assert by_id["review"].max_retries == 1
     assert by_id["consolidate"].read_only is False
@@ -451,7 +451,7 @@ def test_orchestrator_runs_compass_odd_end_to_end_with_compass_check_and_consoli
         "consolidate",
         "risk_gate",
     ]
-    assert commands_seen == [("test_cmd", "lint_cmd", "compass check")]
+    assert commands_seen == [("test_cmd", "lint_cmd", "e2e_cmd", "compass check")]
     assert len(review_prompts) == 1
     assert "RDD Tier: medium" in review_prompts[0]
 

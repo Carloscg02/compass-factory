@@ -340,6 +340,7 @@ class TaskRecord:
     workflow_name: str = "sdd"
     model_preset: str | None = None
     role_overrides_json: str | None = None
+    verification_evidence_json: str | None = None
 
 
 class DiscoveryStatus(StrEnum):
@@ -496,6 +497,65 @@ class StageCheckReport:
 
 
 @dataclass(frozen=True, slots=True)
+class FileDiffDetail:
+    """Per-file Git diff metadata including added content lines for anti-gaming checks."""
+
+    path: str
+    status: str
+    added_lines: int
+    deleted_lines: int
+    added_content_lines: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TamperingReport:
+    """Deterministic Anti-Gaming inspection report over a candidate diff."""
+
+    flagged: bool
+    deleted_test_files: tuple[str, ...] = ()
+    modified_test_files: tuple[str, ...] = ()
+    added_skip_markers: tuple[str, ...] = ()
+    modified_check_configs: tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CheckEvidenceItem:
+    """Normalized deterministic verification check record."""
+
+    command: str
+    passed: bool
+    exit_code: int
+    duration_sec: float
+    error_excerpt: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceArtifact:
+    """Extensible reference to a verification artifact (e.g. screenshot or video)."""
+
+    path: str
+    kind: str
+    mime_type: str | None = None
+    size_bytes: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationEvidence:
+    """Structured verification and anti-gaming receipt for a pipeline task."""
+
+    stage_id: str
+    checks: tuple[CheckEvidenceItem, ...] = ()
+    all_checks_passed: bool = True
+    tampering: TamperingReport = field(default_factory=lambda: TamperingReport(flagged=False))
+    risk_level: RiskLevel | None = None
+    triggered_risk_rules: tuple[str, ...] = ()
+    exception_summary: str | None = None
+    artifacts: tuple[EvidenceArtifact, ...] = ()
+    recorded_at: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class RunRequest:
     """Provider-agnostic request for executing a single headless agent turn."""
 
@@ -542,6 +602,7 @@ class NotificationEvent:
     created_at: str
     pr_url: str | None = None
     decision_options: tuple[str, ...] = ()
+    evidence: VerificationEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -58,6 +58,11 @@ from compass_factory.core.models import (
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.telegram_bot import TelegramBotService
+from compass_factory.core.verification import (
+    deserialize_verification_evidence,
+    format_evidence_compact_summary,
+    verification_evidence_to_dict,
+)
 from compass_factory.core.worker import FactoryWorker
 from compass_factory.core.workflows import (
     RUNTIME_KEY_ACTIVE_PRESET,
@@ -94,6 +99,16 @@ def _to_jsonable(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_to_jsonable(item) for item in value]
     return value
+
+
+def _task_to_jsonable(task: TaskRecord) -> dict[str, Any]:
+    """Convert TaskRecord to JSON-ready dict including structured verification_evidence."""
+    payload = dict(_to_jsonable(task))
+    evidence = deserialize_verification_evidence(task.verification_evidence_json)
+    payload["verification_evidence"] = (
+        verification_evidence_to_dict(evidence) if evidence is not None else None
+    )
+    return payload
 
 
 def _render_config_tables(cfg: FactoryConfig) -> None:
@@ -238,9 +253,27 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
         f"{task.total_input_tokens}/{task.total_output_tokens}/{task.total_cached_tokens}",
     )
     detail.add_row("total_cost_usd", f"{task.total_cost_usd:.4f}")
+    evidence = deserialize_verification_evidence(task.verification_evidence_json)
+    if evidence is not None:
+        detail.add_row("verification_evidence", format_evidence_compact_summary(evidence))
     if task.error:
         detail.add_row("error", task.error)
     console.print(detail)
+
+    if evidence is not None and evidence.checks:
+        checks_table = Table(title="Verification Checks")
+        checks_table.add_column("Command", style="cyan", overflow="fold")
+        checks_table.add_column("Status")
+        checks_table.add_column("Exit Code")
+        checks_table.add_column("Duration")
+        for check in evidence.checks:
+            checks_table.add_row(
+                check.command,
+                "PASS" if check.passed else "FAIL",
+                str(check.exit_code),
+                f"{check.duration_sec:.2f}s",
+            )
+        console.print(checks_table)
 
     if not steps:
         typer.echo("No step runs recorded.")
@@ -335,18 +368,33 @@ def status_command(
         Path,
         typer.Option("--db", help="Path to SQLite factory.db."),
     ] = Path("factory.db"),
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit task status and verification evidence as JSON."),
+    ] = False,
 ) -> None:
     """List queued/executed tasks or inspect a single task and its step runs."""
     if task_id is None:
         if not db.is_file():
-            typer.echo("No tasks found.")
+            if json_output:
+                typer.echo("[]")
+            else:
+                typer.echo("No tasks found.")
             return
         store = SqliteTaskStore(db)
         store.initialize()
-        _render_task_list(store.list_tasks())
+        tasks = store.list_tasks()
+        if json_output:
+            typer.echo(json.dumps([_task_to_jsonable(t) for t in tasks], indent=2))
+            return
+        _render_task_list(tasks)
         return
 
     task, steps = _require_task_with_steps(db, task_id)
+    if json_output:
+        payload = {**_task_to_jsonable(task), "steps": _to_jsonable(steps)}
+        typer.echo(json.dumps(payload, indent=2))
+        return
     _render_task_detail(task, steps)
 
 
@@ -505,7 +553,7 @@ def _emit_task_output(
 ) -> None:
     """Render a task and its step runs in JSON or Rich table format."""
     if json_output:
-        payload = {**_to_jsonable(task), "steps": _to_jsonable(steps)}
+        payload = {**_task_to_jsonable(task), "steps": _to_jsonable(steps)}
         typer.echo(json.dumps(payload, indent=2))
     else:
         _render_task_detail(task, steps)

@@ -34,6 +34,7 @@ stages:
     commands:
       - test_cmd
       - lint_cmd
+      - e2e_cmd
       - compass check
     on_failure_goto: build
     max_retries: 2

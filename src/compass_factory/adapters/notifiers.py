@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from compass_factory.core.models import NotificationEvent, TelegramInlineButton
+from compass_factory.core.verification import format_evidence_compact_summary
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.telegram import TelegramClientPort
 
@@ -42,6 +43,12 @@ class JsonlFileNotifier:
         self._file_path.parent.mkdir(parents=True, exist_ok=True)
         payload = asdict(event)
         payload["status"] = event.status.value
+        if (
+            event.evidence is not None
+            and event.evidence.risk_level is not None
+            and isinstance(payload.get("evidence"), dict)
+        ):
+            payload["evidence"]["risk_level"] = event.evidence.risk_level.value
         with self._file_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
@@ -97,6 +104,10 @@ class TelegramNotifier:
         redundant_done = f"Task '{event.task_id}' completed."
         if msg and not (event.event_type == "task_completed" and msg == redundant_done):
             lines.extend(["", msg])
+        if event.evidence is not None:
+            summary_line = format_evidence_compact_summary(event.evidence)
+            if summary_line not in msg:
+                lines.append(f"🧪 {summary_line}")
         if event.pr_url:
             lines.append(f"🔗 {event.pr_url}")
         lines.append(f"🆔 {event.task_id} · 💰 ${event.total_cost_usd:.4f}")

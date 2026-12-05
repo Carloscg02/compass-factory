@@ -1,0 +1,17 @@
+# Ideas Pospuestas / Diferidas (`deferred.md`)
+
+> **Regla de lectura (O(1) bajo demanda)**: NO cargar este archivo en sesiones rutinarias. Consultar **únicamente** cuando el usuario pida explícitamente retomar o evaluar alguna idea archivada/pospuesta.
+
+---
+
+## 1. Holdout Scenarios (Pruebas Externas Invisibles al Builder)
+- **Origen**: Exploración de *Verification Engineering* previa a la Spec 11 (2026-12-05; referencias StrongDM Software Factory / Addy Osmani).
+- **Qué es**: Mantener una carpeta de escenarios de aceptación críticos **fuera del repositorio** (`holdout_dir` + `holdout_cmd` en `factory.yaml`, nunca montada durante `build` en `DockerAgentRunner`) ejecutada solo durante `check`/`verify` con feedback conductual saneado, para impedir que el Builder haga *overfitting* leyendo los tests del repo.
+- **Por qué se pospone**: Requiere mantenimiento humano paralelo de tests fuera del Git del proyecto. Solo compensa en proyectos críticos de alto impacto o cuando se quiera operar `auto_merge_low_risk: true` con muy alta autonomía.
+- **Cuándo retomarlo**: Cuando exista al menos un repositorio real de negocio crítico en producción operado por `compass-factory` donde los tests in-repo + Anti-Gaming + Auditor 4R no basten.
+
+## 2. Checks Condicionales al Riesgo y Políticas de Bloqueo Estricto (`high_risk_checks` / `tampering_policy: block`)
+- **Origen**: Diseño exploratorio de la Spec 11 (2026-12-05).
+- **Qué es**: Añadir `extra_checks` / `high_risk_checks` declarativos (p. ej. *mutation testing* acotado al diff como `mutmut` solo en cambios `HIGH_RISK`, o *property-based testing* pesado) y un modo `tampering_policy: block` con escape hatch `--allow-check-edits`.
+- **Por qué se pospone**: Evitar sobreingeniería y perillas de configuración prematuras antes de observar patrones reales de fallo en proyectos externos (Spec 12).
+- **Cuándo retomarlo**: Si tras varias semanas de *dogfooding* en repos reales se detectan regresiones recurrentes que `test_cmd` + `lint_cmd` + `e2e_cmd` + Anti-Gaming (`HIGH_RISK`) + Auditor no atrapen.

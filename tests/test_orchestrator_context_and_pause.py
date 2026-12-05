@@ -54,9 +54,8 @@ class _FakeRunner:
                 encoding="utf-8",
             )
             (request.workspace_dir / "test_app.py").write_text(
-                "from app import add, mul\n\n"
-                "def test_add() -> None:\n    assert add(1, 2) == 3\n\n"
-                "def test_mul() -> None:\n    assert mul(2, 3) == 6\n",
+                "from app import add\n\ndef test_add() -> None:\n    assert add(1, 2) == 3\n\n"
+                "from app import mul\n\ndef test_mul() -> None:\n    assert mul(2, 3) == 6\n",
                 encoding="utf-8",
             )
             return RunResult(

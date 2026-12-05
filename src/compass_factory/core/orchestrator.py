@@ -6,6 +6,7 @@ import re
 import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -42,12 +43,24 @@ from compass_factory.core.models import (
     StageOutcome,
     StepRunInput,
     StepRunRecord,
+    TamperingReport,
     TaskRecord,
     TaskStatus,
+    VerificationEvidence,
     WorktreeSnapshot,
 )
 from compass_factory.core.registry import RunnerRegistry
 from compass_factory.core.risk_gate import evaluate_rdd_review_plan, evaluate_risk
+from compass_factory.core.verification import (
+    analyze_test_tampering,
+    build_verification_evidence,
+    deserialize_verification_evidence,
+    format_auditor_verification_context,
+    format_evidence_compact_summary,
+    format_exception_report,
+    format_pr_evidence_markdown,
+    serialize_verification_evidence,
+)
 from compass_factory.core.workflows import (
     deserialize_role_overrides,
     expects_audit_verdict,
@@ -133,6 +146,7 @@ def build_stage_prompt(
     decision_context: str | None = None,
     handoff_context: str | None = None,
     rdd_review_plan: RddReviewPlan | None = None,
+    verification_context: str | None = None,
 ) -> str:
     """Construct a contextual prompt for an AGENT pipeline stage."""
     decision_gate = is_decision_gate_stage(stage)
@@ -222,6 +236,8 @@ def build_stage_prompt(
                 ),
             ]
         )
+    if verification_context and verification_context.strip():
+        lines.extend(["", verification_context.strip()])
     if feedback:
         lines.extend(["", "Previous Stage Feedback / Failure Details:", feedback.strip()])
     return "\n".join(lines)
@@ -332,6 +348,7 @@ class SddPipelineOrchestrator:
         message: str,
         *,
         decision_options: tuple[str, ...] = (),
+        evidence: VerificationEvidence | None = None,
     ) -> None:
         """Best-effort emission of lifecycle NotificationEvent without aborting transitions."""
         if self._notifier is None:
@@ -348,11 +365,38 @@ class SddPipelineOrchestrator:
             created_at=datetime.now(UTC).isoformat(),
             pr_url=task.pr_url,
             decision_options=decision_options,
+            evidence=evidence,
         )
         try:
             self._notifier.notify(event)
         except Exception:
             pass
+
+    def _inspect_tampering(self, worktree_path: Path, base_ref: str) -> TamperingReport:
+        """Inspect worktree diff details for deterministic test/check tampering."""
+        inspect_fn = getattr(self._worktree_manager, "inspect_diff_details", None)
+        if inspect_fn is None:
+            return TamperingReport(flagged=False)
+        diff_details = inspect_fn(worktree_path, base_ref=base_ref)
+        return analyze_test_tampering(diff_details)
+
+    @staticmethod
+    def _load_task_evidence(task: TaskRecord | None) -> VerificationEvidence | None:
+        """Deserialize persisted VerificationEvidence from a TaskRecord if present."""
+        if task is None:
+            return None
+        return deserialize_verification_evidence(task.verification_evidence_json)
+
+    def _save_task_evidence(
+        self,
+        task_id: str,
+        evidence: VerificationEvidence,
+    ) -> TaskRecord | None:
+        """Persist VerificationEvidence JSON on the task row."""
+        save_fn = getattr(self._store, "save_verification_evidence", None)
+        if save_fn is None:
+            return self._store.get_task(task_id)
+        return save_fn(task_id, serialize_verification_evidence(evidence))
 
     def enqueue_task(
         self,
@@ -437,14 +481,29 @@ class SddPipelineOrchestrator:
         return cascaded
 
     def _fail_task(self, task_id: str, *, current_stage: str, error: str) -> TaskRecord:
-        """Transition a task to FAILED, emit notification, and cascade to dependents."""
+        """Transition a task to FAILED, emit Exception Report, and cascade to dependents."""
+        existing = self._store.get_task(task_id)
+        evidence = self._load_task_evidence(existing)
+        if evidence is not None:
+            evidence = replace(evidence, exception_summary=error)
+            self._save_task_evidence(task_id, evidence)
+        attempts = sum(
+            1 for step in self._store.list_step_runs(task_id) if step.stage_id == current_stage
+        )
+        exc_report = format_exception_report(
+            task_id=task_id,
+            stage_id=current_stage,
+            error=error,
+            evidence=evidence,
+            attempts=attempts or None,
+        )
         failed = self._store.transition_task(
             task_id,
             TaskStatus.FAILED,
             current_stage=current_stage,
             error=error,
         )
-        self._emit_notification(failed, "task_failed", error)
+        self._emit_notification(failed, "task_failed", exc_report, evidence=evidence)
         self._cascade_dependency_failure(task_id, error)
         return failed
 
@@ -593,6 +652,7 @@ class SddPipelineOrchestrator:
             return updated
 
         pr_url = task.pr_url
+        evidence = self._load_task_evidence(task)
         if (
             self._pr_delivery is not None
             and effective_config is not None
@@ -609,11 +669,15 @@ class SddPipelineOrchestrator:
             if not synced:
                 raise PrDeliveryError(sync_err or "Pre-push Git sync failed.")
             try:
+                pr_body = (
+                    f"Task ID: {task.task_id}\n\nApproved: {summary}\n\n"
+                    f"{format_pr_evidence_markdown(evidence)}"
+                )
                 res = self._pr_delivery.deliver_pr(
                     worktree_path=Path(task.worktree_path),
                     branch_name=task.branch_name,
                     title=task.title,
-                    body=f"Task ID: {task.task_id}\n\nApproved: {summary}",
+                    body=pr_body,
                     delivery_config=effective_config.delivery,
                     draft=False,
                     auto_merge=False,
@@ -647,7 +711,7 @@ class SddPipelineOrchestrator:
             current_stage=task.current_stage,
             pr_url=pr_url,
         )
-        self._emit_notification(completed, "task_approved", summary)
+        self._emit_notification(completed, "task_approved", summary, evidence=evidence)
         if task.worktree_path:
             self._maybe_auto_prune(completed, Path(task.worktree_path), effective_config)
         return completed
@@ -953,6 +1017,7 @@ class SddPipelineOrchestrator:
                     attempt=attempt,
                     worktree_path=worktree_path,
                     config=config,
+                    base_ref=base_ref,
                 )
             elif current_stage.kind == StageKind.GATE:
                 gate_result, auto_merge_allowed = self._run_gate_stage(
@@ -1118,6 +1183,11 @@ class SddPipelineOrchestrator:
         handoff_context: str | None = None,
     ) -> tuple[StageOutcome, str | None, TaskRecord | None, HumanDecisionPrompt | None]:
         rdd_plan: RddReviewPlan | None = None
+        audit_mode = expects_audit_verdict(stage)
+        tampering: TamperingReport | None = None
+        if stage.risk_tiered_review or audit_mode:
+            tampering = self._inspect_tampering(worktree_path, base_ref)
+
         if stage.risk_tiered_review:
             changed_files, added_lines, deleted_lines = self._worktree_manager.inspect_diff(
                 worktree_path, base_ref=base_ref
@@ -1127,6 +1197,7 @@ class SddPipelineOrchestrator:
                 added_lines=added_lines,
                 deleted_lines=deleted_lines,
                 policy=config.risk_policy,
+                tampering=tampering,
             )
             if rdd_plan.skip_reviewer:
                 self._store.record_step_run(
@@ -1153,6 +1224,12 @@ class SddPipelineOrchestrator:
             if is_decision_gate_stage(stage)
             else None
         )
+        verification_context: str | None = None
+        if audit_mode:
+            fresh_task = self._store.get_task(task.task_id) or task
+            latest_evidence = self._load_task_evidence(fresh_task)
+            verification_context = format_auditor_verification_context(latest_evidence, tampering)
+
         prompt = build_stage_prompt(
             stage,
             task,
@@ -1160,6 +1237,7 @@ class SddPipelineOrchestrator:
             decision_context=decision_context,
             handoff_context=handoff_context if not stage.handoff_output else None,
             rdd_review_plan=rdd_plan,
+            verification_context=verification_context,
         )
         result: RunResult = runner.run(
             RunRequest(
@@ -1256,6 +1334,7 @@ class SddPipelineOrchestrator:
         attempt: int,
         worktree_path: Path,
         config: FactoryConfig,
+        base_ref: str = "HEAD",
     ) -> tuple[StageOutcome, str | None]:
         report = self._checker.run_commands(
             workspace_dir=worktree_path,
@@ -1268,6 +1347,14 @@ class SddPipelineOrchestrator:
             (item.exit_code for item in report.results if not item.passed),
             1,
         )
+        tampering = self._inspect_tampering(worktree_path, base_ref)
+        evidence = build_verification_evidence(
+            stage_id=stage.id,
+            checks=report.results,
+            tampering=tampering,
+            exception_summary=report.failure_summary,
+        )
+        self._save_task_evidence(task.task_id, evidence)
         self._store.record_step_run(
             task.task_id,
             StepRunInput(
@@ -1301,12 +1388,33 @@ class SddPipelineOrchestrator:
         changed_files, added_lines, deleted_lines = self._worktree_manager.inspect_diff(
             worktree_path, base_ref=base_ref
         )
+        tampering = self._inspect_tampering(worktree_path, base_ref)
         evaluation = evaluate_risk(
             changed_files=changed_files,
             added_lines=added_lines,
             deleted_lines=deleted_lines,
             policy=config.risk_policy,
+            tampering=tampering,
         )
+        fresh_task = self._store.get_task(task.task_id) or task
+        prior_evidence = self._load_task_evidence(fresh_task)
+        if prior_evidence is not None:
+            evidence = replace(
+                prior_evidence,
+                tampering=tampering,
+                risk_level=evaluation.level,
+                triggered_risk_rules=evaluation.triggered_rules,
+            )
+        else:
+            evidence = build_verification_evidence(
+                stage_id=stage.id,
+                checks=(),
+                tampering=tampering,
+                risk_level=evaluation.level,
+                triggered_risk_rules=evaluation.triggered_rules,
+            )
+        self._save_task_evidence(task.task_id, evidence)
+
         rules_text = ", ".join(evaluation.triggered_rules) if evaluation.triggered_rules else "none"
         summary = (
             f"{evaluation.level.value}: {len(evaluation.changed_files)} file(s), "
@@ -1331,7 +1439,7 @@ class SddPipelineOrchestrator:
                     worktree_path, f"factory({task.task_id}): {task.title}"
                 )
             pr_url = task.pr_url
-            notify_msg = summary
+            notify_msg = f"{summary}\n{format_evidence_compact_summary(evidence)}"
             if (
                 self._pr_delivery is not None
                 and config.delivery.enabled
@@ -1347,14 +1455,18 @@ class SddPipelineOrchestrator:
                 if paused_task is not None:
                     return paused_task, False
                 if not synced:
-                    notify_msg = f"{summary} (PR delivery warning: {sync_err})"
+                    notify_msg = f"{notify_msg} (PR delivery warning: {sync_err})"
                 else:
                     try:
+                        pr_body = (
+                            f"Task ID: {task.task_id}\n\n{summary}\n\n"
+                            f"{format_pr_evidence_markdown(evidence)}"
+                        )
                         res = self._pr_delivery.deliver_pr(
                             worktree_path=worktree_path,
                             branch_name=task.branch_name,
                             title=task.title,
-                            body=f"Task ID: {task.task_id}\n\n{summary}",
+                            body=pr_body,
                             delivery_config=config.delivery,
                             draft=True,
                             auto_merge=False,
@@ -1370,7 +1482,7 @@ class SddPipelineOrchestrator:
                                 error=str(exc),
                             ),
                         )
-                        notify_msg = f"{summary} (PR delivery warning: {exc})"
+                        notify_msg = f"{notify_msg} (PR delivery warning: {exc})"
                     else:
                         pr_url = res.pr_url
                         self._store.record_step_run(
@@ -1389,7 +1501,12 @@ class SddPipelineOrchestrator:
                 current_stage=stage.id,
                 pr_url=pr_url,
             )
-            self._emit_notification(awaiting, "task_awaiting_approval", notify_msg)
+            self._emit_notification(
+                awaiting,
+                "task_awaiting_approval",
+                notify_msg,
+                evidence=evidence,
+            )
             return awaiting, False
         return None, evaluation.auto_merge_allowed
 
@@ -1700,6 +1817,7 @@ class SddPipelineOrchestrator:
 
         current_task = self._store.get_task(task_id)
         pr_url = current_task.pr_url if current_task is not None else None
+        evidence = self._load_task_evidence(current_task)
         if (
             self._pr_delivery is not None
             and config is not None
@@ -1720,11 +1838,15 @@ class SddPipelineOrchestrator:
                 err_msg = sync_err or "Pre-push Git sync failed."
                 return self._fail_task(task_id, current_stage=stage_id, error=err_msg)
             try:
+                pr_body = (
+                    f"Task ID: {task_id}\n\nCompleted via compass-factory.\n\n"
+                    f"{format_pr_evidence_markdown(evidence)}"
+                )
                 res = self._pr_delivery.deliver_pr(
                     worktree_path=worktree_path,
                     branch_name=current_task.branch_name,
                     title=title,
-                    body=f"Task ID: {task_id}\n\nCompleted via compass-factory.",
+                    body=pr_body,
                     delivery_config=config.delivery,
                     draft=False,
                     auto_merge=auto_merge,
@@ -1759,6 +1881,11 @@ class SddPipelineOrchestrator:
             current_stage=final_stage,
             pr_url=pr_url,
         )
-        self._emit_notification(completed, "task_completed", f"Task '{task_id}' completed.")
+        self._emit_notification(
+            completed,
+            "task_completed",
+            f"Task '{task_id}' completed.",
+            evidence=evidence,
+        )
         self._maybe_auto_prune(completed, worktree_path, config)
         return completed

@@ -112,6 +112,14 @@ class TaskStorePort(Protocol):
         """Update active stage or worktree metadata on a RUNNING task."""
         ...
 
+    def save_verification_evidence(
+        self,
+        task_id: str,
+        evidence_json: str | None,
+    ) -> TaskRecord:
+        """Persist serialized VerificationEvidence JSON for a task."""
+        ...
+
     def get_runtime_setting(self, scope: str, key: str) -> str | None:
         """Fetch a persisted runtime setting JSON string for (scope, key)."""
         ...

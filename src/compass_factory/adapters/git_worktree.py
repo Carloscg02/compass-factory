@@ -10,12 +10,14 @@ import subprocess
 from pathlib import Path
 
 from compass_factory.core.models import (
+    FileDiffDetail,
     GitSyncResult,
     MergeSyncResult,
     MergeSyncStatus,
     WorktreeInfo,
     WorktreeSnapshot,
 )
+from compass_factory.core.verification import is_test_path
 from compass_factory.ports.worktree_manager import WorktreeError, WorktreeSyncError
 
 _SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -203,6 +205,116 @@ def inspect_worktree_diff(
             added_lines += len(data.splitlines())
 
     return tuple(sorted(changed)), added_lines, deleted_lines
+
+
+def _extract_added_lines_for_file(
+    worktree_path: Path,
+    base_ref: str,
+    rel_path: str,
+) -> tuple[str, ...]:
+    """Extract added '+' lines (without leading '+') for a single tracked file diff."""
+    proc = _run_git(
+        worktree_path,
+        ["-c", "core.quotePath=false", "diff", "-U0", "--no-renames", base_ref, "--", rel_path],
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip()
+        raise WorktreeError(f"Failed to inspect added lines for {rel_path}: {detail}")
+
+    added: list[str] = []
+    in_hunk = False
+    for line in proc.stdout.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+            continue
+        if line.startswith("@@ "):
+            in_hunk = True
+            continue
+        if in_hunk and line.startswith("+"):
+            added.append(line[1:])
+    return tuple(added)
+
+
+def inspect_worktree_diff_details(
+    worktree_path: Path,
+    base_ref: str = "HEAD",
+) -> tuple[FileDiffDetail, ...]:
+    """Inspect per-file diff statuses, line counts, and added content lines for test files."""
+    resolved_wt = _ensure_git_repo(worktree_path)
+
+    status_proc = _run_git(
+        resolved_wt,
+        ["-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", base_ref],
+    )
+    if status_proc.returncode != 0:
+        detail = status_proc.stderr.strip() or status_proc.stdout.strip()
+        raise WorktreeError(
+            f"Failed to inspect git diff --name-status against {base_ref}: {detail}"
+        )
+
+    numstat_proc = _run_git(
+        resolved_wt,
+        ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", base_ref],
+    )
+    if numstat_proc.returncode != 0:
+        detail = numstat_proc.stderr.strip() or numstat_proc.stdout.strip()
+        raise WorktreeError(f"Failed to inspect git diff --numstat against {base_ref}: {detail}")
+
+    counts_by_path: dict[str, tuple[int, int]] = {}
+    for line in numstat_proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        raw_add, raw_del, rel_path = parts
+        add_count = int(raw_add) if raw_add.isdigit() else 0
+        del_count = int(raw_del) if raw_del.isdigit() else 0
+        counts_by_path[rel_path] = (add_count, del_count)
+
+    details_by_path: dict[str, FileDiffDetail] = {}
+    for line in status_proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        raw_status, rel_path = parts
+        status_code = raw_status.strip()[:1].upper() or "M"
+        add_count, del_count = counts_by_path.get(rel_path, (0, 0))
+        added_content: tuple[str, ...] = ()
+        if status_code != "D" and is_test_path(rel_path):
+            added_content = _extract_added_lines_for_file(resolved_wt, base_ref, rel_path)
+        details_by_path[rel_path] = FileDiffDetail(
+            path=rel_path,
+            status=status_code,
+            added_lines=add_count,
+            deleted_lines=del_count,
+            added_content_lines=added_content,
+        )
+
+    untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
+    for rel_path in untracked:
+        target = resolved_wt / rel_path
+        if not target.is_file():
+            continue
+        data = target.read_bytes()
+        if b"\x00" in data:
+            add_count = 0
+            added_content = ()
+        else:
+            text_lines = tuple(data.decode("utf-8", errors="replace").splitlines()) if data else ()
+            add_count = len(text_lines)
+            added_content = text_lines if is_test_path(rel_path) else ()
+        details_by_path[rel_path] = FileDiffDetail(
+            path=rel_path,
+            status="??",
+            added_lines=add_count,
+            deleted_lines=0,
+            added_content_lines=added_content,
+        )
+
+    return tuple(details_by_path[path] for path in sorted(details_by_path))
 
 
 def capture_worktree_snapshot(worktree_path: Path) -> WorktreeSnapshot:
@@ -532,6 +644,14 @@ class GitWorktreeManager:
     ) -> tuple[tuple[str, ...], int, int]:
         """Inspect tracked diff against base_ref plus untracked non-ignored files."""
         return inspect_worktree_diff(worktree_path=worktree_path, base_ref=base_ref)
+
+    def inspect_diff_details(
+        self,
+        worktree_path: Path,
+        base_ref: str = "HEAD",
+    ) -> tuple[FileDiffDetail, ...]:
+        """Inspect per-file diff statuses, line counts, and added content lines for test files."""
+        return inspect_worktree_diff_details(worktree_path=worktree_path, base_ref=base_ref)
 
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:
         """Capture tracked and untracked file contents prior to a read-only stage."""

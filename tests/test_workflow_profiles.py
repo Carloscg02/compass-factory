@@ -73,7 +73,7 @@ def test_builtin_sdd_and_odd_profiles_load_cleanly() -> None:
     assert odd_by_id["implement"].read_only is False
     assert should_inject_context_brief(odd_by_id["implement"]) is True
     assert odd_by_id["verify"].kind == StageKind.COMMAND
-    assert odd_by_id["verify"].commands == ("test_cmd", "lint_cmd")
+    assert odd_by_id["verify"].commands == ("test_cmd", "lint_cmd", "e2e_cmd")
     assert odd_by_id["verify"].on_failure_goto == "implement"
     assert odd_by_id["review"].read_only is True
     assert expects_audit_verdict(odd_by_id["review"]) is True

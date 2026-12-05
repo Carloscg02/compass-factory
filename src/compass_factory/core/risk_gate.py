@@ -11,6 +11,7 @@ from compass_factory.core.models import (
     RiskEvaluation,
     RiskLevel,
     RiskPolicyConfig,
+    TamperingReport,
 )
 
 CANONICAL_4R_LENSES: tuple[str, ...] = ("risk", "resilience", "readability", "reliability")
@@ -46,6 +47,7 @@ def evaluate_risk(
     added_lines: int,
     deleted_lines: int,
     policy: RiskPolicyConfig,
+    tampering: TamperingReport | None = None,
 ) -> RiskEvaluation:
     """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""
     normalized_files = tuple(
@@ -63,6 +65,13 @@ def evaluate_risk(
 
     if total_diff_lines > policy.max_diff_lines:
         triggered.append(f"max_diff_lines:{total_diff_lines}>{policy.max_diff_lines}")
+
+    if tampering is not None and tampering.flagged:
+        if tampering.reasons:
+            for reason in tampering.reasons:
+                triggered.append(f"test_tampering:{reason}")
+        else:
+            triggered.append("test_tampering:flagged")
 
     if triggered:
         return RiskEvaluation(
@@ -93,9 +102,16 @@ def evaluate_rdd_review_plan(
     added_lines: int,
     deleted_lines: int,
     policy: RiskPolicyConfig,
+    tampering: TamperingReport | None = None,
 ) -> RddReviewPlan:
     """Derive proportional 4R RDD review tier and lenses from a candidate diff."""
-    evaluation = evaluate_risk(changed_files, added_lines, deleted_lines, policy)
+    evaluation = evaluate_risk(
+        changed_files,
+        added_lines,
+        deleted_lines,
+        policy,
+        tampering=tampering,
+    )
 
     # Evaluate HIGH_RISK before doc-extension passive bypass so protected docs (e.g. AGENTS.md)
     # never skip independent review.

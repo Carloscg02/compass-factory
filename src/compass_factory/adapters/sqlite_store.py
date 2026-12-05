@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     depends_on_task_id TEXT,
     workflow_name TEXT NOT NULL DEFAULT 'sdd',
     model_preset TEXT,
-    role_overrides_json TEXT
+    role_overrides_json TEXT,
+    verification_evidence_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -179,6 +180,12 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         role_overrides_json=(
             str(row["role_overrides_json"])
             if "role_overrides_json" in row.keys() and row["role_overrides_json"] is not None
+            else None
+        ),
+        verification_evidence_json=(
+            str(row["verification_evidence_json"])
+            if "verification_evidence_json" in row.keys()
+            and row["verification_evidence_json"] is not None
             else None
         ),
     )
@@ -302,6 +309,8 @@ class SqliteTaskStore:
                 conn.execute("ALTER TABLE tasks ADD COLUMN model_preset TEXT;")
             if "role_overrides_json" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN role_overrides_json TEXT;")
+            if "verification_evidence_json" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN verification_evidence_json TEXT;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_depends_on ON tasks (depends_on_task_id);"
             )
@@ -783,6 +792,26 @@ class SqliteTaskStore:
                 WHERE task_id = ?;
                 """,
                 (current_stage, worktree_path, branch_name, pr_url, now, task_id),
+            )
+            return _row_to_task(self._require_task_row(conn, task_id))
+
+    def save_verification_evidence(
+        self,
+        task_id: str,
+        evidence_json: str | None,
+    ) -> TaskRecord:
+        """Persist serialized VerificationEvidence JSON for a task."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            self._require_task_row(conn, task_id)
+            conn.execute(
+                """
+                UPDATE tasks
+                SET verification_evidence_json = ?,
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (evidence_json, now, task_id),
             )
             return _row_to_task(self._require_task_row(conn, task_id))
 

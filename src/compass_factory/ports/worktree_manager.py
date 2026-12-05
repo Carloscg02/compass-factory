@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Protocol
 
 from compass_factory.core.models import (
+    FileDiffDetail,
     GitSyncResult,
     MergeSyncResult,
     WorktreeInfo,
@@ -54,6 +55,14 @@ class WorktreeManagerPort(Protocol):
         base_ref: str = "HEAD",
     ) -> tuple[tuple[str, ...], int, int]:
         """Return changed files, added lines, and deleted lines relative to base_ref."""
+        ...
+
+    def inspect_diff_details(
+        self,
+        worktree_path: Path,
+        base_ref: str = "HEAD",
+    ) -> tuple[FileDiffDetail, ...]:
+        """Return per-file diff statuses, line counts, and added test content lines."""
         ...
 
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:

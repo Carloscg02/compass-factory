@@ -43,6 +43,7 @@ stages:
     commands:
       - test_cmd
       - lint_cmd
+      - e2e_cmd
     on_failure_goto: implement
     max_retries: 2
   - id: review

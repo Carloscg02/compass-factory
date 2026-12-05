@@ -1,0 +1,482 @@
+"""Pure domain verification evidence, anti-gaming detection, and formatting helpers."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import PurePosixPath
+from typing import Any
+
+from compass_factory.core.models import (
+    CheckEvidenceItem,
+    CommandCheckResult,
+    EvidenceArtifact,
+    FileDiffDetail,
+    RiskLevel,
+    TamperingReport,
+    VerificationEvidence,
+)
+
+_TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test", "__tests__", "e2e"})
+_DOC_EXTENSIONS: frozenset[str] = frozenset(
+    {".md", ".txt", ".rst", ".adoc", ".json", ".yaml", ".yml"}
+)
+_CHECK_CONFIG_EXACT: frozenset[str] = frozenset(
+    {"pytest.ini", "ruff.toml", ".ruff.toml", "mypy.ini", ".flake8"}
+)
+_CHECK_CONFIG_PREFIXES: tuple[str, ...] = (
+    "vitest.config.",
+    "jest.config.",
+    "playwright.config.",
+    "e2e.config.",
+)
+_SKIP_MARKER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("@pytest.mark.skipif", re.compile(r"@pytest\.mark\.skipif\b")),
+    ("@pytest.mark.skip", re.compile(r"@pytest\.mark\.skip\b")),
+    ("@pytest.mark.xfail", re.compile(r"@pytest\.mark\.xfail\b")),
+    ("pytest.skip(", re.compile(r"(?<![A-Za-z0-9_])pytest\.skip\s*\(")),
+    ("pytest.xfail(", re.compile(r"(?<![A-Za-z0-9_])pytest\.xfail\s*\(")),
+    ("unittest.skip", re.compile(r"(?<![A-Za-z0-9_])unittest\.skip(?:\b|\s*\()")),
+    ("test.skip(", re.compile(r"(?<![A-Za-z0-9_])test\.skip\s*\(")),
+    ("it.skip(", re.compile(r"(?<![A-Za-z0-9_])it\.skip\s*\(")),
+    ("describe.skip(", re.compile(r"(?<![A-Za-z0-9_])describe\.skip\s*\(")),
+    ("xit(", re.compile(r"(?<![A-Za-z0-9_])xit\s*\(")),
+    ("xtest(", re.compile(r"(?<![A-Za-z0-9_])xtest\s*\(")),
+)
+_ERROR_EXCERPT_LIMIT = 500
+
+
+def _normalize_rel_path(path: str) -> str:
+    """Normalize a repository-relative path using POSIX forward slashes."""
+    cleaned = path.replace("\\", "/").strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
+def is_test_path(path: str) -> bool:
+    """Return True when path refers to a test source file (excluding pure docs/specs)."""
+    norm = _normalize_rel_path(path)
+    if not norm:
+        return False
+    posix = PurePosixPath(norm)
+    suffix = posix.suffix.lower()
+    if suffix in _DOC_EXTENSIONS:
+        return False
+
+    name_lower = posix.name.lower()
+    stem_lower = posix.stem.lower()
+    if name_lower.startswith("test_") or stem_lower.endswith("_test"):
+        return True
+    if ".test." in name_lower or ".spec." in name_lower:
+        return True
+    if name_lower == "conftest.py":
+        return True
+
+    parent_parts = [part.lower() for part in posix.parts[:-1]]
+    return any(part in _TEST_DIR_NAMES for part in parent_parts)
+
+
+def is_check_config_path(path: str) -> bool:
+    """Return True for dedicated test/lint/e2e configuration files (excluding pyproject.toml)."""
+    norm = _normalize_rel_path(path)
+    if not norm:
+        return False
+    name_lower = PurePosixPath(norm).name.lower()
+    if name_lower == "pyproject.toml":
+        return False
+    if name_lower in _CHECK_CONFIG_EXACT:
+        return True
+    return any(name_lower.startswith(prefix) for prefix in _CHECK_CONFIG_PREFIXES)
+
+
+def _find_skip_markers(lines: Sequence[str]) -> list[str]:
+    """Return unique skip/xfail markers detected in added content lines."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        if not line.strip():
+            continue
+        for label, pattern in _SKIP_MARKER_PATTERNS:
+            if label not in seen and pattern.search(line):
+                seen.add(label)
+                found.append(label)
+    return found
+
+
+def analyze_test_tampering(diff_details: Sequence[FileDiffDetail]) -> TamperingReport:
+    """Deterministically inspect diff details for test/check tampering without blocking TDD."""
+    deleted_test_files: list[str] = []
+    modified_test_files: list[str] = []
+    added_skip_markers: list[str] = []
+    modified_check_configs: list[str] = []
+    reasons: list[str] = []
+
+    for detail in diff_details:
+        norm_path = _normalize_rel_path(detail.path)
+        if not norm_path:
+            continue
+        status = detail.status.strip().upper()
+
+        if is_check_config_path(norm_path) and status in {"M", "D", "R", "T"}:
+            modified_check_configs.append(norm_path)
+            action = "deleted" if status == "D" else "modified"
+            reasons.append(f"{action} check config: {norm_path}")
+            continue
+
+        if not is_test_path(norm_path):
+            continue
+
+        if status == "D":
+            deleted_test_files.append(norm_path)
+            reasons.append(f"deleted test file: {norm_path}")
+            continue
+
+        if status not in {"A", "??"} and detail.deleted_lines > 0:
+            modified_test_files.append(norm_path)
+            reasons.append(
+                f"destructive edit in pre-existing test file: {norm_path} "
+                f"(-{detail.deleted_lines} lines)"
+            )
+
+        for marker in _find_skip_markers(detail.added_content_lines):
+            added_skip_markers.append(f"{norm_path}:{marker}")
+            reasons.append(f"added skip/xfail marker '{marker}' in {norm_path}")
+
+    return TamperingReport(
+        flagged=bool(reasons),
+        deleted_test_files=tuple(deleted_test_files),
+        modified_test_files=tuple(modified_test_files),
+        added_skip_markers=tuple(added_skip_markers),
+        modified_check_configs=tuple(modified_check_configs),
+        reasons=tuple(reasons),
+    )
+
+
+def _extract_error_excerpt(item: CommandCheckResult) -> str | None:
+    """Extract a bounded error excerpt from a failed CommandCheckResult."""
+    if item.passed:
+        return None
+    raw = item.stderr.strip() or item.stdout.strip()
+    if not raw:
+        return None
+    if len(raw) <= _ERROR_EXCERPT_LIMIT:
+        return raw
+    return f"...{raw[-_ERROR_EXCERPT_LIMIT:]}"
+
+
+def build_verification_evidence(
+    *,
+    stage_id: str,
+    checks: Sequence[CommandCheckResult | CheckEvidenceItem] = (),
+    tampering: TamperingReport | None = None,
+    risk_level: RiskLevel | None = None,
+    triggered_risk_rules: Sequence[str] = (),
+    exception_summary: str | None = None,
+    artifacts: Sequence[EvidenceArtifact] = (),
+    recorded_at: str | None = None,
+) -> VerificationEvidence:
+    """Construct a VerificationEvidence record from check outcomes and tampering analysis."""
+    normalized_checks: list[CheckEvidenceItem] = []
+    for item in checks:
+        if isinstance(item, CheckEvidenceItem):
+            normalized_checks.append(item)
+        else:
+            normalized_checks.append(
+                CheckEvidenceItem(
+                    command=item.command,
+                    passed=item.passed,
+                    exit_code=item.exit_code,
+                    duration_sec=item.duration_sec,
+                    error_excerpt=_extract_error_excerpt(item),
+                )
+            )
+    check_tuple = tuple(normalized_checks)
+    all_passed = all(c.passed for c in check_tuple)
+    return VerificationEvidence(
+        stage_id=stage_id,
+        checks=check_tuple,
+        all_checks_passed=all_passed,
+        tampering=tampering or TamperingReport(flagged=False),
+        risk_level=risk_level,
+        triggered_risk_rules=tuple(triggered_risk_rules),
+        exception_summary=exception_summary,
+        artifacts=tuple(artifacts),
+        recorded_at=recorded_at or datetime.now(UTC).isoformat(),
+    )
+
+
+def _tampering_to_dict(tampering: TamperingReport) -> dict[str, Any]:
+    return {
+        "flagged": tampering.flagged,
+        "deleted_test_files": list(tampering.deleted_test_files),
+        "modified_test_files": list(tampering.modified_test_files),
+        "added_skip_markers": list(tampering.added_skip_markers),
+        "modified_check_configs": list(tampering.modified_check_configs),
+        "reasons": list(tampering.reasons),
+    }
+
+
+def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, Any]:
+    """Convert VerificationEvidence into a JSON-ready dictionary."""
+    return {
+        "stage_id": evidence.stage_id,
+        "checks": [
+            {
+                "command": item.command,
+                "passed": item.passed,
+                "exit_code": item.exit_code,
+                "duration_sec": item.duration_sec,
+                "error_excerpt": item.error_excerpt,
+            }
+            for item in evidence.checks
+        ],
+        "all_checks_passed": evidence.all_checks_passed,
+        "tampering": _tampering_to_dict(evidence.tampering),
+        "risk_level": evidence.risk_level.value if evidence.risk_level is not None else None,
+        "triggered_risk_rules": list(evidence.triggered_risk_rules),
+        "exception_summary": evidence.exception_summary,
+        "artifacts": [
+            {
+                "path": art.path,
+                "kind": art.kind,
+                "mime_type": art.mime_type,
+                "size_bytes": art.size_bytes,
+            }
+            for art in evidence.artifacts
+        ],
+        "recorded_at": evidence.recorded_at,
+    }
+
+
+def serialize_verification_evidence(evidence: VerificationEvidence) -> str:
+    """Serialize VerificationEvidence to JSON."""
+    return json.dumps(verification_evidence_to_dict(evidence), ensure_ascii=False)
+
+
+def _as_str_tuple(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(item) for item in raw)
+
+
+def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvidence | None:
+    """Deserialize VerificationEvidence from JSON, returning None on missing or corrupt input."""
+    if raw_json is None or not raw_json.strip():
+        return None
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    checks: list[CheckEvidenceItem] = []
+    raw_checks = data.get("checks")
+    if isinstance(raw_checks, list):
+        for entry in raw_checks:
+            if not isinstance(entry, dict):
+                continue
+            checks.append(
+                CheckEvidenceItem(
+                    command=str(entry.get("command", "")),
+                    passed=bool(entry.get("passed", False)),
+                    exit_code=int(entry.get("exit_code", 1)),
+                    duration_sec=float(entry.get("duration_sec", 0.0)),
+                    error_excerpt=(
+                        str(entry["error_excerpt"])
+                        if entry.get("error_excerpt") is not None
+                        else None
+                    ),
+                )
+            )
+
+    raw_tampering = data.get("tampering")
+    if isinstance(raw_tampering, dict):
+        tampering = TamperingReport(
+            flagged=bool(raw_tampering.get("flagged", False)),
+            deleted_test_files=_as_str_tuple(raw_tampering.get("deleted_test_files")),
+            modified_test_files=_as_str_tuple(raw_tampering.get("modified_test_files")),
+            added_skip_markers=_as_str_tuple(raw_tampering.get("added_skip_markers")),
+            modified_check_configs=_as_str_tuple(raw_tampering.get("modified_check_configs")),
+            reasons=_as_str_tuple(raw_tampering.get("reasons")),
+        )
+    else:
+        tampering = TamperingReport(flagged=False)
+
+    raw_risk = data.get("risk_level")
+    risk_level: RiskLevel | None = None
+    if isinstance(raw_risk, str) and raw_risk:
+        try:
+            risk_level = RiskLevel(raw_risk)
+        except ValueError:
+            risk_level = None
+
+    artifacts: list[EvidenceArtifact] = []
+    raw_artifacts = data.get("artifacts")
+    if isinstance(raw_artifacts, list):
+        for entry in raw_artifacts:
+            if not isinstance(entry, dict):
+                continue
+            artifacts.append(
+                EvidenceArtifact(
+                    path=str(entry.get("path", "")),
+                    kind=str(entry.get("kind", "")),
+                    mime_type=(
+                        str(entry["mime_type"]) if entry.get("mime_type") is not None else None
+                    ),
+                    size_bytes=(
+                        int(entry["size_bytes"]) if entry.get("size_bytes") is not None else None
+                    ),
+                )
+            )
+
+    return VerificationEvidence(
+        stage_id=str(data.get("stage_id", "")),
+        checks=tuple(checks),
+        all_checks_passed=bool(data.get("all_checks_passed", all(c.passed for c in checks))),
+        tampering=tampering,
+        risk_level=risk_level,
+        triggered_risk_rules=_as_str_tuple(data.get("triggered_risk_rules")),
+        exception_summary=(
+            str(data["exception_summary"]) if data.get("exception_summary") is not None else None
+        ),
+        artifacts=tuple(artifacts),
+        recorded_at=str(data.get("recorded_at", "")),
+    )
+
+
+def format_auditor_verification_context(
+    evidence: VerificationEvidence | None,
+    tampering: TamperingReport | None = None,
+) -> str:
+    """Format deterministic check evidence, anti-gaming flags, and Skeptic rule for Auditor."""
+    effective_tampering = tampering or (
+        evidence.tampering if evidence is not None else TamperingReport(flagged=False)
+    )
+    lines = ["Verification & Evidence Context:"]
+    if evidence is not None and evidence.checks:
+        lines.append(f"Executed Checks (stage: {evidence.stage_id}):")
+        for check in evidence.checks:
+            status_label = "PASS" if check.passed else "FAIL"
+            lines.append(
+                f"- [{status_label}] `{check.command}` "
+                f"(exit_code={check.exit_code}, duration={check.duration_sec:.2f}s)"
+            )
+            if check.error_excerpt:
+                lines.append(f"  excerpt: {check.error_excerpt}")
+    else:
+        lines.append("Executed Checks: none recorded yet.")
+
+    if effective_tampering.flagged:
+        lines.append("Anti-Gaming Diff Inspection: FLAGGED")
+        for reason in effective_tampering.reasons:
+            lines.append(f"- ALERT: {reason}")
+    else:
+        lines.append("Anti-Gaming Diff Inspection: CLEAN")
+
+    lines.append(
+        "Skeptic Rule: Verify that any claims in docs/, handoff.md, tasks.md, or the Builder's "
+        "summary match the actual git diff and the deterministic check evidence above; never "
+        "accept unverified pass claims or unaddressed test tampering."
+    )
+    return "\n".join(lines)
+
+
+def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
+    """Render a structured ## Verification Evidence Markdown section for Pull Request bodies."""
+    if evidence is None:
+        return "## Verification Evidence\n\nNo deterministic checks recorded."
+
+    tampering_text = (
+        f"FLAGGED ({'; '.join(evidence.tampering.reasons)})"
+        if evidence.tampering.flagged
+        else "CLEAN"
+    )
+    risk_text = evidence.risk_level.value if evidence.risk_level is not None else "pending"
+    lines = [
+        "## Verification Evidence",
+        "",
+        f"- **Stage**: `{evidence.stage_id}`",
+        f"- **Risk Level**: `{risk_text}`",
+        f"- **Anti-Gaming**: {tampering_text}",
+    ]
+    if evidence.triggered_risk_rules:
+        rules_md = ", ".join(f"`{r}`" for r in evidence.triggered_risk_rules)
+        lines.append(f"- **Triggered Risk Rules**: {rules_md}")
+    lines.append("")
+    if evidence.checks:
+        lines.extend(
+            [
+                "| Command | Status | Exit Code | Duration |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        for check in evidence.checks:
+            status_label = "PASS" if check.passed else "FAIL"
+            safe_cmd = check.command.replace("|", "\\|")
+            lines.append(
+                f"| `{safe_cmd}` | {status_label} | {check.exit_code} | {check.duration_sec:.2f}s |"
+            )
+    else:
+        lines.append("_No deterministic check commands were executed._")
+
+    if evidence.artifacts:
+        artifacts_md = ", ".join(f"`{a.path}`" for a in evidence.artifacts)
+        lines.extend(["", f"- **Artifacts ({len(evidence.artifacts)})**: {artifacts_md}"])
+
+    return "\n".join(lines)
+
+
+def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> str:
+    """Format a compact 1-line summary of VerificationEvidence for notifications and CLI."""
+    if evidence is None:
+        return "checks=none | tampering=unknown"
+
+    total = len(evidence.checks)
+    passed = sum(1 for item in evidence.checks if item.passed)
+    failed_cmds = [item.command for item in evidence.checks if not item.passed]
+    checks_part = f"checks={passed}/{total} PASS"
+    if failed_cmds:
+        checks_part += f" (FAIL: {', '.join(failed_cmds)})"
+    tampering_part = (
+        f"tampering=FLAGGED ({'; '.join(evidence.tampering.reasons)})"
+        if evidence.tampering.flagged
+        else "tampering=CLEAN"
+    )
+    parts = [checks_part, tampering_part]
+    if evidence.risk_level is not None:
+        parts.append(f"risk={evidence.risk_level.value}")
+    if evidence.artifacts:
+        parts.append(f"artifacts={len(evidence.artifacts)}")
+    return " | ".join(parts)
+
+
+def format_exception_report(
+    *,
+    task_id: str,
+    stage_id: str,
+    error: str,
+    evidence: VerificationEvidence | None = None,
+    attempts: int | None = None,
+) -> str:
+    """Format a structured Exception Report for failed tasks."""
+    lines = [
+        f"Exception Report ({task_id})",
+        f"Stage: {stage_id}" + (f" (attempts={attempts})" if attempts is not None else ""),
+        f"Cause: {error.strip() or 'Unknown failure'}",
+    ]
+    if evidence is not None:
+        lines.append(f"Evidence: {format_evidence_compact_summary(evidence)}")
+        for check in evidence.checks:
+            if not check.passed:
+                detail = f" — {check.error_excerpt}" if check.error_excerpt else ""
+                lines.append(
+                    f"- Failed check `{check.command}` (exit_code={check.exit_code}){detail}"
+                )
+        if evidence.tampering.flagged:
+            for reason in evidence.tampering.reasons:
+                lines.append(f"- Anti-Gaming alert: {reason}")
+    return "\n".join(lines)
