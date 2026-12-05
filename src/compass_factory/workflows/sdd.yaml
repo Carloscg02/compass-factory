@@ -1,0 +1,66 @@
+name: sdd
+description: Spec-Driven Development (formal spec, TDD build, deterministic check, read-only audit, consolidate, risk gate)
+stages:
+  - id: spec
+    kind: agent
+    enabled: true
+    role: spec_writer
+    skills:
+      - sdd-workflow
+    read_only: false
+    decision_gate: true
+    inject_context_brief: true
+    max_retries: 2
+    prompt_instructions: >-
+      Instructions: Analyze the repository and task goal. Outline the design/spec briefly.
+      Do NOT modify production code or mark tasks as [x] without observed test output.
+  - id: build
+    kind: agent
+    enabled: true
+    role: builder
+    skills:
+      - tdd
+    read_only: false
+    inject_context_brief: true
+    max_retries: 3
+    prompt_instructions: >-
+      Instructions: Implement the required changes and tests using TDD (RED -> GREEN).
+      Run the repository test and lint commands to verify everything passes.
+      If you update any tasks.md file, every [x] task MUST include a valid
+      `Prueba Observada:` block with real console output.
+  - id: check
+    kind: command
+    enabled: true
+    commands:
+      - test_cmd
+      - lint_cmd
+      - compass check
+    on_failure_goto: build
+    max_retries: 2
+  - id: code_audit
+    kind: agent
+    enabled: true
+    role: auditor
+    skills:
+      - sdd-workflow
+    read_only: true
+    audit_verdict: true
+    on_failure_goto: build
+    on_escalate_goto: spec
+    max_retries: 2
+  - id: consolidate
+    kind: agent
+    enabled: true
+    role: spec_writer
+    skills:
+      - sdd-workflow
+    read_only: false
+    max_retries: 2
+    prompt_instructions: >-
+      Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to
+      reflect the completed task, and ensure all tests and compass check still pass.
+  - id: risk_gate
+    kind: gate
+    enabled: true
+    read_only: true
+    max_retries: 1

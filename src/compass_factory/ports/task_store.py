@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from compass_factory.core.models import StepRunInput, StepRunRecord, TaskRecord, TaskStatus
+from compass_factory.core.models import (
+    StepRunInput,
+    StepRunRecord,
+    TaskRecord,
+    TaskStatus,
+    WorkflowMetricsSummary,
+)
 
 
 class TaskStorePort(Protocol):
@@ -24,6 +30,9 @@ class TaskStorePort(Protocol):
         context_brief: str | None = None,
         pause_after_spec: bool = False,
         depends_on_task_id: str | None = None,
+        workflow_name: str = "sdd",
+        model_preset: str | None = None,
+        role_overrides_json: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         ...
@@ -101,4 +110,28 @@ class TaskStorePort(Protocol):
         pr_url: str | None = None,
     ) -> TaskRecord:
         """Update active stage or worktree metadata on a RUNNING task."""
+        ...
+
+    def get_runtime_setting(self, scope: str, key: str) -> str | None:
+        """Fetch a persisted runtime setting JSON string for (scope, key)."""
+        ...
+
+    def set_runtime_setting(self, scope: str, key: str, value_json: str) -> None:
+        """Upsert a persisted runtime setting JSON string for (scope, key)."""
+        ...
+
+    def delete_runtime_setting(self, scope: str, key: str) -> bool:
+        """Delete a persisted runtime setting, returning True if a row was removed."""
+        ...
+
+    def list_runtime_settings(self, scope: str | None = None) -> dict[tuple[str, str], str]:
+        """List persisted runtime settings as {(scope, key): value_json}."""
+        ...
+
+    def get_workflow_metrics(
+        self,
+        repo_path: str | None = None,
+        workflow_name: str | None = None,
+    ) -> list[WorkflowMetricsSummary]:
+        """Compute comparable workflow execution metrics from tasks and step_runs."""
         ...

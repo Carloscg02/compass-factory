@@ -1,0 +1,67 @@
+name: odd
+description: Organic-Driven Development + Risk-Tiered RDD (explore handoff, proportional TDD implement, verify, 4R RDD review, risk gate)
+stages:
+  - id: explore
+    kind: agent
+    enabled: true
+    role: spec_writer
+    read_only: true
+    decision_gate: true
+    audit_verdict: false
+    inject_context_brief: true
+    handoff_output: true
+    max_retries: 2
+    prompt_instructions: >-
+      Instructions: Explore the repository in READ-ONLY mode to map affected files, existing patterns,
+      and potential ADR/architecture risks before any edits.
+      Apply the resume test: classify the work as Small (clear scope, bounded risk, resumable from
+      the request plus git diff alone) or Large (fails the resume test, multi-file/stateful/high risk).
+      Include your concise exploration map and an explicit `## Allowed edit surfaces` section listing
+      the exact files/directories the implementer may edit. Do NOT impose formal SDD ceremony unless
+      real business/ADR uncertainty requires a human decision.
+  - id: implement
+    kind: agent
+    enabled: true
+    role: builder
+    skills:
+      - tdd
+    read_only: false
+    inject_context_brief: true
+    max_retries: 3
+    prompt_instructions: >-
+      Instructions: Implement strictly within the `## Allowed edit surfaces` from the Explore Stage
+      Handoff. For Small tasks, proceed directly with TDD; for Large tasks, first create a single
+      lightweight tracker at `odd/tasks/<task_id>.md` containing `## Specs` (literal `S#` bullets),
+      `## Tasks`, and `## Log` (append `L1` summary at the end) before writing code.
+      Follow TDD strictly: at least 1 RED test per requested rule plus 1 regression test per touched
+      existing surface, then minimal GREEN implementation. Run repository test and lint commands.
+      If docs/brain/handoff.md exists in the repository, update it concisely (strictly <= 30 lines)
+      to reflect the completed change so the project brain stays aligned.
+  - id: verify
+    kind: command
+    enabled: true
+    commands:
+      - test_cmd
+      - lint_cmd
+    on_failure_goto: implement
+    max_retries: 2
+  - id: review
+    kind: agent
+    enabled: true
+    role: auditor
+    read_only: true
+    audit_verdict: true
+    risk_tiered_review: true
+    on_failure_goto: implement
+    on_escalate_goto: explore
+    max_retries: 1
+    prompt_instructions: >-
+      Instructions: Perform an independent READ-ONLY Receipt-Driven Development (RDD) review of the
+      frozen candidate diff against the selected 4R lenses. Only block (`VERDICT: REQUEST_CHANGES`)
+      for severe candidate-caused issues; treat non-severe observations as `WARNING` or `SUGGESTION`
+      without blocking. You have at most 1 bounded correction cycle; do not claim commit/push/PR authority.
+  - id: risk_gate
+    kind: gate
+    enabled: true
+    read_only: true
+    max_retries: 1

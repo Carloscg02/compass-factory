@@ -31,6 +31,7 @@ from compass_factory.adapters.runner_factory import build_default_runner_registr
 from compass_factory.adapters.sqlite_store import SqliteTaskStore, TaskNotFoundError
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.adapters.telegram_client import UrllibTelegramClient
+from compass_factory.adapters.workflow_loader import FileWorkflowLoader
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     format_decision_for_notification,
@@ -46,17 +47,31 @@ from compass_factory.core.hygiene import WorktreeHygieneService
 from compass_factory.core.models import (
     FactoryConfig,
     PruneReport,
+    RoleRoutingConfig,
     StepRunRecord,
     TaskRecord,
     TaskStatus,
     TelegramPollSummary,
     WorkerRunSummary,
+    WorkflowMetricsSummary,
+    WorkflowProfile,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.telegram_bot import TelegramBotService
 from compass_factory.core.worker import FactoryWorker
+from compass_factory.core.workflows import (
+    RUNTIME_KEY_ACTIVE_PRESET,
+    RUNTIME_KEY_ROLE_OVERRIDES,
+    RUNTIME_SCOPE_GLOBAL,
+    describe_effective_roles,
+    deserialize_role_overrides,
+    is_decision_gate_stage,
+    parse_role_override_spec,
+    serialize_role_overrides,
+)
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryPort
+from compass_factory.ports.workflow_loader import WorkflowLoadError
 
 app = typer.Typer(
     name="factory",
@@ -86,6 +101,13 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
     cmd_table = Table(title="Effective Configuration")
     cmd_table.add_column("Key", style="cyan")
     cmd_table.add_column("Value")
+    cmd_table.add_row("workflow", cfg.workflow)
+    cmd_table.add_row("workflows_dir", str(cfg.workflows_dir) if cfg.workflows_dir else "N/A")
+    cmd_table.add_row("active_preset", cfg.active_preset or "none")
+    cmd_table.add_row(
+        "presets",
+        ", ".join(sorted(cfg.presets)) if cfg.presets else "none",
+    )
     cmd_table.add_row("db_path", str(cfg.db_path))
     cmd_table.add_row("worktree_base_dir", str(cfg.worktree_base_dir))
     cmd_table.add_row("brain_path", str(cfg.brain_path) if cfg.brain_path else "N/A")
@@ -142,6 +164,14 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
         )
     console.print(stage_table)
 
+    roles_table = Table(title="Role Routing")
+    roles_table.add_column("Role", style="cyan")
+    roles_table.add_column("Runner")
+    roles_table.add_column("Model")
+    for role_name, routing in sorted(cfg.roles.items()):
+        roles_table.add_row(role_name, routing.runner, routing.model)
+    console.print(roles_table)
+
 
 def _render_task_list(tasks: list[TaskRecord]) -> None:
     """Render queued and historical tasks as a Rich table."""
@@ -151,6 +181,7 @@ def _render_task_list(tasks: list[TaskRecord]) -> None:
 
     table = Table(title="Factory Tasks")
     table.add_column("Task ID", style="cyan", overflow="fold")
+    table.add_column("Workflow")
     table.add_column("Status", style="bold")
     table.add_column("Stage")
     table.add_column("Title", overflow="fold")
@@ -158,6 +189,7 @@ def _render_task_list(tasks: list[TaskRecord]) -> None:
     for task in tasks:
         table.add_row(
             task.task_id,
+            task.workflow_name,
             task.status.value,
             task.current_stage,
             task.title,
@@ -172,6 +204,11 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
     detail.add_column("Field", style="cyan")
     detail.add_column("Value", overflow="fold")
     detail.add_row("title", task.title)
+    detail.add_row("workflow_name", task.workflow_name)
+    if task.model_preset:
+        detail.add_row("model_preset", task.model_preset)
+    if task.role_overrides_json:
+        detail.add_row("role_overrides", task.role_overrides_json)
     detail.add_row("status", task.status.value)
     detail.add_row("current_stage", task.current_stage)
     detail.add_row("repo_path", task.repo_path)
@@ -373,6 +410,7 @@ def _build_orchestrator(
     events_file: Path | None = None,
     notifier: NotifierPort | None = None,
     pr_delivery: PrDeliveryPort | None = None,
+    global_config: Path | None = None,
 ) -> tuple[SqliteTaskStore, SddPipelineOrchestrator]:
     """Wire persistence, worktrees, runners, checker, PR delivery, and notifier."""
     store = SqliteTaskStore(cfg.db_path)
@@ -384,6 +422,8 @@ def _build_orchestrator(
         checker=SubprocessChecker(),
         notifier=notifier if notifier is not None else _build_notifier(events_file),
         pr_delivery=pr_delivery if pr_delivery is not None else GhPrDelivery(),
+        workflow_loader=FileWorkflowLoader(),
+        global_workflows_dir=(global_config.parent / "workflows" if global_config else None),
     )
     return store, orchestrator
 
@@ -415,9 +455,9 @@ def _stop_signal_flag() -> Iterator[Callable[[], bool]]:
 
 
 def _with_spec_checkpoint(cfg: FactoryConfig) -> FactoryConfig:
-    """Return a copy of FactoryConfig with require_approval=True on the spec stage."""
+    """Return a copy of FactoryConfig with require_approval=True on decision-gate stages."""
     updated_stages = tuple(
-        replace(stage, require_approval=True) if stage.id == "spec" else stage
+        replace(stage, require_approval=True) if is_decision_gate_stage(stage) else stage
         for stage in cfg.stages
     )
     return replace(cfg, stages=updated_stages)
@@ -519,26 +559,52 @@ def run_command(
         bool,
         typer.Option("--pr", help="Push branch and create/update GitHub PR."),
     ] = False,
+    workflow: Annotated[
+        str | None,
+        typer.Option("--workflow", help="Optional workflow profile name (e.g. sdd, odd)."),
+    ] = None,
+    preset: Annotated[
+        str | None,
+        typer.Option("--preset", help="Optional model preset name for this task."),
+    ] = None,
+    model_overrides: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--model",
+            help="Repeatable role=runner:model override for this task.",
+        ),
+    ] = None,
     json_output: Annotated[
         bool,
         typer.Option("--json", help="Emit task state and step runs as JSON."),
     ] = False,
 ) -> None:
-    """Enqueue and optionally execute an autonomous SDD task."""
+    """Enqueue and optionally execute an autonomous pipeline task."""
     cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
     if pause_after_spec:
         cfg = _with_spec_checkpoint(cfg)
     if pr:
         cfg = replace(cfg, delivery=replace(cfg.delivery, enabled=True))
-    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    store, orchestrator = _build_orchestrator(
+        cfg, events_file=events_file, global_config=global_config
+    )
 
     try:
+        parsed_overrides: dict[str, RoleRoutingConfig] = {}
+        for spec in model_overrides or ():
+            role, routing = parse_role_override_spec(spec)
+            parsed_overrides[role] = routing
+
         queued = orchestrator.enqueue_task(
             repo_path=repo,
             title=task,
             config=cfg,
             task_id=task_id,
+            pause_after_spec=pause_after_spec,
             depends_on_task_id=depends_on,
+            workflow_name=workflow,
+            model_preset=preset,
+            role_overrides=parsed_overrides or None,
         )
         if enqueue_only:
             _emit_task_output(queued, [], json_output=json_output)
@@ -556,6 +622,7 @@ def run_command(
         InvalidDependencyError,
         DependencyNotMetError,
         InvalidStateTransitionError,
+        WorkflowLoadError,
         ValueError,
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
@@ -593,7 +660,7 @@ def resume_command(
 ) -> None:
     """Resume a paused/queued task by ID or claim the next runnable task from the queue."""
     cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
-    store, orchestrator = _build_orchestrator(cfg)
+    store, orchestrator = _build_orchestrator(cfg, global_config=global_config)
 
     try:
         if task_id is not None:
@@ -681,7 +748,9 @@ def approve_command(
 ) -> None:
     """Approve an AWAITING_APPROVAL checkpoint or final risk gate."""
     cfg = _resolve_governance_config(task_id, repo, global_config, db)
-    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    store, orchestrator = _build_orchestrator(
+        cfg, events_file=events_file, global_config=global_config
+    )
     try:
         updated = orchestrator.approve_task(task_id, note=note, config=cfg)
     except (
@@ -723,7 +792,9 @@ def decide_command(
 ) -> None:
     """Select a numbered pending decision option and requeue the spec stage."""
     cfg = _resolve_governance_config(task_id, repo, global_config, db)
-    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    store, orchestrator = _build_orchestrator(
+        cfg, events_file=events_file, global_config=global_config
+    )
     try:
         updated = orchestrator.choose_decision_option(task_id, option_num, config=cfg)
     except (
@@ -772,7 +843,9 @@ def feedback_command(
 ) -> None:
     """Return an AWAITING_APPROVAL task to QUEUED with human feedback."""
     cfg = _resolve_governance_config(task_id, repo, global_config, db)
-    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    store, orchestrator = _build_orchestrator(
+        cfg, events_file=events_file, global_config=global_config
+    )
     try:
         updated = orchestrator.feedback_task(
             task_id,
@@ -826,7 +899,9 @@ def cancel_command(
 ) -> None:
     """Cancel a non-terminal task and optionally clean up its worktree."""
     cfg = _resolve_governance_config(task_id, repo, global_config, db)
-    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    store, orchestrator = _build_orchestrator(
+        cfg, events_file=events_file, global_config=global_config
+    )
     try:
         cancelled = orchestrator.cancel_task(
             task_id,
@@ -911,7 +986,9 @@ def worker_command(
         telegram_client=tg_client,
         telegram_chat_ids=cfg.telegram.allowed_chat_ids,
     )
-    store, orchestrator = _build_orchestrator(cfg, notifier=notifier)
+    store, orchestrator = _build_orchestrator(
+        cfg, notifier=notifier, global_config=global_config
+    )
     loader = CascadeConfigLoader()
 
     def _resolve_repo_config(task_repo: Path) -> FactoryConfig:
@@ -995,7 +1072,9 @@ def telegram_command(
     cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
     token = _require_telegram_runtime(cfg)
     client = UrllibTelegramClient(token, api_base_url=cfg.telegram.api_base_url)
-    store, orchestrator = _build_orchestrator(cfg, events_file=events_file)
+    store, orchestrator = _build_orchestrator(
+        cfg, events_file=events_file, global_config=global_config
+    )
     discovery_service = DiscoveryService(
         store=store,
         orchestrator=orchestrator,
@@ -1020,6 +1099,8 @@ def telegram_command(
             poll_timeout if poll_timeout is not None else cfg.telegram.poll_timeout_sec
         ),
         discovery_service=discovery_service,
+        workflow_loader=FileWorkflowLoader(),
+        global_workflows_dir=(global_config.parent / "workflows" if global_config else None),
     )
 
     with _stop_signal_flag() as stop_requested:
@@ -1140,3 +1221,312 @@ def prune_command(
         typer.echo(json.dumps(_to_jsonable(report), indent=2))
         return
     _render_prune_report(report)
+
+
+def _render_workflows_table(profiles: tuple[WorkflowProfile, ...], active_workflow: str) -> None:
+    table = Table(title="Available Workflow Profiles")
+    table.add_column("Name", style="cyan")
+    table.add_column("Active")
+    table.add_column("Source")
+    table.add_column("Stages", overflow="fold")
+    table.add_column("Description", overflow="fold")
+    for profile in profiles:
+        stages_str = " -> ".join(s.id for s in profile.stages if s.enabled)
+        table.add_row(
+            profile.name,
+            "*" if profile.name == active_workflow else "",
+            profile.source,
+            stages_str,
+            profile.description or "-",
+        )
+    console.print(table)
+
+
+@app.command("workflows")
+def workflows_command(
+    repo: Annotated[
+        Path,
+        typer.Option("--repo", help="Target repository directory."),
+    ] = Path("."),
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit workflow profiles as JSON."),
+    ] = False,
+) -> None:
+    """List discoverable workflow profiles (`sdd`, `odd`, custom)."""
+    cfg = _load_effective_config(repo=repo, global_config=global_config)
+    global_wf_dir = global_config.parent / "workflows" if global_config else None
+    try:
+        profiles = FileWorkflowLoader().list_workflows(
+            repo_path=repo,
+            workflows_dir=cfg.workflows_dir,
+            global_workflows_dir=global_wf_dir,
+        )
+    except WorkflowLoadError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        payload = [
+            {**_to_jsonable(p), "active": p.name == cfg.workflow}
+            for p in profiles
+        ]
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    _render_workflows_table(profiles, cfg.workflow)
+
+
+def _render_metrics_table(metrics: list[WorkflowMetricsSummary]) -> None:
+    if not metrics:
+        typer.echo("No workflow metrics recorded yet.")
+        return
+    table = Table(title="Workflow Metrics")
+    table.add_column("Workflow", style="cyan")
+    table.add_column("Tasks")
+    table.add_column("OK")
+    table.add_column("Fail")
+    table.add_column("Active")
+    table.add_column("Success %")
+    table.add_column("Total Cost")
+    table.add_column("Avg Cost")
+    table.add_column("Tokens (In/Out/Cached)")
+    table.add_column("Avg Dur (s)")
+    table.add_column("Avg Steps")
+    for m in metrics:
+        table.add_row(
+            m.workflow_name,
+            str(m.total_tasks),
+            str(m.completed_tasks),
+            str(m.failed_tasks),
+            str(m.active_tasks),
+            f"{m.success_rate * 100:.1f}%",
+            f"{m.total_cost_usd:.4f}",
+            f"{m.avg_cost_usd:.4f}",
+            f"{m.total_input_tokens}/{m.total_output_tokens}/{m.total_cached_tokens}",
+            f"{m.avg_duration_sec:.2f}",
+            f"{m.avg_step_runs:.2f}",
+        )
+    console.print(table)
+
+
+@app.command("metrics")
+def metrics_command(
+    db: Annotated[
+        Path,
+        typer.Option("--db", help="Path to SQLite factory.db."),
+    ] = Path("factory.db"),
+    repo: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Optional repository path filter."),
+    ] = None,
+    workflow: Annotated[
+        str | None,
+        typer.Option("--workflow", help="Optional workflow name filter."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit workflow metrics as JSON."),
+    ] = False,
+) -> None:
+    """Compare execution metrics across workflow methodologies."""
+    if not db.is_file():
+        if json_output:
+            typer.echo("[]")
+        else:
+            typer.echo("No workflow metrics recorded yet.")
+        return
+
+    store = SqliteTaskStore(db)
+    store.initialize()
+    repo_filter = str(repo.resolve()) if repo is not None else None
+    metrics = store.get_workflow_metrics(repo_path=repo_filter, workflow_name=workflow)
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(metrics), indent=2))
+        return
+    _render_metrics_table(metrics)
+
+
+@app.command("models")
+def models_command(
+    repo: Annotated[
+        Path,
+        typer.Option("--repo", help="Target repository directory."),
+    ] = Path("."),
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    set_specs: Annotated[
+        list[str] | None,
+        typer.Option("--set", help="Repeatable role=runner:model override to persist."),
+    ] = None,
+    reset: Annotated[
+        bool,
+        typer.Option("--reset", help="Clear persisted global role model overrides."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit model routing state as JSON."),
+    ] = False,
+) -> None:
+    """Inspect or override persisted role -> runner:model routing."""
+    cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    registry = build_default_runner_registry(docker_config=cfg.docker)
+    registered_runners = registry.list_runners()
+
+    try:
+        if reset:
+            store.delete_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES)
+        if set_specs:
+            existing = deserialize_role_overrides(
+                store.get_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES)
+            )
+            for raw_spec in set_specs:
+                role, routing = parse_role_override_spec(raw_spec)
+                if routing.runner not in registered_runners:
+                    raise ValueError(
+                        f"Unknown runner '{routing.runner}'. "
+                        f"Registered: {', '.join(registered_runners) or '(none)'}"
+                    )
+                existing[role] = routing
+            payload = serialize_role_overrides(existing)
+            if payload is not None:
+                store.set_runtime_setting(
+                    RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES, payload
+                )
+        eff_preset, eff_roles, sources = describe_effective_roles(
+            cfg,
+            repo_path=repo,
+            runtime_settings=store.list_runtime_settings(),
+        )
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        out = {
+            "registered_runners": list(registered_runners),
+            "active_preset": eff_preset,
+            "model_catalog": _to_jsonable(cfg.model_catalog),
+            "roles": {
+                role: {
+                    "runner": routing.runner,
+                    "model": routing.model,
+                    "source": sources.get(role, "base"),
+                }
+                for role, routing in sorted(eff_roles.items())
+            },
+        }
+        typer.echo(json.dumps(out, indent=2))
+        return
+
+    summary = Table(title="Models Summary")
+    summary.add_column("Field", style="cyan")
+    summary.add_column("Value", overflow="fold")
+    summary.add_row("registered_runners", ", ".join(registered_runners) or "(none)")
+    summary.add_row("active_preset", eff_preset or "none")
+    if cfg.model_catalog:
+        for r_name, models in sorted(cfg.model_catalog.items()):
+            summary.add_row(f"catalog.{r_name}", ", ".join(models))
+    console.print(summary)
+
+    role_table = Table(title="Effective Role Routing")
+    role_table.add_column("Role", style="cyan")
+    role_table.add_column("Runner")
+    role_table.add_column("Model")
+    role_table.add_column("Source")
+    for role, routing in sorted(eff_roles.items()):
+        role_table.add_row(role, routing.runner, routing.model, sources.get(role, "base"))
+    console.print(role_table)
+
+
+@app.command("preset")
+def preset_command(
+    name: Annotated[
+        str | None,
+        typer.Argument(help="Optional preset name to activate globally."),
+    ] = None,
+    repo: Annotated[
+        Path,
+        typer.Option("--repo", help="Target repository directory."),
+    ] = Path("."),
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    reset: Annotated[
+        bool,
+        typer.Option("--reset", help="Clear persisted global active_preset override."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit presets and active preset as JSON."),
+    ] = False,
+) -> None:
+    """List, activate, or reset named model presets."""
+    cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+
+    try:
+        if reset:
+            store.delete_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ACTIVE_PRESET)
+        elif name is not None:
+            if name not in cfg.presets:
+                available = ", ".join(sorted(cfg.presets)) or "(none)"
+                raise ValueError(f"Unknown preset '{name}'. Available: {available}")
+            store.set_runtime_setting(
+                RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ACTIVE_PRESET, json.dumps(name)
+            )
+        eff_preset, eff_roles, _sources = describe_effective_roles(
+            cfg,
+            repo_path=repo,
+            runtime_settings=store.list_runtime_settings(),
+        )
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        payload = {
+            "active_preset": eff_preset,
+            "presets": _to_jsonable(cfg.presets),
+            "effective_roles": _to_jsonable(eff_roles),
+        }
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    if not cfg.presets:
+        typer.echo("No presets configured.")
+        return
+
+    table = Table(title=f"Model Presets (active: {eff_preset or 'none'})")
+    table.add_column("Preset", style="cyan")
+    table.add_column("Active")
+    table.add_column("Description")
+    table.add_column("Roles", overflow="fold")
+    for p_name, preset in sorted(cfg.presets.items()):
+        roles_str = ", ".join(
+            f"{r}={rc.runner}:{rc.model}" for r, rc in sorted(preset.roles.items())
+        )
+        table.add_row(
+            p_name,
+            "*" if p_name == eff_preset else "",
+            preset.description or "-",
+            roles_str or "-",
+        )
+    console.print(table)

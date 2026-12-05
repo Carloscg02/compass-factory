@@ -1,0 +1,47 @@
+name: odd-no-rdd
+description: Organic-Driven Development without RDD review (explore handoff, proportional TDD implement, verify, risk gate)
+stages:
+  - id: explore
+    kind: agent
+    enabled: true
+    role: spec_writer
+    read_only: true
+    decision_gate: true
+    audit_verdict: false
+    inject_context_brief: true
+    handoff_output: true
+    max_retries: 2
+    prompt_instructions: >-
+      Instructions: Explore the repository in READ-ONLY mode to map affected files, existing patterns,
+      and potential ADR/architecture risks before any edits.
+      Apply the resume test (Small vs Large) and include an explicit `## Allowed edit surfaces` section
+      listing the exact files/directories the implementer may edit.
+  - id: implement
+    kind: agent
+    enabled: true
+    role: builder
+    skills:
+      - tdd
+    read_only: false
+    inject_context_brief: true
+    max_retries: 3
+    prompt_instructions: >-
+      Instructions: Implement strictly within the `## Allowed edit surfaces` from the Explore Stage
+      Handoff. For Small tasks, proceed directly with TDD; for Large tasks, track lightweight steps in
+      `odd/tasks/<task_id>.md` (`## Specs` with literal `S#`, `## Tasks`, `## Log`) before coding.
+      Follow TDD strictly (1 RED test per requested rule + 1 regression test per touched surface).
+      If docs/brain/handoff.md exists in the repository, update it concisely (strictly <= 30 lines)
+      to reflect the completed change so the project brain stays aligned.
+  - id: verify
+    kind: command
+    enabled: true
+    commands:
+      - test_cmd
+      - lint_cmd
+    on_failure_goto: implement
+    max_retries: 2
+  - id: risk_gate
+    kind: gate
+    enabled: true
+    read_only: true
+    max_retries: 1

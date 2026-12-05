@@ -5,7 +5,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 
-from compass_factory.core.models import RiskEvaluation, RiskLevel, RiskPolicyConfig
+from compass_factory.core.models import (
+    RddReviewPlan,
+    RddReviewTier,
+    RiskEvaluation,
+    RiskLevel,
+    RiskPolicyConfig,
+)
+
+CANONICAL_4R_LENSES: tuple[str, ...] = ("risk", "resilience", "readability", "reliability")
+_PASSIVE_DOC_EXTENSIONS: frozenset[str] = frozenset({".md", ".txt", ".rst", ".adoc"})
 
 
 def _normalize_rel_path(path: str) -> str:
@@ -76,4 +85,51 @@ def evaluate_risk(
         deleted_lines=safe_deleted,
         total_diff_lines=total_diff_lines,
         triggered_rules=(),
+    )
+
+
+def evaluate_rdd_review_plan(
+    changed_files: Sequence[str],
+    added_lines: int,
+    deleted_lines: int,
+    policy: RiskPolicyConfig,
+) -> RddReviewPlan:
+    """Derive proportional 4R RDD review tier and lenses from a candidate diff."""
+    evaluation = evaluate_risk(changed_files, added_lines, deleted_lines, policy)
+
+    # Evaluate HIGH_RISK before doc-extension passive bypass so protected docs (e.g. AGENTS.md)
+    # never skip independent review.
+    if evaluation.level == RiskLevel.HIGH_RISK:
+        rules_desc = ", ".join(evaluation.triggered_rules)
+        return RddReviewPlan(
+            tier=RddReviewTier.HIGH,
+            lenses=CANONICAL_4R_LENSES,
+            skip_reviewer=False,
+            risk_evaluation=evaluation,
+            reason=f"High-risk diff ({rules_desc}); running full 4R RDD review.",
+        )
+
+    if not evaluation.changed_files or all(
+        PurePosixPath(path).suffix.lower() in _PASSIVE_DOC_EXTENSIONS
+        for path in evaluation.changed_files
+    ):
+        reason = (
+            "Empty diff; PASSIVE tier skips RDD reviewer."
+            if not evaluation.changed_files
+            else "Non-protected docs-only diff; PASSIVE tier skips RDD reviewer."
+        )
+        return RddReviewPlan(
+            tier=RddReviewTier.PASSIVE,
+            lenses=(),
+            skip_reviewer=True,
+            risk_evaluation=evaluation,
+            reason=reason,
+        )
+
+    return RddReviewPlan(
+        tier=RddReviewTier.MEDIUM,
+        lenses=("reliability",),
+        skip_reviewer=False,
+        risk_evaluation=evaluation,
+        reason="Bounded non-protected code diff; MEDIUM tier runs reliability lens.",
     )

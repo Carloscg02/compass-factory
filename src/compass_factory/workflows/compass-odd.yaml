@@ -1,0 +1,79 @@
+name: compass-odd
+description: Organic-Driven Development + Risk-Tiered RDD with Compass Brain Alignment (explore, implement, verify + compass check, 4R RDD review, consolidate handoff, risk gate)
+stages:
+  - id: explore
+    kind: agent
+    enabled: true
+    role: spec_writer
+    read_only: true
+    decision_gate: true
+    audit_verdict: false
+    inject_context_brief: true
+    handoff_output: true
+    max_retries: 2
+    prompt_instructions: >-
+      Instructions: Explore the repository in READ-ONLY mode to map affected files, existing patterns,
+      docs/brain/index.md and docs/brain/handoff.md (if present), and potential ADR/architecture risks
+      before any edits.
+      Apply the resume test: classify the work as Small (clear scope, bounded risk, resumable from
+      the request plus git diff alone) or Large (fails the resume test, multi-file/stateful/high risk).
+      Include your concise exploration map and an explicit `## Allowed edit surfaces` section listing
+      the exact files/directories the implementer may edit. Do NOT impose formal SDD ceremony unless
+      real business/ADR uncertainty requires a human decision.
+  - id: implement
+    kind: agent
+    enabled: true
+    role: builder
+    skills:
+      - tdd
+    read_only: false
+    inject_context_brief: true
+    max_retries: 3
+    prompt_instructions: >-
+      Instructions: Implement strictly within the `## Allowed edit surfaces` from the Explore Stage
+      Handoff. For Small tasks, proceed directly with TDD; for Large tasks, first create a single
+      lightweight tracker at `odd/tasks/<task_id>.md` containing `## Specs` (literal `S#` bullets),
+      `## Tasks`, and `## Log` (append `L1` summary at the end) before writing code.
+      Follow TDD strictly: at least 1 RED test per requested rule plus 1 regression test per touched
+      existing surface, then minimal GREEN implementation. Run repository test and lint commands.
+  - id: verify
+    kind: command
+    enabled: true
+    commands:
+      - test_cmd
+      - lint_cmd
+      - compass check
+    on_failure_goto: implement
+    max_retries: 2
+  - id: review
+    kind: agent
+    enabled: true
+    role: auditor
+    read_only: true
+    audit_verdict: true
+    risk_tiered_review: true
+    on_failure_goto: implement
+    on_escalate_goto: explore
+    max_retries: 1
+    prompt_instructions: >-
+      Instructions: Perform an independent READ-ONLY Receipt-Driven Development (RDD) review of the
+      frozen candidate diff against the selected 4R lenses. Only block (`VERDICT: REQUEST_CHANGES`)
+      for severe candidate-caused issues; treat non-severe observations as `WARNING` or `SUGGESTION`
+      without blocking. You have at most 1 bounded correction cycle; do not claim commit/push/PR authority.
+  - id: consolidate
+    kind: agent
+    enabled: true
+    role: spec_writer
+    skills:
+      - sdd-workflow
+    read_only: false
+    max_retries: 2
+    prompt_instructions: >-
+      Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) and any affected
+      docs/brain/index.md or module doc to keep the Compass project brain aligned after this ODD task.
+      Ensure all tests and compass check still pass.
+  - id: risk_gate
+    kind: gate
+    enabled: true
+    read_only: true
+    max_retries: 1

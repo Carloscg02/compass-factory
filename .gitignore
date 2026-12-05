@@ -9,3 +9,6 @@ factory.db*
 factory.yaml
 dist/
 build/
+docs/
+.env
+.env.*

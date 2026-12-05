@@ -15,6 +15,11 @@ from compass_factory.adapters.docker_runner import (
     is_forbidden_mount_path,
     is_valid_seccomp_profile,
 )
+from compass_factory.adapters.workflow_loader import (
+    FileWorkflowLoader,
+    parse_stage_mapping,
+    validate_workflow_name,
+)
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, validate_pipeline_stages
 from compass_factory.core.models import (
     DeliveryConfig,
@@ -22,6 +27,7 @@ from compass_factory.core.models import (
     DockerRunnerConfig,
     FactoryConfig,
     GitSyncConfig,
+    ModelPresetConfig,
     PipelineStageConfig,
     RiskPolicyConfig,
     RoleRoutingConfig,
@@ -30,6 +36,7 @@ from compass_factory.core.models import (
     TimeoutConfig,
     VerificationCommands,
 )
+from compass_factory.ports.workflow_loader import WorkflowLoadError
 
 _VALID_MERGE_METHODS = frozenset({"squash", "merge", "rebase"})
 
@@ -94,36 +101,7 @@ def _load_yaml_mapping(yaml_path: Path) -> dict[str, Any]:
 
 def _parse_stage(item: Any) -> PipelineStageConfig:
     """Parse a single stage mapping into PipelineStageConfig."""
-    if not isinstance(item, dict):
-        raise ConfigLoadError("Each stage entry must be a mapping.")
-    stage_id = item.get("id")
-    raw_kind = item.get("kind")
-    if not isinstance(stage_id, str) or not stage_id.strip():
-        raise ConfigLoadError("Stage entry must define a string 'id'.")
-    try:
-        kind = StageKind(str(raw_kind))
-    except ValueError as exc:
-        raise ConfigLoadError(f"Invalid stage kind '{raw_kind}' for stage '{stage_id}'.") from exc
-
-    skills = tuple(str(s) for s in item.get("skills", ()) or ())
-    commands = tuple(str(c) for c in item.get("commands", ()) or ())
-    return PipelineStageConfig(
-        id=stage_id,
-        kind=kind,
-        enabled=bool(item.get("enabled", True)),
-        role=str(item["role"]) if item.get("role") is not None else None,
-        skills=skills,
-        commands=commands,
-        read_only=bool(item.get("read_only", False)),
-        on_failure_goto=(
-            str(item["on_failure_goto"]) if item.get("on_failure_goto") is not None else None
-        ),
-        on_escalate_goto=(
-            str(item["on_escalate_goto"]) if item.get("on_escalate_goto") is not None else None
-        ),
-        max_retries=int(item.get("max_retries", 3)),
-        require_approval=bool(item.get("require_approval", False)),
-    )
+    return parse_stage_mapping(item, error_cls=ConfigLoadError)
 
 
 def _apply_stage_overrides(
@@ -153,9 +131,25 @@ def _apply_stage_overrides(
             "on_escalate_goto",
             "max_retries",
             "require_approval",
+            "decision_gate",
+            "inject_context_brief",
+            "risk_tiered_review",
+            "handoff_output",
         ):
             if field_name in patch:
                 kwargs[field_name] = patch[field_name]
+        if "prompt_instructions" in patch:
+            raw_prompt = patch["prompt_instructions"]
+            kwargs["prompt_instructions"] = (
+                str(raw_prompt) if raw_prompt is not None and str(raw_prompt).strip() else None
+            )
+        if "audit_verdict" in patch:
+            raw_audit = patch["audit_verdict"]
+            if raw_audit is not None and not isinstance(raw_audit, bool):
+                raise ConfigLoadError(
+                    f"stage_overrides['{stage.id}'].audit_verdict must be a boolean or null."
+                )
+            kwargs["audit_verdict"] = raw_audit
         if "kind" in patch:
             try:
                 kwargs["kind"] = StageKind(str(patch["kind"]))
@@ -169,6 +163,85 @@ def _apply_stage_overrides(
             kwargs["commands"] = tuple(str(c) for c in (patch["commands"] or ()))
         updated.append(replace(stage, **kwargs))
     return tuple(updated)
+
+
+def _parse_presets(
+    prev: dict[str, ModelPresetConfig],
+    raw: Any,
+) -> dict[str, ModelPresetConfig]:
+    """Merge and validate named model presets from a YAML mapping."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'presets' must be a mapping.")
+    merged = dict(prev)
+    for preset_key, preset_data in raw.items():
+        if not isinstance(preset_key, str) or not preset_key.strip():
+            raise ConfigLoadError("Preset names in 'presets' must be non-empty strings.")
+        preset_name = preset_key.strip()
+        if not isinstance(preset_data, dict):
+            raise ConfigLoadError(f"Preset '{preset_name}' must be a mapping.")
+        description = str(preset_data.get("description", "") or "").strip()
+        raw_roles = preset_data.get("roles")
+        if not isinstance(raw_roles, dict) or not raw_roles:
+            raise ConfigLoadError(
+                f"Preset '{preset_name}' must define a non-empty 'roles' mapping."
+            )
+        parsed_roles: dict[str, RoleRoutingConfig] = {}
+        for role_key, role_data in raw_roles.items():
+            if not isinstance(role_key, str) or not role_key.strip():
+                raise ConfigLoadError(
+                    f"Role names in preset '{preset_name}' must be non-empty strings."
+                )
+            if not isinstance(role_data, dict):
+                raise ConfigLoadError(
+                    f"Role '{role_key}' in preset '{preset_name}' must be a mapping."
+                )
+            raw_runner = role_data.get("runner")
+            if not isinstance(raw_runner, str) or not raw_runner.strip():
+                raise ConfigLoadError(
+                    f"Role '{role_key}' in preset '{preset_name}' must define a non-empty 'runner'."
+                )
+            raw_model = role_data.get("model", "default")
+            if not isinstance(raw_model, str) or not raw_model.strip():
+                raise ConfigLoadError(
+                    f"Role '{role_key}' in preset '{preset_name}' must define a non-empty 'model'."
+                )
+            parsed_roles[role_key.strip()] = RoleRoutingConfig(
+                runner=raw_runner.strip(),
+                model=raw_model.strip(),
+            )
+        merged[preset_name] = ModelPresetConfig(
+            name=preset_name,
+            description=description,
+            roles=parsed_roles,
+        )
+    return merged
+
+
+def _parse_model_catalog(
+    prev: dict[str, tuple[str, ...]],
+    raw: Any,
+) -> dict[str, tuple[str, ...]]:
+    """Merge and validate runner -> available model list mappings."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'model_catalog' must be a mapping of runner -> model list.")
+    merged = dict(prev)
+    for runner_key, models_raw in raw.items():
+        if not isinstance(runner_key, str) or not runner_key.strip():
+            raise ConfigLoadError("Runner keys in 'model_catalog' must be non-empty strings.")
+        runner_name = runner_key.strip()
+        if not isinstance(models_raw, (list, tuple)) or not models_raw:
+            raise ConfigLoadError(
+                f"'model_catalog.{runner_name}' must be a non-empty list of model names."
+            )
+        parsed_models: list[str] = []
+        for item in models_raw:
+            if not isinstance(item, str) or not item.strip():
+                raise ConfigLoadError(
+                    f"'model_catalog.{runner_name}' entries must be non-empty strings."
+                )
+            parsed_models.append(item.strip())
+        merged[runner_name] = tuple(parsed_models)
+    return merged
 
 
 def _parse_delivery(prev: DeliveryConfig, raw: Any) -> DeliveryConfig:
@@ -525,7 +598,16 @@ def _parse_git_sync(prev: GitSyncConfig, raw: Any) -> GitSyncConfig:
     return git_sync_cfg
 
 
-def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryConfig:
+def _apply_yaml_layer(
+    config: FactoryConfig,
+    data: dict[str, Any],
+    *,
+    yaml_dir: Path | None = None,
+    defer_stages: bool = False,
+) -> (
+    tuple[FactoryConfig, tuple[PipelineStageConfig, ...] | None, list[dict[str, Any]]]
+    | FactoryConfig
+):
     """Overlay a parsed YAML layer onto an existing FactoryConfig."""
     db_path = Path(str(data["db_path"])) if data.get("db_path") is not None else config.db_path
     worktree_base_dir = (
@@ -536,6 +618,33 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
     brain_path = (
         Path(str(data["brain_path"])) if data.get("brain_path") is not None else config.brain_path
     )
+
+    workflow = config.workflow
+    if "workflow" in data:
+        raw_wf = data["workflow"]
+        if isinstance(raw_wf, bool) or not isinstance(raw_wf, str) or not raw_wf.strip():
+            raise ConfigLoadError("'workflow' must be a non-empty string.")
+        try:
+            workflow = validate_workflow_name(raw_wf)
+        except WorkflowLoadError as exc:
+            raise ConfigLoadError(str(exc)) from exc
+
+    workflows_dir = config.workflows_dir
+    if "workflows_dir" in data:
+        raw_wf_dir = data["workflows_dir"]
+        if raw_wf_dir is None:
+            workflows_dir = None
+        elif (
+            isinstance(raw_wf_dir, bool)
+            or not isinstance(raw_wf_dir, str)
+            or not raw_wf_dir.strip()
+        ):
+            raise ConfigLoadError("'workflows_dir' must be a non-empty path string or null.")
+        else:
+            candidate_dir = Path(raw_wf_dir.strip())
+            if not candidate_dir.is_absolute() and yaml_dir is not None:
+                candidate_dir = yaml_dir / candidate_dir
+            workflows_dir = candidate_dir
 
     commands = config.commands
     if isinstance(data.get("commands"), dict):
@@ -560,6 +669,28 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
             if not runner:
                 raise ConfigLoadError(f"Role '{role_name}' must define 'runner'.")
             roles[str(role_name)] = RoleRoutingConfig(runner=runner, model=model)
+
+    presets = dict(config.presets)
+    if "presets" in data and data["presets"] is not None:
+        presets = _parse_presets(presets, data["presets"])
+
+    active_preset = config.active_preset
+    if "active_preset" in data:
+        raw_active = data["active_preset"]
+        if raw_active is None:
+            active_preset = None
+        elif (
+            isinstance(raw_active, bool)
+            or not isinstance(raw_active, str)
+            or not raw_active.strip()
+        ):
+            raise ConfigLoadError("'active_preset' must be a non-empty string or null.")
+        else:
+            active_preset = raw_active.strip()
+
+    model_catalog = dict(config.model_catalog)
+    if "model_catalog" in data and data["model_catalog"] is not None:
+        model_catalog = _parse_model_catalog(model_catalog, data["model_catalog"])
 
     timeouts = config.timeouts
     if isinstance(data.get("timeouts"), dict):
@@ -587,17 +718,22 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
             max_diff_lines=int(raw_r.get("max_diff_lines", risk_policy.max_diff_lines)),
         )
 
+    explicit_stages: tuple[PipelineStageConfig, ...] | None = None
+    override_patches: list[dict[str, Any]] = []
     stages = config.stages
     if "stages" in data and data["stages"] is not None:
         raw_stages = data["stages"]
         if not isinstance(raw_stages, list):
             raise ConfigLoadError("'stages' must be a list.")
-        stages = tuple(_parse_stage(item) for item in raw_stages)
+        explicit_stages = tuple(_parse_stage(item) for item in raw_stages)
+        stages = explicit_stages
 
     if "stage_overrides" in data and data["stage_overrides"] is not None:
         if not isinstance(data["stage_overrides"], dict):
             raise ConfigLoadError("'stage_overrides' must be a mapping.")
-        stages = _apply_stage_overrides(stages, data["stage_overrides"])
+        override_patches.append(data["stage_overrides"])
+        if not defer_stages:
+            stages = _apply_stage_overrides(stages, data["stage_overrides"])
 
     delivery = config.delivery
     if "delivery" in data and data["delivery"] is not None:
@@ -615,7 +751,7 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
     if "git_sync" in data and data["git_sync"] is not None:
         git_sync = _parse_git_sync(git_sync, data["git_sync"])
 
-    return FactoryConfig(
+    updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
         brain_path=brain_path,
@@ -628,7 +764,15 @@ def _apply_yaml_layer(config: FactoryConfig, data: dict[str, Any]) -> FactoryCon
         telegram=telegram,
         docker=docker,
         git_sync=git_sync,
+        workflow=workflow,
+        workflows_dir=workflows_dir,
+        active_preset=active_preset,
+        presets=presets,
+        model_catalog=model_catalog,
     )
+    if defer_stages:
+        return updated_config, explicit_stages, override_patches
+    return updated_config
 
 
 def load_factory_config(
@@ -654,8 +798,22 @@ def load_factory_config(
         git_sync=GitSyncConfig(),
     )
 
+    explicit_stages: tuple[PipelineStageConfig, ...] | None = None
+    pending_overrides: list[dict[str, Any]] = []
+
     if global_config_path is not None and global_config_path.is_file():
-        config = _apply_yaml_layer(config, _load_yaml_mapping(global_config_path))
+        layer_result = _apply_yaml_layer(
+            config,
+            _load_yaml_mapping(global_config_path),
+            yaml_dir=global_config_path.parent,
+            defer_stages=True,
+        )
+        assert isinstance(layer_result, tuple)
+        config, layer_stages, layer_overrides = layer_result
+        if layer_stages is not None:
+            explicit_stages = layer_stages
+            pending_overrides.clear()
+        pending_overrides.extend(layer_overrides)
 
     arch_cmds = parse_architecture_commands(repo_path / "docs" / "brain" / "architecture.md")
     if arch_cmds:
@@ -671,9 +829,40 @@ def load_factory_config(
 
     repo_yaml = repo_path / "factory.yaml"
     if repo_yaml.is_file():
-        config = _apply_yaml_layer(config, _load_yaml_mapping(repo_yaml))
+        layer_result = _apply_yaml_layer(
+            config,
+            _load_yaml_mapping(repo_yaml),
+            yaml_dir=repo_yaml.parent,
+            defer_stages=True,
+        )
+        assert isinstance(layer_result, tuple)
+        config, layer_stages, layer_overrides = layer_result
+        if layer_stages is not None:
+            explicit_stages = layer_stages
+            pending_overrides.clear()
+        pending_overrides.extend(layer_overrides)
 
-    validated_stages = validate_pipeline_stages(config.stages)
+    if config.active_preset is not None and config.active_preset not in config.presets:
+        raise ConfigLoadError(
+            f"'active_preset' references unknown preset '{config.active_preset}'."
+        )
+
+    global_workflows_dir = global_config_path.parent / "workflows" if global_config_path else None
+    try:
+        workflow_profile = FileWorkflowLoader().load(
+            config.workflow,
+            repo_path=repo_path,
+            workflows_dir=config.workflows_dir,
+            global_workflows_dir=global_workflows_dir,
+        )
+    except WorkflowLoadError as exc:
+        raise ConfigLoadError(str(exc)) from exc
+
+    resolved_stages = explicit_stages if explicit_stages is not None else workflow_profile.stages
+    for patch in pending_overrides:
+        resolved_stages = _apply_stage_overrides(resolved_stages, patch)
+
+    validated_stages = validate_pipeline_stages(resolved_stages)
     return replace(config, stages=validated_stages)
 
 

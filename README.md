@@ -1,24 +1,33 @@
 # Compass Factory
 
-> **Estado**: Fase de Intención de Producto (*Product Intent*). Documentación inicial lista para arrancar el diseño técnico con `compass-harness`.
+> Orquestador autónomo multi-metodología y multi-modelo para ingeniería asistida por agentes, con aislamiento en `git worktree` / Docker, cola persistente en SQLite WAL, entrega por Pull Request y control remoto vía CLI o Telegram.
 
-## Qué es este repositorio
+## Capacidades Principales
 
-**Compass Factory** es la evolución de [`compass-harness`](../compass-harness) hacia una **Software & AI Factory remota** alojada en VPS (Oracle Cloud Always Free), combinada con un **Centro de Control personal** (Telegram / App de vida) que mantiene el contexto global de proyectos, estudios y rutinas.
+- **Arquitectura Hexagonal + Pipeline Declarativo en YAML**:
+  - Perfiles empaquetados en [`src/compass_factory/workflows/`](src/compass_factory/workflows/):
+    - [`sdd.yaml`](src/compass_factory/workflows/sdd.yaml): *Spec-Driven Development* completo (`spec -> build -> check -> code_audit -> consolidate -> risk_gate`).
+    - [`odd.yaml`](src/compass_factory/workflows/odd.yaml): *Organic-Driven Development* + **RDD (*Receipt-Driven Development*)** proporcional al riesgo con lentes **4R** (`explore -> implement -> verify -> review -> risk_gate`).
+    - [`compass-odd.yaml`](src/compass_factory/workflows/compass-odd.yaml): Perfil híbrido ODD + RDD con verificación `compass check` y consolidación del cerebro `docs/brain/handoff.md`.
+    - [`odd-no-rdd.yaml`](src/compass_factory/workflows/odd-no-rdd.yaml): Perfil ODD sin etapa de revisión RDD.
+- **Aislamiento y Seguridad de Ejecución**:
+  - Aislamiento por tarea en `git worktree` (`factory/<task-id>`), guardarraíl `read_only` con snapshots deterministas, `DockerAgentRunner` en contenedores efímeros endurecidos (`docker/Dockerfile.runner`) y `RiskGate` con Draft PR para rutas protegidas o cambios amplios.
+- **Enrutamiento Multi-Modelo y Presets**:
+  - Roles agnósticos (`spec_writer`, `builder`, `auditor`, `discovery`) combinables entre runners (`agy`, `opencode`, etc.), presets globales/por repo, overrides en `runtime_settings` y métricas comparables por workflow en SQLite (`factory metrics`).
+- **Control Remoto y Thin CLI**:
+  - Subcomandos CLI (`factory run`, `factory worker`, `factory telegram`, `factory workflows`, `factory metrics`, `factory models`, `factory preset`, `factory decide`, `factory approve`, `factory feedback`, `factory prune`) y bot de Telegram *fail-closed* con sesión de discovery Pre-Spec (`/new`), Puerta Semántica ADR (`/decide`) y botones inline.
 
-## Documentación inicial
+## Configuración y Primeros Pasos
 
-- [`docs/PRODUCT_INTENT.md`](docs/PRODUCT_INTENT.md) — Visión, alcance, jerarquía de cerebros (`Factory Brain` + `Project Brain`), compatibilidad local/remoto, presupuesto, límites técnicos y preguntas abiertas.
-- [`docs/RESEARCH_NOTES.md`](docs/RESEARCH_NOTES.md) — Referencia técnica extraída del modelo **RSC Factory**, estrategia de costes bajos con **DeepSeek / GLM (Gentle AI)**, uso remoto de **Antigravity (`agy`)** y hoja de ruta en 4 fases.
-
-## Cómo retomar el proyecto (Día 1)
-
-Cuando vayas a empezar en 1–2 semanas, abre esta carpeta en Antigravity y sigue estos pasos:
-
-1. **Inicializar Compass en este repo**:
+1. Copia [`factory.example.yaml`](factory.example.yaml) como `factory.yaml` en tu repositorio o en `~/.config/compass-factory/factory.yaml` (no subas secretos ni tokens al control de versiones; usa variables de entorno o `.env` fuera de Git).
+2. Instala en entorno virtual:
    ```bash
-   compass init
+   python3 -m venv .venv
+   .venv/bin/pip install -e ".[dev]"
    ```
-2. **Alinear decisiones de diseño** antes de escribir código:
-   - Usa `/grill-me` para resolver las preguntas abiertas al final de `docs/PRODUCT_INTENT.md`.
-   - Usa `/plan` (en carril `SDD` de Compass) para especificar la **Fase 1** (`compass run` headless local con `git worktree` + routing de modelos).
+3. Verifica la configuración y perfiles disponibles:
+   ```bash
+   factory config
+   factory workflows
+   ```
+4. Consulta [`guides/`](guides/) y [`specs/`](specs/) para guías técnicas detalladas y especificaciones del proyecto.

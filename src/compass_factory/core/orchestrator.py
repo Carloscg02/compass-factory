@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -31,7 +31,9 @@ from compass_factory.core.models import (
     MergeSyncStatus,
     NotificationEvent,
     PipelineStageConfig,
+    RddReviewPlan,
     RiskLevel,
+    RoleRoutingConfig,
     RunRequest,
     RunResult,
     RunStatus,
@@ -39,16 +41,27 @@ from compass_factory.core.models import (
     StageKind,
     StageOutcome,
     StepRunInput,
+    StepRunRecord,
     TaskRecord,
     TaskStatus,
     WorktreeSnapshot,
 )
 from compass_factory.core.registry import RunnerRegistry
-from compass_factory.core.risk_gate import evaluate_risk
+from compass_factory.core.risk_gate import evaluate_rdd_review_plan, evaluate_risk
+from compass_factory.core.workflows import (
+    deserialize_role_overrides,
+    expects_audit_verdict,
+    is_decision_gate_stage,
+    resolve_effective_task_config,
+    resolve_feedback_target_stage,
+    serialize_role_overrides,
+    should_inject_context_brief,
+)
 from compass_factory.ports.deterministic_checker import DeterministicCheckerPort
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryError, PrDeliveryPort
 from compass_factory.ports.task_store import TaskStorePort
+from compass_factory.ports.workflow_loader import WorkflowLoaderPort
 from compass_factory.ports.worktree_manager import WorktreeError, WorktreeManagerPort
 
 _DEFAULT_COOLDOWN_SECONDS = 900
@@ -95,13 +108,36 @@ def _load_worktree_decision_context(worktree_path: Path) -> str | None:
     return extract_decision_context_from_texts(decisions_md, architecture_md, max_chars=2000)
 
 
+def _latest_handoff_summary(
+    steps: Sequence[StepRunRecord],
+    stage_map: Mapping[str, PipelineStageConfig],
+) -> str | None:
+    """Return the latest successful handoff summary emitted by a handoff_output stage."""
+    latest: str | None = None
+    for step in steps:
+        stage_cfg = stage_map.get(step.stage_id)
+        if (
+            stage_cfg is not None
+            and stage_cfg.handoff_output
+            and step.status == "success"
+            and step.summary
+        ):
+            latest = step.summary
+    return latest
+
+
 def build_stage_prompt(
     stage: PipelineStageConfig,
     task: TaskRecord,
     feedback: str | None = None,
     decision_context: str | None = None,
+    handoff_context: str | None = None,
+    rdd_review_plan: RddReviewPlan | None = None,
 ) -> str:
     """Construct a contextual prompt for an AGENT pipeline stage."""
+    decision_gate = is_decision_gate_stage(stage)
+    audit_verdict = expects_audit_verdict(stage)
+
     lines = [
         f"Task ID: {task.task_id}",
         f"Task Title: {task.title}",
@@ -111,23 +147,32 @@ def build_stage_prompt(
     if stage.skills:
         lines.append(f"Skills: {', '.join(stage.skills)}")
     if stage.read_only:
-        lines.extend(
-            [
-                "Constraint: READ-ONLY stage. Do NOT modify, create, or delete any files.",
-                (
-                    "Finish your review with one explicit line: "
-                    "`VERDICT: APPROVED`, `VERDICT: REQUEST_CHANGES`, or `VERDICT: ESCALATE_SPEC`."
-                ),
-            ]
+        lines.append("Constraint: READ-ONLY stage. Do NOT modify, create, or delete any files.")
+
+    if stage.prompt_instructions:
+        lines.append(stage.prompt_instructions)
+    elif decision_gate and not stage.read_only:
+        lines.append(
+            "Instructions: Analyze the repository and task goal. "
+            "Outline the design/spec briefly. Do NOT modify production code "
+            "or mark tasks as [x] without observed test output."
         )
-    elif stage.id == "spec":
+    elif stage.id == "build":
+        lines.append(
+            "Instructions: Implement the required changes and tests using TDD (RED -> GREEN). "
+            "Run the repository test and lint commands to verify everything passes. "
+            "If you update any tasks.md file, every [x] task MUST include a valid "
+            "`Prueba Observada:` block with real console output."
+        )
+    elif stage.id == "consolidate":
+        lines.append(
+            "Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to "
+            "reflect the completed task, and ensure all tests and compass check still pass."
+        )
+
+    if decision_gate:
         lines.extend(
             [
-                (
-                    "Instructions: Analyze the repository and task goal. "
-                    "Outline the design/spec briefly. Do NOT modify production code "
-                    "or mark tasks as [x] without observed test output."
-                ),
                 (
                     "Semantic / ADR Decision Gate (High-Threshold): "
                     "If the task is routine or the choice is already settled in the Discovery "
@@ -149,22 +194,34 @@ def build_stage_prompt(
                 ),
             ]
         )
-    elif stage.id == "build":
+    elif audit_verdict:
         lines.append(
-            "Instructions: Implement the required changes and tests using TDD (RED -> GREEN). "
-            "Run the repository test and lint commands to verify everything passes. "
-            "If you update any tasks.md file, every [x] task MUST include a valid "
-            "`Prueba Observada:` block with real console output."
+            "Finish your review with one explicit line: "
+            "`VERDICT: APPROVED`, `VERDICT: REQUEST_CHANGES`, or `VERDICT: ESCALATE_SPEC`."
         )
-    elif stage.id == "consolidate":
-        lines.append(
-            "Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to "
-            "reflect the completed task, and ensure all tests and compass check still pass."
-        )
-    if decision_context and decision_context.strip() and stage.id == "spec" and not stage.read_only:
+
+    if decision_context and decision_context.strip() and decision_gate:
         lines.extend(["", f"Decision & Architecture Context:\n{decision_context.strip()}"])
-    if task.context_brief and task.context_brief.strip() and stage.id in {"spec", "build"}:
+    if task.context_brief and task.context_brief.strip() and should_inject_context_brief(stage):
         lines.extend(["", f"Agreed Pre-Spec Discovery Brief:\n{task.context_brief.strip()}"])
+    if handoff_context and handoff_context.strip() and not stage.handoff_output:
+        lines.extend(["", f"Explore Stage Handoff:\n{handoff_context.strip()}"])
+    if rdd_review_plan is not None:
+        lenses_str = ", ".join(rdd_review_plan.lenses) if rdd_review_plan.lenses else "none"
+        lines.extend(
+            [
+                "",
+                "RDD Risk-Tiered Review Context:",
+                f"RDD Tier: {rdd_review_plan.tier.value}",
+                f"Selected 4R Lenses: {lenses_str}",
+                f"Classification Reason: {rdd_review_plan.reason}",
+                (
+                    "RDD Findings Rule: Only block (`VERDICT: REQUEST_CHANGES`) for severe "
+                    "issues directly caused by the candidate diff; treat minor issues as "
+                    "non-blocking `WARNING` or `SUGGESTION` notes. Maximum 1 bounded correction."
+                ),
+            ]
+        )
     if feedback:
         lines.extend(["", "Previous Stage Feedback / Failure Details:", feedback.strip()])
     return "\n".join(lines)
@@ -218,7 +275,7 @@ def _summarize_text(text: str, limit: int = 400) -> str | None:
 
 
 class SddPipelineOrchestrator:
-    """Queue-first SDD pipeline orchestrator operating strictly through ports."""
+    """Queue-first pipeline orchestrator operating strictly through ports."""
 
     def __init__(
         self,
@@ -228,6 +285,8 @@ class SddPipelineOrchestrator:
         checker: DeterministicCheckerPort,
         notifier: NotifierPort | None = None,
         pr_delivery: PrDeliveryPort | None = None,
+        workflow_loader: WorkflowLoaderPort | None = None,
+        global_workflows_dir: Path | None = None,
     ) -> None:
         self._store = store
         self._worktree_manager = worktree_manager
@@ -235,6 +294,36 @@ class SddPipelineOrchestrator:
         self._checker = checker
         self._notifier = notifier
         self._pr_delivery = pr_delivery
+        self._workflow_loader = workflow_loader
+        self._global_workflows_dir = global_workflows_dir
+
+    def list_registered_runners(self) -> tuple[str, ...]:
+        """Return sorted tuple of registered runner names."""
+        return self._runner_registry.list_runners()
+
+    def _resolve_task_config(
+        self,
+        *,
+        base_config: FactoryConfig,
+        repo_path: Path | None,
+        workflow_name: str | None = None,
+        model_preset: str | None = None,
+        role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
+        validate_runners: bool = True,
+    ) -> FactoryConfig:
+        """Resolve effective task configuration merging runtime_settings and overrides."""
+        runtime_settings = self._store.list_runtime_settings()
+        return resolve_effective_task_config(
+            base_config,
+            repo_path=repo_path,
+            runtime_settings=runtime_settings,
+            workflow_name=workflow_name,
+            model_preset=model_preset,
+            role_overrides=role_overrides,
+            workflow_loader=self._workflow_loader,
+            global_workflows_dir=self._global_workflows_dir,
+            registered_runners=self.list_registered_runners() if validate_runners else None,
+        )
 
     def _emit_notification(
         self,
@@ -275,9 +364,29 @@ class SddPipelineOrchestrator:
         context_brief: str | None = None,
         pause_after_spec: bool = False,
         depends_on_task_id: str | None = None,
+        workflow_name: str | None = None,
+        model_preset: str | None = None,
+        role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
     ) -> TaskRecord:
         """Create a new task in QUEUED status starting at the first enabled stage."""
-        first_stage = get_first_enabled_stage(config.stages)
+        effective_config = self._resolve_task_config(
+            base_config=config,
+            repo_path=repo_path,
+            workflow_name=workflow_name,
+            model_preset=model_preset,
+            role_overrides=role_overrides,
+            validate_runners=True,
+        )
+        first_stage = get_first_enabled_stage(effective_config.stages)
+        if isinstance(role_overrides, str):
+            serialized_overrides = serialize_role_overrides(
+                deserialize_role_overrides(role_overrides)
+            )
+        elif role_overrides is not None:
+            serialized_overrides = serialize_role_overrides(role_overrides)
+        else:
+            serialized_overrides = None
+        normalized_preset = model_preset.strip() if model_preset is not None else None
         resolved_id = task_id or f"task-{uuid.uuid4().hex[:10]}"
         return self._store.create_task(
             task_id=resolved_id,
@@ -287,6 +396,9 @@ class SddPipelineOrchestrator:
             context_brief=context_brief,
             pause_after_spec=pause_after_spec,
             depends_on_task_id=depends_on_task_id,
+            workflow_name=effective_config.workflow,
+            model_preset=normalized_preset,
+            role_overrides_json=serialized_overrides,
         )
 
     def _cascade_dependency_failure(self, parent_task_id: str, reason: str) -> list[TaskRecord]:
@@ -386,11 +498,19 @@ class SddPipelineOrchestrator:
         """Execute or resume a task across declarative Level-2 pipeline stages."""
         task = self._activate_task(task_id)
         try:
-            validated_stages = validate_pipeline_stages(config.stages)
+            effective_config = self._resolve_task_config(
+                base_config=config,
+                repo_path=repo_path,
+                workflow_name=task.workflow_name,
+                model_preset=task.model_preset,
+                role_overrides=task.role_overrides_json,
+                validate_runners=True,
+            )
+            validated_stages = validate_pipeline_stages(effective_config.stages)
             worktree_path, branch_name, effective_base_ref = self._ensure_worktree(
                 task=task,
                 repo_path=repo_path,
-                config=config,
+                config=effective_config,
                 base_ref=base_ref,
             )
             task = self._store.update_task_progress(
@@ -402,7 +522,7 @@ class SddPipelineOrchestrator:
                 task=task,
                 stages=validated_stages,
                 worktree_path=worktree_path,
-                config=config,
+                config=effective_config,
                 base_ref=effective_base_ref,
                 auto_commit=auto_commit,
             )
@@ -443,9 +563,20 @@ class SddPipelineOrchestrator:
             ),
         )
 
-        next_stage: PipelineStageConfig | None = None
+        effective_config: FactoryConfig | None = None
         if config is not None:
-            validated = validate_pipeline_stages(config.stages)
+            effective_config = self._resolve_task_config(
+                base_config=config,
+                repo_path=Path(task.repo_path) if task.repo_path else None,
+                workflow_name=task.workflow_name,
+                model_preset=task.model_preset,
+                role_overrides=task.role_overrides_json,
+                validate_runners=False,
+            )
+
+        next_stage: PipelineStageConfig | None = None
+        if effective_config is not None:
+            validated = validate_pipeline_stages(effective_config.stages)
             next_stage = resolve_next_stage(validated, task.current_stage, StageOutcome.SUCCESS)
 
         if next_stage is not None:
@@ -464,15 +595,15 @@ class SddPipelineOrchestrator:
         pr_url = task.pr_url
         if (
             self._pr_delivery is not None
-            and config is not None
-            and config.delivery.enabled
+            and effective_config is not None
+            and effective_config.delivery.enabled
             and task.worktree_path
             and task.branch_name
         ):
             synced, _paused, sync_err = self._sync_before_push(
                 task,
                 Path(task.worktree_path),
-                config,
+                effective_config,
                 allow_cooldown_pause=False,
             )
             if not synced:
@@ -483,7 +614,7 @@ class SddPipelineOrchestrator:
                     branch_name=task.branch_name,
                     title=task.title,
                     body=f"Task ID: {task.task_id}\n\nApproved: {summary}",
-                    delivery_config=config.delivery,
+                    delivery_config=effective_config.delivery,
                     draft=False,
                     auto_merge=False,
                     existing_pr_url=task.pr_url,
@@ -518,7 +649,7 @@ class SddPipelineOrchestrator:
         )
         self._emit_notification(completed, "task_approved", summary)
         if task.worktree_path:
-            self._maybe_auto_prune(completed, Path(task.worktree_path), config)
+            self._maybe_auto_prune(completed, Path(task.worktree_path), effective_config)
         return completed
 
     def feedback_task(
@@ -542,21 +673,24 @@ class SddPipelineOrchestrator:
                 f"Task '{task_id}' cannot receive feedback from status {task.status.value}."
             )
 
-        if target_stage is not None:
-            if config is not None:
-                validated = validate_pipeline_stages(config.stages)
-                enabled_ids = {stage.id for stage in validated if stage.enabled}
-                if target_stage not in enabled_ids:
-                    raise InvalidPipelineConfigError(
-                        f"Target stage '{target_stage}' does not exist or is disabled."
-                    )
+        if config is not None:
+            effective_config = self._resolve_task_config(
+                base_config=config,
+                repo_path=Path(task.repo_path) if task.repo_path else None,
+                workflow_name=task.workflow_name,
+                model_preset=task.model_preset,
+                role_overrides=task.role_overrides_json,
+                validate_runners=False,
+            )
+            resolved_stage = resolve_feedback_target_stage(
+                effective_config.stages,
+                task.current_stage,
+                explicit_target=target_stage,
+            )
+        elif target_stage is not None:
             resolved_stage = target_stage
         elif task.current_stage == "spec":
             resolved_stage = "spec"
-        elif config is not None:
-            validated = validate_pipeline_stages(config.stages)
-            enabled_ids = {stage.id for stage in validated if stage.enabled}
-            resolved_stage = "build" if "build" in enabled_ids else task.current_stage
         else:
             resolved_stage = "build"
 
@@ -782,6 +916,7 @@ class SddPipelineOrchestrator:
             and prior_steps[-1].status == "feedback"
             else None
         )
+        handoff_context = _latest_handoff_summary(prior_steps, stage_map)
         while True:
             auto_merge_allowed = False
             pending_decision: HumanDecisionPrompt | None = None
@@ -798,10 +933,19 @@ class SddPipelineOrchestrator:
                         worktree_path=worktree_path,
                         config=config,
                         feedback=feedback,
+                        base_ref=base_ref,
+                        handoff_context=(
+                            handoff_context if not current_stage.handoff_output else None
+                        ),
                     )
                 )
                 if paused_task is not None:
                     return paused_task
+                if outcome == StageOutcome.SUCCESS and current_stage.handoff_output:
+                    handoff_context = _latest_handoff_summary(
+                        self._store.list_step_runs(task.task_id),
+                        stage_map,
+                    )
             elif current_stage.kind == StageKind.COMMAND:
                 outcome, feedback = self._run_command_stage(
                     task=task,
@@ -843,8 +987,7 @@ class SddPipelineOrchestrator:
 
             next_stage = resolve_next_stage(stages, current_stage.id, StageOutcome.SUCCESS)
             if (
-                current_stage.id == "spec"
-                and not current_stage.read_only
+                is_decision_gate_stage(current_stage)
                 and pending_decision is not None
                 and next_stage is not None
             ):
@@ -876,7 +1019,7 @@ class SddPipelineOrchestrator:
                 return awaiting
 
             should_pause = current_stage.require_approval or (
-                task.pause_after_spec and current_stage.id == "spec"
+                task.pause_after_spec and is_decision_gate_stage(current_stage)
             )
             if current_stage.kind != StageKind.GATE and should_pause and next_stage is not None:
                 if auto_commit:
@@ -971,14 +1114,43 @@ class SddPipelineOrchestrator:
         worktree_path: Path,
         config: FactoryConfig,
         feedback: str | None,
+        base_ref: str = "HEAD",
+        handoff_context: str | None = None,
     ) -> tuple[StageOutcome, str | None, TaskRecord | None, HumanDecisionPrompt | None]:
+        rdd_plan: RddReviewPlan | None = None
+        if stage.risk_tiered_review:
+            changed_files, added_lines, deleted_lines = self._worktree_manager.inspect_diff(
+                worktree_path, base_ref=base_ref
+            )
+            rdd_plan = evaluate_rdd_review_plan(
+                changed_files=changed_files,
+                added_lines=added_lines,
+                deleted_lines=deleted_lines,
+                policy=config.risk_policy,
+            )
+            if rdd_plan.skip_reviewer:
+                self._store.record_step_run(
+                    task.task_id,
+                    StepRunInput(
+                        stage_id=stage.id,
+                        role=stage.role,
+                        runner="rdd_gate",
+                        model=None,
+                        attempt=attempt,
+                        exit_code=0,
+                        status="skipped_passive",
+                        summary=rdd_plan.reason,
+                    ),
+                )
+                return StageOutcome.SUCCESS, None, None, None
+
         runner, model = self._runner_registry.resolve_for_role(stage.role or "", config.roles)
         snapshot: WorktreeSnapshot | None = (
             self._worktree_manager.capture_snapshot(worktree_path) if stage.read_only else None
         )
         decision_context = (
             _load_worktree_decision_context(worktree_path)
-            if stage.id == "spec" and not stage.read_only
+            if is_decision_gate_stage(stage)
             else None
         )
         prompt = build_stage_prompt(
@@ -986,6 +1158,8 @@ class SddPipelineOrchestrator:
             task,
             feedback=feedback,
             decision_context=decision_context,
+            handoff_context=handoff_context if not stage.handoff_output else None,
+            rdd_review_plan=rdd_plan,
         )
         result: RunResult = runner.run(
             RunRequest(
@@ -1049,8 +1223,13 @@ class SddPipelineOrchestrator:
             )
             return StageOutcome.FAILURE, err_msg, None, None
 
-        outcome = parse_audit_outcome(result.output) if stage.read_only else StageOutcome.SUCCESS
+        outcome = (
+            parse_audit_outcome(result.output)
+            if expects_audit_verdict(stage)
+            else StageOutcome.SUCCESS
+        )
         step_status = "success" if outcome == StageOutcome.SUCCESS else outcome.value
+        summary_limit = 3000 if stage.handoff_output else 400
         self._record_agent_step(
             task_id=task.task_id,
             stage=stage,
@@ -1059,10 +1238,10 @@ class SddPipelineOrchestrator:
             attempt=attempt,
             result=result,
             status=step_status,
-            summary=_summarize_text(result.output),
+            summary=_summarize_text(result.output, limit=summary_limit),
         )
         pending_decision: HumanDecisionPrompt | None = None
-        if outcome == StageOutcome.SUCCESS and stage.id == "spec" and not stage.read_only:
+        if outcome == StageOutcome.SUCCESS and is_decision_gate_stage(stage):
             decision_outcome, parsed_decision = parse_spec_decision(result.output)
             if decision_outcome == SpecDecisionOutcome.NEEDS_HUMAN_DECISION:
                 pending_decision = parsed_decision

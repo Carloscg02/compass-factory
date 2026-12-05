@@ -85,6 +85,70 @@ class PipelineStageConfig:
     on_escalate_goto: str | None = None
     max_retries: int = 3
     require_approval: bool = False
+    prompt_instructions: str | None = None
+    decision_gate: bool = False
+    inject_context_brief: bool = False
+    audit_verdict: bool | None = None
+    risk_tiered_review: bool = False
+    handoff_output: bool = False
+
+
+class RddReviewTier(StrEnum):
+    """Risk-tiered RDD review intensity level."""
+
+    PASSIVE = "passive"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+@dataclass(frozen=True, slots=True)
+class RddReviewPlan:
+    """Proportional 4R RDD review plan derived from diff risk classification."""
+
+    tier: RddReviewTier
+    lenses: tuple[str, ...]
+    skip_reviewer: bool
+    risk_evaluation: RiskEvaluation
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPresetConfig:
+    """Named model routing preset overlaying role -> runner/model mappings."""
+
+    name: str
+    description: str = ""
+    roles: dict[str, RoleRoutingConfig] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowProfile:
+    """Declarative workflow methodology profile loaded from YAML."""
+
+    name: str
+    description: str = ""
+    stages: tuple[PipelineStageConfig, ...] = ()
+    source: str = "builtin"
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowMetricsSummary:
+    """Comparable execution telemetry aggregated per workflow methodology."""
+
+    workflow_name: str
+    total_tasks: int
+    completed_tasks: int
+    failed_tasks: int
+    cancelled_tasks: int
+    active_tasks: int
+    success_rate: float
+    total_cost_usd: float
+    avg_cost_usd: float
+    total_input_tokens: int
+    total_output_tokens: int
+    total_cached_tokens: int
+    avg_duration_sec: float
+    avg_step_runs: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,6 +305,11 @@ class FactoryConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     docker: DockerRunnerConfig = field(default_factory=DockerRunnerConfig)
     git_sync: GitSyncConfig = field(default_factory=GitSyncConfig)
+    workflow: str = "sdd"
+    workflows_dir: Path | None = None
+    active_preset: str | None = None
+    presets: dict[str, ModelPresetConfig] = field(default_factory=dict)
+    model_catalog: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +337,9 @@ class TaskRecord:
     pause_after_spec: bool = False
     pending_decision_json: str | None = None
     depends_on_task_id: str | None = None
+    workflow_name: str = "sdd"
+    model_preset: str | None = None
+    role_overrides_json: str | None = None
 
 
 class DiscoveryStatus(StrEnum):

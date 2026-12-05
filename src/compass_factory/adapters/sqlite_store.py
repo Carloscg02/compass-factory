@@ -22,6 +22,7 @@ from compass_factory.core.models import (
     StepRunRecord,
     TaskRecord,
     TaskStatus,
+    WorkflowMetricsSummary,
 )
 
 
@@ -55,7 +56,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     context_brief TEXT,
     pause_after_spec INTEGER NOT NULL DEFAULT 0,
     pending_decision_json TEXT,
-    depends_on_task_id TEXT
+    depends_on_task_id TEXT,
+    workflow_name TEXT NOT NULL DEFAULT 'sdd',
+    model_preset TEXT,
+    role_overrides_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -104,6 +108,14 @@ CREATE TABLE IF NOT EXISTS discovery_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_discovery_sessions_chat_status
 ON discovery_sessions (chat_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS runtime_settings (
+    scope TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope, key)
+);
 """
 
 
@@ -152,6 +164,21 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         depends_on_task_id=(
             str(row["depends_on_task_id"])
             if row["depends_on_task_id"] is not None
+            else None
+        ),
+        workflow_name=(
+            str(row["workflow_name"])
+            if "workflow_name" in row.keys() and row["workflow_name"] is not None
+            else "sdd"
+        ),
+        model_preset=(
+            str(row["model_preset"])
+            if "model_preset" in row.keys() and row["model_preset"] is not None
+            else None
+        ),
+        role_overrides_json=(
+            str(row["role_overrides_json"])
+            if "role_overrides_json" in row.keys() and row["role_overrides_json"] is not None
             else None
         ),
     )
@@ -267,8 +294,20 @@ class SqliteTaskStore:
                 conn.execute("ALTER TABLE tasks ADD COLUMN pending_decision_json TEXT;")
             if "depends_on_task_id" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN depends_on_task_id TEXT;")
+            if "workflow_name" not in columns:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN workflow_name TEXT NOT NULL DEFAULT 'sdd';"
+                )
+            if "model_preset" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN model_preset TEXT;")
+            if "role_overrides_json" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN role_overrides_json TEXT;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_depends_on ON tasks (depends_on_task_id);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_workflow_status "
+                "ON tasks (workflow_name, status);"
             )
 
     def create_task(
@@ -281,6 +320,9 @@ class SqliteTaskStore:
         context_brief: str | None = None,
         pause_after_spec: bool = False,
         depends_on_task_id: str | None = None,
+        workflow_name: str = "sdd",
+        model_preset: str | None = None,
+        role_overrides_json: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         now = _utc_now_iso()
@@ -321,13 +363,15 @@ class SqliteTaskStore:
                         else None
                     )
 
+            normalized_workflow = workflow_name.strip() if workflow_name.strip() else "sdd"
             conn.execute(
                 """
                 INSERT INTO tasks (
                     task_id, repo_path, title, status, current_stage,
                     context_brief, pause_after_spec, depends_on_task_id,
+                    workflow_name, model_preset, role_overrides_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     task_id,
@@ -338,6 +382,9 @@ class SqliteTaskStore:
                     context_brief,
                     1 if pause_after_spec else 0,
                     normalized_dep,
+                    normalized_workflow,
+                    model_preset,
+                    role_overrides_json,
                     now,
                     now,
                 ),
@@ -924,3 +971,129 @@ class SqliteTaskStore:
                 tuple(to_delete),
             )
             return int(cursor.rowcount)
+
+    def get_runtime_setting(self, scope: str, key: str) -> str | None:
+        """Fetch a persisted runtime setting JSON string for (scope, key)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM runtime_settings WHERE scope = ? AND key = ?;",
+                (scope, key),
+            ).fetchone()
+            return str(row["value_json"]) if row is not None else None
+
+    def set_runtime_setting(self, scope: str, key: str, value_json: str) -> None:
+        """Upsert a persisted runtime setting JSON string for (scope, key)."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO runtime_settings (scope, key, value_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(scope, key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at;
+                """,
+                (scope, key, value_json, now),
+            )
+
+    def delete_runtime_setting(self, scope: str, key: str) -> bool:
+        """Delete a persisted runtime setting, returning True if a row was removed."""
+        with self._connect(write=True) as conn:
+            cursor = conn.execute(
+                "DELETE FROM runtime_settings WHERE scope = ? AND key = ?;",
+                (scope, key),
+            )
+            return int(cursor.rowcount) > 0
+
+    def list_runtime_settings(self, scope: str | None = None) -> dict[tuple[str, str], str]:
+        """List persisted runtime settings as {(scope, key): value_json}."""
+        with self._connect() as conn:
+            if scope is not None:
+                rows = conn.execute(
+                    "SELECT scope, key, value_json FROM runtime_settings WHERE scope = ? "
+                    "ORDER BY scope ASC, key ASC;",
+                    (scope,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT scope, key, value_json FROM runtime_settings "
+                    "ORDER BY scope ASC, key ASC;"
+                ).fetchall()
+            return {(str(row["scope"]), str(row["key"])): str(row["value_json"]) for row in rows}
+
+    def get_workflow_metrics(
+        self,
+        repo_path: str | None = None,
+        workflow_name: str | None = None,
+    ) -> list[WorkflowMetricsSummary]:
+        """Compute comparable workflow execution metrics from tasks and step_runs."""
+        filters: list[str] = []
+        params: list[str] = []
+        if repo_path is not None:
+            filters.append("t.repo_path = ?")
+            params.append(repo_path)
+        if workflow_name is not None:
+            filters.append("t.workflow_name = ?")
+            params.append(workflow_name)
+        where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+
+        query = f"""
+            SELECT
+                t.workflow_name AS workflow_name,
+                COUNT(*) AS total_tasks,
+                SUM(CASE WHEN t.status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_tasks,
+                SUM(CASE WHEN t.status = 'FAILED' THEN 1 ELSE 0 END) AS failed_tasks,
+                SUM(CASE WHEN t.status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled_tasks,
+                SUM(
+                    CASE WHEN t.status IN (
+                        'QUEUED', 'RUNNING', 'PAUSED_COOLDOWN', 'AWAITING_APPROVAL'
+                    ) THEN 1 ELSE 0 END
+                ) AS active_tasks,
+                COALESCE(SUM(t.total_cost_usd), 0.0) AS total_cost_usd,
+                COALESCE(AVG(t.total_cost_usd), 0.0) AS avg_cost_usd,
+                COALESCE(SUM(t.total_input_tokens), 0) AS total_input_tokens,
+                COALESCE(SUM(t.total_output_tokens), 0) AS total_output_tokens,
+                COALESCE(SUM(t.total_cached_tokens), 0) AS total_cached_tokens,
+                COALESCE(AVG(COALESCE(sr.task_duration_sec, 0.0)), 0.0) AS avg_duration_sec,
+                COALESCE(AVG(COALESCE(sr.step_count, 0.0)), 0.0) AS avg_step_runs
+            FROM tasks t
+            LEFT JOIN (
+                SELECT
+                    task_id,
+                    COUNT(*) AS step_count,
+                    COALESCE(SUM(duration_sec), 0.0) AS task_duration_sec
+                FROM step_runs
+                GROUP BY task_id
+            ) sr ON sr.task_id = t.task_id
+            {where_clause}
+            GROUP BY t.workflow_name
+            ORDER BY t.workflow_name ASC;
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, tuple(params)).fetchall()
+
+        summaries: list[WorkflowMetricsSummary] = []
+        for row in rows:
+            completed = int(row["completed_tasks"] or 0)
+            failed = int(row["failed_tasks"] or 0)
+            terminal_outcomes = completed + failed
+            success_rate = (completed / terminal_outcomes) if terminal_outcomes > 0 else 0.0
+            summaries.append(
+                WorkflowMetricsSummary(
+                    workflow_name=str(row["workflow_name"]),
+                    total_tasks=int(row["total_tasks"] or 0),
+                    completed_tasks=completed,
+                    failed_tasks=failed,
+                    cancelled_tasks=int(row["cancelled_tasks"] or 0),
+                    active_tasks=int(row["active_tasks"] or 0),
+                    success_rate=success_rate,
+                    total_cost_usd=float(row["total_cost_usd"] or 0.0),
+                    avg_cost_usd=float(row["avg_cost_usd"] or 0.0),
+                    total_input_tokens=int(row["total_input_tokens"] or 0),
+                    total_output_tokens=int(row["total_output_tokens"] or 0),
+                    total_cached_tokens=int(row["total_cached_tokens"] or 0),
+                    avg_duration_sec=float(row["avg_duration_sec"] or 0.0),
+                    avg_step_runs=float(row["avg_step_runs"] or 0.0),
+                )
+            )
+        return summaries

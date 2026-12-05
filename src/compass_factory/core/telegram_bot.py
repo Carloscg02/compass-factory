@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -10,6 +11,7 @@ from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import (
     FactoryConfig,
+    RoleRoutingConfig,
     TaskRecord,
     TaskStatus,
     TelegramInlineButton,
@@ -17,8 +19,18 @@ from compass_factory.core.models import (
     TelegramUpdate,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.core.workflows import (
+    RUNTIME_KEY_ACTIVE_PRESET,
+    RUNTIME_KEY_ROLE_OVERRIDES,
+    RUNTIME_SCOPE_GLOBAL,
+    describe_effective_roles,
+    deserialize_role_overrides,
+    parse_role_override_spec,
+    serialize_role_overrides,
+)
 from compass_factory.ports.task_store import TaskStorePort
 from compass_factory.ports.telegram import TelegramApiError, TelegramClientPort
+from compass_factory.ports.workflow_loader import WorkflowLoaderPort
 
 _NO_KEYBOARD: tuple[tuple[TelegramInlineButton, ...], ...] = ()
 
@@ -65,6 +77,8 @@ class TelegramBotService:
         default_repo: Path | None = None,
         poll_timeout_sec: int = 20,
         discovery_service: DiscoveryService | None = None,
+        workflow_loader: WorkflowLoaderPort | None = None,
+        global_workflows_dir: Path | None = None,
     ) -> None:
         cleaned_ids = frozenset(int(chat_id) for chat_id in allowed_chat_ids)
         if not cleaned_ids:
@@ -80,7 +94,19 @@ class TelegramBotService:
         self._default_repo = Path(default_repo) if default_repo is not None else None
         self._poll_timeout_sec = poll_timeout_sec
         self._discovery_service = discovery_service
+        self._workflow_loader = workflow_loader
+        self._global_workflows_dir = global_workflows_dir
         self._pending_feedback: dict[int, str] = {}
+
+    def _resolve_default_or_first_config(self) -> tuple[Path | None, FactoryConfig | None]:
+        """Resolve config for default_repo or first configured repo alias, if available."""
+        target: Path | None = self._default_repo
+        if target is None and self._repo_aliases:
+            first_alias = sorted(self._repo_aliases)[0]
+            target = self._repo_aliases[first_alias]
+        if target is None:
+            return None, None
+        return target, self._config_resolver(target)
 
     def _resolve_task_config(self, task_id: str) -> FactoryConfig | None:
         task = self._store.get_task(task_id)
@@ -101,7 +127,14 @@ class TelegramBotService:
             "Compass Factory Bot Commands:",
             "/status [limit] - List recent tasks",
             "/logs <task_id> - Show task details and step runs",
-            "/run <alias> [--depends-on <task_id>] <title> - Enqueue a new task",
+            (
+                "/run <alias> [--workflow <name>] [--preset <name>] "
+                "[--model <role=runner:model>] [--depends-on <task_id>] <title> - Enqueue a task"
+            ),
+            "/workflows [alias] - List available workflow profiles",
+            "/metrics [workflow] - Compare workflow execution metrics",
+            "/models [set <role> <runner> <model> | reset [role]] - Inspect/override models",
+            "/preset [name | reset] - Inspect or switch active model preset",
         ]
         if self._discovery_service is not None:
             lines.extend(
@@ -139,9 +172,11 @@ class TelegramBotService:
         lines = ["Recent Tasks:"]
         for task in tasks:
             line = (
-                f"- {task.task_id} [{task.status.value}] stage={task.current_stage} "
-                f"cost=${task.total_cost_usd:.4f}"
+                f"- {task.task_id} [{task.status.value}] wf={task.workflow_name} "
+                f"stage={task.current_stage} cost=${task.total_cost_usd:.4f}"
             )
+            if task.model_preset:
+                line += f" preset={task.model_preset}"
             if task.depends_on_task_id:
                 line += f" depends_on={task.depends_on_task_id}"
             line += f" | {task.title}"
@@ -160,9 +195,13 @@ class TelegramBotService:
         steps = self._store.list_step_runs(task_id)[-10:]
         lines = [
             f"Task {task.task_id}: {task.title}",
-            f"Status: {task.status.value} | Stage: {task.current_stage} | "
-            f"Cost: ${task.total_cost_usd:.4f}",
+            f"Workflow: {task.workflow_name} | Status: {task.status.value} | "
+            f"Stage: {task.current_stage} | Cost: ${task.total_cost_usd:.4f}",
         ]
+        if task.model_preset:
+            lines.append(f"Preset: {task.model_preset}")
+        if task.role_overrides_json:
+            lines.append(f"Role Overrides: {task.role_overrides_json}")
         if task.pr_url:
             lines.append(f"PR: {task.pr_url}")
         if task.depends_on_task_id:
@@ -217,39 +256,57 @@ class TelegramBotService:
         raise ValueError(f"Unknown repo alias '{first}'. Valid aliases: {valid}")
 
     @staticmethod
-    def _extract_depends_on_flag(raw_arg: str) -> tuple[str | None, str]:
-        """Extract `--depends-on <task_id>` from anywhere before/after the repo alias."""
+    def _extract_run_flags(
+        raw_arg: str,
+    ) -> tuple[str | None, str | None, str | None, dict[str, RoleRoutingConfig], str]:
+        """Extract --workflow, --preset, --model, and --depends-on flags from /run."""
         tokens = raw_arg.split()
         depends_on: str | None = None
+        workflow_name: str | None = None
+        model_preset: str | None = None
+        role_overrides: dict[str, RoleRoutingConfig] = {}
         remaining: list[str] = []
+        usage = (
+            "Usage: /run <alias> [--workflow <name>] [--preset <name>] "
+            "[--model <role=runner:model>] [--depends-on <task_id>] <title>"
+        )
+
+        def _read_value(flag: str, idx: int) -> tuple[str, int]:
+            token = tokens[idx]
+            if token.startswith(f"{flag}="):
+                val = token.split("=", 1)[1].strip()
+                if not val:
+                    raise ValueError(f"Missing value for {flag}. {usage}")
+                return val, idx + 1
+            if idx + 1 >= len(tokens) or not tokens[idx + 1].strip():
+                raise ValueError(f"Missing value for {flag}. {usage}")
+            return tokens[idx + 1].strip(), idx + 2
+
         idx = 0
         while idx < len(tokens):
             token = tokens[idx]
-            if token == "--depends-on":
-                if idx + 1 >= len(tokens) or not tokens[idx + 1].strip():
-                    raise ValueError(
-                        "Missing value for --depends-on. "
-                        "Usage: /run <alias> [--depends-on <task_id>] <title>"
-                    )
-                depends_on = tokens[idx + 1].strip()
-                idx += 2
+            if token == "--depends-on" or token.startswith("--depends-on="):
+                depends_on, idx = _read_value("--depends-on", idx)
                 continue
-            if token.startswith("--depends-on="):
-                val = token.split("=", 1)[1].strip()
-                if not val:
-                    raise ValueError(
-                        "Missing value for --depends-on. "
-                        "Usage: /run <alias> [--depends-on <task_id>] <title>"
-                    )
-                depends_on = val
-                idx += 1
+            if token == "--workflow" or token.startswith("--workflow="):
+                workflow_name, idx = _read_value("--workflow", idx)
+                continue
+            if token == "--preset" or token.startswith("--preset="):
+                model_preset, idx = _read_value("--preset", idx)
+                continue
+            if token == "--model" or token.startswith("--model="):
+                spec, idx = _read_value("--model", idx)
+                role, routing = parse_role_override_spec(spec)
+                role_overrides[role] = routing
                 continue
             remaining.append(token)
             idx += 1
-        return depends_on, " ".join(remaining)
+        return depends_on, workflow_name, model_preset, role_overrides, " ".join(remaining)
 
     def _cmd_run(self, arg: str) -> str:
-        depends_on_task_id, cleaned_arg = self._extract_depends_on_flag(arg)
+        depends_on_task_id, workflow_name, model_preset, role_overrides, cleaned_arg = (
+            self._extract_run_flags(arg)
+        )
         _alias, target_repo, title = self._resolve_repo_target(
             cleaned_arg,
             cmd_name="/run",
@@ -261,16 +318,221 @@ class TelegramBotService:
             title=title,
             config=cfg,
             depends_on_task_id=depends_on_task_id,
+            workflow_name=workflow_name,
+            model_preset=model_preset,
+            role_overrides=role_overrides or None,
         )
-        dep_note = (
-            f" (depends_on={created.depends_on_task_id})"
-            if created.depends_on_task_id
-            else ""
-        )
+        extras: list[str] = [f"workflow={created.workflow_name}"]
+        if created.model_preset:
+            extras.append(f"preset={created.model_preset}")
+        if created.depends_on_task_id:
+            extras.append(f"depends_on={created.depends_on_task_id}")
         return (
             f"Enqueued {created.task_id} [{created.status.value}] "
-            f"on {target_repo.name}{dep_note}: {created.title}"
+            f"on {target_repo.name} ({', '.join(extras)}): {created.title}"
         )
+
+    def _cmd_workflows(self, arg: str) -> str:
+        if self._workflow_loader is None:
+            return "Workflow loader is not configured."
+        repo_path: Path | None = None
+        cfg: FactoryConfig | None = None
+        cleaned = arg.strip()
+        if cleaned:
+            if cleaned in self._repo_aliases:
+                repo_path = self._repo_aliases[cleaned]
+                cfg = self._config_resolver(repo_path)
+            else:
+                raise ValueError(f"Unknown repo alias '{cleaned}'.")
+        else:
+            repo_path, cfg = self._resolve_default_or_first_config()
+
+        profiles = self._workflow_loader.list_workflows(
+            repo_path=repo_path,
+            workflows_dir=cfg.workflows_dir if cfg is not None else None,
+            global_workflows_dir=self._global_workflows_dir,
+        )
+        if not profiles:
+            return "No workflow profiles found."
+        lines = ["Available Workflows:"]
+        active_wf = cfg.workflow if cfg is not None else None
+        for profile in profiles:
+            marker = " *" if active_wf == profile.name else ""
+            stages_chain = " -> ".join(s.id for s in profile.stages if s.enabled)
+            lines.append(f"- {profile.name}{marker} ({profile.source}): {stages_chain}")
+            if profile.description:
+                lines.append(f"  {profile.description}")
+        return "\n".join(lines)
+
+    def _cmd_metrics(self, arg: str) -> str:
+        tokens = arg.split()
+        if len(tokens) > 1:
+            raise ValueError("Usage: /metrics [workflow]")
+        workflow_filter = tokens[0].strip() if tokens else None
+        metrics = self._store.get_workflow_metrics(workflow_name=workflow_filter)
+        if not metrics:
+            if workflow_filter:
+                return f"No metrics recorded for workflow '{workflow_filter}'."
+            return "No workflow metrics recorded yet."
+
+        lines = ["Workflow Metrics:"]
+        for m in metrics:
+            lines.append(
+                f"- {m.workflow_name}: tasks={m.total_tasks} "
+                f"(ok={m.completed_tasks}, fail={m.failed_tasks}, "
+                f"cancel={m.cancelled_tasks}, active={m.active_tasks}) | "
+                f"success={m.success_rate * 100:.0f}% | "
+                f"cost=${m.total_cost_usd:.4f} (avg=${m.avg_cost_usd:.4f}) | "
+                f"tokens={m.total_input_tokens}/{m.total_output_tokens}/{m.total_cached_tokens} | "
+                f"avg_dur={m.avg_duration_sec:.1f}s | avg_steps={m.avg_step_runs:.1f}"
+            )
+        return "\n".join(lines)
+
+    def _cmd_models(self, arg: str) -> str:
+        tokens = arg.split()
+        runners = self._orchestrator.list_registered_runners()
+        repo_path, cfg = self._resolve_default_or_first_config()
+
+        if not tokens:
+            lines = [f"Registered Runners: {', '.join(runners) or '(none)'}"]
+            if cfg is not None:
+                if cfg.model_catalog:
+                    lines.append("Model Catalog:")
+                    for runner_name, models in sorted(cfg.model_catalog.items()):
+                        lines.append(f"  - {runner_name}: {', '.join(models)}")
+                runtime_settings = self._store.list_runtime_settings()
+                eff_preset, eff_roles, sources = describe_effective_roles(
+                    cfg,
+                    repo_path=repo_path,
+                    runtime_settings=runtime_settings,
+                )
+                lines.append(f"Active Preset: {eff_preset or '(none)'}")
+                lines.append("Effective Roles:")
+                for role_name, routing in sorted(eff_roles.items()):
+                    src = sources.get(role_name, "base")
+                    lines.append(
+                        f"  - {role_name}: {routing.runner}:{routing.model} [{src}]"
+                    )
+            return "\n".join(lines)
+
+        sub = tokens[0].lower()
+        if sub == "set":
+            if len(tokens) == 2 and "=" in tokens[1]:
+                role, routing = parse_role_override_spec(tokens[1])
+            elif len(tokens) == 4:
+                role = tokens[1].strip()
+                runner = tokens[2].strip()
+                model = tokens[3].strip()
+                if not role or not runner or not model:
+                    raise ValueError("Usage: /models set <role> <runner> <model>")
+                routing = RoleRoutingConfig(runner=runner, model=model)
+            else:
+                raise ValueError(
+                    "Usage: /models set <role> <runner> <model> "
+                    "or /models set <role>=<runner>:<model>"
+                )
+            if routing.runner not in runners:
+                registered_str = ", ".join(runners) or "(none)"
+                raise ValueError(
+                    f"Unknown runner '{routing.runner}'. Registered: {registered_str}"
+                )
+            existing = deserialize_role_overrides(
+                self._store.get_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES)
+            )
+            existing[role] = routing
+            payload = serialize_role_overrides(existing)
+            assert payload is not None
+            self._store.set_runtime_setting(
+                RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES, payload
+            )
+            return f"✅ Updated role '{role}' -> {routing.runner}:{routing.model} (scope: global)."
+
+        if sub == "reset":
+            if len(tokens) == 1:
+                removed = self._store.delete_runtime_setting(
+                    RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES
+                )
+                return (
+                    "🔄 Cleared all global role model overrides."
+                    if removed
+                    else "No global role model overrides were set."
+                )
+            if len(tokens) == 2:
+                role = tokens[1].strip()
+                existing = deserialize_role_overrides(
+                    self._store.get_runtime_setting(
+                        RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES
+                    )
+                )
+                if role not in existing:
+                    return f"No global override set for role '{role}'."
+                del existing[role]
+                payload = serialize_role_overrides(existing)
+                if payload is None:
+                    self._store.delete_runtime_setting(
+                        RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES
+                    )
+                else:
+                    self._store.set_runtime_setting(
+                        RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES, payload
+                    )
+                return f"🔄 Reset global override for role '{role}'."
+            raise ValueError("Usage: /models reset [role]")
+
+        raise ValueError("Usage: /models [set <role> <runner> <model> | reset [role]]")
+
+    def _cmd_preset(
+        self,
+        arg: str,
+    ) -> tuple[str, tuple[tuple[TelegramInlineButton, ...], ...]]:
+        _repo_path, cfg = self._resolve_default_or_first_config()
+        if cfg is None:
+            raise ValueError("No repository configured to resolve presets.")
+        cleaned = arg.strip()
+
+        if not cleaned:
+            runtime_settings = self._store.list_runtime_settings()
+            eff_preset, _roles, _sources = describe_effective_roles(
+                cfg,
+                repo_path=_repo_path,
+                runtime_settings=runtime_settings,
+            )
+            if not cfg.presets:
+                return "No model presets configured in factory.yaml.", _NO_KEYBOARD
+            lines = [f"Model Presets (active: {eff_preset or 'none'}):"]
+            buttons: list[TelegramInlineButton] = []
+            for name, preset in sorted(cfg.presets.items()):
+                marker = " ✅" if name == eff_preset else ""
+                desc = f" — {preset.description}" if preset.description else ""
+                lines.append(f"- {name}{marker}{desc}")
+                buttons.append(
+                    TelegramInlineButton(
+                        text=f"{'✅ ' if name == eff_preset else ''}{name}",
+                        callback_data=f"preset:{name}",
+                    )
+                )
+            rows: list[tuple[TelegramInlineButton, ...]] = [
+                tuple(buttons[i : i + 2]) for i in range(0, len(buttons), 2)
+            ]
+            rows.append(
+                (TelegramInlineButton(text="🔄 Reset preset", callback_data="preset:__clear__"),)
+            )
+            return "\n".join(lines), tuple(rows)
+
+        if cleaned.lower() in {"reset", "clear"}:
+            self._store.delete_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ACTIVE_PRESET)
+            return (
+                "🔄 Cleared active model preset override (reverted to factory.yaml).",
+                _NO_KEYBOARD,
+            )
+
+        if cleaned not in cfg.presets:
+            available = ", ".join(sorted(cfg.presets)) or "(none)"
+            raise ValueError(f"Unknown preset '{cleaned}'. Available: {available}")
+        self._store.set_runtime_setting(
+            RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ACTIVE_PRESET, json.dumps(cleaned)
+        )
+        return f"✅ Active model preset set to '{cleaned}'.", _NO_KEYBOARD
 
     def _require_discovery(self) -> DiscoveryService:
         if self._discovery_service is None:
@@ -400,6 +662,14 @@ class TelegramBotService:
             return self._cmd_logs(arg), _NO_KEYBOARD
         if cmd == "/run":
             return self._cmd_run(arg), _NO_KEYBOARD
+        if cmd == "/workflows":
+            return self._cmd_workflows(arg), _NO_KEYBOARD
+        if cmd == "/metrics":
+            return self._cmd_metrics(arg), _NO_KEYBOARD
+        if cmd == "/models":
+            return self._cmd_models(arg), _NO_KEYBOARD
+        if cmd == "/preset":
+            return self._cmd_preset(arg)
         if cmd in {"/new", "/discover"}:
             return self._cmd_new(chat_id, arg, cmd_name=cmd)
         if cmd == "/confirm":
@@ -429,6 +699,30 @@ class TelegramBotService:
         item_id = item_id.strip()
         if not item_id:
             raise ValueError(f"Missing target id in callback payload '{raw_data}'.")
+
+        if action == "preset":
+            if item_id == "__clear__":
+                self._store.delete_runtime_setting(
+                    RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ACTIVE_PRESET
+                )
+                self._safe_answer_callback(callback_id, "Preset cleared")
+                self._client.send_message(
+                    update.chat_id,
+                    "🔄 Cleared active model preset override (reverted to factory.yaml).",
+                )
+                return
+            _repo_path, cfg = self._resolve_default_or_first_config()
+            if cfg is None or item_id not in cfg.presets:
+                raise ValueError(f"Unknown preset '{item_id}'.")
+            self._store.set_runtime_setting(
+                RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ACTIVE_PRESET, json.dumps(item_id)
+            )
+            self._safe_answer_callback(callback_id, f"Preset: {item_id}")
+            self._client.send_message(
+                update.chat_id,
+                f"✅ Active model preset set to '{item_id}'.",
+            )
+            return
 
         if action in {"disc_launch", "disc_launch_pause", "disc_discard"}:
             discovery = self._require_discovery()

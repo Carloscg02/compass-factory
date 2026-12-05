@@ -30,7 +30,7 @@ def test_factory_example_yaml_is_generic_and_valid() -> None:
     example_path = Path(__file__).resolve().parent.parent / "factory.example.yaml"
     raw = example_path.read_text(encoding="utf-8")
     assert "/home/" not in raw
-    assert "demo-repo" not in raw
+    assert "C:\\\\" not in raw
 
     parsed = yaml.safe_load(raw)
     assert isinstance(parsed, dict)
