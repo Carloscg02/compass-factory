@@ -133,6 +133,17 @@ def execute_subprocess(
     )
 
 
+def _is_explicit_error_obj(obj: dict[str, Any]) -> bool:
+    """Return True if a parsed JSON object represents an explicit CLI error envelope."""
+    return (
+        str(obj.get("status", "")).upper() == "ERROR"
+        or bool(obj.get("error"))
+        or bool(obj.get("is_error"))
+        or str(obj.get("subtype", "")).lower().startswith("error")
+        or obj.get("type") in {"error", "turn.failed"}
+    )
+
+
 def _extract_explicit_json_error(stdout: str) -> str | None:
     """Return error payload text when stdout is an explicit JSON/NDJSON error object."""
     stripped = stdout.strip()
@@ -141,11 +152,7 @@ def _extract_explicit_json_error(stdout: str) -> str | None:
 
     try:
         parsed = json.loads(stripped)
-        if isinstance(parsed, dict) and (
-            str(parsed.get("status", "")).upper() == "ERROR"
-            or parsed.get("error")
-            or parsed.get("type") == "error"
-        ):
+        if isinstance(parsed, dict) and _is_explicit_error_obj(parsed):
             return stripped
     except json.JSONDecodeError:
         pass
@@ -159,11 +166,7 @@ def _extract_explicit_json_error(stdout: str) -> str | None:
             obj = json.loads(candidate)
         except json.JSONDecodeError:
             continue
-        if isinstance(obj, dict) and (
-            str(obj.get("status", "")).upper() == "ERROR"
-            or obj.get("error")
-            or obj.get("type") == "error"
-        ):
+        if isinstance(obj, dict) and _is_explicit_error_obj(obj):
             error_lines.append(candidate)
     return "\n".join(error_lines) if error_lines else None
 

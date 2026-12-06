@@ -20,6 +20,10 @@ class InvalidDependencyError(ValueError):
     """Raised when creating a task with an invalid or cyclic dependency."""
 
 
+class DuplicateIssueTaskError(ValueError):
+    """Raised when attempting to enqueue a duplicate task for the same repo issue."""
+
+
 class DependencyNotMetError(InvalidStateTransitionError):
     """Raised when attempting to run a task before its parent dependency completes."""
 

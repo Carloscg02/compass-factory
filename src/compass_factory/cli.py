@@ -19,6 +19,7 @@ from rich.table import Table
 
 from compass_factory import __version__
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
+from compass_factory.adapters.gh_issue_tracker import GhIssueTracker
 from compass_factory.adapters.gh_pr_delivery import GhPrDelivery, PrDeliveryError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
 from compass_factory.adapters.notifiers import (
@@ -44,8 +45,10 @@ from compass_factory.core.fsm import (
     InvalidStateTransitionError,
 )
 from compass_factory.core.hygiene import WorktreeHygieneService
+from compass_factory.core.issue_triggers import IssueTriggerService
 from compass_factory.core.models import (
     FactoryConfig,
+    IssueSyncReport,
     PruneReport,
     RoleRoutingConfig,
     StepRunRecord,
@@ -74,6 +77,7 @@ from compass_factory.core.workflows import (
     parse_role_override_spec,
     serialize_role_overrides,
 )
+from compass_factory.ports.issue_tracker import IssueTrackerError
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryPort
 from compass_factory.ports.workflow_loader import WorkflowLoadError
@@ -83,6 +87,12 @@ app = typer.Typer(
     help="Compass Factory: Orquestador SDD autónomo y auditable.",
     no_args_is_help=True,
 )
+issues_app = typer.Typer(
+    name="issues",
+    help="Sync and trigger tasks from GitHub Issues.",
+    no_args_is_help=True,
+)
+app.add_typer(issues_app, name="issues")
 console = Console(width=140, markup=False)
 
 
@@ -152,6 +162,14 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
         str(cfg.git_sync.auto_prune_after_complete),
     )
     cmd_table.add_row("git_sync.prune_retention_days", str(cfg.git_sync.prune_retention_days))
+    cmd_table.add_row("issues.enabled", str(cfg.issues.enabled))
+    cmd_table.add_row("issues.trigger_label", cfg.issues.trigger_label)
+    cmd_table.add_row("issues.queued_label", cfg.issues.queued_label)
+    cmd_table.add_row("issues.remove_trigger_label", str(cfg.issues.remove_trigger_label))
+    cmd_table.add_row("issues.comment_on_enqueue", str(cfg.issues.comment_on_enqueue))
+    cmd_table.add_row("issues.limit", str(cfg.issues.limit))
+    cmd_table.add_row("issues.pause_after_spec", str(cfg.issues.pause_after_spec))
+    cmd_table.add_row("issues.workflow", cfg.issues.workflow or "default")
     console.print(cmd_table)
 
     stage_table = Table(title="Pipeline Stages")
@@ -232,6 +250,10 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
     detail.add_row("branch_name", task.branch_name or "-")
     if task.depends_on_task_id:
         detail.add_row("depends_on_task_id", task.depends_on_task_id)
+    if task.source_issue_number is not None:
+        detail.add_row("source_issue_number", f"#{task.source_issue_number}")
+    if task.source_issue_url:
+        detail.add_row("source_issue_url", task.source_issue_url)
     if task.pr_url:
         detail.add_row("pr_url", task.pr_url)
     if task.pause_after_spec:
@@ -540,6 +562,7 @@ def _render_worker_summary(summary: WorkerRunSummary) -> None:
     table.add_row("paused_tasks", str(summary.paused_tasks))
     table.add_row("awaiting_approval_tasks", str(summary.awaiting_approval_tasks))
     table.add_row("idle_cycles", str(summary.idle_cycles))
+    table.add_row("issues_enqueued", str(summary.issues_enqueued))
     table.add_row("stopped_by_signal", str(summary.stopped_by_signal))
     table.add_row("last_task_id", summary.last_task_id or "-")
     console.print(table)
@@ -1013,6 +1036,13 @@ def worker_command(
         bool,
         typer.Option("--telegram-notify", help="Push lifecycle events to Telegram chats."),
     ] = False,
+    poll_issues: Annotated[
+        bool,
+        typer.Option(
+            "--poll-issues",
+            help="Poll repository GitHub Issues each cycle and enqueue matching issues.",
+        ),
+    ] = False,
     base_ref: Annotated[
         str | None,
         typer.Option("--base-ref", help="Git ref to branch task worktrees from."),
@@ -1043,10 +1073,17 @@ def worker_command(
         resolved = loader.load(repo_path=task_repo, global_config_path=global_config)
         return replace(resolved, db_path=cfg.db_path)
 
+    issue_trigger_service = (
+        IssueTriggerService(tracker=GhIssueTracker(), store=store, orchestrator=orchestrator)
+        if poll_issues
+        else None
+    )
     worker = FactoryWorker(
         store=store,
         orchestrator=orchestrator,
         config_resolver=_resolve_repo_config,
+        issue_trigger_service=issue_trigger_service,
+        issue_poll_repos=[repo] if poll_issues else (),
     )
 
     with _stop_signal_flag() as stop_requested:
@@ -1055,6 +1092,7 @@ def worker_command(
             max_tasks=1 if once else max_tasks,
             max_cycles=1 if once else max_cycles,
             recover_on_start=recover_running,
+            poll_issues=poll_issues,
             base_ref=base_ref,
             stop_requested=stop_requested,
         )
@@ -1578,3 +1616,79 @@ def preset_command(
             roles_str or "-",
         )
     console.print(table)
+
+
+def _render_issue_sync_report(report: IssueSyncReport) -> None:
+    """Render IssueSyncReport summary and per-issue actions as Rich tables."""
+    summary = Table(title=f"Issue Sync ({'DRY RUN' if report.dry_run else 'LIVE'})")
+    summary.add_column("Metric", style="cyan")
+    summary.add_column("Value")
+    summary.add_row("repo_path", report.repo_path)
+    summary.add_row("trigger_label", report.trigger_label)
+    summary.add_row("scanned", str(report.scanned))
+    summary.add_row("enqueued", str(report.enqueued))
+    summary.add_row("would_enqueue", str(report.would_enqueue))
+    summary.add_row("skipped_duplicate", str(report.skipped_duplicate))
+    summary.add_row("skipped_already_queued", str(report.skipped_already_queued))
+    summary.add_row("errors", str(report.errors))
+    console.print(summary)
+
+    if report.items:
+        items_table = Table(title="Synced Issues")
+        items_table.add_column("Issue", style="cyan")
+        items_table.add_column("Action")
+        items_table.add_column("Task ID")
+        items_table.add_column("Title", overflow="fold")
+        items_table.add_column("Reason", overflow="fold")
+        for item in report.items:
+            items_table.add_row(
+                f"#{item.issue_number}",
+                item.action,
+                item.task_id or "-",
+                item.issue_title,
+                item.reason or "-",
+            )
+        console.print(items_table)
+
+
+@issues_app.command("sync")
+def issues_sync_command(
+    repo: Annotated[
+        Path,
+        typer.Option("--repo", help="Target repository directory."),
+    ] = Path("."),
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Preview matching issues without mutating DB or GitHub."),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit IssueSyncReport as JSON."),
+    ] = False,
+) -> None:
+    """Poll open GitHub Issues matching trigger_label and enqueue one task per issue."""
+    cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    store, orchestrator = _build_orchestrator(cfg, global_config=global_config)
+    service = IssueTriggerService(
+        tracker=GhIssueTracker(),
+        store=store,
+        orchestrator=orchestrator,
+    )
+    try:
+        report = service.sync_repo(repo, cfg, dry_run=dry_run)
+    except (IssueTrackerError, WorkflowLoadError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(report), indent=2))
+        return
+    _render_issue_sync_report(report)

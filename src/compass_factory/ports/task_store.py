@@ -33,6 +33,8 @@ class TaskStorePort(Protocol):
         workflow_name: str = "sdd",
         model_preset: str | None = None,
         role_overrides_json: str | None = None,
+        source_issue_number: int | None = None,
+        source_issue_url: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         ...
@@ -43,6 +45,10 @@ class TaskStorePort(Protocol):
 
     def get_task(self, task_id: str) -> TaskRecord | None:
         """Fetch a task by id or return None."""
+        ...
+
+    def get_task_by_source_issue(self, repo_path: str, issue_number: int) -> TaskRecord | None:
+        """Fetch a task linked to (repo_path, issue_number) or return None."""
         ...
 
     def list_tasks(

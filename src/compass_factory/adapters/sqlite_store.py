@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from compass_factory.core.fsm import (
+    DuplicateIssueTaskError,
     InvalidDependencyError,
     InvalidStateTransitionError,
     validate_status_transition,
@@ -60,7 +61,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     workflow_name TEXT NOT NULL DEFAULT 'sdd',
     model_preset TEXT,
     role_overrides_json TEXT,
-    verification_evidence_json TEXT
+    verification_evidence_json TEXT,
+    source_issue_number INTEGER,
+    source_issue_url TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -188,6 +191,16 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
             and row["verification_evidence_json"] is not None
             else None
         ),
+        source_issue_number=(
+            int(row["source_issue_number"])
+            if "source_issue_number" in row.keys() and row["source_issue_number"] is not None
+            else None
+        ),
+        source_issue_url=(
+            str(row["source_issue_url"])
+            if "source_issue_url" in row.keys() and row["source_issue_url"] is not None
+            else None
+        ),
     )
 
 
@@ -311,12 +324,21 @@ class SqliteTaskStore:
                 conn.execute("ALTER TABLE tasks ADD COLUMN role_overrides_json TEXT;")
             if "verification_evidence_json" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN verification_evidence_json TEXT;")
+            if "source_issue_number" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN source_issue_number INTEGER;")
+            if "source_issue_url" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN source_issue_url TEXT;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_depends_on ON tasks (depends_on_task_id);"
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_workflow_status "
                 "ON tasks (workflow_name, status);"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_repo_source_issue "
+                "ON tasks (repo_path, source_issue_number) "
+                "WHERE source_issue_number IS NOT NULL;"
             )
 
     def create_task(
@@ -332,8 +354,16 @@ class SqliteTaskStore:
         workflow_name: str = "sdd",
         model_preset: str | None = None,
         role_overrides_json: str | None = None,
+        source_issue_number: int | None = None,
+        source_issue_url: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
+        if source_issue_number is not None and (
+            isinstance(source_issue_number, bool) or source_issue_number <= 0
+        ):
+            raise ValueError(
+                f"source_issue_number must be a positive integer, got {source_issue_number!r}."
+            )
         now = _utc_now_iso()
         with self._connect(write=True) as conn:
             normalized_dep: str | None = None
@@ -373,31 +403,54 @@ class SqliteTaskStore:
                     )
 
             normalized_workflow = workflow_name.strip() if workflow_name.strip() else "sdd"
-            conn.execute(
-                """
-                INSERT INTO tasks (
-                    task_id, repo_path, title, status, current_stage,
-                    context_brief, pause_after_spec, depends_on_task_id,
-                    workflow_name, model_preset, role_overrides_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                """,
-                (
-                    task_id,
-                    repo_path,
-                    title,
-                    TaskStatus.QUEUED.value,
-                    initial_stage,
-                    context_brief,
-                    1 if pause_after_spec else 0,
-                    normalized_dep,
-                    normalized_workflow,
-                    model_preset,
-                    role_overrides_json,
-                    now,
-                    now,
-                ),
+            normalized_issue_url = (
+                source_issue_url.strip() if source_issue_url and source_issue_url.strip() else None
             )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO tasks (
+                        task_id, repo_path, title, status, current_stage,
+                        context_brief, pause_after_spec, depends_on_task_id,
+                        workflow_name, model_preset, role_overrides_json,
+                        source_issue_number, source_issue_url,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        task_id,
+                        repo_path,
+                        title,
+                        TaskStatus.QUEUED.value,
+                        initial_stage,
+                        context_brief,
+                        1 if pause_after_spec else 0,
+                        normalized_dep,
+                        normalized_workflow,
+                        model_preset,
+                        role_overrides_json,
+                        source_issue_number,
+                        normalized_issue_url,
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                if source_issue_number is not None:
+                    existing = conn.execute(
+                        """
+                        SELECT 1 FROM tasks
+                        WHERE repo_path = ? AND source_issue_number = ?
+                        LIMIT 1;
+                        """,
+                        (repo_path, source_issue_number),
+                    ).fetchone()
+                    if existing is not None:
+                        raise DuplicateIssueTaskError(
+                            f"Issue #{source_issue_number} for repo '{repo_path}' "
+                            "is already enqueued."
+                        ) from exc
+                raise
             row = self._require_task_row(conn, task_id)
             return _row_to_task(row)
 
@@ -420,6 +473,19 @@ class SqliteTaskStore:
             row = conn.execute(
                 "SELECT * FROM tasks WHERE task_id = ?;",
                 (task_id,),
+            ).fetchone()
+            return _row_to_task(row) if row is not None else None
+
+    def get_task_by_source_issue(self, repo_path: str, issue_number: int) -> TaskRecord | None:
+        """Fetch a task linked to (repo_path, issue_number) or return None."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE repo_path = ? AND source_issue_number = ?
+                LIMIT 1;
+                """,
+                (repo_path, issue_number),
             ).fetchone()
             return _row_to_task(row) if row is not None else None
 

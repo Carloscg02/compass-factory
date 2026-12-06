@@ -290,6 +290,61 @@ class PruneReport:
 
 
 @dataclass(frozen=True, slots=True)
+class IssueTriggerConfig:
+    """Declarative GitHub Issue polling and enqueueing settings."""
+
+    enabled: bool = False
+    trigger_label: str = "send-to-factory"
+    queued_label: str = "factory-queued"
+    remove_trigger_label: bool = False
+    comment_on_enqueue: bool = True
+    limit: int = 50
+    pause_after_spec: bool = False
+    workflow: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GitHubIssue:
+    """Normalized open GitHub issue returned by IssueTrackerPort."""
+
+    number: int
+    title: str
+    body: str
+    url: str
+    labels: tuple[str, ...] = ()
+    state: str = "OPEN"
+    author: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class IssueSyncItem:
+    """Per-issue outcome recorded by IssueTriggerService.sync_repo."""
+
+    issue_number: int
+    issue_title: str
+    issue_url: str
+    action: str
+    task_id: str | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class IssueSyncReport:
+    """Aggregated summary emitted by IssueTriggerService.sync_repo."""
+
+    repo_path: str
+    trigger_label: str
+    scanned: int
+    enqueued: int
+    skipped_duplicate: int
+    skipped_already_queued: int
+    would_enqueue: int
+    errors: int
+    dry_run: bool
+    items: tuple[IssueSyncItem, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class FactoryConfig:
     """Effective resolved configuration for a target repository."""
 
@@ -305,6 +360,7 @@ class FactoryConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     docker: DockerRunnerConfig = field(default_factory=DockerRunnerConfig)
     git_sync: GitSyncConfig = field(default_factory=GitSyncConfig)
+    issues: IssueTriggerConfig = field(default_factory=IssueTriggerConfig)
     workflow: str = "sdd"
     workflows_dir: Path | None = None
     active_preset: str | None = None
@@ -341,6 +397,8 @@ class TaskRecord:
     model_preset: str | None = None
     role_overrides_json: str | None = None
     verification_evidence_json: str | None = None
+    source_issue_number: int | None = None
+    source_issue_url: str | None = None
 
 
 class DiscoveryStatus(StrEnum):
@@ -663,3 +721,4 @@ class WorkerRunSummary:
     idle_cycles: int = 0
     stopped_by_signal: bool = False
     last_task_id: str | None = None
+    issues_enqueued: int = 0

@@ -179,7 +179,7 @@ def test_build_default_runner_registry_resolves_factory_example_roles(tmp_path: 
     config = CascadeConfigLoader().load(repo_path=target_repo, global_config_path=example_yaml)
 
     registry = build_default_runner_registry()
-    assert registry.list_runners() == ("agy", "opencode")
+    assert registry.list_runners() == ("agy", "claude", "codex", "opencode")
 
     spec_runner, spec_model = registry.resolve_for_role("spec_writer", config.roles)
     builder_runner, builder_model = registry.resolve_for_role("builder", config.roles)

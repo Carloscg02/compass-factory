@@ -411,6 +411,8 @@ class SddPipelineOrchestrator:
         workflow_name: str | None = None,
         model_preset: str | None = None,
         role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
+        source_issue_number: int | None = None,
+        source_issue_url: str | None = None,
     ) -> TaskRecord:
         """Create a new task in QUEUED status starting at the first enabled stage."""
         effective_config = self._resolve_task_config(
@@ -443,6 +445,8 @@ class SddPipelineOrchestrator:
             workflow_name=effective_config.workflow,
             model_preset=normalized_preset,
             role_overrides_json=serialized_overrides,
+            source_issue_number=source_issue_number,
+            source_issue_url=source_issue_url,
         )
 
     def _cascade_dependency_failure(self, parent_task_id: str, reason: str) -> list[TaskRecord]:

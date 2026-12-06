@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from compass_factory.core.issue_triggers import IssueTriggerService
 from compass_factory.core.models import (
     FactoryConfig,
     TaskRecord,
@@ -13,7 +14,19 @@ from compass_factory.core.models import (
     WorkerRunSummary,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.ports.issue_tracker import IssueTrackerError
 from compass_factory.ports.task_store import TaskStorePort
+
+
+def _deduplicate_repos(repos: Sequence[Path]) -> tuple[Path, ...]:
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for repo in repos:
+        resolved = repo.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(resolved)
+    return tuple(unique)
 
 
 class FactoryWorker:
@@ -24,10 +37,28 @@ class FactoryWorker:
         store: TaskStorePort,
         orchestrator: SddPipelineOrchestrator,
         config_resolver: Callable[[Path], FactoryConfig],
+        *,
+        issue_trigger_service: IssueTriggerService | None = None,
+        issue_poll_repos: Sequence[Path] = (),
     ) -> None:
         self._store = store
         self._orchestrator = orchestrator
         self._config_resolver = config_resolver
+        self._issue_trigger_service = issue_trigger_service
+        self._issue_poll_repos = _deduplicate_repos(issue_poll_repos)
+
+    def _poll_issues_once(self) -> int:
+        if self._issue_trigger_service is None:
+            return 0
+        enqueued_count = 0
+        for repo_path in self._issue_poll_repos:
+            try:
+                cfg = self._config_resolver(repo_path)
+                report = self._issue_trigger_service.sync_repo(repo_path, cfg)
+                enqueued_count += report.enqueued
+            except IssueTrackerError:
+                continue
+        return enqueued_count
 
     def run_once(
         self,
@@ -51,6 +82,7 @@ class FactoryWorker:
         max_tasks: int | None = None,
         max_cycles: int | None = None,
         recover_on_start: bool = True,
+        poll_issues: bool = False,
         base_ref: str | None = None,
         auto_commit: bool = True,
         stop_requested: Callable[[], bool] | None = None,
@@ -67,6 +99,7 @@ class FactoryWorker:
         paused_tasks = 0
         awaiting_approval_tasks = 0
         idle_cycles = 0
+        issues_enqueued = 0
         stopped_by_signal = False
         last_task_id: str | None = None
         cycles = 0
@@ -81,6 +114,8 @@ class FactoryWorker:
                 break
 
             cycles += 1
+            if poll_issues:
+                issues_enqueued += self._poll_issues_once()
             task = self.run_once(base_ref=base_ref, auto_commit=auto_commit)
             if task is not None:
                 processed_tasks += 1
@@ -113,4 +148,5 @@ class FactoryWorker:
             idle_cycles=idle_cycles,
             stopped_by_signal=stopped_by_signal,
             last_task_id=last_task_id,
+            issues_enqueued=issues_enqueued,
         )

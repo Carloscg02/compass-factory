@@ -27,6 +27,7 @@ from compass_factory.core.models import (
     DockerRunnerConfig,
     FactoryConfig,
     GitSyncConfig,
+    IssueTriggerConfig,
     ModelPresetConfig,
     PipelineStageConfig,
     RiskPolicyConfig,
@@ -598,6 +599,82 @@ def _parse_git_sync(prev: GitSyncConfig, raw: Any) -> GitSyncConfig:
     return git_sync_cfg
 
 
+def _validate_issue_label_field(value: str, field_name: str) -> str:
+    """Validate that an issue label string is non-empty and does not start with '-'."""
+    stripped = value.strip()
+    if not stripped or stripped.startswith("-"):
+        raise ConfigLoadError(
+            f"'{field_name}' must be a non-empty label name not starting with '-'."
+        )
+    return stripped
+
+
+def _validate_issues_config(config: IssueTriggerConfig) -> None:
+    """Enforce invariants on an IssueTriggerConfig."""
+    _validate_issue_label_field(config.trigger_label, "issues.trigger_label")
+    _validate_issue_label_field(config.queued_label, "issues.queued_label")
+    if config.limit < 1:
+        raise ConfigLoadError("'issues.limit' must be >= 1.")
+    if config.workflow is not None:
+        try:
+            validate_workflow_name(config.workflow)
+        except WorkflowLoadError as exc:
+            raise ConfigLoadError(str(exc)) from exc
+
+
+def _parse_issues(prev: IssueTriggerConfig, raw: Any) -> IssueTriggerConfig:
+    """Merge and validate an `issues` YAML mapping onto an existing IssueTriggerConfig."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'issues' must be a mapping.")
+
+    if "trigger_label" in raw:
+        raw_trigger = raw["trigger_label"]
+        if isinstance(raw_trigger, bool) or not isinstance(raw_trigger, str):
+            raise ConfigLoadError("'issues.trigger_label' must be a non-empty string.")
+        trigger_label = _validate_issue_label_field(raw_trigger, "issues.trigger_label")
+    else:
+        trigger_label = prev.trigger_label
+
+    if "queued_label" in raw:
+        raw_queued = raw["queued_label"]
+        if isinstance(raw_queued, bool) or not isinstance(raw_queued, str):
+            raise ConfigLoadError("'issues.queued_label' must be a non-empty string.")
+        queued_label = _validate_issue_label_field(raw_queued, "issues.queued_label")
+    else:
+        queued_label = prev.queued_label
+
+    limit = _parse_strict_int(raw["limit"], "issues.limit") if "limit" in raw else prev.limit
+
+    if "workflow" in raw:
+        raw_wf = raw["workflow"]
+        if raw_wf is None:
+            workflow = None
+        elif isinstance(raw_wf, bool) or not isinstance(raw_wf, str) or not raw_wf.strip():
+            raise ConfigLoadError("'issues.workflow' must be a non-empty string or null.")
+        else:
+            try:
+                workflow = validate_workflow_name(raw_wf)
+            except WorkflowLoadError as exc:
+                raise ConfigLoadError(str(exc)) from exc
+    else:
+        workflow = prev.workflow
+
+    issues_cfg = IssueTriggerConfig(
+        enabled=bool(raw.get("enabled", prev.enabled)),
+        trigger_label=trigger_label,
+        queued_label=queued_label,
+        remove_trigger_label=bool(
+            raw.get("remove_trigger_label", prev.remove_trigger_label)
+        ),
+        comment_on_enqueue=bool(raw.get("comment_on_enqueue", prev.comment_on_enqueue)),
+        limit=limit,
+        pause_after_spec=bool(raw.get("pause_after_spec", prev.pause_after_spec)),
+        workflow=workflow,
+    )
+    _validate_issues_config(issues_cfg)
+    return issues_cfg
+
+
 def _apply_yaml_layer(
     config: FactoryConfig,
     data: dict[str, Any],
@@ -751,6 +828,10 @@ def _apply_yaml_layer(
     if "git_sync" in data and data["git_sync"] is not None:
         git_sync = _parse_git_sync(git_sync, data["git_sync"])
 
+    issues = config.issues
+    if "issues" in data and data["issues"] is not None:
+        issues = _parse_issues(issues, data["issues"])
+
     updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -764,6 +845,7 @@ def _apply_yaml_layer(
         telegram=telegram,
         docker=docker,
         git_sync=git_sync,
+        issues=issues,
         workflow=workflow,
         workflows_dir=workflows_dir,
         active_preset=active_preset,
@@ -796,6 +878,7 @@ def load_factory_config(
         telegram=TelegramConfig(),
         docker=DockerRunnerConfig(),
         git_sync=GitSyncConfig(),
+        issues=IssueTriggerConfig(),
     )
 
     explicit_stages: tuple[PipelineStageConfig, ...] | None = None
