@@ -153,6 +153,14 @@ def test_analyze_test_tampering_allows_clean_tdd_additions_and_prod_refactors() 
             ),
             "modified_check_configs",
         ),
+        (
+            FileDiffDetail(path="pytest.ini", status="A", added_lines=4, deleted_lines=0),
+            "modified_check_configs",
+        ),
+        (
+            FileDiffDetail(path=".ruff.toml", status="??", added_lines=3, deleted_lines=0),
+            "modified_check_configs",
+        ),
     ],
 )
 def test_analyze_test_tampering_flags_violations(

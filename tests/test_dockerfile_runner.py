@@ -37,6 +37,8 @@ def test_dockerfile_runner_structure_and_security_invariants() -> None:
     # Declarative/parametrized CLI runtime installation hooks
     assert "opencode" in content.lower()
     assert "agy" in content.lower()
+    assert "INSTALL_COMPASS" in content
+    assert "COMPASS_INSTALL_CMD" in content
 
     # Zero personal hardcoding, secrets, or .env copies
     assert not re.search(r"/home/[a-zA-Z0-9_-]+", content)

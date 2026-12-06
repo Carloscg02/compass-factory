@@ -9,6 +9,8 @@ ARG INSTALL_OPENCODE=false
 ARG OPENCODE_INSTALL_CMD=""
 ARG INSTALL_AGY=false
 ARG AGY_INSTALL_CMD=""
+ARG INSTALL_COMPASS=false
+ARG COMPASS_INSTALL_CMD=""
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -29,12 +31,15 @@ RUN python3 -m venv /opt/compass-venv \
     && /opt/compass-venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/compass-venv/bin/pip install --no-cache-dir pytest ruff
 
-# Optional parametrized CLI agent runtime installation for opencode and agy
+# Optional parametrized CLI agent & harness runtime installation for opencode, agy, and compass
 RUN if [ "${INSTALL_OPENCODE}" = "true" ] && [ -n "${OPENCODE_INSTALL_CMD}" ]; then \
         sh -c "${OPENCODE_INSTALL_CMD}"; \
     fi \
     && if [ "${INSTALL_AGY}" = "true" ] && [ -n "${AGY_INSTALL_CMD}" ]; then \
         sh -c "${AGY_INSTALL_CMD}"; \
+    fi \
+    && if [ "${INSTALL_COMPASS}" = "true" ] && [ -n "${COMPASS_INSTALL_CMD}" ]; then \
+        sh -c "${COMPASS_INSTALL_CMD}"; \
     fi
 
 # Create configurable non-root user (handling ubuntu:24.04 default UID/GID 1000 if present)

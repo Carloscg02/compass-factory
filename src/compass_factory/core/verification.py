@@ -120,9 +120,14 @@ def analyze_test_tampering(diff_details: Sequence[FileDiffDetail]) -> TamperingR
             continue
         status = detail.status.strip().upper()
 
-        if is_check_config_path(norm_path) and status in {"M", "D", "R", "T"}:
+        if is_check_config_path(norm_path) and status in {"A", "??", "M", "D", "R", "T"}:
             modified_check_configs.append(norm_path)
-            action = "deleted" if status == "D" else "modified"
+            if status == "D":
+                action = "deleted"
+            elif status in {"A", "??"}:
+                action = "added"
+            else:
+                action = "modified"
             reasons.append(f"{action} check config: {norm_path}")
             continue
 
