@@ -1,19 +1,39 @@
 # Compass Factory - Generic Configuration Template
 # Copy to ~/.config/compass-factory/factory.yaml (global) or <repo>/factory.yaml (per-repo).
-# All paths and models are generic; configure personal runners/paths outside version control.
+# All paths, presets, and models are generic; store secrets in environment variables or .env outside Git.
 
 db_path: "./factory.db"
 worktree_base_dir: "./.worktrees"
 brain_path: "./factory-brain"
 
+# ---------------------------------------------------------------------------
+# 1. Workflow Methodology & Profiles
+# ---------------------------------------------------------------------------
+# Built-in workflows: "sdd", "odd", "compass-odd", "odd-no-rdd".
+# Custom profiles can be placed in <repo>/workflows/<name>.yaml or <workflows_dir>/<name>.yaml.
+workflow: "sdd"
+# workflows_dir: "./workflows"
+# active_preset: "balanced"
+
+# ---------------------------------------------------------------------------
+# 2. Deterministic Verification Commands (overridden by docs/brain/architecture.md if present)
+# ---------------------------------------------------------------------------
 commands:
-  # Command executed after creating a git worktree (e.g., "python3 -m venv .venv && .venv/bin/pip install -e .[dev]")
+  # Command executed once after creating a git worktree (e.g., "python3 -m venv .venv && .venv/bin/pip install -e .[dev]")
   worktree_setup_cmd: "N/A"
   test_cmd: "pytest"
   lint_cmd: "ruff check src tests"
+  # Active E2E / Playwright command (set to "N/A" to skip at zero cost)
   e2e_cmd: "N/A"
 
+# ---------------------------------------------------------------------------
+# 3. Agnostic Role Routing, Model Catalog & Named Presets
+# ---------------------------------------------------------------------------
+# Supported runners: "agy", "opencode", "claude", "codex".
 roles:
+  # discovery:
+  #   runner: "agy"
+  #   model: "default"
   spec_writer:
     runner: "agy"
     model: "default"
@@ -24,6 +44,41 @@ roles:
     runner: "opencode"
     model: "default"
 
+# Catalog exposed via `factory models` and Telegram `/models`
+model_catalog:
+  agy:
+    - "default"
+  opencode:
+    - "default"
+  claude:
+    - "default"
+  codex:
+    - "default"
+
+# Named presets selectable via `active_preset`, `factory preset`, `--preset`, or Telegram `/preset`
+presets:
+  cheap:
+    description: "Low-cost defaults for routine tasks"
+    roles:
+      spec_writer: { runner: "agy", model: "default" }
+      builder: { runner: "opencode", model: "default" }
+      auditor: { runner: "agy", model: "default" }
+  balanced:
+    description: "Balanced reasoning for spec/audit + fast builder"
+    roles:
+      spec_writer: { runner: "agy", model: "default" }
+      builder: { runner: "opencode", model: "default" }
+      auditor: { runner: "claude", model: "default" }
+  frontier:
+    description: "Highest-capability models across all roles"
+    roles:
+      spec_writer: { runner: "claude", model: "default" }
+      builder: { runner: "codex", model: "default" }
+      auditor: { runner: "agy", model: "default" }
+
+# ---------------------------------------------------------------------------
+# 4. Timeouts & Deterministic Risk Gate
+# ---------------------------------------------------------------------------
 timeouts:
   agent_timeout_sec: 900
   command_timeout_sec: 300
@@ -36,8 +91,78 @@ risk_policy:
     - ".github/"
   max_diff_lines: 400
 
-# Declarative pipeline stages (Level 2).
-# Add, reorder, or disable stages without modifying core Python code or SQLite schema.
+# ---------------------------------------------------------------------------
+# 5. Remote Git Sync, Worktree Hygiene & GitHub PR Delivery
+# ---------------------------------------------------------------------------
+git_sync:
+  fetch_before_worktree: true
+  remote: "origin"
+  # default_branch: "main"  # auto-detected if omitted
+  merge_before_push: true
+  max_conflict_resolve_attempts: 1
+  conflict_resolver_role: "builder"
+  auto_prune_after_complete: false
+  prune_retention_days: 7
+
+delivery:
+  enabled: false
+  remote: "origin"
+  # base_branch: "main"
+  draft_on_high_risk: true
+  merge_method: "squash"  # squash | merge | rebase
+  delete_branch_on_merge: true
+
+# ---------------------------------------------------------------------------
+# 6. Ephemeral Docker Turn Isolation (docker/Dockerfile.runner)
+# ---------------------------------------------------------------------------
+docker:
+  enabled: false
+  image: "compass-factory-runner:latest"
+  network: "bridge"
+  memory_limit: "2g"
+  cpus: 1.0
+  pids_limit: 256
+  workdir_container: "/workspace"
+  remove_container: true
+  cleanup_timeout_sec: 5
+  # user: "1000:1000"
+  # seccomp_profile: "unconfined"
+  # extra_mounts:
+  #   - source: "/opt/compass/bin/agy"
+  #     target: "/usr/local/bin/agy"
+  #     read_only: true
+  # env_passthrough:
+  #   - "ANTHROPIC_API_KEY"
+
+# ---------------------------------------------------------------------------
+# 7. Fail-Closed Telegram Governance Bot
+# ---------------------------------------------------------------------------
+telegram:
+  enabled: false
+  bot_token_env: "COMPASS_TELEGRAM_BOT_TOKEN"
+  allowed_chat_ids: []
+  poll_timeout_sec: 20
+  # default_repo: "/srv/repos/my-app"
+  # repos:
+  #   my-app: "/srv/repos/my-app"
+
+# ---------------------------------------------------------------------------
+# 8. Idempotent GitHub Issue Triggers
+# ---------------------------------------------------------------------------
+issues:
+  enabled: false
+  trigger_label: "send-to-factory"
+  queued_label: "factory-queued"
+  remove_trigger_label: false
+  comment_on_enqueue: true
+  limit: 50
+  pause_after_spec: false
+  workflow: null
+
+# ---------------------------------------------------------------------------
+# 9. Declarative Pipeline Stages (Level 2)
+# ---------------------------------------------------------------------------
+# Optional explicit stage list. Omit this section to inherit stages from `workflow` above.
 stages:
   - id: "spec"
     kind: "agent"
@@ -58,7 +183,7 @@ stages:
   - id: "check"
     kind: "command"
     enabled: true
-    commands: ["test_cmd", "lint_cmd", "compass check"]
+    commands: ["test_cmd", "lint_cmd", "e2e_cmd", "compass check"]
     on_failure_goto: "build"
     max_retries: 2
 
