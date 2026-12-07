@@ -281,6 +281,7 @@ print(json.dumps({{
         str(workspace),
         "--sandbox",
         "workspace-write",
+        "--full-auto",
         "-m",
         "gpt-5-codex",
         "implement endpoint",
@@ -494,3 +495,63 @@ if argv[0] == "run":
     # Container workspace path translated to /workspace
     c_idx = codex_argv.index("-C")
     assert codex_argv[c_idx + 1] == "/workspace"
+
+
+def test_claude_runner_parses_json_event_list_cache_creation_and_list_error(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    list_stub = _write_executable_stub(
+        tmp_path / "claude_list_stub.py",
+        """
+import json
+
+print(json.dumps([
+    {"type": "system", "subtype": "init"},
+    {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "result": "ok",
+        "usage": {
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "cache_read_input_tokens": 50,
+            "cache_creation_input_tokens": 30,
+        },
+        "total_cost_usd": 0.01,
+    },
+]))
+""",
+    )
+
+    res = ClaudeCliRunner(binary=str(list_stub)).run(
+        RunRequest(workspace_dir=workspace, prompt="inspect", timeout_sec=30)
+    )
+    assert res.status == RunStatus.SUCCESS
+    assert res.output == "ok"
+    assert res.input_tokens == 100
+    assert res.output_tokens == 20
+    assert res.cached_tokens == 80
+    assert round(res.cost_usd, 6) == 0.01
+
+    err_list_stub = _write_executable_stub(
+        tmp_path / "claude_err_list_stub.py",
+        """
+import json
+
+print(json.dumps([
+    {"type": "system", "subtype": "init"},
+    {"type": "result", "is_error": True, "result": "429 rate limit exceeded"},
+]))
+""",
+    )
+
+    cd_res = ClaudeCliRunner(binary=str(err_list_stub), default_cooldown_sec=45).run(
+        RunRequest(workspace_dir=workspace, prompt="inspect", timeout_sec=30)
+    )
+    assert cd_res.status == RunStatus.COOLDOWN
+    assert cd_res.retry_after_sec == 45
+    assert "429" in (cd_res.error or "")

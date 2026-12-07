@@ -39,17 +39,31 @@ def _extract_claude_error(payload: dict[str, Any], output: str) -> str:
     return "claude returned an error"
 
 
+def _select_claude_payload_dict(decoded: Any) -> dict[str, Any] | None:
+    """Select the terminal result dictionary from a single JSON object or event list."""
+    if isinstance(decoded, dict):
+        return decoded
+    if isinstance(decoded, list):
+        dicts = [item for item in decoded if isinstance(item, dict)]
+        for item in reversed(dicts):
+            if item.get("type") == "result":
+                return item
+        return dicts[-1] if dicts else None
+    return None
+
+
 def _parse_claude_stdout(stdout: str) -> ParsedCliPayload:
     stripped = stdout.strip()
     if not stripped:
         return ParsedCliPayload("", 0, 0, 0, 0.0, False, None)
 
     try:
-        payload = json.loads(stripped)
+        decoded = json.loads(stripped)
     except json.JSONDecodeError:
         return ParsedCliPayload(stripped, 0, 0, 0, 0.0, False, None)
 
-    if not isinstance(payload, dict):
+    payload = _select_claude_payload_dict(decoded)
+    if payload is None:
         return ParsedCliPayload(stripped, 0, 0, 0, 0.0, False, None)
 
     output = ""
@@ -64,9 +78,17 @@ def _parse_claude_stdout(stdout: str) -> ParsedCliPayload:
 
     input_tokens = safe_int(usage.get("input_tokens"))
     output_tokens = safe_int(usage.get("output_tokens"))
-    cached_tokens = safe_int(
-        _first_non_none(usage, "cache_read_input_tokens", "cache_read_tokens", "cached_tokens")
-    )
+    if (
+        usage.get("cache_read_input_tokens") is not None
+        or usage.get("cache_creation_input_tokens") is not None
+    ):
+        cached_tokens = safe_int(usage.get("cache_read_input_tokens")) + safe_int(
+            usage.get("cache_creation_input_tokens")
+        )
+    else:
+        cached_tokens = safe_int(
+            _first_non_none(usage, "cache_read_tokens", "cached_tokens")
+        )
 
     cost_raw = _first_non_none(payload, "total_cost_usd", "cost_usd")
     if cost_raw is None:

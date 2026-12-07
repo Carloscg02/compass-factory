@@ -154,6 +154,14 @@ def _extract_explicit_json_error(stdout: str) -> str | None:
         parsed = json.loads(stripped)
         if isinstance(parsed, dict) and _is_explicit_error_obj(parsed):
             return stripped
+        if isinstance(parsed, list):
+            matched = [
+                json.dumps(item)
+                for item in parsed
+                if isinstance(item, dict) and _is_explicit_error_obj(item)
+            ]
+            if matched:
+                return "\n".join(matched)
     except json.JSONDecodeError:
         pass
 

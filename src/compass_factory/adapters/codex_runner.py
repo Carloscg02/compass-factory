@@ -159,6 +159,8 @@ class CodexCliRunner:
             "--sandbox",
             sandbox_mode,
         ]
+        if not request.read_only:
+            cmd.append("--full-auto")
         model = request.model.strip()
         if model and model != "default":
             cmd.extend(["-m", model])

@@ -791,3 +791,48 @@ issues:
     assert "Error:" in res.output
     assert isinstance(res.exception, SystemExit)
 
+
+def test_worker_poll_issues_isolates_unexpected_config_error_with_callback(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "bad-cfg-repo"
+    repo.mkdir(parents=True)
+    db_path = tmp_path / "worker-error-isolation.db"
+    store = SqliteTaskStore(db_path)
+    store.initialize()
+
+    registry = RunnerRegistry()
+    registry.register("agy", _DummyRunner("agy"))
+    orchestrator = SddPipelineOrchestrator(
+        store=store,
+        worktree_manager=GitWorktreeManager(tmp_path / ".worktrees"),
+        runner_registry=registry,
+        checker=SubprocessChecker(),
+        workflow_loader=FileWorkflowLoader(),
+    )
+    tracker = _FakeIssueTracker()
+    trigger_service = IssueTriggerService(
+        tracker=tracker, store=store, orchestrator=orchestrator
+    )
+
+    recorded_errors: list[tuple[Path, Exception]] = []
+
+    def _bad_config_resolver(_repo_path: Path) -> FactoryConfig:
+        raise RuntimeError("corrupt factory.yaml")
+
+    worker = FactoryWorker(
+        store=store,
+        orchestrator=orchestrator,
+        config_resolver=_bad_config_resolver,
+        issue_trigger_service=trigger_service,
+        issue_poll_repos=[repo],
+        on_issue_sync_error=lambda p, exc: recorded_errors.append((p, exc)),
+    )
+    summary = worker.run_loop(max_cycles=1, poll_issues=True, sleep_fn=lambda _s: None)
+    assert summary.issues_enqueued == 0
+    assert summary.processed_tasks == 0
+    assert len(recorded_errors) == 1
+    assert recorded_errors[0][0] == repo.resolve()
+    assert isinstance(recorded_errors[0][1], RuntimeError)
+    assert "corrupt factory.yaml" in str(recorded_errors[0][1])
+

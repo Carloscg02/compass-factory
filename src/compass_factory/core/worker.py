@@ -14,7 +14,6 @@ from compass_factory.core.models import (
     WorkerRunSummary,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
-from compass_factory.ports.issue_tracker import IssueTrackerError
 from compass_factory.ports.task_store import TaskStorePort
 
 
@@ -40,12 +39,14 @@ class FactoryWorker:
         *,
         issue_trigger_service: IssueTriggerService | None = None,
         issue_poll_repos: Sequence[Path] = (),
+        on_issue_sync_error: Callable[[Path, Exception], None] | None = None,
     ) -> None:
         self._store = store
         self._orchestrator = orchestrator
         self._config_resolver = config_resolver
         self._issue_trigger_service = issue_trigger_service
         self._issue_poll_repos = _deduplicate_repos(issue_poll_repos)
+        self._on_issue_sync_error = on_issue_sync_error
 
     def _poll_issues_once(self) -> int:
         if self._issue_trigger_service is None:
@@ -56,7 +57,9 @@ class FactoryWorker:
                 cfg = self._config_resolver(repo_path)
                 report = self._issue_trigger_service.sync_repo(repo_path, cfg)
                 enqueued_count += report.enqueued
-            except IssueTrackerError:
+            except Exception as exc:
+                if self._on_issue_sync_error is not None:
+                    self._on_issue_sync_error(repo_path, exc)
                 continue
         return enqueued_count
 
