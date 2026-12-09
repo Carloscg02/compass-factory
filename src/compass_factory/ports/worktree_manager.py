@@ -65,6 +65,15 @@ class WorktreeManagerPort(Protocol):
         """Return per-file diff statuses, line counts, and added test content lines."""
         ...
 
+    def capture_unified_diff(
+        self,
+        worktree_path: Path,
+        base_ref: str = "HEAD",
+        max_bytes: int = 512_000,
+    ) -> str:
+        """Capture a bounded no-color unified diff (tracked + untracked text) vs base_ref."""
+        ...
+
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:
         """Capture tracked and untracked worktree files prior to a read-only stage."""
         ...

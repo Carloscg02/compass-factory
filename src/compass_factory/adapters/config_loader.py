@@ -22,6 +22,7 @@ from compass_factory.adapters.workflow_loader import (
 )
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, validate_pipeline_stages
 from compass_factory.core.models import (
+    ArtifactsConfig,
     DeliveryConfig,
     DockerMountSpec,
     DockerRunnerConfig,
@@ -675,6 +676,120 @@ def _parse_issues(prev: IssueTriggerConfig, raw: Any) -> IssueTriggerConfig:
     return issues_cfg
 
 
+def _validate_scan_dir(value: Any) -> str:
+    """Validate a single relative scan_dirs entry without traversal or absolute paths."""
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise ConfigLoadError("'artifacts.scan_dirs' entries must be relative path strings.")
+    stripped = value.strip()
+    if not stripped or "\\" in stripped or stripped.startswith("/"):
+        raise ConfigLoadError(f"Invalid relative path '{value}' in 'artifacts.scan_dirs'.")
+    posix_path = PurePosixPath(stripped)
+    if posix_path.is_absolute() or ".." in posix_path.parts or posix_path.parts in ((), (".",)):
+        raise ConfigLoadError(
+            f"'artifacts.scan_dirs' entry '{value}' must be a safe relative directory."
+        )
+    return posix_path.as_posix()
+
+
+def _validate_artifacts_config(config: ArtifactsConfig) -> None:
+    """Enforce bounds and path safety invariants on an ArtifactsConfig."""
+    if config.max_file_bytes <= 0:
+        raise ConfigLoadError("'artifacts.max_file_bytes' must be > 0.")
+    if config.max_task_bytes <= 0:
+        raise ConfigLoadError("'artifacts.max_task_bytes' must be > 0.")
+    if config.max_files_per_task < 0:
+        raise ConfigLoadError("'artifacts.max_files_per_task' must be >= 0.")
+    if config.max_diff_bytes <= 0:
+        raise ConfigLoadError("'artifacts.max_diff_bytes' must be > 0.")
+    if config.retention_days < 0:
+        raise ConfigLoadError("'artifacts.retention_days' must be >= 0.")
+    for entry in config.scan_dirs:
+        _validate_scan_dir(entry)
+
+
+def _parse_artifacts(
+    prev: ArtifactsConfig,
+    raw: Any,
+    *,
+    base_dir: Path | None = None,
+) -> ArtifactsConfig:
+    """Merge and validate an `artifacts` YAML mapping onto an existing ArtifactsConfig."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'artifacts' must be a mapping.")
+
+    if "root_dir" in raw:
+        raw_root = raw["root_dir"]
+        if raw_root is None:
+            root_dir = None
+        elif isinstance(raw_root, bool) or not isinstance(raw_root, str) or not raw_root.strip():
+            raise ConfigLoadError("'artifacts.root_dir' must be a non-empty path string or null.")
+        else:
+            candidate = Path(raw_root.strip())
+            if not candidate.is_absolute() and base_dir is not None:
+                candidate = base_dir / candidate
+            root_dir = candidate.resolve()
+    else:
+        root_dir = prev.root_dir
+
+    max_file_bytes = (
+        _parse_strict_int(raw["max_file_bytes"], "artifacts.max_file_bytes")
+        if "max_file_bytes" in raw
+        else prev.max_file_bytes
+    )
+    max_task_bytes = (
+        _parse_strict_int(raw["max_task_bytes"], "artifacts.max_task_bytes")
+        if "max_task_bytes" in raw
+        else prev.max_task_bytes
+    )
+    max_files_per_task = (
+        _parse_strict_int(raw["max_files_per_task"], "artifacts.max_files_per_task")
+        if "max_files_per_task" in raw
+        else prev.max_files_per_task
+    )
+    max_diff_bytes = (
+        _parse_strict_int(raw["max_diff_bytes"], "artifacts.max_diff_bytes")
+        if "max_diff_bytes" in raw
+        else prev.max_diff_bytes
+    )
+    retention_days = (
+        _parse_strict_int(raw["retention_days"], "artifacts.retention_days")
+        if "retention_days" in raw
+        else prev.retention_days
+    )
+
+    if "scan_dirs" in raw:
+        raw_scan_dirs = raw["scan_dirs"]
+        if raw_scan_dirs is None:
+            scan_dirs: tuple[str, ...] = ()
+        elif not isinstance(raw_scan_dirs, (list, tuple)):
+            raise ConfigLoadError("'artifacts.scan_dirs' must be a list of relative paths.")
+        else:
+            scan_dirs = tuple(_validate_scan_dir(item) for item in raw_scan_dirs)
+    else:
+        scan_dirs = prev.scan_dirs
+
+    if "auto_prune_on_complete" in raw:
+        raw_auto = raw["auto_prune_on_complete"]
+        if not isinstance(raw_auto, bool):
+            raise ConfigLoadError("'artifacts.auto_prune_on_complete' must be a boolean.")
+        auto_prune_on_complete = raw_auto
+    else:
+        auto_prune_on_complete = prev.auto_prune_on_complete
+
+    artifacts_cfg = ArtifactsConfig(
+        root_dir=root_dir,
+        max_file_bytes=max_file_bytes,
+        max_task_bytes=max_task_bytes,
+        max_files_per_task=max_files_per_task,
+        max_diff_bytes=max_diff_bytes,
+        scan_dirs=scan_dirs,
+        retention_days=retention_days,
+        auto_prune_on_complete=auto_prune_on_complete,
+    )
+    _validate_artifacts_config(artifacts_cfg)
+    return artifacts_cfg
+
+
 def _apply_yaml_layer(
     config: FactoryConfig,
     data: dict[str, Any],
@@ -832,6 +947,10 @@ def _apply_yaml_layer(
     if "issues" in data and data["issues"] is not None:
         issues = _parse_issues(issues, data["issues"])
 
+    artifacts = config.artifacts
+    if "artifacts" in data and data["artifacts"] is not None:
+        artifacts = _parse_artifacts(artifacts, data["artifacts"], base_dir=yaml_dir)
+
     updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -846,6 +965,7 @@ def _apply_yaml_layer(
         docker=docker,
         git_sync=git_sync,
         issues=issues,
+        artifacts=artifacts,
         workflow=workflow,
         workflows_dir=workflows_dir,
         active_preset=active_preset,
@@ -946,7 +1066,13 @@ def load_factory_config(
         resolved_stages = _apply_stage_overrides(resolved_stages, patch)
 
     validated_stages = validate_pipeline_stages(resolved_stages)
-    return replace(config, stages=validated_stages)
+    resolved_artifacts = config.artifacts
+    if resolved_artifacts.root_dir is None:
+        resolved_artifacts = replace(
+            resolved_artifacts,
+            root_dir=(config.db_path.parent / "artifacts").resolve(),
+        )
+    return replace(config, stages=validated_stages, artifacts=resolved_artifacts)
 
 
 class CascadeConfigLoader:

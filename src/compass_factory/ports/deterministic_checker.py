@@ -18,6 +18,7 @@ class DeterministicCheckerPort(Protocol):
         commands: Sequence[str],
         command_config: VerificationCommands,
         timeout_sec: int,
+        extra_env: dict[str, str] | None = None,
     ) -> StageCheckReport:
         """Resolve and execute stage verification commands inside workspace_dir."""
         ...

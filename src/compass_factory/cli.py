@@ -22,6 +22,7 @@ from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLo
 from compass_factory.adapters.gh_issue_tracker import GhIssueTracker
 from compass_factory.adapters.gh_pr_delivery import GhPrDelivery, PrDeliveryError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
+from compass_factory.adapters.local_artifact_store import LocalArtifactStore
 from compass_factory.adapters.notifiers import (
     CompositeNotifier,
     JsonlFileNotifier,
@@ -77,6 +78,7 @@ from compass_factory.core.workflows import (
     parse_role_override_spec,
     serialize_role_overrides,
 )
+from compass_factory.ports.artifact_store import ArtifactStoreError
 from compass_factory.ports.issue_tracker import IssueTrackerError
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryPort
@@ -170,6 +172,12 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
     cmd_table.add_row("issues.limit", str(cfg.issues.limit))
     cmd_table.add_row("issues.pause_after_spec", str(cfg.issues.pause_after_spec))
     cmd_table.add_row("issues.workflow", cfg.issues.workflow or "default")
+    cmd_table.add_row("artifacts.root_dir", str(cfg.artifacts.root_dir))
+    cmd_table.add_row("artifacts.retention_days", str(cfg.artifacts.retention_days))
+    cmd_table.add_row(
+        "artifacts.auto_prune_on_complete",
+        str(cfg.artifacts.auto_prune_on_complete),
+    )
     console.print(cmd_table)
 
     stage_table = Table(title="Pipeline Stages")
@@ -297,6 +305,21 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
             )
         console.print(checks_table)
 
+    if evidence is not None and evidence.artifacts:
+        art_table = Table(title="Verification Artifacts")
+        art_table.add_column("Path", style="cyan", overflow="fold")
+        art_table.add_column("Kind")
+        art_table.add_column("MIME Type")
+        art_table.add_column("Size (B)")
+        for art in evidence.artifacts:
+            art_table.add_row(
+                art.path,
+                art.kind,
+                art.mime_type or "-",
+                str(art.size_bytes) if art.size_bytes is not None else "-",
+            )
+        console.print(art_table)
+
     if not steps:
         typer.echo("No step runs recorded.")
         return
@@ -420,6 +443,20 @@ def status_command(
     _render_task_detail(task, steps)
 
 
+def _apply_db_override(cfg: FactoryConfig, db: Path | None) -> FactoryConfig:
+    """Apply --db override while keeping default artifacts.root_dir colocated with db_path."""
+    if db is None:
+        return cfg
+    default_art_root = (cfg.db_path.parent / "artifacts").resolve()
+    if cfg.artifacts.root_dir is None or cfg.artifacts.root_dir == default_art_root:
+        return replace(
+            cfg,
+            db_path=db,
+            artifacts=replace(cfg.artifacts, root_dir=(db.parent / "artifacts").resolve()),
+        )
+    return replace(cfg, db_path=db)
+
+
 def _load_effective_config(
     repo: Path,
     global_config: Path | None,
@@ -432,9 +469,12 @@ def _load_effective_config(
     except (ConfigLoadError, InvalidPipelineConfigError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    if db is not None:
-        cfg = replace(cfg, db_path=db)
-    return cfg
+    return _apply_db_override(cfg, db)
+
+
+def _build_artifact_store(cfg: FactoryConfig) -> LocalArtifactStore:
+    """Instantiate LocalArtifactStore from resolved FactoryConfig."""
+    return LocalArtifactStore(cfg.artifacts)
 
 
 def _require_telegram_runtime(cfg: FactoryConfig) -> str:
@@ -494,6 +534,7 @@ def _build_orchestrator(
         pr_delivery=pr_delivery if pr_delivery is not None else GhPrDelivery(),
         workflow_loader=FileWorkflowLoader(),
         global_workflows_dir=(global_config.parent / "workflows" if global_config else None),
+        artifact_store=_build_artifact_store(cfg),
     )
     return store, orchestrator
 
@@ -1071,7 +1112,7 @@ def worker_command(
 
     def _resolve_repo_config(task_repo: Path) -> FactoryConfig:
         resolved = loader.load(repo_path=task_repo, global_config_path=global_config)
-        return replace(resolved, db_path=cfg.db_path)
+        return _apply_db_override(resolved, cfg.db_path)
 
     issue_trigger_service = (
         IssueTriggerService(tracker=GhIssueTracker(), store=store, orchestrator=orchestrator)
@@ -1171,7 +1212,7 @@ def telegram_command(
 
     def _resolve_repo_config(task_repo: Path) -> FactoryConfig:
         resolved = loader.load(repo_path=task_repo, global_config_path=global_config)
-        return replace(resolved, db_path=cfg.db_path)
+        return _apply_db_override(resolved, cfg.db_path)
 
     service = TelegramBotService(
         client=client,
@@ -1211,6 +1252,8 @@ def _render_prune_report(report: PruneReport) -> None:
     summary_table.add_row("pruned", str(report.pruned))
     summary_table.add_row("skipped", str(report.skipped))
     summary_table.add_row("errors", str(report.errors))
+    summary_table.add_row("artifacts_pruned", str(report.artifacts_pruned))
+    summary_table.add_row("artifacts_bytes_freed", str(report.artifacts_bytes_freed))
     console.print(summary_table)
 
     if not report.items:
@@ -1285,10 +1328,18 @@ def prune_command(
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
     worktree_manager = GitWorktreeManager(cfg.worktree_base_dir)
-    service = WorktreeHygieneService(store=store, worktree_manager=worktree_manager)
+    artifact_store = _build_artifact_store(cfg)
+    service = WorktreeHygieneService(
+        store=store,
+        worktree_manager=worktree_manager,
+        artifact_store=artifact_store,
+    )
 
     retention = (
         older_than_days if older_than_days is not None else cfg.git_sync.prune_retention_days
+    )
+    artifact_retention = (
+        older_than_days if older_than_days is not None else cfg.artifacts.retention_days
     )
     try:
         report = service.prune(
@@ -1298,6 +1349,7 @@ def prune_command(
             delete_branches=delete_branches,
             include_orphans=include_orphans,
             force_dirty=force_dirty,
+            artifact_retention_days=artifact_retention,
         )
     except ValueError as exc:
         typer.echo(f"Error: {exc}", err=True)
@@ -1324,6 +1376,72 @@ def _render_workflows_table(profiles: tuple[WorkflowProfile, ...], active_workfl
             profile.source,
             stages_str,
             profile.description or "-",
+        )
+    console.print(table)
+
+
+@app.command("artifacts")
+def artifacts_command(
+    task_id: Annotated[
+        str,
+        typer.Argument(help="Task ID whose persisted artifacts to list."),
+    ],
+    repo: Annotated[
+        Path,
+        typer.Option("--repo", help="Target repository directory."),
+    ] = Path("."),
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit artifact metadata and resolved paths as JSON."),
+    ] = False,
+) -> None:
+    """List persisted verification artifacts (`screenshot`, `video`, `diff`) for a task."""
+    cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    _require_task_with_steps(cfg.db_path, task_id)
+    artifact_store = _build_artifact_store(cfg)
+    try:
+        persisted = artifact_store.list_artifacts(task_id)
+    except ArtifactStoreError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        payload = [
+            {
+                "path": item.path,
+                "kind": item.kind,
+                "mime_type": item.mime_type,
+                "size_bytes": item.size_bytes,
+                "resolved_path": str(artifact_store.resolve_artifact_path(task_id, item.path)),
+            }
+            for item in persisted
+        ]
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    if not persisted:
+        typer.echo(f"No artifacts found for task '{task_id}'.")
+        return
+
+    table = Table(title=f"Artifacts for {task_id}")
+    table.add_column("Path", style="cyan", overflow="fold")
+    table.add_column("Kind")
+    table.add_column("MIME Type")
+    table.add_column("Size (B)")
+    for item in persisted:
+        table.add_row(
+            item.path,
+            item.kind,
+            item.mime_type or "-",
+            str(item.size_bytes) if item.size_bytes is not None else "-",
         )
     console.print(table)
 

@@ -429,10 +429,35 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
         lines.append("_No deterministic check commands were executed._")
 
     if evidence.artifacts:
-        artifacts_md = ", ".join(f"`{a.path}`" for a in evidence.artifacts)
-        lines.extend(["", f"- **Artifacts ({len(evidence.artifacts)})**: {artifacts_md}"])
+        formatted_items: list[str] = []
+        for art in evidence.artifacts:
+            meta_parts = [art.kind]
+            if art.size_bytes is not None:
+                meta_parts.append(f"{art.size_bytes} B")
+            formatted_items.append(f"`{art.path}` ({', '.join(meta_parts)})")
+        artifacts_summary = ", ".join(formatted_items)
+        lines.extend(["", f"- **Artifacts ({len(evidence.artifacts)})**: {artifacts_summary}"])
 
     return "\n".join(lines)
+
+
+def merge_evidence_artifacts(
+    existing: Sequence[EvidenceArtifact],
+    incoming: Sequence[EvidenceArtifact],
+    *,
+    replace_kinds: frozenset[str] = frozenset(),
+) -> tuple[EvidenceArtifact, ...]:
+    """Idempotently merge incoming artifacts into existing ones without duplicating paths."""
+    kept: list[EvidenceArtifact] = [
+        art for art in existing if art.kind not in replace_kinds
+    ]
+    by_path: dict[str, EvidenceArtifact] = {art.path: art for art in kept}
+    order: list[str] = [art.path for art in kept]
+    for art in incoming:
+        if art.path not in by_path:
+            order.append(art.path)
+        by_path[art.path] = art
+    return tuple(by_path[path] for path in order)
 
 
 def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> str:

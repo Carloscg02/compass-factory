@@ -68,9 +68,15 @@ class SubprocessChecker:
         commands: Sequence[str],
         command_config: VerificationCommands,
         timeout_sec: int,
+        extra_env: dict[str, str] | None = None,
     ) -> StageCheckReport:
         """Execute resolved verification commands inside workspace_dir."""
         env_overrides = _build_env_with_local_bin()
+        if extra_env:
+            base_path = env_overrides["PATH"]
+            env_overrides.update(extra_env)
+            if "PATH" not in extra_env:
+                env_overrides["PATH"] = base_path
         results: list[CommandCheckResult] = []
 
         for raw_entry in commands:

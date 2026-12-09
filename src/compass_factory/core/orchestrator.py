@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 import uuid
 from collections import Counter, deque
@@ -27,6 +28,7 @@ from compass_factory.core.fsm import (
     validate_status_transition,
 )
 from compass_factory.core.models import (
+    EvidenceArtifact,
     FactoryConfig,
     HumanDecisionPrompt,
     MergeSyncStatus,
@@ -39,6 +41,7 @@ from compass_factory.core.models import (
     RunResult,
     RunStatus,
     SpecDecisionOutcome,
+    StageCheckReport,
     StageKind,
     StageOutcome,
     StepRunInput,
@@ -59,6 +62,7 @@ from compass_factory.core.verification import (
     format_evidence_compact_summary,
     format_exception_report,
     format_pr_evidence_markdown,
+    merge_evidence_artifacts,
     serialize_verification_evidence,
 )
 from compass_factory.core.workflows import (
@@ -70,6 +74,7 @@ from compass_factory.core.workflows import (
     serialize_role_overrides,
     should_inject_context_brief,
 )
+from compass_factory.ports.artifact_store import ArtifactStorePort
 from compass_factory.ports.deterministic_checker import DeterministicCheckerPort
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryError, PrDeliveryPort
@@ -303,6 +308,7 @@ class SddPipelineOrchestrator:
         pr_delivery: PrDeliveryPort | None = None,
         workflow_loader: WorkflowLoaderPort | None = None,
         global_workflows_dir: Path | None = None,
+        artifact_store: ArtifactStorePort | None = None,
     ) -> None:
         self._store = store
         self._worktree_manager = worktree_manager
@@ -312,6 +318,7 @@ class SddPipelineOrchestrator:
         self._pr_delivery = pr_delivery
         self._workflow_loader = workflow_loader
         self._global_workflows_dir = global_workflows_dir
+        self._artifact_store = artifact_store
 
     def list_registered_runners(self) -> tuple[str, ...]:
         """Return sorted tuple of registered runner names."""
@@ -716,6 +723,7 @@ class SddPipelineOrchestrator:
             pr_url=pr_url,
         )
         self._emit_notification(completed, "task_approved", summary, evidence=evidence)
+        completed = self._maybe_auto_prune_media_artifacts(completed, effective_config)
         if task.worktree_path:
             self._maybe_auto_prune(completed, Path(task.worktree_path), effective_config)
         return completed
@@ -1330,6 +1338,38 @@ class SddPipelineOrchestrator:
         next_feedback = result.output if outcome != StageOutcome.SUCCESS else None
         return outcome, next_feedback, None, pending_decision
 
+    def _run_checker_commands(
+        self,
+        *,
+        worktree_path: Path,
+        commands: Sequence[str],
+        config: FactoryConfig,
+        extra_env: dict[str, str] | None = None,
+    ) -> StageCheckReport:
+        """Invoke checker.run_commands passing extra_env only when supported by the port impl."""
+        if extra_env:
+            try:
+                params = inspect.signature(self._checker.run_commands).parameters
+                supports_extra_env = "extra_env" in params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (TypeError, ValueError):
+                supports_extra_env = False
+            if supports_extra_env:
+                return self._checker.run_commands(
+                    workspace_dir=worktree_path,
+                    commands=commands,
+                    command_config=config.commands,
+                    timeout_sec=config.timeouts.command_timeout_sec,
+                    extra_env=extra_env,
+                )
+        return self._checker.run_commands(
+            workspace_dir=worktree_path,
+            commands=commands,
+            command_config=config.commands,
+            timeout_sec=config.timeouts.command_timeout_sec,
+        )
+
     def _run_command_stage(
         self,
         *,
@@ -1340,23 +1380,59 @@ class SddPipelineOrchestrator:
         config: FactoryConfig,
         base_ref: str = "HEAD",
     ) -> tuple[StageOutcome, str | None]:
-        report = self._checker.run_commands(
-            workspace_dir=worktree_path,
-            commands=stage.commands,
-            command_config=config.commands,
-            timeout_sec=config.timeouts.command_timeout_sec,
-        )
+        staging_dir: Path | None = None
+        extra_env: dict[str, str] | None = None
+        if self._artifact_store is not None:
+            staging_dir = self._artifact_store.prepare_staging_dir(task.task_id)
+            extra_env = {"COMPASS_ARTIFACTS_DIR": str(staging_dir)}
+
+        collected_media: tuple[EvidenceArtifact, ...] = ()
+        try:
+            report = self._run_checker_commands(
+                worktree_path=worktree_path,
+                commands=stage.commands,
+                config=config,
+                extra_env=extra_env,
+            )
+        finally:
+            if self._artifact_store is not None and staging_dir is not None:
+                source_dirs = [
+                    staging_dir,
+                    *(worktree_path / rel_dir for rel_dir in config.artifacts.scan_dirs),
+                ]
+                try:
+                    collected_media = self._artifact_store.collect_media_artifacts(
+                        task.task_id,
+                        source_dirs,
+                        clear_existing_media=True,
+                    )
+                finally:
+                    self._artifact_store.cleanup_staging_dir(task.task_id)
+
         duration = sum(item.duration_sec for item in report.results)
         exit_code = 0 if report.passed else next(
             (item.exit_code for item in report.results if not item.passed),
             1,
         )
         tampering = self._inspect_tampering(worktree_path, base_ref)
+        fresh_task = self._store.get_task(task.task_id) or task
+        prior_evidence = self._load_task_evidence(fresh_task)
+        prior_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
+        merged_artifacts = (
+            merge_evidence_artifacts(
+                prior_artifacts,
+                collected_media,
+                replace_kinds=frozenset({"screenshot", "video"}),
+            )
+            if self._artifact_store is not None
+            else prior_artifacts
+        )
         evidence = build_verification_evidence(
             stage_id=stage.id,
             checks=report.results,
             tampering=tampering,
             exception_summary=report.failure_summary,
+            artifacts=merged_artifacts,
         )
         self._save_task_evidence(task.task_id, evidence)
         self._store.record_step_run(
@@ -1402,12 +1478,30 @@ class SddPipelineOrchestrator:
         )
         fresh_task = self._store.get_task(task.task_id) or task
         prior_evidence = self._load_task_evidence(fresh_task)
+        merged_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
+        if self._artifact_store is not None:
+            capture_fn = getattr(self._worktree_manager, "capture_unified_diff", None)
+            if callable(capture_fn):
+                diff_text = capture_fn(
+                    worktree_path,
+                    base_ref=base_ref,
+                    max_bytes=config.artifacts.max_diff_bytes,
+                )
+                diff_artifact = self._artifact_store.save_diff_snapshot(task.task_id, diff_text)
+                incoming = (diff_artifact,) if diff_artifact is not None else ()
+                merged_artifacts = merge_evidence_artifacts(
+                    merged_artifacts,
+                    incoming,
+                    replace_kinds=frozenset({"diff"}),
+                )
+
         if prior_evidence is not None:
             evidence = replace(
                 prior_evidence,
                 tampering=tampering,
                 risk_level=evaluation.level,
                 triggered_risk_rules=evaluation.triggered_rules,
+                artifacts=merged_artifacts,
             )
         else:
             evidence = build_verification_evidence(
@@ -1416,6 +1510,7 @@ class SddPipelineOrchestrator:
                 tampering=tampering,
                 risk_level=evaluation.level,
                 triggered_risk_rules=evaluation.triggered_rules,
+                artifacts=merged_artifacts,
             )
         self._save_task_evidence(task.task_id, evidence)
 
@@ -1780,6 +1875,34 @@ class SddPipelineOrchestrator:
         )
         return False, None, err_msg
 
+    def _maybe_auto_prune_media_artifacts(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig | None,
+    ) -> TaskRecord:
+        """Delete heavy media artifacts on completion when auto_prune_on_complete is enabled."""
+        if (
+            self._artifact_store is None
+            or config is None
+            or not config.artifacts.auto_prune_on_complete
+            or task.status != TaskStatus.COMPLETED
+        ):
+            return task
+        try:
+            self._artifact_store.delete_media_artifacts(task.task_id)
+            latest_evidence = self._load_task_evidence(task)
+            if latest_evidence is not None:
+                remaining = self._artifact_store.list_artifacts(task.task_id)
+                updated = self._save_task_evidence(
+                    task.task_id,
+                    replace(latest_evidence, artifacts=remaining),
+                )
+                if updated is not None:
+                    return updated
+        except Exception:
+            pass
+        return task
+
     def _maybe_auto_prune(
         self,
         task: TaskRecord,
@@ -1891,5 +2014,6 @@ class SddPipelineOrchestrator:
             f"Task '{task_id}' completed.",
             evidence=evidence,
         )
+        completed = self._maybe_auto_prune_media_artifacts(completed, config)
         self._maybe_auto_prune(completed, worktree_path, config)
         return completed

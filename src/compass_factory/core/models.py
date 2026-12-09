@@ -287,6 +287,22 @@ class PruneReport:
     errors: int
     dry_run: bool
     items: tuple[PruneItem, ...]
+    artifacts_pruned: int = 0
+    artifacts_bytes_freed: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactsConfig:
+    """Declarative verification artifact storage, quota, and retention settings."""
+
+    root_dir: Path | None = None
+    max_file_bytes: int = 25_000_000
+    max_task_bytes: int = 100_000_000
+    max_files_per_task: int = 30
+    max_diff_bytes: int = 512_000
+    scan_dirs: tuple[str, ...] = ("test-results", "playwright-report", "artifacts")
+    retention_days: int = 7
+    auto_prune_on_complete: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +377,7 @@ class FactoryConfig:
     docker: DockerRunnerConfig = field(default_factory=DockerRunnerConfig)
     git_sync: GitSyncConfig = field(default_factory=GitSyncConfig)
     issues: IssueTriggerConfig = field(default_factory=IssueTriggerConfig)
+    artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
     workflow: str = "sdd"
     workflows_dir: Path | None = None
     active_preset: str | None = None

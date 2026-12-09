@@ -13,6 +13,7 @@ from compass_factory.core.models import (
     TaskStatus,
     WorktreeInfo,
 )
+from compass_factory.ports.artifact_store import ArtifactStorePort
 from compass_factory.ports.task_store import TaskStorePort
 from compass_factory.ports.worktree_manager import WorktreeManagerPort
 
@@ -41,9 +42,11 @@ class WorktreeHygieneService:
         self,
         store: TaskStorePort,
         worktree_manager: WorktreeManagerPort,
+        artifact_store: ArtifactStorePort | None = None,
     ) -> None:
         self._store = store
         self._worktree_manager = worktree_manager
+        self._artifact_store = artifact_store
 
     def _evaluate_candidate(
         self,
@@ -88,10 +91,17 @@ class WorktreeHygieneService:
         include_orphans: bool = False,
         force_dirty: bool = False,
         now: datetime | None = None,
+        prune_artifacts: bool = True,
+        artifact_retention_days: int | None = None,
     ) -> PruneReport:
         """Scan repositories and safely prune eligible terminal/orphan worktrees."""
         if retention_days < 0:
             raise ValueError("retention_days must be >= 0.")
+        effective_artifact_retention = (
+            retention_days if artifact_retention_days is None else artifact_retention_days
+        )
+        if effective_artifact_retention < 0:
+            raise ValueError("artifact_retention_days must be >= 0.")
 
         if now is None:
             effective_now = datetime.now(UTC)
@@ -204,6 +214,37 @@ class WorktreeHygieneService:
                 except Exception:
                     errors += 1
 
+        artifacts_pruned = 0
+        artifacts_bytes_freed = 0
+        if self._artifact_store is not None and prune_artifacts:
+            artifact_cutoff = effective_now - timedelta(days=effective_artifact_retention)
+            for art_task_id in self._artifact_store.list_task_ids():
+                task = tasks_by_id.get(art_task_id)
+                if task is not None and task.status in _ACTIVE_STATUSES:
+                    continue
+                if task is None:
+                    if not include_orphans:
+                        continue
+                elif (
+                    effective_artifact_retention > 0
+                    and _parse_iso_utc(task.updated_at) >= artifact_cutoff
+                ):
+                    continue
+
+                try:
+                    if dry_run:
+                        artifacts_bytes_freed += self._artifact_store.measure_task_artifacts_bytes(
+                            art_task_id
+                        )
+                        artifacts_pruned += 1
+                    else:
+                        deleted, freed = self._artifact_store.delete_task_artifacts(art_task_id)
+                        if deleted:
+                            artifacts_pruned += 1
+                            artifacts_bytes_freed += freed
+                except Exception:
+                    errors += 1
+
         return PruneReport(
             scanned=scanned,
             pruned=pruned,
@@ -211,4 +252,6 @@ class WorktreeHygieneService:
             errors=errors,
             dry_run=dry_run,
             items=tuple(items),
+            artifacts_pruned=artifacts_pruned,
+            artifacts_bytes_freed=artifacts_bytes_freed,
         )

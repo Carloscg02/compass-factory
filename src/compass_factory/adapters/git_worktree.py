@@ -317,6 +317,73 @@ def inspect_worktree_diff_details(
     return tuple(details_by_path[path] for path in sorted(details_by_path))
 
 
+_DIFF_TRUNCATED_MARKER = "\n... [diff truncated]\n"
+
+
+def _format_untracked_unified_diff(rel_path: str, raw_bytes: bytes) -> str:
+    """Render an untracked text file as a standard unified diff hunk."""
+    text = raw_bytes.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    header = [
+        f"diff --git a/{rel_path} b/{rel_path}",
+        "new file mode 100644",
+        "--- /dev/null",
+        f"+++ b/{rel_path}",
+    ]
+    if not lines:
+        header.append("@@ -0,0 +0,0 @@")
+    else:
+        header.append(f"@@ -0,0 +1,{len(lines)} @@")
+        header.extend(f"+{line}" for line in lines)
+    return "\n".join(header)
+
+
+def capture_worktree_unified_diff(
+    worktree_path: Path,
+    base_ref: str = "HEAD",
+    max_bytes: int = 512_000,
+) -> str:
+    """Capture a bounded no-color unified diff (tracked + untracked text) vs base_ref."""
+    resolved_wt = _ensure_git_repo(worktree_path)
+    clean_base_ref = _validate_git_ref_token(base_ref, "base_ref")
+    if max_bytes <= 0:
+        raise WorktreeError("'max_bytes' must be > 0.")
+
+    diff_proc = _run_git(
+        resolved_wt,
+        ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", clean_base_ref],
+    )
+    if diff_proc.returncode != 0:
+        detail = diff_proc.stderr.strip() or diff_proc.stdout.strip()
+        raise WorktreeError(f"Failed to capture unified diff against {clean_base_ref}: {detail}")
+
+    sections: list[str] = []
+    if diff_proc.stdout:
+        sections.append(diff_proc.stdout.rstrip("\n"))
+
+    untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
+    for rel_path in sorted(untracked):
+        target = resolved_wt / rel_path
+        if target.is_symlink() or not target.is_file():
+            continue
+        raw_bytes = target.read_bytes()
+        if b"\x00" in raw_bytes:
+            continue
+        sections.append(_format_untracked_unified_diff(rel_path, raw_bytes))
+
+    combined = ("\n".join(sections) + "\n") if sections else ""
+    encoded = combined.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return combined
+
+    marker_bytes = _DIFF_TRUNCATED_MARKER.encode("utf-8")
+    if max_bytes <= len(marker_bytes):
+        return marker_bytes[:max_bytes].decode("utf-8", errors="ignore")
+    budget = max_bytes - len(marker_bytes)
+    prefix = encoded[:budget].decode("utf-8", errors="ignore")
+    return f"{prefix}{_DIFF_TRUNCATED_MARKER}"
+
+
 def capture_worktree_snapshot(worktree_path: Path) -> WorktreeSnapshot:
     """Capture tracked and untracked file contents prior to a read-only stage."""
     resolved_wt = _ensure_git_repo(worktree_path)
@@ -877,3 +944,16 @@ class GitWorktreeManager:
         if proc.returncode != 0:
             detail = proc.stderr.strip() or proc.stdout.strip()
             raise WorktreeSyncError(f"Failed to prune worktree metadata: {detail}")
+
+    def capture_unified_diff(
+        self,
+        worktree_path: Path,
+        base_ref: str = "HEAD",
+        max_bytes: int = 512_000,
+    ) -> str:
+        """Capture a bounded no-color unified diff (tracked + untracked text) vs base_ref."""
+        return capture_worktree_unified_diff(
+            worktree_path=worktree_path,
+            base_ref=base_ref,
+            max_bytes=max_bytes,
+        )
