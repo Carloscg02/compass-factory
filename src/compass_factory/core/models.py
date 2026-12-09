@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -306,6 +307,22 @@ class ArtifactsConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class WebConfig:
+    """HTTP/SSE Control Center server and authentication configuration."""
+
+    host: str = "127.0.0.1"
+    port: int = 8787
+    token_env: str = "COMPASS_WEB_TOKEN"
+    cookie_name: str = "compass_session"
+    cookie_secure: bool = True
+    static_dir: Path | None = None
+    events_path: Path | None = None
+    live_logs_dir: Path | None = None
+    repos: dict[str, Path] = field(default_factory=dict)
+    cors_origins: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class IssueTriggerConfig:
     """Declarative GitHub Issue polling and enqueueing settings."""
 
@@ -378,6 +395,7 @@ class FactoryConfig:
     git_sync: GitSyncConfig = field(default_factory=GitSyncConfig)
     issues: IssueTriggerConfig = field(default_factory=IssueTriggerConfig)
     artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
+    web: WebConfig = field(default_factory=WebConfig)
     workflow: str = "sdd"
     workflows_dir: Path | None = None
     active_preset: str | None = None
@@ -640,6 +658,25 @@ class RunRequest:
     timeout_sec: int = 900
     read_only: bool = False
     env_overrides: dict[str, str] | None = None
+    on_output_line: Callable[[str, str], None] | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TaskQuestionAnswer:
+    """Read-only Q&A response for an existing pipeline task."""
+
+    task_id: str
+    answer: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    cost_usd: float = 0.0
+    runner: str = ""
+    model: str = ""
 
 
 @dataclass(frozen=True, slots=True)

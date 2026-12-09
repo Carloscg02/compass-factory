@@ -29,6 +29,14 @@ class DiscoveryStorePort(Protocol):
         """Fetch the active Discovery session for a chat_id or return None."""
         ...
 
+    def list_discovery_sessions(
+        self,
+        status: DiscoveryStatus | None = None,
+        limit: int = 50,
+    ) -> list[DiscoverySessionRecord]:
+        """List Discovery sessions ordered by most recently updated, optionally filtered."""
+        ...
+
     def append_discovery_turn(
         self,
         session_id: str,

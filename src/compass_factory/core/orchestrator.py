@@ -76,6 +76,7 @@ from compass_factory.core.workflows import (
 )
 from compass_factory.ports.artifact_store import ArtifactStorePort
 from compass_factory.ports.deterministic_checker import DeterministicCheckerPort
+from compass_factory.ports.live_log import LiveLogSinkPort
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryError, PrDeliveryPort
 from compass_factory.ports.task_store import TaskStorePort
@@ -309,6 +310,7 @@ class SddPipelineOrchestrator:
         workflow_loader: WorkflowLoaderPort | None = None,
         global_workflows_dir: Path | None = None,
         artifact_store: ArtifactStorePort | None = None,
+        live_log_sink: LiveLogSinkPort | None = None,
     ) -> None:
         self._store = store
         self._worktree_manager = worktree_manager
@@ -319,6 +321,7 @@ class SddPipelineOrchestrator:
         self._workflow_loader = workflow_loader
         self._global_workflows_dir = global_workflows_dir
         self._artifact_store = artifact_store
+        self._live_log_sink = live_log_sink
 
     def list_registered_runners(self) -> tuple[str, ...]:
         """Return sorted tuple of registered runner names."""
@@ -376,6 +379,27 @@ class SddPipelineOrchestrator:
         )
         try:
             self._notifier.notify(event)
+        except Exception:
+            pass
+
+    def _append_live_log(
+        self,
+        task_id: str,
+        *,
+        stage_id: str,
+        stream: str,
+        text: str,
+    ) -> None:
+        """Best-effort append to LiveLogSinkPort without failing stage execution."""
+        if self._live_log_sink is None:
+            return
+        try:
+            self._live_log_sink.append_line(
+                task_id,
+                stage_id=stage_id,
+                stream=stream,
+                text=text,
+            )
         except Exception:
             pass
 
@@ -999,6 +1023,17 @@ class SddPipelineOrchestrator:
             task = self._store.update_task_progress(task.task_id, current_stage=current_stage.id)
             attempt_counts[current_stage.id] += 1
             attempt = attempt_counts[current_stage.id]
+            self._emit_notification(
+                task,
+                "stage_started",
+                f"Stage '{current_stage.id}' started (attempt {attempt}).",
+            )
+            self._append_live_log(
+                task.task_id,
+                stage_id=current_stage.id,
+                stream="stage",
+                text=f"Stage '{current_stage.id}' started (attempt {attempt})",
+            )
 
             if current_stage.kind == StageKind.AGENT:
                 outcome, feedback, paused_task, pending_decision = (
@@ -1014,6 +1049,26 @@ class SddPipelineOrchestrator:
                             handoff_context if not current_stage.handoff_output else None
                         ),
                     )
+                )
+                latest_task = self._store.get_task(task.task_id) or task
+                self._emit_notification(
+                    latest_task,
+                    "stage_completed",
+                    (
+                        f"Stage '{current_stage.id}' paused (cooldown)."
+                        if paused_task is not None
+                        else f"Stage '{current_stage.id}' finished ({outcome.value})."
+                    ),
+                )
+                self._append_live_log(
+                    task.task_id,
+                    stage_id=current_stage.id,
+                    stream="stage",
+                    text=(
+                        f"Stage '{current_stage.id}' paused (cooldown)"
+                        if paused_task is not None
+                        else f"Stage '{current_stage.id}' finished ({outcome.value})"
+                    ),
                 )
                 if paused_task is not None:
                     return paused_task
@@ -1031,6 +1086,18 @@ class SddPipelineOrchestrator:
                     config=config,
                     base_ref=base_ref,
                 )
+                latest_task = self._store.get_task(task.task_id) or task
+                self._emit_notification(
+                    latest_task,
+                    "stage_completed",
+                    f"Stage '{current_stage.id}' finished ({outcome.value}).",
+                )
+                self._append_live_log(
+                    task.task_id,
+                    stage_id=current_stage.id,
+                    stream="stage",
+                    text=f"Stage '{current_stage.id}' finished ({outcome.value})",
+                )
             elif current_stage.kind == StageKind.GATE:
                 gate_result, auto_merge_allowed = self._run_gate_stage(
                     task=task,
@@ -1040,6 +1107,18 @@ class SddPipelineOrchestrator:
                     config=config,
                     base_ref=base_ref,
                     auto_commit=auto_commit,
+                )
+                latest_task = gate_result or self._store.get_task(task.task_id) or task
+                self._emit_notification(
+                    latest_task,
+                    "stage_completed",
+                    f"Stage '{current_stage.id}' finished (success).",
+                )
+                self._append_live_log(
+                    task.task_id,
+                    stage_id=current_stage.id,
+                    stream="stage",
+                    text=f"Stage '{current_stage.id}' finished (success)",
                 )
                 if gate_result is not None:
                     return gate_result
@@ -1251,6 +1330,13 @@ class SddPipelineOrchestrator:
             rdd_review_plan=rdd_plan,
             verification_context=verification_context,
         )
+        streamed_lines = 0
+
+        def _on_agent_line(stream: str, line: str) -> None:
+            nonlocal streamed_lines
+            streamed_lines += 1
+            self._append_live_log(task.task_id, stage_id=stage.id, stream=stream, text=line)
+
         result: RunResult = runner.run(
             RunRequest(
                 workspace_dir=worktree_path,
@@ -1258,8 +1344,12 @@ class SddPipelineOrchestrator:
                 model=model,
                 timeout_sec=config.timeouts.agent_timeout_sec,
                 read_only=stage.read_only,
+                on_output_line=_on_agent_line if self._live_log_sink is not None else None,
             )
         )
+        if self._live_log_sink is not None and streamed_lines == 0 and result.output.strip():
+            for line in result.output.strip().splitlines()[:50]:
+                self._append_live_log(task.task_id, stage_id=stage.id, stream="stdout", text=line)
 
         if snapshot is not None:
             violations = self._worktree_manager.restore_snapshot(worktree_path, snapshot)
@@ -1410,6 +1500,25 @@ class SddPipelineOrchestrator:
                     self._artifact_store.cleanup_staging_dir(task.task_id)
 
         duration = sum(item.duration_sec for item in report.results)
+        if self._live_log_sink is not None:
+            for item in report.results:
+                status_word = "PASS" if item.passed else f"FAIL (exit={item.exit_code})"
+                self._append_live_log(
+                    task.task_id,
+                    stage_id=stage.id,
+                    stream="command",
+                    text=f"$ {item.command} -> {status_word}",
+                )
+                for line in (item.stdout or "").splitlines()[:40]:
+                    if line.strip():
+                        self._append_live_log(
+                            task.task_id, stage_id=stage.id, stream="stdout", text=line
+                        )
+                for line in (item.stderr or "").splitlines()[:40]:
+                    if line.strip():
+                        self._append_live_log(
+                            task.task_id, stage_id=stage.id, stream="stderr", text=line
+                        )
         exit_code = 0 if report.passed else next(
             (item.exit_code for item in report.results if not item.passed),
             1,

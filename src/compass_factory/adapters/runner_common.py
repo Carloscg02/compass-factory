@@ -7,11 +7,12 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import IO, Any, Protocol, runtime_checkable
 
 from compass_factory.core.models import RunRequest, RunResult, RunStatus
 
@@ -72,11 +73,37 @@ def _build_execution_env(
     return env
 
 
+def _drain_stream_lines(
+    stream: IO[str] | None,
+    stream_name: str,
+    chunks: list[str],
+    on_output_line: Callable[[str, str], None],
+) -> None:
+    """Read lines from a child process pipe until EOF without crashing on callback errors."""
+    if stream is None:
+        return
+    try:
+        for raw_line in iter(stream.readline, ""):
+            chunks.append(raw_line)
+            try:
+                on_output_line(stream_name, raw_line.rstrip("\r\n"))
+            except Exception:
+                pass
+    except ValueError:
+        pass
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
 def execute_subprocess(
     cmd: list[str],
     cwd: Path,
     timeout_sec: int,
     env_overrides: dict[str, str] | None = None,
+    on_output_line: Callable[[str, str], None] | None = None,
 ) -> SubprocessOutcome:
     """Run a CLI command in an isolated process group with strict timeout cleanup."""
     env = _build_execution_env(cwd=cwd, env_overrides=env_overrides)
@@ -91,6 +118,8 @@ def execute_subprocess(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
+            bufsize=1 if on_output_line is not None else -1,
             start_new_session=True,
         )
     except FileNotFoundError as exc:
@@ -104,28 +133,79 @@ def execute_subprocess(
             error=str(exc),
         )
 
+    if on_output_line is None:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            stdout, stderr = proc.communicate()
+            return SubprocessOutcome(
+                exit_code=-1,
+                stdout=stdout or "",
+                stderr=stderr or "",
+                duration_sec=time.monotonic() - start,
+                timed_out=True,
+                not_found=False,
+                error=f"Command timed out after {timeout_sec}s",
+            )
+
+        return SubprocessOutcome(
+            exit_code=proc.returncode,
+            stdout=stdout or "",
+            stderr=stderr or "",
+            duration_sec=time.monotonic() - start,
+            timed_out=False,
+            not_found=False,
+            error=None,
+        )
+
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    stdout_reader = threading.Thread(
+        target=_drain_stream_lines,
+        args=(proc.stdout, "stdout", stdout_chunks, on_output_line),
+        daemon=True,
+    )
+    stderr_reader = threading.Thread(
+        target=_drain_stream_lines,
+        args=(proc.stderr, "stderr", stderr_chunks, on_output_line),
+        daemon=True,
+    )
+    stdout_reader.start()
+    stderr_reader.start()
+
     try:
-        stdout, stderr = proc.communicate(timeout=timeout_sec)
+        proc.wait(timeout=timeout_sec)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        stdout, stderr = proc.communicate()
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+        stdout_reader.join(timeout=2.0)
+        stderr_reader.join(timeout=2.0)
         return SubprocessOutcome(
             exit_code=-1,
-            stdout=stdout or "",
-            stderr=stderr or "",
+            stdout="".join(stdout_chunks),
+            stderr="".join(stderr_chunks),
             duration_sec=time.monotonic() - start,
             timed_out=True,
             not_found=False,
             error=f"Command timed out after {timeout_sec}s",
         )
 
+    stdout_reader.join()
+    stderr_reader.join()
     return SubprocessOutcome(
         exit_code=proc.returncode,
-        stdout=stdout or "",
-        stderr=stderr or "",
+        stdout="".join(stdout_chunks),
+        stderr="".join(stderr_chunks),
         duration_sec=time.monotonic() - start,
         timed_out=False,
         not_found=False,
@@ -393,12 +473,15 @@ def run_cli_command(
     default_cooldown_sec: int = DEFAULT_COOLDOWN_SEC,
 ) -> RunResult:
     """Execute a CLI runner command and normalize timeout, cooldown, error, and success."""
-    outcome = execute_subprocess(
-        cmd=cmd,
-        cwd=request.workspace_dir,
-        timeout_sec=request.timeout_sec,
-        env_overrides=request.env_overrides,
-    )
+    kwargs: dict[str, Any] = {
+        "cmd": cmd,
+        "cwd": request.workspace_dir,
+        "timeout_sec": request.timeout_sec,
+        "env_overrides": request.env_overrides,
+    }
+    if request.on_output_line is not None:
+        kwargs["on_output_line"] = request.on_output_line
+    outcome = execute_subprocess(**kwargs)
     return normalize_subprocess_outcome(
         outcome=outcome,
         runner_name=runner_name,

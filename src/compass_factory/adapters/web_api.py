@@ -1,0 +1,1486 @@
+"""FastAPI/Starlette HTTP + SSE input adapter for Compass Control Center."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import mimetypes
+import secrets
+import threading
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, is_dataclass, replace
+from enum import Enum
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, StringConstraints
+
+from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
+from compass_factory.adapters.local_live_log import validate_task_id as validate_live_log_task_id
+from compass_factory.adapters.sqlite_store import SqliteTaskStore
+from compass_factory.core.decision_gate import deserialize_human_decision
+from compass_factory.core.discovery import DiscoveryService
+from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
+from compass_factory.core.models import (
+    DiscoverySessionRecord,
+    DiscoveryStatus,
+    FactoryConfig,
+    RoleRoutingConfig,
+    TaskRecord,
+    TaskStatus,
+)
+from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.core.registry import UnknownRoleError, UnknownRunnerError
+from compass_factory.core.verification import (
+    deserialize_verification_evidence,
+    verification_evidence_to_dict,
+)
+from compass_factory.core.workflows import (
+    RUNTIME_KEY_ACTIVE_PRESET,
+    RUNTIME_KEY_ROLE_OVERRIDES,
+    RUNTIME_SCOPE_GLOBAL,
+    describe_effective_roles,
+    deserialize_role_overrides,
+    serialize_role_overrides,
+)
+from compass_factory.ports.artifact_store import (
+    ArtifactNotFoundError,
+    ArtifactSecurityError,
+    ArtifactStorePort,
+)
+from compass_factory.ports.live_log import LiveLogEntry, LiveLogSecurityError, LiveLogSinkPort
+from compass_factory.ports.pr_delivery import PrDeliveryError
+from compass_factory.ports.workflow_loader import WorkflowLoaderPort, WorkflowLoadError
+from compass_factory.ports.worktree_manager import WorktreeManagerPort
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MIN_AUTH_TOKEN_LENGTH = 16
+DEFAULT_SESSION_TTL_SEC = 7 * 86400
+ARTIFACT_CHUNK_BYTES = 64 * 1024
+DEFAULT_SSE_REPLAY_LIMIT = 200
+_PUBLIC_API_PATHS = frozenset({"/api/health", "/api/auth/login", "/api/auth/logout"})
+
+_EXPLICIT_MIME_TYPES: dict[str, str] = {
+    ".patch": "text/x-diff",
+    ".diff": "text/x-diff",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".json": "application/json",
+}
+
+NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class WebAuthConfigError(ValueError):
+    """Raised when Web API auth configuration violates fail-closed security rules."""
+
+
+@dataclass(slots=True)
+class WebAppContext:
+    """Explicit dependency bundle injected into create_web_app."""
+
+    config: FactoryConfig
+    config_loader: CascadeConfigLoader
+    store: SqliteTaskStore
+    orchestrator: SddPipelineOrchestrator
+    discovery_service: DiscoveryService
+    artifact_store: ArtifactStorePort
+    live_log_sink: LiveLogSinkPort
+    workflow_loader: WorkflowLoaderPort
+    worktree_manager: WorktreeManagerPort
+    events_path: Path
+    auth_token: str | None = None
+    insecure_dev: bool = False
+    global_config_path: Path | None = None
+    session_ttl_sec: int = DEFAULT_SESSION_TTL_SEC
+
+
+class _LoginRequest(BaseModel):
+    token: str = ""
+
+
+class _RoleOverrideBody(BaseModel):
+    runner: NonEmptyStr
+    model: NonEmptyStr
+
+
+class _ModelSettingsPatchBody(BaseModel):
+    active_preset: str | None = None
+    clear_preset: bool = False
+    role_overrides: dict[str, _RoleOverrideBody | None] | None = None
+    reset_role_overrides: bool = False
+
+
+class _CreateTaskBody(BaseModel):
+    repo_alias: NonEmptyStr
+    title: NonEmptyStr
+    workflow_name: str | None = None
+    model_preset: str | None = None
+    role_overrides: dict[str, _RoleOverrideBody] | None = None
+    pause_after_spec: bool = False
+    depends_on_task_id: str | None = None
+    context_brief: str | None = None
+
+
+class _ApproveBody(BaseModel):
+    note: str | None = None
+
+
+class _DecideBody(BaseModel):
+    option: int = 1
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.option < 1:
+            raise ValueError("Decision option must be >= 1.")
+
+
+class _FeedbackBody(BaseModel):
+    message: NonEmptyStr
+    target_stage: str | None = None
+
+
+class _CancelBody(BaseModel):
+    reason: str | None = None
+
+
+class _AskBody(BaseModel):
+    question: NonEmptyStr
+
+
+class _CreateDiscoveryBody(BaseModel):
+    repo_alias: NonEmptyStr
+    initial_idea: NonEmptyStr
+    chat_id: int = 0
+
+
+class _DiscoveryMessageBody(BaseModel):
+    message: NonEmptyStr
+
+
+class _DiscoveryConfirmBody(BaseModel):
+    pause_after_spec: bool = False
+    workflow_name: str | None = None
+    model_preset: str | None = None
+    role_overrides: dict[str, _RoleOverrideBody] | None = None
+
+
+class _InFlightGuard:
+    """Thread-safe per-key in-flight guard returning 409 on concurrent entry."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active: set[str] = set()
+
+    @contextmanager
+    def acquire_or_conflict(self, key: str, detail: str) -> Iterator[None]:
+        with self._lock:
+            if key in self._active:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+            self._active.add(key)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active.discard(key)
+
+
+class _SessionCookieSigner:
+    """Stateless HMAC-SHA256 session cookie signer with bounded revocation store."""
+
+    def __init__(self, master_token: str, ttl_sec: int) -> None:
+        self._signing_key = hmac.new(
+            master_token.encode("utf-8"),
+            b"compass-web-session-v1",
+            hashlib.sha256,
+        ).digest()
+        self._ttl_sec = max(1, int(ttl_sec))
+        self._revoked_lock = threading.Lock()
+        self._revoked_nonces: dict[str, int] = {}
+
+    def issue(self) -> str:
+        exp = int(time.time()) + self._ttl_sec
+        nonce = secrets.token_hex(16)
+        payload = f"v1.{exp}.{nonce}"
+        sig = hmac.new(self._signing_key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{payload}.{sig}"
+
+    def _parse_and_verify_signature(self, cookie_value: str | None) -> tuple[int, str] | None:
+        if not cookie_value:
+            return None
+        parts = cookie_value.split(".")
+        if len(parts) != 4:
+            return None
+        version, exp_raw, nonce, sig = parts
+        if version != "v1" or not _is_ascii_digits(exp_raw) or not nonce or not sig:
+            return None
+        exp = int(exp_raw)
+        if exp <= int(time.time()):
+            return None
+        payload = f"v1.{exp}.{nonce}"
+        expected = hmac.new(
+            self._signing_key,
+            payload.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        return exp, nonce
+
+    def _prune_revoked_unlocked(self, now: int) -> None:
+        expired = [nonce for nonce, exp in self._revoked_nonces.items() if exp <= now]
+        for nonce in expired:
+            self._revoked_nonces.pop(nonce, None)
+
+    def revoke(self, cookie_value: str | None) -> None:
+        parsed = self._parse_and_verify_signature(cookie_value)
+        if parsed is None:
+            return
+        exp, nonce = parsed
+        now = int(time.time())
+        with self._revoked_lock:
+            self._prune_revoked_unlocked(now)
+            self._revoked_nonces[nonce] = exp
+
+    def verify(self, cookie_value: str | None) -> bool:
+        parsed = self._parse_and_verify_signature(cookie_value)
+        if parsed is None:
+            return False
+        _, nonce = parsed
+        now = int(time.time())
+        with self._revoked_lock:
+            self._prune_revoked_unlocked(now)
+            return nonce not in self._revoked_nonces
+
+
+def validate_web_auth_settings(
+    *,
+    host: str,
+    auth_token: str | None,
+    insecure_dev: bool,
+) -> str | None:
+    """Validate fail-closed Web API authentication requirements."""
+    cleaned_token = auth_token.strip() if auth_token is not None else ""
+    if cleaned_token:
+        if len(cleaned_token) < MIN_AUTH_TOKEN_LENGTH:
+            raise WebAuthConfigError(
+                f"Web auth token must be at least {MIN_AUTH_TOKEN_LENGTH} characters."
+            )
+        return cleaned_token
+
+    if not insecure_dev:
+        raise WebAuthConfigError(
+            "Web auth token is required (set token env var or pass --insecure-dev on loopback)."
+        )
+
+    normalized_host = host.strip().lower()
+    if normalized_host not in LOOPBACK_HOSTS:
+        raise WebAuthConfigError(
+            "--insecure-dev is restricted to loopback hosts (127.0.0.1, localhost, ::1)."
+        )
+    return None
+
+
+def _is_ascii_digits(value: str) -> bool:
+    return bool(value) and value.isascii() and value.isdigit()
+
+
+def _to_jsonable(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        return {k: _to_jsonable(v) for k, v in asdict(value).items()}
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, dict):
+        return {str(k): _to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_jsonable(item) for item in value]
+    return value
+
+
+def _serialize_task(task: TaskRecord) -> dict[str, Any]:
+    payload = dict(_to_jsonable(task))
+    evidence = deserialize_verification_evidence(task.verification_evidence_json)
+    payload["verification_evidence"] = (
+        verification_evidence_to_dict(evidence) if evidence is not None else None
+    )
+    if task.pending_decision_json:
+        try:
+            payload["pending_decision"] = _to_jsonable(
+                deserialize_human_decision(task.pending_decision_json)
+            )
+        except ValueError:
+            payload["pending_decision"] = None
+    else:
+        payload["pending_decision"] = None
+    return payload
+
+
+def _serialize_session(session: DiscoverySessionRecord) -> dict[str, Any]:
+    return dict(_to_jsonable(session))
+
+
+def _authorized_repos(ctx: WebAppContext) -> dict[str, Path]:
+    return ctx.config.web.repos if ctx.config.web.repos else ctx.config.telegram.repos
+
+
+def _resolve_repo_alias(ctx: WebAppContext, alias: str) -> Path:
+    cleaned = alias.strip()
+    if not cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid repo alias {alias!r}.",
+        )
+    repos = _authorized_repos(ctx)
+    target = repos.get(cleaned)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Unauthorized or unknown repo alias '{cleaned}'.",
+        )
+    return target.resolve()
+
+
+def _resolve_repo_config(ctx: WebAppContext, repo_path: Path | None) -> FactoryConfig:
+    if repo_path is None or not repo_path.is_dir():
+        return ctx.config
+    try:
+        loaded = ctx.config_loader.load(
+            repo_path=repo_path,
+            global_config_path=ctx.global_config_path,
+        )
+    except (ConfigLoadError, InvalidPipelineConfigError):
+        return ctx.config
+    return replace(
+        loaded,
+        db_path=ctx.config.db_path,
+        artifacts=ctx.config.artifacts,
+        web=ctx.config.web,
+        presets=loaded.presets or ctx.config.presets,
+        model_catalog=loaded.model_catalog or ctx.config.model_catalog,
+    )
+
+
+def _convert_role_overrides(
+    raw_overrides: dict[str, _RoleOverrideBody] | None,
+) -> dict[str, RoleRoutingConfig] | None:
+    if not raw_overrides:
+        return None
+    converted: dict[str, RoleRoutingConfig] = {}
+    for role, item in raw_overrides.items():
+        cleaned_role = role.strip()
+        if not cleaned_role:
+            raise ValueError("Role override key must not be empty.")
+        converted[cleaned_role] = RoleRoutingConfig(
+            runner=item.runner.strip(),
+            model=item.model.strip(),
+        )
+    return converted
+
+
+def _read_task_diff(ctx: WebAppContext, task: TaskRecord) -> tuple[str, str] | None:
+    try:
+        diff_path = ctx.artifact_store.resolve_artifact_path(task.task_id, "diff.patch")
+        content = diff_path.read_text(encoding="utf-8", errors="replace")
+        if content.strip():
+            return content, "artifact_store"
+    except (ArtifactNotFoundError, ArtifactSecurityError, OSError):
+        pass
+
+    if task.worktree_path:
+        wt_path = Path(task.worktree_path)
+        if wt_path.is_dir():
+            capture_fn = getattr(ctx.worktree_manager, "capture_unified_diff", None)
+            if callable(capture_fn):
+                try:
+                    content = capture_fn(
+                        wt_path,
+                        max_bytes=ctx.config.artifacts.max_diff_bytes,
+                    )
+                    if content and content.strip():
+                        return content, "worktree"
+                except Exception:
+                    pass
+    return None
+
+
+def _parse_single_byte_range(range_header: str, total_size: int) -> tuple[int, int] | None:
+    """Parse RFC 9110 single byte-range header; return (start, end) or None if invalid/416."""
+    stripped = range_header.strip()
+    if not stripped.lower().startswith("bytes="):
+        return None
+    spec = stripped[6:].strip()
+    if not spec or "," in spec or "-" not in spec or total_size <= 0:
+        return None
+
+    start_part, end_part = spec.split("-", 1)
+    start_part = start_part.strip()
+    end_part = end_part.strip()
+
+    if not start_part and not end_part:
+        return None
+
+    if not start_part:
+        if not _is_ascii_digits(end_part):
+            return None
+        suffix = int(end_part)
+        if suffix <= 0:
+            return None
+        start = max(0, total_size - suffix)
+        return start, total_size - 1
+
+    if not _is_ascii_digits(start_part):
+        return None
+    start = int(start_part)
+    if start >= total_size:
+        return None
+
+    if not end_part:
+        return start, total_size - 1
+
+    if not _is_ascii_digits(end_part):
+        return None
+    end = int(end_part)
+    if end < start:
+        return None
+    return start, min(end, total_size - 1)
+
+
+def _iter_file_chunks(
+    file_path: Path,
+    start: int,
+    length: int,
+    chunk_size: int = ARTIFACT_CHUNK_BYTES,
+) -> Iterator[bytes]:
+    """Stream a byte slice from file_path in bounded 64 KiB chunks."""
+    with file_path.open("rb") as handle:
+        handle.seek(start)
+        remaining = length
+        while remaining > 0:
+            chunk = handle.read(min(chunk_size, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+
+
+def _guess_mime_type(file_path: Path) -> str:
+    ext = file_path.suffix.lower()
+    if ext in _EXPLICIT_MIME_TYPES:
+        return _EXPLICIT_MIME_TYPES[ext]
+    guessed, _ = mimetypes.guess_type(file_path.name)
+    return guessed or "application/octet-stream"
+
+
+def _parse_ascii_int(raw_value: str | None) -> int:
+    if raw_value is None:
+        return 0
+    cleaned = raw_value.strip()
+    if _is_ascii_digits(cleaned):
+        return int(cleaned)
+    return 0
+
+
+def _read_complete_jsonl_events(
+    events_path: Path,
+    byte_offset: int,
+    line_index: int,
+) -> tuple[list[tuple[int, dict[str, Any]]], int, int]:
+    """Read complete newline-terminated JSON object lines with truncation recovery."""
+    try:
+        file_size = events_path.stat().st_size
+    except OSError:
+        return [], 0, 0
+
+    if byte_offset < 0 or file_size < byte_offset:
+        byte_offset = 0
+        line_index = 0
+
+    results: list[tuple[int, dict[str, Any]]] = []
+    try:
+        with events_path.open("rb") as handle:
+            handle.seek(byte_offset)
+            while True:
+                raw_line = handle.readline()
+                if not raw_line:
+                    break
+                if not raw_line.endswith(b"\n"):
+                    break
+                byte_offset += len(raw_line)
+                decoded = raw_line.decode("utf-8", errors="replace").strip()
+                if not decoded:
+                    continue
+                try:
+                    parsed = json.loads(decoded)
+                except ValueError:
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                line_index += 1
+                results.append((line_index, parsed))
+    except OSError:
+        return [], 0, 0
+    return results, byte_offset, line_index
+
+
+def _read_live_logs_step(
+    sink: LiveLogSinkPort,
+    task_id: str,
+    byte_offset: int,
+    since_seq: int,
+) -> tuple[tuple[LiveLogEntry, ...], int]:
+    """Read live log entries incrementally when supported by the sink."""
+    inc_fn = getattr(sink, "read_lines_incremental", None)
+    if callable(inc_fn):
+        return inc_fn(task_id, byte_offset=byte_offset, since_seq=since_seq, limit=200)
+    entries = sink.read_lines(task_id, since_seq=since_seq, limit=200)
+    return entries, byte_offset
+
+
+def _format_sse(
+    *,
+    event_name: str,
+    data_obj: dict[str, Any],
+    event_id: str | None = None,
+) -> str:
+    safe_event = event_name.replace("\r", "").replace("\n", "") or "message"
+    lines: list[str] = []
+    if event_id is not None:
+        safe_id = event_id.replace("\r", "").replace("\n", "")
+        lines.append(f"id: {safe_id}")
+    lines.append(f"event: {safe_event}")
+    lines.append(f"data: {json.dumps(data_obj, ensure_ascii=False)}")
+    return "\n".join(lines) + "\n\n"
+
+
+def _parse_task_stream_cursor(
+    *,
+    since_event: int,
+    since_log: int,
+    last_event_id: str | None,
+) -> tuple[int, int]:
+    resume_evt = since_event
+    resume_log = since_log
+    if not last_event_id:
+        return resume_evt, resume_log
+
+    cleaned = last_event_id.strip()
+    if "|" in cleaned:
+        for part in cleaned.split("|"):
+            if part.startswith("evt:") and _is_ascii_digits(part[4:]):
+                resume_evt = max(resume_evt, int(part[4:]))
+            elif part.startswith("log:") and _is_ascii_digits(part[4:]):
+                resume_log = max(resume_log, int(part[4:]))
+        return resume_evt, resume_log
+
+    if cleaned.startswith(("evt-", "evt:")) and _is_ascii_digits(cleaned[4:]):
+        resume_evt = max(resume_evt, int(cleaned[4:]))
+    elif cleaned.startswith(("log-", "log:")) and _is_ascii_digits(cleaned[4:]):
+        resume_log = max(resume_log, int(cleaned[4:]))
+    elif _is_ascii_digits(cleaned):
+        resume_evt = max(resume_evt, int(cleaned))
+    return resume_evt, resume_log
+
+
+def _map_domain_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
+    if isinstance(exc, (UnknownRoleError, UnknownRunnerError)):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if isinstance(exc, (ArtifactSecurityError, LiveLogSecurityError)):
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    if isinstance(exc, (ArtifactNotFoundError, LookupError)):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    if isinstance(exc, InvalidStateTransitionError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, PrDeliveryError):
+        return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+    if isinstance(exc, (ValueError, WorkflowLoadError, ConfigLoadError)):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+
+
+def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str, Any]:
+    step_runs = ctx.store.list_step_runs(task.task_id)
+    try:
+        artifacts = ctx.artifact_store.list_artifacts(task.task_id)
+    except ArtifactSecurityError:
+        artifacts = ()
+    artifact_items = [
+        {
+            **_to_jsonable(art),
+            "url": f"/api/tasks/{task.task_id}/artifacts/{art.path}",
+        }
+        for art in artifacts
+    ]
+    serialized = _serialize_task(task)
+    return {
+        "task": serialized,
+        "step_runs": [_to_jsonable(s) for s in step_runs],
+        "verification_evidence": serialized["verification_evidence"],
+        "pending_decision": serialized["pending_decision"],
+        "artifacts": artifact_items,
+    }
+
+
+def create_web_app(
+    ctx: WebAppContext,
+    *,
+    sse_poll_interval_sec: float = 0.25,
+    sse_heartbeat_sec: float = 15.0,
+    sse_max_events: int | None = None,
+) -> FastAPI:
+    """Build the fail-closed FastAPI application wrapping Compass Factory ports."""
+    validated_token = validate_web_auth_settings(
+        host=ctx.config.web.host,
+        auth_token=ctx.auth_token,
+        insecure_dev=ctx.insecure_dev,
+    )
+    signer = (
+        _SessionCookieSigner(validated_token, ctx.session_ttl_sec)
+        if validated_token is not None
+        else None
+    )
+    discovery_guard = _InFlightGuard()
+    task_guard = _InFlightGuard()
+
+    app = FastAPI(title="Compass Control Center API", docs_url=None, redoc_url=None)
+
+    def _verify_credentials(
+        authorization: str | None,
+        cookie_val: str | None,
+    ) -> dict[str, Any]:
+        if validated_token is None or signer is None:
+            return {"authenticated": True, "mode": "insecure_dev"}
+
+        if authorization:
+            scheme, _, token_part = authorization.partition(" ")
+            if scheme.lower() == "bearer" and token_part:
+                if hmac.compare_digest(token_part.strip(), validated_token):
+                    return {"authenticated": True, "mode": "bearer"}
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid bearer token.",
+            )
+
+        if cookie_val and signer.verify(cookie_val):
+            return {"authenticated": True, "mode": "session"}
+
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    def _authenticate(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        auth_info = _verify_credentials(
+            authorization,
+            request.cookies.get(ctx.config.web.cookie_name),
+        )
+        request.state.auth = auth_info
+        return auth_info
+
+    @app.middleware("http")
+    async def fail_closed_api_auth_middleware(request: Request, call_next: Any) -> Response:
+        path = request.url.path
+        is_api_path = path == "/api" or path.startswith("/api/")
+        if is_api_path and request.method != "OPTIONS" and path not in _PUBLIC_API_PATHS:
+            try:
+                auth_info = _verify_credentials(
+                    request.headers.get("authorization"),
+                    request.cookies.get(ctx.config.web.cookie_name),
+                )
+                request.state.auth = auth_info
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        return await call_next(request)
+
+    if ctx.config.web.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(ctx.config.web.cors_origins),
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
+        )
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post("/api/auth/login")
+    def login(body: _LoginRequest, response: Response) -> dict[str, Any]:
+        if validated_token is None or signer is None:
+            return {"authenticated": True, "mode": "insecure_dev"}
+        if not body.token or not hmac.compare_digest(body.token.strip(), validated_token):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid credentials.",
+            )
+        cookie_val = signer.issue()
+        response.set_cookie(
+            key=ctx.config.web.cookie_name,
+            value=cookie_val,
+            httponly=True,
+            samesite="strict",
+            secure=ctx.config.web.cookie_secure,
+            max_age=ctx.session_ttl_sec,
+            path="/",
+        )
+        return {"authenticated": True, "mode": "session"}
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request, response: Response) -> dict[str, bool]:
+        if signer is not None:
+            signer.revoke(request.cookies.get(ctx.config.web.cookie_name))
+        response.delete_cookie(
+            key=ctx.config.web.cookie_name,
+            path="/",
+            httponly=True,
+            samesite="strict",
+            secure=ctx.config.web.cookie_secure,
+        )
+        return {"authenticated": False}
+
+    @app.get("/api/auth/me", dependencies=[Depends(_authenticate)])
+    def auth_me(request: Request) -> dict[str, Any]:
+        return dict(request.state.auth)
+
+    @app.get("/api/meta", dependencies=[Depends(_authenticate)])
+    def get_meta() -> dict[str, Any]:
+        repos = _authorized_repos(ctx)
+        global_wf_dir = (
+            ctx.global_config_path.parent / "workflows" if ctx.global_config_path else None
+        )
+        first_repo = next(iter(repos.values()), None)
+        workflows_list: list[dict[str, Any]] = []
+        try:
+            profiles = ctx.workflow_loader.list_available(
+                repo_path=first_repo if first_repo and first_repo.is_dir() else None,
+                workflows_dir=ctx.config.workflows_dir,
+                global_workflows_dir=global_wf_dir,
+            )
+            workflows_list = [_to_jsonable(p) for p in profiles]
+        except Exception:
+            workflows_list = [{"name": ctx.config.workflow, "description": "", "source": "config"}]
+
+        eff_preset, eff_roles, sources = describe_effective_roles(
+            ctx.config,
+            repo_path=first_repo,
+            runtime_settings=ctx.store.list_runtime_settings(),
+        )
+        return {
+            "repos": [
+                {"alias": alias, "path": str(path)} for alias, path in sorted(repos.items())
+            ],
+            "workflows": workflows_list,
+            "default_workflow": ctx.config.workflow,
+            "presets": _to_jsonable(ctx.config.presets),
+            "model_catalog": _to_jsonable(ctx.config.model_catalog),
+            "registered_runners": list(ctx.orchestrator.list_registered_runners()),
+            "effective_settings": {
+                "active_preset": eff_preset,
+                "roles": {
+                    role: {
+                        "runner": routing.runner,
+                        "model": routing.model,
+                        "source": sources.get(role, "base"),
+                    }
+                    for role, routing in sorted(eff_roles.items())
+                },
+            },
+        }
+
+    @app.patch("/api/settings/models", dependencies=[Depends(_authenticate)])
+    def patch_model_settings(body: _ModelSettingsPatchBody) -> dict[str, Any]:
+        registered_runners = set(ctx.orchestrator.list_registered_runners())
+        try:
+            clear_preset = body.clear_preset or (
+                "active_preset" in body.model_fields_set and body.active_preset is None
+            )
+            if not clear_preset and body.active_preset is not None:
+                if body.active_preset not in ctx.config.presets:
+                    available = ", ".join(sorted(ctx.config.presets)) or "(none)"
+                    raise ValueError(
+                        f"Unknown preset '{body.active_preset}'. Available: {available}"
+                    )
+
+            validated_overrides: dict[str, RoleRoutingConfig] | None = None
+            if body.role_overrides is not None:
+                base_overrides = (
+                    {}
+                    if body.reset_role_overrides
+                    else deserialize_role_overrides(
+                        ctx.store.get_runtime_setting(
+                            RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES
+                        )
+                    )
+                )
+                for role, spec in body.role_overrides.items():
+                    cleaned_role = role.strip()
+                    if not cleaned_role:
+                        raise ValueError("Role name must not be empty.")
+                    if spec is None:
+                        base_overrides.pop(cleaned_role, None)
+                        continue
+                    runner_name = spec.runner.strip()
+                    model_name = spec.model.strip()
+                    if runner_name not in registered_runners:
+                        raise ValueError(
+                            f"Unknown runner '{runner_name}'. "
+                            f"Registered: {', '.join(sorted(registered_runners)) or '(none)'}"
+                        )
+                    base_overrides[cleaned_role] = RoleRoutingConfig(
+                        runner=runner_name,
+                        model=model_name,
+                    )
+                validated_overrides = base_overrides
+
+            # Commit validated mutations only after all checks succeed
+            if body.reset_role_overrides:
+                ctx.store.delete_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES)
+            if clear_preset:
+                ctx.store.delete_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ACTIVE_PRESET)
+            elif body.active_preset is not None:
+                ctx.store.set_runtime_setting(
+                    RUNTIME_SCOPE_GLOBAL,
+                    RUNTIME_KEY_ACTIVE_PRESET,
+                    json.dumps(body.active_preset),
+                )
+
+            if validated_overrides is not None:
+                serialized = serialize_role_overrides(validated_overrides)
+                if serialized is None:
+                    ctx.store.delete_runtime_setting(
+                        RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES
+                    )
+                else:
+                    ctx.store.set_runtime_setting(
+                        RUNTIME_SCOPE_GLOBAL,
+                        RUNTIME_KEY_ROLE_OVERRIDES,
+                        serialized,
+                    )
+
+            eff_preset, eff_roles, sources = describe_effective_roles(
+                ctx.config,
+                runtime_settings=ctx.store.list_runtime_settings(),
+            )
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+
+        return {
+            "active_preset": eff_preset,
+            "roles": {
+                role: {
+                    "runner": routing.runner,
+                    "model": routing.model,
+                    "source": sources.get(role, "base"),
+                }
+                for role, routing in sorted(eff_roles.items())
+            },
+        }
+
+    @app.get("/api/metrics", dependencies=[Depends(_authenticate)])
+    def get_metrics(
+        repo: str | None = Query(default=None),
+        workflow: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        resolved_repo = str(_resolve_repo_alias(ctx, repo)) if repo is not None else None
+        metrics = ctx.store.get_workflow_metrics(
+            repo_path=resolved_repo,
+            workflow_name=workflow,
+        )
+        return {"metrics": [_to_jsonable(m) for m in metrics]}
+
+    @app.get("/api/tasks", dependencies=[Depends(_authenticate)])
+    def list_tasks(
+        status_filter: str | None = Query(default=None, alias="status"),
+        repo: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        parsed_status: TaskStatus | None = None
+        if status_filter is not None and status_filter.strip():
+            try:
+                parsed_status = TaskStatus(status_filter.strip().upper())
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid status filter '{status_filter}'.",
+                ) from exc
+
+        resolved_repo = str(_resolve_repo_alias(ctx, repo)) if repo is not None else None
+        tasks = ctx.store.list_tasks(status=parsed_status)
+        if resolved_repo is not None:
+            tasks = [t for t in tasks if str(Path(t.repo_path).resolve()) == resolved_repo]
+        tasks.sort(key=lambda t: t.updated_at, reverse=True)
+        return {"tasks": [_serialize_task(t) for t in tasks[:limit]]}
+
+    @app.post(
+        "/api/tasks",
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_authenticate)],
+    )
+    def create_task(body: _CreateTaskBody) -> dict[str, Any]:
+        repo_path = _resolve_repo_alias(ctx, body.repo_alias)
+        repo_cfg = _resolve_repo_config(ctx, repo_path)
+        try:
+            overrides = _convert_role_overrides(body.role_overrides)
+            task = ctx.orchestrator.enqueue_task(
+                repo_path=repo_path,
+                title=body.title,
+                config=repo_cfg,
+                context_brief=body.context_brief,
+                pause_after_spec=body.pause_after_spec,
+                depends_on_task_id=body.depends_on_task_id,
+                workflow_name=body.workflow_name,
+                model_preset=body.model_preset,
+                role_overrides=overrides,
+            )
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return _build_task_detail_payload(ctx, task)
+
+    @app.get("/api/tasks/{task_id}", dependencies=[Depends(_authenticate)])
+    def get_task(task_id: str) -> dict[str, Any]:
+        task = ctx.store.get_task(task_id)
+        if task is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Task '{task_id}' not found.",
+            )
+        return _build_task_detail_payload(ctx, task)
+
+    @app.get("/api/tasks/{task_id}/diff", dependencies=[Depends(_authenticate)])
+    def get_task_diff(task_id: str) -> dict[str, Any]:
+        task = ctx.store.get_task(task_id)
+        if task is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Task '{task_id}' not found.",
+            )
+        loaded = _read_task_diff(ctx, task)
+        if loaded is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No diff available for task '{task_id}'.",
+            )
+        diff_text, source = loaded
+        return {"task_id": task_id, "source": source, "diff": diff_text}
+
+    def _require_task_and_cfg(task_id: str) -> tuple[TaskRecord, FactoryConfig]:
+        task = ctx.store.get_task(task_id)
+        if task is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Task '{task_id}' not found.",
+            )
+        repo_cfg = _resolve_repo_config(ctx, Path(task.repo_path) if task.repo_path else None)
+        return task, repo_cfg
+
+    @app.post("/api/tasks/{task_id}/approve", dependencies=[Depends(_authenticate)])
+    def approve_task(task_id: str, body: _ApproveBody) -> dict[str, Any]:
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            _, repo_cfg = _require_task_and_cfg(task_id)
+            try:
+                updated = ctx.orchestrator.approve_task(task_id, note=body.note, config=repo_cfg)
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return _build_task_detail_payload(ctx, updated)
+
+    @app.post("/api/tasks/{task_id}/decide", dependencies=[Depends(_authenticate)])
+    def decide_task(task_id: str, body: _DecideBody) -> dict[str, Any]:
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            _, repo_cfg = _require_task_and_cfg(task_id)
+            try:
+                updated = ctx.orchestrator.choose_decision_option(
+                    task_id, body.option, config=repo_cfg
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return _build_task_detail_payload(ctx, updated)
+
+    @app.post("/api/tasks/{task_id}/feedback", dependencies=[Depends(_authenticate)])
+    def feedback_task(task_id: str, body: _FeedbackBody) -> dict[str, Any]:
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            _, repo_cfg = _require_task_and_cfg(task_id)
+            try:
+                updated = ctx.orchestrator.feedback_task(
+                    task_id,
+                    body.message,
+                    target_stage=body.target_stage,
+                    config=repo_cfg,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return _build_task_detail_payload(ctx, updated)
+
+    @app.post("/api/tasks/{task_id}/cancel", dependencies=[Depends(_authenticate)])
+    def cancel_task(task_id: str, body: _CancelBody) -> dict[str, Any]:
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            _require_task_and_cfg(task_id)
+            try:
+                updated = ctx.orchestrator.cancel_task(task_id, reason=body.reason)
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return _build_task_detail_payload(ctx, updated)
+
+    @app.post("/api/tasks/{task_id}/ask", dependencies=[Depends(_authenticate)])
+    def ask_task(task_id: str, body: _AskBody) -> dict[str, Any]:
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            task, repo_cfg = _require_task_and_cfg(task_id)
+            if task.status in {TaskStatus.RUNNING, TaskStatus.QUEUED}:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Cannot run read-only Q&A while task '{task_id}' is "
+                        f"{task.status.value}."
+                    ),
+                )
+            step_runs = ctx.store.list_step_runs(task_id)
+            evidence = deserialize_verification_evidence(task.verification_evidence_json)
+            diff_loaded = _read_task_diff(ctx, task)
+            diff_text = diff_loaded[0] if diff_loaded is not None else None
+            try:
+                answer = ctx.discovery_service.ask_task_question(
+                    task,
+                    body.question,
+                    config=repo_cfg,
+                    step_runs=step_runs,
+                    diff_text=diff_text,
+                    evidence=evidence,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return _to_jsonable(answer)
+
+    @app.get("/api/tasks/{task_id}/artifacts", dependencies=[Depends(_authenticate)])
+    def list_task_artifacts(task_id: str) -> dict[str, Any]:
+        _require_task_and_cfg(task_id)
+        try:
+            artifacts = ctx.artifact_store.list_artifacts(task_id)
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return {
+            "task_id": task_id,
+            "artifacts": [
+                {
+                    **_to_jsonable(art),
+                    "url": f"/api/tasks/{task_id}/artifacts/{art.path}",
+                }
+                for art in artifacts
+            ],
+        }
+
+    @app.get(
+        "/api/tasks/{task_id}/artifacts/{artifact_path:path}",
+        dependencies=[Depends(_authenticate)],
+    )
+    def serve_task_artifact(
+        task_id: str,
+        artifact_path: str,
+        range_header: str | None = Header(default=None, alias="Range"),
+    ) -> Response:
+        _require_task_and_cfg(task_id)
+        try:
+            resolved_file = ctx.artifact_store.resolve_artifact_path(task_id, artifact_path)
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+
+        total_size = resolved_file.stat().st_size
+        media_type = _guess_mime_type(resolved_file)
+
+        if range_header is None:
+            return StreamingResponse(
+                _iter_file_chunks(resolved_file, 0, total_size),
+                status_code=status.HTTP_200_OK,
+                media_type=media_type,
+                headers={
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(total_size),
+                },
+            )
+
+        parsed_range = _parse_single_byte_range(range_header, total_size)
+        if parsed_range is None:
+            return Response(
+                status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
+                headers={
+                    "Accept-Ranges": "bytes",
+                    "Content-Range": f"bytes */{total_size}",
+                },
+            )
+
+        start, end = parsed_range
+        content_length = end - start + 1
+        return StreamingResponse(
+            _iter_file_chunks(resolved_file, start, content_length),
+            status_code=status.HTTP_206_PARTIAL_CONTENT,
+            media_type=media_type,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes {start}-{end}/{total_size}",
+                "Content-Length": str(content_length),
+            },
+        )
+
+    @app.get("/api/discovery/sessions", dependencies=[Depends(_authenticate)])
+    def list_discovery_sessions(
+        status_filter: str | None = Query(default=None, alias="status"),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        parsed_status: DiscoveryStatus | None = None
+        if status_filter is not None and status_filter.strip():
+            try:
+                parsed_status = DiscoveryStatus(status_filter.strip().upper())
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid DiscoveryStatus '{status_filter}'.",
+                ) from exc
+        sessions = ctx.discovery_service.list_sessions(status=parsed_status, limit=limit)
+        return {"sessions": [_serialize_session(s) for s in sessions]}
+
+    @app.post(
+        "/api/discovery/sessions",
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_authenticate)],
+    )
+    def create_discovery_session(body: _CreateDiscoveryBody) -> dict[str, Any]:
+        repo_path = _resolve_repo_alias(ctx, body.repo_alias)
+        repo_cfg = _resolve_repo_config(ctx, repo_path)
+        try:
+            session, reply = ctx.discovery_service.start_session(
+                chat_id=body.chat_id,
+                repo_alias=body.repo_alias.strip(),
+                repo_path=repo_path,
+                initial_idea=body.initial_idea,
+                config=repo_cfg,
+                allow_multiple_active=True,
+            )
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return {"session": _serialize_session(session), "reply": reply}
+
+    @app.get("/api/discovery/sessions/{session_id}", dependencies=[Depends(_authenticate)])
+    def get_discovery_session(session_id: str) -> dict[str, Any]:
+        session = ctx.discovery_service.get_session(session_id)
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Discovery session '{session_id}' not found.",
+            )
+        return {"session": _serialize_session(session)}
+
+    @app.post(
+        "/api/discovery/sessions/{session_id}/messages",
+        dependencies=[Depends(_authenticate)],
+    )
+    def post_discovery_message(session_id: str, body: _DiscoveryMessageBody) -> dict[str, Any]:
+        with discovery_guard.acquire_or_conflict(
+            session_id,
+            f"Discovery session '{session_id}' already has a turn in flight.",
+        ):
+            existing = ctx.discovery_service.get_session(session_id)
+            if existing is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Discovery session '{session_id}' not found.",
+                )
+            repo_cfg = _resolve_repo_config(ctx, Path(existing.repo_path))
+            try:
+                updated, reply = ctx.discovery_service.reply_session_by_id(
+                    session_id,
+                    body.message,
+                    repo_cfg,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return {"session": _serialize_session(updated), "reply": reply}
+
+    @app.post(
+        "/api/discovery/sessions/{session_id}/confirm",
+        dependencies=[Depends(_authenticate)],
+    )
+    def confirm_discovery_session(
+        session_id: str,
+        body: _DiscoveryConfirmBody,
+    ) -> dict[str, Any]:
+        with discovery_guard.acquire_or_conflict(
+            session_id,
+            f"Discovery session '{session_id}' already has an operation in flight.",
+        ):
+            existing = ctx.discovery_service.get_session(session_id)
+            if existing is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Discovery session '{session_id}' not found.",
+                )
+            repo_cfg = _resolve_repo_config(ctx, Path(existing.repo_path))
+            try:
+                overrides = _convert_role_overrides(body.role_overrides)
+                completed, task = ctx.discovery_service.confirm_session(
+                    session_id=session_id,
+                    config=repo_cfg,
+                    pause_after_spec=body.pause_after_spec,
+                    workflow_name=body.workflow_name,
+                    model_preset=body.model_preset,
+                    role_overrides=overrides,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return {
+                "session": _serialize_session(completed),
+                "task": _serialize_task(task),
+            }
+
+    @app.post(
+        "/api/discovery/sessions/{session_id}/discard",
+        dependencies=[Depends(_authenticate)],
+    )
+    def discard_discovery_session(session_id: str) -> dict[str, Any]:
+        with discovery_guard.acquire_or_conflict(
+            session_id,
+            f"Discovery session '{session_id}' already has an operation in flight.",
+        ):
+            try:
+                discarded = ctx.discovery_service.discard_session(session_id)
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return {"session": _serialize_session(discarded)}
+
+    @app.get("/api/events", dependencies=[Depends(_authenticate)])
+    async def stream_global_events(
+        request: Request,
+        since: int = Query(default=0, ge=0),
+        last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    ) -> StreamingResponse:
+        resume_after = max(since, _parse_ascii_int(last_event_id))
+
+        async def _event_generator() -> AsyncIterator[str]:
+            byte_offset = 0
+            line_index = 0
+            emitted = 0
+            last_heartbeat = time.monotonic()
+
+            try:
+                initial_events, byte_offset, line_index = await asyncio.to_thread(
+                    _read_complete_jsonl_events, ctx.events_path, byte_offset, line_index
+                )
+                if resume_after == 0 and len(initial_events) > DEFAULT_SSE_REPLAY_LIMIT:
+                    initial_events = initial_events[-DEFAULT_SSE_REPLAY_LIMIT:]
+
+                for idx, obj in initial_events:
+                    if await request.is_disconnected():
+                        return
+                    if idx <= resume_after:
+                        continue
+                    yield _format_sse(
+                        event_name=str(obj.get("event_type", "message")),
+                        data_obj=obj,
+                        event_id=str(idx),
+                    )
+                    emitted += 1
+                    last_heartbeat = time.monotonic()
+                    if sse_max_events is not None and emitted >= sse_max_events:
+                        return
+
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    new_events, byte_offset, line_index = await asyncio.to_thread(
+                        _read_complete_jsonl_events, ctx.events_path, byte_offset, line_index
+                    )
+                    for idx, obj in new_events:
+                        if await request.is_disconnected():
+                            return
+                        if idx <= resume_after:
+                            continue
+                        yield _format_sse(
+                            event_name=str(obj.get("event_type", "message")),
+                            data_obj=obj,
+                            event_id=str(idx),
+                        )
+                        emitted += 1
+                        last_heartbeat = time.monotonic()
+                        if sse_max_events is not None and emitted >= sse_max_events:
+                            return
+
+                    now = time.monotonic()
+                    if now - last_heartbeat >= sse_heartbeat_sec:
+                        yield ": keepalive\n\n"
+                        last_heartbeat = now
+
+                    await asyncio.sleep(sse_poll_interval_sec)
+            except asyncio.CancelledError:
+                return
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "Connection": "keep-alive",
+            },
+        )
+
+    @app.get("/api/tasks/{task_id}/stream", dependencies=[Depends(_authenticate)])
+    async def stream_task_events(
+        task_id: str,
+        request: Request,
+        since_event: int = Query(default=0, ge=0),
+        since_log: int = Query(default=0, ge=0),
+        last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    ) -> StreamingResponse:
+        try:
+            validate_live_log_task_id(task_id)
+        except LiveLogSecurityError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+        task = await asyncio.to_thread(ctx.store.get_task, task_id)
+        if task is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Task '{task_id}' not found.",
+            )
+
+        resume_evt, resume_log = _parse_task_stream_cursor(
+            since_event=since_event,
+            since_log=since_log,
+            last_event_id=last_event_id,
+        )
+
+        async def _task_stream_generator() -> AsyncIterator[str]:
+            byte_offset = 0
+            line_index = 0
+            log_byte_offset = 0
+            last_evt_idx = resume_evt
+            last_seq = resume_log
+            emitted = 0
+            last_heartbeat = time.monotonic()
+
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        return
+
+                    events, byte_offset, line_index = await asyncio.to_thread(
+                        _read_complete_jsonl_events, ctx.events_path, byte_offset, line_index
+                    )
+                    for idx, obj in events:
+                        if await request.is_disconnected():
+                            return
+                        if idx <= resume_evt:
+                            continue
+                        if str(obj.get("task_id", "")) != task_id:
+                            continue
+                        last_evt_idx = max(last_evt_idx, idx)
+                        yield _format_sse(
+                            event_name=str(obj.get("event_type", "task_event")),
+                            data_obj=obj,
+                            event_id=f"evt:{last_evt_idx}|log:{last_seq}",
+                        )
+                        emitted += 1
+                        last_heartbeat = time.monotonic()
+                        if sse_max_events is not None and emitted >= sse_max_events:
+                            return
+
+                    log_entries, log_byte_offset = await asyncio.to_thread(
+                        _read_live_logs_step,
+                        ctx.live_log_sink,
+                        task_id,
+                        log_byte_offset,
+                        last_seq,
+                    )
+                    for entry in log_entries:
+                        if await request.is_disconnected():
+                            return
+                        last_seq = max(last_seq, entry.seq)
+                        yield _format_sse(
+                            event_name="live_log",
+                            data_obj=_to_jsonable(entry),
+                            event_id=f"evt:{last_evt_idx}|log:{last_seq}",
+                        )
+                        emitted += 1
+                        last_heartbeat = time.monotonic()
+                        if sse_max_events is not None and emitted >= sse_max_events:
+                            return
+
+                    now = time.monotonic()
+                    if now - last_heartbeat >= sse_heartbeat_sec:
+                        yield ": keepalive\n\n"
+                        last_heartbeat = now
+
+                    await asyncio.sleep(sse_poll_interval_sec)
+            except asyncio.CancelledError:
+                return
+
+        return StreamingResponse(
+            _task_stream_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+                "Connection": "keep-alive",
+            },
+        )
+
+    static_dir = ctx.config.web.static_dir
+    if static_dir is not None:
+        resolved_static = static_dir.resolve()
+        index_html = resolved_static / "index.html"
+        if index_html.is_file():
+
+            @app.get("/{full_path:path}", include_in_schema=False)
+            def serve_spa(full_path: str) -> Response:
+                if full_path == "api" or full_path.startswith("api/"):
+                    return JSONResponse(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        content={"detail": "Not Found"},
+                    )
+                if "\x00" in full_path:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Invalid static path.",
+                    )
+                rel = full_path.lstrip("/")
+                if rel:
+                    if ".." in Path(rel).parts or "\\" in rel:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Forbidden static path.",
+                        )
+                    candidate = (resolved_static / rel).resolve()
+                    if not candidate.is_relative_to(resolved_static):
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Forbidden static path.",
+                        )
+                    if candidate.is_file():
+                        return FileResponse(candidate)
+                return FileResponse(index_html)
+
+    return app

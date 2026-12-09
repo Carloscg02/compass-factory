@@ -1,0 +1,21 @@
+# Generic Caddy reverse-proxy reference for Compass Control Center (`factory serve`).
+#
+# Replace `factory.example.com` with your own domain and adjust the upstream
+# port if `web.port` in `factory.yaml` is customized.
+#
+# Notes:
+# - `flush_interval -1` disables response buffering so SSE (`/api/events` and
+#   `/api/tasks/*/stream`) delivers events immediately without stalling.
+# - Pair with Cloudflare Access, Tailscale Serve, or Caddy basic/auth rules as
+#   an outer perimeter in front of `COMPASS_WEB_TOKEN` authentication.
+
+factory.example.com {
+    encode zstd gzip
+
+    reverse_proxy 127.0.0.1:8787 {
+        flush_interval -1
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

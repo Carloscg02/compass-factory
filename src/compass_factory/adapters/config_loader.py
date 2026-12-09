@@ -37,6 +37,7 @@ from compass_factory.core.models import (
     TelegramConfig,
     TimeoutConfig,
     VerificationCommands,
+    WebConfig,
 )
 from compass_factory.ports.workflow_loader import WorkflowLoadError
 
@@ -790,6 +791,151 @@ def _parse_artifacts(
     return artifacts_cfg
 
 
+_COOKIE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _parse_optional_resolved_path(
+    raw_value: Any,
+    field_name: str,
+    *,
+    base_dir: Path | None,
+) -> Path | None:
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, bool) or not isinstance(raw_value, str) or not raw_value.strip():
+        raise ConfigLoadError(f"'{field_name}' must be a non-empty path string or null.")
+    candidate = Path(raw_value.strip())
+    if not candidate.is_absolute() and base_dir is not None:
+        candidate = base_dir / candidate
+    return candidate.resolve()
+
+
+def _validate_web_config(config: WebConfig) -> None:
+    """Enforce bounds and security invariants on a WebConfig."""
+    if not config.host.strip():
+        raise ConfigLoadError("'web.host' must be a non-empty string.")
+    if config.port < 1 or config.port > 65535:
+        raise ConfigLoadError("'web.port' must be between 1 and 65535.")
+    if not config.token_env.strip():
+        raise ConfigLoadError("'web.token_env' must be a non-empty string.")
+    if not config.cookie_name.strip() or not _COOKIE_NAME_RE.fullmatch(config.cookie_name):
+        raise ConfigLoadError(
+            "'web.cookie_name' must be a non-empty token containing only [A-Za-z0-9._-]."
+        )
+
+
+def _parse_web(
+    prev: WebConfig,
+    raw: Any,
+    *,
+    base_dir: Path | None = None,
+) -> WebConfig:
+    """Merge and validate a `web` YAML mapping onto an existing WebConfig."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'web' must be a mapping.")
+
+    if "host" in raw:
+        raw_host = raw["host"]
+        if isinstance(raw_host, bool) or not isinstance(raw_host, str) or not raw_host.strip():
+            raise ConfigLoadError("'web.host' must be a non-empty string.")
+        host = raw_host.strip()
+    else:
+        host = prev.host
+
+    port = _parse_strict_int(raw["port"], "web.port") if "port" in raw else prev.port
+
+    if "token_env" in raw:
+        raw_env = raw["token_env"]
+        if isinstance(raw_env, bool) or not isinstance(raw_env, str) or not raw_env.strip():
+            raise ConfigLoadError("'web.token_env' must be a non-empty string.")
+        token_env = raw_env.strip()
+    else:
+        token_env = prev.token_env
+
+    if "cookie_name" in raw:
+        raw_cname = raw["cookie_name"]
+        if isinstance(raw_cname, bool) or not isinstance(raw_cname, str) or not raw_cname.strip():
+            raise ConfigLoadError("'web.cookie_name' must be a non-empty string.")
+        cookie_name = raw_cname.strip()
+    else:
+        cookie_name = prev.cookie_name
+
+    if "cookie_secure" in raw:
+        raw_secure = raw["cookie_secure"]
+        if not isinstance(raw_secure, bool):
+            raise ConfigLoadError("'web.cookie_secure' must be a boolean.")
+        cookie_secure = raw_secure
+    else:
+        cookie_secure = prev.cookie_secure
+
+    static_dir = (
+        _parse_optional_resolved_path(raw["static_dir"], "web.static_dir", base_dir=base_dir)
+        if "static_dir" in raw
+        else prev.static_dir
+    )
+    events_path = (
+        _parse_optional_resolved_path(raw["events_path"], "web.events_path", base_dir=base_dir)
+        if "events_path" in raw
+        else prev.events_path
+    )
+    live_logs_dir = (
+        _parse_optional_resolved_path(
+            raw["live_logs_dir"], "web.live_logs_dir", base_dir=base_dir
+        )
+        if "live_logs_dir" in raw
+        else prev.live_logs_dir
+    )
+
+    repos = dict(prev.repos)
+    if "repos" in raw and raw["repos"] is not None:
+        raw_repos = raw["repos"]
+        if not isinstance(raw_repos, dict):
+            raise ConfigLoadError("'web.repos' must be a mapping of alias -> path.")
+        for alias, repo_val in raw_repos.items():
+            if not isinstance(alias, str) or not alias.strip():
+                raise ConfigLoadError("'web.repos' aliases must be non-empty strings.")
+            if isinstance(repo_val, bool) or not isinstance(repo_val, str) or not repo_val.strip():
+                raise ConfigLoadError(
+                    f"'web.repos.{alias}' must be a non-empty path string."
+                )
+            candidate = Path(repo_val.strip())
+            if not candidate.is_absolute() and base_dir is not None:
+                candidate = (base_dir / candidate).resolve()
+            repos[alias.strip()] = candidate
+
+    cors_origins = prev.cors_origins
+    if "cors_origins" in raw:
+        raw_cors = raw["cors_origins"]
+        if raw_cors is None:
+            cors_origins = ()
+        elif not isinstance(raw_cors, (list, tuple)):
+            raise ConfigLoadError("'web.cors_origins' must be a list of origin strings.")
+        else:
+            parsed_origins: list[str] = []
+            for item in raw_cors:
+                if isinstance(item, bool) or not isinstance(item, str) or not item.strip():
+                    raise ConfigLoadError(
+                        "'web.cors_origins' entries must be non-empty origin strings."
+                    )
+                parsed_origins.append(item.strip().rstrip("/"))
+            cors_origins = tuple(parsed_origins)
+
+    web_cfg = WebConfig(
+        host=host,
+        port=port,
+        token_env=token_env,
+        cookie_name=cookie_name,
+        cookie_secure=cookie_secure,
+        static_dir=static_dir,
+        events_path=events_path,
+        live_logs_dir=live_logs_dir,
+        repos=repos,
+        cors_origins=cors_origins,
+    )
+    _validate_web_config(web_cfg)
+    return web_cfg
+
+
 def _apply_yaml_layer(
     config: FactoryConfig,
     data: dict[str, Any],
@@ -951,6 +1097,10 @@ def _apply_yaml_layer(
     if "artifacts" in data and data["artifacts"] is not None:
         artifacts = _parse_artifacts(artifacts, data["artifacts"], base_dir=yaml_dir)
 
+    web = config.web
+    if "web" in data and data["web"] is not None:
+        web = _parse_web(web, data["web"], base_dir=yaml_dir)
+
     updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -966,6 +1116,7 @@ def _apply_yaml_layer(
         git_sync=git_sync,
         issues=issues,
         artifacts=artifacts,
+        web=web,
         workflow=workflow,
         workflows_dir=workflows_dir,
         active_preset=active_preset,
@@ -1072,7 +1223,30 @@ def load_factory_config(
             resolved_artifacts,
             root_dir=(config.db_path.parent / "artifacts").resolve(),
         )
-    return replace(config, stages=validated_stages, artifacts=resolved_artifacts)
+    resolved_web = config.web
+    web_repos = resolved_web.repos if resolved_web.repos else dict(config.telegram.repos)
+    web_events_path = (
+        resolved_web.events_path
+        if resolved_web.events_path is not None
+        else (config.db_path.parent / "events.jsonl").resolve()
+    )
+    web_live_logs_dir = (
+        resolved_web.live_logs_dir
+        if resolved_web.live_logs_dir is not None
+        else (config.db_path.parent / "live_logs").resolve()
+    )
+    resolved_web = replace(
+        resolved_web,
+        repos=web_repos,
+        events_path=web_events_path,
+        live_logs_dir=web_live_logs_dir,
+    )
+    return replace(
+        config,
+        stages=validated_stages,
+        artifacts=resolved_artifacts,
+        web=resolved_web,
+    )
 
 
 class CascadeConfigLoader:

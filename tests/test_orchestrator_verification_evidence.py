@@ -301,12 +301,12 @@ def test_tampering_grounds_auditor_forces_high_risk_pr_jsonl_telegram_and_cli(
     assert "FLAGGED" in pr_body
     assert "high_risk" in pr_body
 
-    # CA-4: events.jsonl has nested evidence object
+    # CA-4: events.jsonl has nested evidence object on task_awaiting_approval
     lines = [json.loads(line) for line in events_file.read_text(encoding="utf-8").splitlines()]
-    assert len(lines) == 1
-    assert lines[0]["event_type"] == "task_awaiting_approval"
-    assert isinstance(lines[0]["evidence"], dict)
-    assert lines[0]["evidence"]["tampering"]["flagged"] is True
+    approval_events = [line for line in lines if line["event_type"] == "task_awaiting_approval"]
+    assert len(approval_events) == 1
+    assert isinstance(approval_events[0]["evidence"], dict)
+    assert approval_events[0]["evidence"]["tampering"]["flagged"] is True
 
     # CA-5: TelegramNotifier message includes compact evidence summary
     assert len(tg_client.sent_messages) == 1

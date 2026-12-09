@@ -23,6 +23,7 @@ from compass_factory.adapters.gh_issue_tracker import GhIssueTracker
 from compass_factory.adapters.gh_pr_delivery import GhPrDelivery, PrDeliveryError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
 from compass_factory.adapters.local_artifact_store import LocalArtifactStore
+from compass_factory.adapters.local_live_log import JsonlLiveLogSink
 from compass_factory.adapters.notifiers import (
     CompositeNotifier,
     JsonlFileNotifier,
@@ -80,6 +81,7 @@ from compass_factory.core.workflows import (
 )
 from compass_factory.ports.artifact_store import ArtifactStoreError
 from compass_factory.ports.issue_tracker import IssueTrackerError
+from compass_factory.ports.live_log import LiveLogSinkPort
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryPort
 from compass_factory.ports.workflow_loader import WorkflowLoadError
@@ -444,17 +446,38 @@ def status_command(
 
 
 def _apply_db_override(cfg: FactoryConfig, db: Path | None) -> FactoryConfig:
-    """Apply --db override while keeping default artifacts.root_dir colocated with db_path."""
+    """Apply --db override while keeping default artifacts/web paths colocated with db_path."""
     if db is None:
         return cfg
-    default_art_root = (cfg.db_path.parent / "artifacts").resolve()
+    old_parent = cfg.db_path.parent
+    new_parent = db.parent
+    default_art_root = (old_parent / "artifacts").resolve()
+    updated_artifacts = cfg.artifacts
     if cfg.artifacts.root_dir is None or cfg.artifacts.root_dir == default_art_root:
-        return replace(
-            cfg,
-            db_path=db,
-            artifacts=replace(cfg.artifacts, root_dir=(db.parent / "artifacts").resolve()),
+        updated_artifacts = replace(
+            cfg.artifacts,
+            root_dir=(new_parent / "artifacts").resolve(),
         )
-    return replace(cfg, db_path=db)
+
+    updated_web = cfg.web
+    default_events = (old_parent / "events.jsonl").resolve()
+    default_live_logs = (old_parent / "live_logs").resolve()
+    web_events = (
+        (new_parent / "events.jsonl").resolve()
+        if cfg.web.events_path is None or cfg.web.events_path == default_events
+        else cfg.web.events_path
+    )
+    web_live_logs = (
+        (new_parent / "live_logs").resolve()
+        if cfg.web.live_logs_dir is None or cfg.web.live_logs_dir == default_live_logs
+        else cfg.web.live_logs_dir
+    )
+    updated_web = replace(
+        cfg.web,
+        events_path=web_events,
+        live_logs_dir=web_live_logs,
+    )
+    return replace(cfg, db_path=db, artifacts=updated_artifacts, web=updated_web)
 
 
 def _load_effective_config(
@@ -521,10 +544,14 @@ def _build_orchestrator(
     notifier: NotifierPort | None = None,
     pr_delivery: PrDeliveryPort | None = None,
     global_config: Path | None = None,
+    live_log_sink: LiveLogSinkPort | None = None,
 ) -> tuple[SqliteTaskStore, SddPipelineOrchestrator]:
     """Wire persistence, worktrees, runners, checker, PR delivery, and notifier."""
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
+    resolved_live_sink = live_log_sink
+    if resolved_live_sink is None and cfg.web.live_logs_dir is not None:
+        resolved_live_sink = JsonlLiveLogSink(cfg.web.live_logs_dir)
     orchestrator = SddPipelineOrchestrator(
         store=store,
         worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
@@ -535,6 +562,7 @@ def _build_orchestrator(
         workflow_loader=FileWorkflowLoader(),
         global_workflows_dir=(global_config.parent / "workflows" if global_config else None),
         artifact_store=_build_artifact_store(cfg),
+        live_log_sink=resolved_live_sink,
     )
     return store, orchestrator
 
@@ -1810,3 +1838,117 @@ def issues_sync_command(
         typer.echo(json.dumps(_to_jsonable(report), indent=2))
         return
     _render_issue_sync_report(report)
+
+
+@app.command("serve")
+def serve_command(
+    repo: Annotated[
+        Path,
+        typer.Option("--repo", help="Base repository directory for configuration."),
+    ] = Path("."),
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    host: Annotated[
+        str | None,
+        typer.Option("--host", help="Bind host override (default from web.host)."),
+    ] = None,
+    port: Annotated[
+        int | None,
+        typer.Option("--port", help="Bind port override (default from web.port)."),
+    ] = None,
+    static_dir: Annotated[
+        Path | None,
+        typer.Option("--static-dir", help="Optional built SPA directory containing index.html."),
+    ] = None,
+    insecure_dev: Annotated[
+        bool,
+        typer.Option(
+            "--insecure-dev",
+            help="Allow running without token strictly on loopback interfaces.",
+        ),
+    ] = False,
+) -> None:
+    """Start the fail-closed Compass Control Center HTTP/SSE server."""
+    try:
+        import uvicorn
+
+        from compass_factory.adapters.web_api import (
+            WebAppContext,
+            WebAuthConfigError,
+            create_web_app,
+        )
+    except ImportError as exc:
+        typer.echo(
+            'Error: Web dependencies are not installed. Run: pip install -e ".[web]"',
+            err=True,
+        )
+        raise typer.Exit(code=1) from exc
+
+    cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    effective_host = host.strip() if host is not None else cfg.web.host
+    effective_port = port if port is not None else cfg.web.port
+    if not effective_host:
+        typer.echo("Error: --host must not be empty.", err=True)
+        raise typer.Exit(code=1)
+    if effective_port < 1 or effective_port > 65535:
+        typer.echo("Error: --port must be between 1 and 65535.", err=True)
+        raise typer.Exit(code=1)
+
+    effective_static = static_dir.resolve() if static_dir is not None else cfg.web.static_dir
+    effective_web = replace(
+        cfg.web,
+        host=effective_host,
+        port=effective_port,
+        static_dir=effective_static,
+    )
+    effective_cfg = replace(cfg, web=effective_web)
+
+    events_path = effective_web.events_path or (effective_cfg.db_path.parent / "events.jsonl")
+    live_logs_dir = effective_web.live_logs_dir or (effective_cfg.db_path.parent / "live_logs")
+    live_log_sink = JsonlLiveLogSink(live_logs_dir)
+    notifier = _build_notifier(events_path)
+    store, orchestrator = _build_orchestrator(
+        effective_cfg,
+        notifier=notifier,
+        global_config=global_config,
+        live_log_sink=live_log_sink,
+    )
+    worktree_mgr = GitWorktreeManager(effective_cfg.worktree_base_dir)
+    runner_registry = build_default_runner_registry(docker_config=effective_cfg.docker)
+    discovery_service = DiscoveryService(
+        store=store,
+        orchestrator=orchestrator,
+        runner_registry=runner_registry,
+        worktree_manager=worktree_mgr,
+        notifier=notifier,
+    )
+
+    auth_token = os.environ.get(effective_web.token_env, "").strip() or None
+    ctx = WebAppContext(
+        config=effective_cfg,
+        config_loader=CascadeConfigLoader(),
+        store=store,
+        orchestrator=orchestrator,
+        discovery_service=discovery_service,
+        artifact_store=_build_artifact_store(effective_cfg),
+        live_log_sink=live_log_sink,
+        workflow_loader=FileWorkflowLoader(),
+        worktree_manager=worktree_mgr,
+        events_path=events_path,
+        auth_token=auth_token,
+        insecure_dev=insecure_dev,
+        global_config_path=global_config,
+    )
+    try:
+        web_app = create_web_app(ctx)
+    except WebAuthConfigError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    uvicorn.run(web_app, host=effective_host, port=effective_port, log_level="info")

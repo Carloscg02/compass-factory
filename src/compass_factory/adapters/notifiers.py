@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -11,6 +12,15 @@ from compass_factory.core.models import NotificationEvent, TelegramInlineButton
 from compass_factory.core.verification import format_evidence_compact_summary
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.telegram import TelegramClientPort
+
+_FINE_GRAINED_EVENTS = frozenset(
+    {
+        "stage_started",
+        "stage_completed",
+        "discovery_turn_started",
+        "discovery_turn_completed",
+    }
+)
 
 _EVENT_ICONS: dict[str, str] = {
     "task_awaiting_approval": "⏸️",
@@ -37,10 +47,10 @@ class JsonlFileNotifier:
 
     def __init__(self, file_path: Path) -> None:
         self._file_path = file_path
+        self._lock = threading.Lock()
 
     def notify(self, event: NotificationEvent) -> None:
         """Serialize and append a NotificationEvent as a single JSON line."""
-        self._file_path.parent.mkdir(parents=True, exist_ok=True)
         payload = asdict(event)
         payload["status"] = event.status.value
         if (
@@ -49,8 +59,11 @@ class JsonlFileNotifier:
             and isinstance(payload.get("evidence"), dict)
         ):
             payload["evidence"]["risk_level"] = event.evidence.risk_level.value
-        with self._file_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        line = json.dumps(payload, ensure_ascii=False) + "\n"
+        with self._lock:
+            self._file_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._file_path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
 
 
 class CompositeNotifier:
@@ -115,6 +128,8 @@ class TelegramNotifier:
 
     def notify(self, event: NotificationEvent) -> None:
         """Format and send NotificationEvent to all authorized Telegram chat IDs."""
+        if event.event_type in _FINE_GRAINED_EVENTS:
+            return
         text = self._format_event(event)
         keyboard: tuple[tuple[TelegramInlineButton, ...], ...] = ()
         if event.event_type == "task_awaiting_approval":

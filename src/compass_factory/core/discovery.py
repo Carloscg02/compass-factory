@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import threading
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from compass_factory.core.decision_gate import sanitize_mobile_links
@@ -14,16 +16,24 @@ from compass_factory.core.models import (
     DiscoveryStatus,
     DiscoveryTurn,
     FactoryConfig,
+    NotificationEvent,
+    RoleRoutingConfig,
     RunRequest,
     RunResult,
     RunStatus,
+    StepRunRecord,
+    TaskQuestionAnswer,
     TaskRecord,
+    TaskStatus,
+    VerificationEvidence,
     WorktreeSnapshot,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import RunnerRegistry, UnknownRoleError
+from compass_factory.core.verification import format_evidence_compact_summary
 from compass_factory.ports.agent_runner import AgentRunnerPort
 from compass_factory.ports.discovery_store import DiscoveryStorePort
+from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.worktree_manager import WorktreeManagerPort
 
 _BRIEF_BLOCK_RE = re.compile(
@@ -142,6 +152,83 @@ def _synthesize_context_brief(session: DiscoverySessionRecord) -> str:
     return "\n\n".join(sections)
 
 
+class _PathLockRegistry:
+    """Thread-safe registry providing one mutex per resolved filesystem path."""
+
+    _MAX_ENTRIES = 512
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[Path, threading.Lock] = {}
+
+    def for_path(self, path: Path) -> threading.Lock:
+        resolved = path.resolve()
+        with self._guard:
+            lock = self._locks.get(resolved)
+            if lock is None:
+                if len(self._locks) >= self._MAX_ENTRIES:
+                    stale = [k for k, v in self._locks.items() if not v.locked()]
+                    for k in stale[: len(self._locks) - self._MAX_ENTRIES + 1]:
+                        self._locks.pop(k, None)
+                lock = threading.Lock()
+                self._locks[resolved] = lock
+            return lock
+
+
+def build_task_qa_prompt(
+    *,
+    task: TaskRecord,
+    workspace_dir: Path,
+    question: str,
+    step_runs: Sequence[StepRunRecord] = (),
+    diff_text: str | None = None,
+    evidence: VerificationEvidence | None = None,
+) -> str:
+    """Build a strict read-only Q&A prompt grounded in task diff, steps, and verification."""
+    lines = [
+        f"Target Workspace: {workspace_dir}",
+        (
+            "Constraint: STRICT READ-ONLY Q&A turn. "
+            "Do NOT modify, create, or delete any files. Do NOT run mutating commands."
+        ),
+        "",
+        f"Task ID: {task.task_id}",
+        f"Title: {task.title}",
+        f"Status: {task.status.value}",
+        f"Current Stage: {task.current_stage}",
+    ]
+    if task.error:
+        lines.append(f"Error: {task.error}")
+
+    if step_runs:
+        lines.extend(["", "Recent Stage Executions:"])
+        for step in step_runs[-12:]:
+            summary = (step.summary or step.error or "").strip()
+            detail = f" — {summary}" if summary else ""
+            lines.append(
+                f"- {step.stage_id} (#{step.attempt}, {step.status}, exit={step.exit_code}){detail}"
+            )
+
+    if evidence is not None:
+        lines.extend(
+            [
+                "",
+                f"Verification Evidence: {format_evidence_compact_summary(evidence)}",
+            ]
+        )
+        if evidence.exception_summary:
+            lines.append(f"Verification Exception: {evidence.exception_summary.strip()}")
+
+    if diff_text is not None and diff_text.strip():
+        bounded_diff = diff_text.strip()
+        if len(bounded_diff) > 32_000:
+            bounded_diff = f"{bounded_diff[:32_000]}\n... [diff truncated]"
+        lines.extend(["", "Unified Diff Context:", bounded_diff])
+
+    lines.extend(["", f"Human Question:\n{question.strip()}"])
+    return "\n".join(lines)
+
+
 class DiscoveryService:
     """Pure domain orchestrator for multi-turn read-only pre-spec Discovery sessions."""
 
@@ -152,12 +239,45 @@ class DiscoveryService:
         runner_registry: RunnerRegistry,
         worktree_manager: WorktreeManagerPort | None = None,
         retention_days: int = 30,
+        notifier: NotifierPort | None = None,
     ) -> None:
         self._store = store
         self._orchestrator = orchestrator
         self._runner_registry = runner_registry
         self._worktree_manager = worktree_manager
         self._retention_days = retention_days
+        self._notifier = notifier
+        self._path_locks = _PathLockRegistry()
+
+    def _emit_discovery_event(
+        self,
+        *,
+        event_type: str,
+        session_id: str,
+        repo_path: str,
+        title: str,
+        message: str,
+        status: TaskStatus = TaskStatus.RUNNING,
+        cost_usd: float = 0.0,
+    ) -> None:
+        """Best-effort emission of discovery lifecycle NotificationEvent."""
+        if self._notifier is None:
+            return
+        event = NotificationEvent(
+            event_type=event_type,
+            task_id=session_id,
+            repo_path=repo_path,
+            title=title,
+            status=status,
+            stage_id="discovery",
+            total_cost_usd=cost_usd,
+            message=message,
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        try:
+            self._notifier.notify(event)
+        except Exception:
+            pass
 
     def _resolve_discovery_runner(self, config: FactoryConfig) -> tuple[AgentRunnerPort, str]:
         """Resolve configured 'discovery' role or fall back automatically to 'spec_writer'."""
@@ -172,27 +292,34 @@ class DiscoveryService:
         repo_path: Path,
         prompt: str,
         config: FactoryConfig,
+        guard_fn: Callable[[], None] | None = None,
     ) -> RunResult:
         runner, model = self._resolve_discovery_runner(config)
-        snapshot: WorktreeSnapshot | None = (
-            self._worktree_manager.capture_snapshot(repo_path)
-            if self._worktree_manager is not None
-            else None
-        )
-        violations: tuple[str, ...] = ()
-        try:
-            result = runner.run(
-                RunRequest(
-                    workspace_dir=repo_path,
-                    prompt=prompt,
-                    model=model,
-                    timeout_sec=config.timeouts.agent_timeout_sec,
-                    read_only=True,
-                )
+        path_lock = self._path_locks.for_path(repo_path)
+        with path_lock:
+            if guard_fn is not None:
+                guard_fn()
+            snapshot: WorktreeSnapshot | None = (
+                self._worktree_manager.capture_snapshot(repo_path)
+                if self._worktree_manager is not None
+                else None
             )
-        finally:
-            if snapshot is not None and self._worktree_manager is not None:
-                violations = self._worktree_manager.restore_snapshot(repo_path, snapshot)
+            violations: tuple[str, ...] = ()
+            try:
+                result = runner.run(
+                    RunRequest(
+                        workspace_dir=repo_path,
+                        prompt=prompt,
+                        model=model,
+                        timeout_sec=config.timeouts.agent_timeout_sec,
+                        read_only=True,
+                    )
+                )
+            finally:
+                if snapshot is not None and self._worktree_manager is not None:
+                    if guard_fn is not None:
+                        guard_fn()
+                    violations = self._worktree_manager.restore_snapshot(repo_path, snapshot)
 
         if violations:
             raise RuntimeError(
@@ -213,6 +340,14 @@ class DiscoveryService:
         """Return the currently active Discovery session for chat_id, if any."""
         return self._store.get_active_discovery_session(chat_id)
 
+    def list_sessions(
+        self,
+        status: DiscoveryStatus | None = None,
+        limit: int = 50,
+    ) -> list[DiscoverySessionRecord]:
+        """List Discovery sessions ordered by most recently updated."""
+        return self._store.list_discovery_sessions(status=status, limit=limit)
+
     def start_session(
         self,
         *,
@@ -221,18 +356,20 @@ class DiscoveryService:
         repo_path: Path,
         initial_idea: str,
         config: FactoryConfig,
+        allow_multiple_active: bool = False,
     ) -> tuple[DiscoverySessionRecord, str]:
-        """Start a new read-only Discovery session for chat_id and execute turn 1."""
+        """Start a new read-only Discovery session and execute turn 1."""
         cleaned_idea = initial_idea.strip()
         if not cleaned_idea:
             raise ValueError("Initial idea must not be empty.")
 
-        existing = self._store.get_active_discovery_session(chat_id)
-        if existing is not None:
-            raise ValueError(
-                f"Chat {chat_id} already has an active Discovery session "
-                f"({existing.session_id}). Continue replying or run /discard first."
-            )
+        if not allow_multiple_active:
+            existing = self._store.get_active_discovery_session(chat_id)
+            if existing is not None:
+                raise ValueError(
+                    f"Chat {chat_id} already has an active Discovery session "
+                    f"({existing.session_id}). Continue replying or run /discard first."
+                )
 
         if self._retention_days > 0:
             try:
@@ -241,20 +378,40 @@ class DiscoveryService:
                 pass
 
         resolved_repo = repo_path.resolve()
+        session_id = f"disc-{uuid.uuid4().hex[:8]}"
+        title = _synthesize_title(cleaned_idea)
+        self._emit_discovery_event(
+            event_type="discovery_turn_started",
+            session_id=session_id,
+            repo_path=str(resolved_repo),
+            title=title,
+            message="Starting discovery turn 1.",
+            status=TaskStatus.RUNNING,
+        )
         prompt = build_discovery_prompt(
             repo_path=resolved_repo,
             initial_idea=cleaned_idea,
             turns=(),
             user_message=cleaned_idea,
         )
-        result = self._run_read_only_turn(
-            repo_path=resolved_repo,
-            prompt=prompt,
-            config=config,
-        )
+        try:
+            result = self._run_read_only_turn(
+                repo_path=resolved_repo,
+                prompt=prompt,
+                config=config,
+            )
+        except Exception as exc:
+            self._emit_discovery_event(
+                event_type="discovery_turn_completed",
+                session_id=session_id,
+                repo_path=str(resolved_repo),
+                title=title,
+                message=f"Discovery turn failed: {exc}",
+                status=TaskStatus.FAILED,
+            )
+            raise
         visible_reply, latest_brief = parse_discovery_response(result.output)
 
-        session_id = f"disc-{uuid.uuid4().hex[:8]}"
         self._store.create_discovery_session(
             session_id=session_id,
             chat_id=chat_id,
@@ -272,6 +429,84 @@ class DiscoveryService:
             output_tokens=result.output_tokens,
             cached_tokens=result.cached_tokens,
             cost_usd=result.cost_usd,
+        )
+        self._emit_discovery_event(
+            event_type="discovery_turn_completed",
+            session_id=session_id,
+            repo_path=str(resolved_repo),
+            title=_synthesize_title(cleaned_idea, latest_brief),
+            message="Discovery turn 1 completed.",
+            status=TaskStatus.COMPLETED,
+            cost_usd=updated.total_cost_usd,
+        )
+        return updated, visible_reply
+
+    def _execute_reply(
+        self,
+        *,
+        session: DiscoverySessionRecord,
+        cleaned_msg: str,
+        config: FactoryConfig,
+    ) -> tuple[DiscoverySessionRecord, str]:
+        if session.status != DiscoveryStatus.ACTIVE:
+            raise InvalidStateTransitionError(
+                f"Discovery session '{session.session_id}' is {session.status.value}, not ACTIVE."
+            )
+        repo_path = Path(session.repo_path)
+        title = _synthesize_title(session.initial_idea, session.latest_brief)
+        self._emit_discovery_event(
+            event_type="discovery_turn_started",
+            session_id=session.session_id,
+            repo_path=session.repo_path,
+            title=title,
+            message="Running discovery reply turn.",
+            status=TaskStatus.RUNNING,
+            cost_usd=session.total_cost_usd,
+        )
+        prompt = build_discovery_prompt(
+            repo_path=repo_path,
+            initial_idea=session.initial_idea,
+            turns=session.turns,
+            user_message=cleaned_msg,
+        )
+        try:
+            result = self._run_read_only_turn(
+                repo_path=repo_path,
+                prompt=prompt,
+                config=config,
+            )
+        except Exception as exc:
+            self._emit_discovery_event(
+                event_type="discovery_turn_completed",
+                session_id=session.session_id,
+                repo_path=session.repo_path,
+                title=title,
+                message=f"Discovery turn failed: {exc}",
+                status=TaskStatus.FAILED,
+                cost_usd=session.total_cost_usd,
+            )
+            raise
+        visible_reply, latest_brief = parse_discovery_response(result.output)
+
+        self._store.append_discovery_turn(session.session_id, "user", cleaned_msg)
+        updated = self._store.append_discovery_turn(
+            session.session_id,
+            "assistant",
+            visible_reply,
+            latest_brief=latest_brief,
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+            cached_tokens=result.cached_tokens,
+            cost_usd=result.cost_usd,
+        )
+        self._emit_discovery_event(
+            event_type="discovery_turn_completed",
+            session_id=session.session_id,
+            repo_path=session.repo_path,
+            title=_synthesize_title(session.initial_idea, updated.latest_brief),
+            message="Discovery reply turn completed.",
+            status=TaskStatus.COMPLETED,
+            cost_usd=updated.total_cost_usd,
         )
         return updated, visible_reply
 
@@ -291,32 +526,24 @@ class DiscoveryService:
         if session is None:
             raise LookupError(f"No active Discovery session for chat {chat_id}.")
 
-        repo_path = Path(session.repo_path)
-        prompt = build_discovery_prompt(
-            repo_path=repo_path,
-            initial_idea=session.initial_idea,
-            turns=session.turns,
-            user_message=cleaned_msg,
-        )
-        result = self._run_read_only_turn(
-            repo_path=repo_path,
-            prompt=prompt,
-            config=config,
-        )
-        visible_reply, latest_brief = parse_discovery_response(result.output)
+        return self._execute_reply(session=session, cleaned_msg=cleaned_msg, config=config)
 
-        self._store.append_discovery_turn(session.session_id, "user", cleaned_msg)
-        updated = self._store.append_discovery_turn(
-            session.session_id,
-            "assistant",
-            visible_reply,
-            latest_brief=latest_brief,
-            input_tokens=result.input_tokens,
-            output_tokens=result.output_tokens,
-            cached_tokens=result.cached_tokens,
-            cost_usd=result.cost_usd,
-        )
-        return updated, visible_reply
+    def reply_session_by_id(
+        self,
+        session_id: str,
+        message: str,
+        config: FactoryConfig,
+    ) -> tuple[DiscoverySessionRecord, str]:
+        """Continue an explicit Discovery session by session_id."""
+        cleaned_msg = message.strip()
+        if not cleaned_msg:
+            raise ValueError("Discovery reply message must not be empty.")
+
+        session = self._store.get_discovery_session(session_id)
+        if session is None:
+            raise LookupError(f"Discovery session '{session_id}' not found.")
+
+        return self._execute_reply(session=session, cleaned_msg=cleaned_msg, config=config)
 
     def confirm_session(
         self,
@@ -324,6 +551,9 @@ class DiscoveryService:
         session_id: str,
         config: FactoryConfig,
         pause_after_spec: bool = False,
+        workflow_name: str | None = None,
+        model_preset: str | None = None,
+        role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
     ) -> tuple[DiscoverySessionRecord, TaskRecord]:
         """Synthesize brief and enqueue a pipeline task from an ACTIVE Discovery session."""
         session = self._store.get_discovery_session(session_id)
@@ -342,6 +572,9 @@ class DiscoveryService:
             config=config,
             context_brief=context_brief,
             pause_after_spec=pause_after_spec,
+            workflow_name=workflow_name,
+            model_preset=model_preset,
+            role_overrides=role_overrides,
         )
         completed = self._store.complete_discovery_session(
             session_id,
@@ -352,4 +585,69 @@ class DiscoveryService:
 
     def discard_session(self, session_id: str) -> DiscoverySessionRecord:
         """Discard an ACTIVE Discovery session without enqueuing a task."""
+        session = self._store.get_discovery_session(session_id)
+        if session is None:
+            raise LookupError(f"Discovery session '{session_id}' not found.")
         return self._store.complete_discovery_session(session_id, DiscoveryStatus.DISCARDED)
+
+    def _ensure_task_safe_for_qa(self, task_id: str) -> None:
+        get_task_fn = getattr(self._store, "get_task", None)
+        if not callable(get_task_fn):
+            orch_store = getattr(self._orchestrator, "_store", None)
+            get_task_fn = getattr(orch_store, "get_task", None)
+        if callable(get_task_fn):
+            fresh = get_task_fn(task_id)
+            if fresh is not None and fresh.status in {TaskStatus.RUNNING, TaskStatus.QUEUED}:
+                raise InvalidStateTransitionError(
+                    f"Cannot run read-only Q&A while task '{task_id}' is {fresh.status.value}."
+                )
+
+    def ask_task_question(
+        self,
+        task: TaskRecord,
+        question: str,
+        *,
+        config: FactoryConfig,
+        step_runs: Sequence[StepRunRecord] = (),
+        diff_text: str | None = None,
+        evidence: VerificationEvidence | None = None,
+    ) -> TaskQuestionAnswer:
+        """Answer a natural-language question about a task in strict read-only mode."""
+        cleaned_q = question.strip()
+        if not cleaned_q:
+            raise ValueError("Question must not be empty.")
+        if task.status in {TaskStatus.RUNNING, TaskStatus.QUEUED}:
+            raise InvalidStateTransitionError(
+                f"Cannot run read-only Q&A while task '{task.task_id}' is {task.status.value}."
+            )
+
+        workspace_dir = Path(task.repo_path)
+        if task.worktree_path:
+            wt_candidate = Path(task.worktree_path)
+            if wt_candidate.is_dir():
+                workspace_dir = wt_candidate
+
+        prompt = build_task_qa_prompt(
+            task=task,
+            workspace_dir=workspace_dir,
+            question=cleaned_q,
+            step_runs=step_runs,
+            diff_text=diff_text,
+            evidence=evidence,
+        )
+        result = self._run_read_only_turn(
+            repo_path=workspace_dir,
+            prompt=prompt,
+            config=config,
+            guard_fn=lambda: self._ensure_task_safe_for_qa(task.task_id),
+        )
+        return TaskQuestionAnswer(
+            task_id=task.task_id,
+            answer=sanitize_mobile_text(result.output.strip()),
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+            cached_tokens=result.cached_tokens,
+            cost_usd=result.cost_usd,
+            runner=result.runner,
+            model=result.model,
+        )

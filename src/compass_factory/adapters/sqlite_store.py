@@ -267,9 +267,10 @@ class SqliteTaskStore:
 
     @contextmanager
     def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        conn = sqlite3.connect(self._db_path, timeout=30.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA busy_timeout=5000;")
             conn.execute("PRAGMA foreign_keys=ON;")
             if write:
                 conn.execute("BEGIN IMMEDIATE;")
@@ -950,6 +951,36 @@ class SqliteTaskStore:
                 (chat_id, DiscoveryStatus.ACTIVE.value),
             ).fetchone()
             return _row_to_discovery_session(row) if row is not None else None
+
+    def list_discovery_sessions(
+        self,
+        status: DiscoveryStatus | None = None,
+        limit: int = 50,
+    ) -> list[DiscoverySessionRecord]:
+        """List Discovery sessions ordered by most recently updated, optionally filtered."""
+        if limit <= 0:
+            return []
+        with self._connect() as conn:
+            if status is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM discovery_sessions
+                    WHERE status = ?
+                    ORDER BY updated_at DESC, rowid DESC
+                    LIMIT ?;
+                    """,
+                    (status.value, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM discovery_sessions
+                    ORDER BY updated_at DESC, rowid DESC
+                    LIMIT ?;
+                    """,
+                    (limit,),
+                ).fetchall()
+            return [_row_to_discovery_session(row) for row in rows]
 
     def append_discovery_turn(
         self,

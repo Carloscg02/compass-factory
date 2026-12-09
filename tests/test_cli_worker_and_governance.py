@@ -370,8 +370,9 @@ def test_cli_worker_once_and_max_tasks_writes_events_jsonl(
     events = [
         json.loads(line) for line in events_file.read_text(encoding="utf-8").splitlines()
     ]
-    assert [e["task_id"] for e in events] == ["w-1", "w-2", "w-3"]
-    assert all(e["event_type"] == "task_completed" for e in events)
+    completed_events = [e for e in events if e["event_type"] == "task_completed"]
+    assert [e["task_id"] for e in completed_events] == ["w-1", "w-2", "w-3"]
+    assert any(e["event_type"] == "stage_started" for e in events)
 
     # Human summary table on empty queue & invalid feedback exit code 1
     idle_human = runner.invoke(

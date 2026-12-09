@@ -253,11 +253,19 @@ class DockerAgentRunner:
         """Execute one isolated agent turn inside an ephemeral Docker container."""
         container_name = f"compass-turn-{uuid.uuid4().hex[:12]}"
         cmd = self.build_docker_command(request, container_name=container_name)
-        outcome = execute_subprocess(
-            cmd=cmd,
-            cwd=request.workspace_dir,
-            timeout_sec=request.timeout_sec,
-        )
+        if request.on_output_line is not None:
+            outcome = execute_subprocess(
+                cmd=cmd,
+                cwd=request.workspace_dir,
+                timeout_sec=request.timeout_sec,
+                on_output_line=request.on_output_line,
+            )
+        else:
+            outcome = execute_subprocess(
+                cmd=cmd,
+                cwd=request.workspace_dir,
+                timeout_sec=request.timeout_sec,
+            )
         if outcome.timed_out:
             self._cleanup_container(container_name, cwd=request.workspace_dir)
 
