@@ -87,7 +87,14 @@ test.describe("Real factory serve smoke test", () => {
       fs.existsSync(path.join(DIST_DIR, "index.html")),
       `Expected built SPA in ${DIST_DIR}`,
     ).toBe(true);
-    expect(fs.existsSync(FACTORY_BIN), `Expected factory CLI at ${FACTORY_BIN}`).toBe(true);
+
+    const hasVenvFactory = fs.existsSync(FACTORY_BIN);
+    const serverCmd = hasVenvFactory ? FACTORY_BIN : "python3";
+    const serverArgsPrefix = hasVenvFactory
+      ? []
+      : ["-c", "from compass_factory.cli import app; app()"];
+    const srcDir = path.join(REPO_ROOT, "src");
+    const pythonPath = [srcDir, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
 
     const port = await allocateFreePort();
     baseUrl = `http://127.0.0.1:${port}`;
@@ -128,8 +135,9 @@ test.describe("Real factory serve smoke test", () => {
     fs.writeFileSync(cfgPath, yamlContent, "utf8");
 
     serverProc = spawn(
-      FACTORY_BIN,
+      serverCmd,
       [
+        ...serverArgsPrefix,
         "serve",
         "--repo",
         repoDir,
@@ -148,6 +156,7 @@ test.describe("Real factory serve smoke test", () => {
         cwd: tmpDir,
         env: {
           ...process.env,
+          ...(hasVenvFactory ? {} : { PYTHONPATH: pythonPath }),
           COMPASS_WEB_TOKEN: SMOKE_TOKEN,
         },
         stdio: ["ignore", "pipe", "pipe"],

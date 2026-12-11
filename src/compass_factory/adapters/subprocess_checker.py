@@ -52,7 +52,12 @@ def _format_failure_summary(results: Sequence[CommandCheckResult]) -> str | None
 
     blocks: list[str] = []
     for item in failed:
-        detail = item.stderr.strip() or item.stdout.strip() or "(no output)"
+        out = item.stdout.strip()
+        err = item.stderr.strip()
+        if out and err:
+            detail = f"stderr:\n{err}\n\nstdout:\n{out}"
+        else:
+            detail = err or out or "(no output)"
         if len(detail) > 2000:
             detail = f"...{detail[-2000:]}"
         blocks.append(f"Command `{item.command}` failed (exit_code={item.exit_code}):\n{detail}")
