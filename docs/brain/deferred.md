@@ -15,3 +15,23 @@
 - **Qué es**: Añadir `extra_checks` / `high_risk_checks` declarativos (p. ej. *mutation testing* acotado al diff como `mutmut` solo en cambios `HIGH_RISK`, o *property-based testing* pesado) y un modo `tampering_policy: block` con escape hatch `--allow-check-edits`.
 - **Por qué se pospone**: Evitar sobreingeniería y perillas de configuración prematuras antes de observar patrones reales de fallo en proyectos externos (Spec 12).
 - **Cuándo retomarlo**: Si tras varias semanas de *dogfooding* en repos reales se detectan regresiones recurrentes que `test_cmd` + `lint_cmd` + `e2e_cmd` + Anti-Gaming (`HIGH_RISK`) + Auditor no atrapen.
+
+---
+
+## 3. Backlog Comprometido (A Realizar Seguro — Próximas Specs / Tareas)
+
+> **Estado**: Confirmado por el usuario (2026-12-11) tras las primeras pruebas reales en VPS + iPhone PWA. A diferencia de las secciones 1–2, estos puntos **sí se van a implementar**.
+
+1. **`[Spec 16 — Siguiente]` Aislamiento de dependencias en `verify` (`DockerChecker`) por proyecto**:
+   - Hoy `DockerAgentRunner` aísla los turnos de agente, pero `SubprocessChecker` (`verify`/`check`) corre en el host del worker (`factory`), fallando si el proyecto requiere extras (`httpx`) o stacks distintos (`npm` / Playwright).
+   - Objetivo: que la verificación determinista corra en contenedor aislado con la imagen/dependencias propias de cada proyecto (sin instalar toolchains de cada repo a mano en la VPS).
+2. **CI/CD automático en GitHub Actions hacia la VPS**:
+   - Al hacer push/merge a `master`: compilar `web/dist`, sincronizar a `/home/factory/src/compass-factory`, actualizar `.venv`, hacer `git pull --ff-only` en `/home/factory/repos/compass-factory` y reiniciar `compass-worker` / `compass-serve`.
+3. **Sincronización automática de `Discovery` con `origin`**:
+   - Hacer `git fetch` + `ff-only` (de forma segura cuando el árbol local está limpio) antes de responder en `DiscoveryService`, igual que ya hace `GitWorktreeManager` en tareas.
+4. **Revisión legible en la PWA (`ThreadTab`)**:
+   - Renderizar `step_runs.summary` en Markdown (como `/ask`) y evitar cortes bruscos de texto al revisar `explore`/`spec` desde el móvil.
+5. **Duración total en `TaskHeader` + aislamiento de `useTaskStream` por `taskId`**:
+   - Sumar `duration_sec` de `stepRuns` en cabecera y limpiar el estado de consola al cambiar de tarea en vivo (la primera tarea real que falló en VPS por falta de `httpx`/`npm`).
+6. **Backlog de ideas integrado (`compass-harness` + `factory` + vista visual en PWA)**:
+   - Gestión estructurada de ideas/backlog integrada con el cerebro del proyecto y accesible visualmente desde la PWA para priorizar y lanzar directo a `Discovery`.
