@@ -462,3 +462,87 @@ def test_docker_runner_seccomp_profile_handling(tmp_path: Path) -> None:
             config=cfg_bad,
         ).build_docker_command(req, "compass-turn-seccomp-bad")
         assert not any(tok.startswith("seccomp=") for tok in cmd_bad)
+
+
+def test_docker_runner_binary_and_docker_host_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+
+    calls: list[dict[str, object]] = []
+
+    def fake_execute_subprocess(
+        cmd: list[str],
+        cwd: Path,
+        timeout_sec: int,
+        env_overrides: dict[str, str] | None = None,
+    ) -> SubprocessOutcome:
+        calls.append(
+            {
+                "cmd": cmd,
+                "cwd": cwd,
+                "timeout_sec": timeout_sec,
+                "env_overrides": env_overrides,
+            }
+        )
+        if len(calls) == 1:
+            return SubprocessOutcome(
+                exit_code=-1,
+                stdout="",
+                stderr="",
+                duration_sec=5.0,
+                timed_out=True,
+                not_found=False,
+                error="Command timed out after 5s",
+            )
+        return SubprocessOutcome(0, json.dumps({"response": "ok"}), "", 0.1, False, False, None)
+
+    monkeypatch.setattr(
+        "compass_factory.adapters.docker_runner.execute_subprocess",
+        fake_execute_subprocess,
+    )
+
+    cfg = DockerRunnerConfig(
+        enabled=True,
+        binary="podman",
+        docker_host="unix:///run/user/2000/podman.sock",
+        env_passthrough=("DOCKER_HOST",),
+    )
+    runner = DockerAgentRunner(inner=AgyCliRunner(), config=cfg)
+    res = runner.run(
+        RunRequest(
+            workspace_dir=workspace,
+            prompt="hello",
+            timeout_sec=5,
+            env_overrides={"DOCKER_HOST": "unix:///leaked.sock", "SAFE": "1"},
+        )
+    )
+    assert res.status == RunStatus.TIMEOUT
+    assert len(calls) == 2
+
+    run_cmd = calls[0]["cmd"]
+    cleanup_cmd = calls[1]["cmd"]
+    assert isinstance(run_cmd, list)
+    assert isinstance(cleanup_cmd, list)
+    assert run_cmd[0] == "podman"
+    assert cleanup_cmd[:3] == ["podman", "rm", "-f"]
+    assert calls[0]["env_overrides"] == {"DOCKER_HOST": "unix:///run/user/2000/podman.sock"}
+    assert calls[1]["env_overrides"] == {"DOCKER_HOST": "unix:///run/user/2000/podman.sock"}
+    env_args = [run_cmd[idx + 1] for idx, tok in enumerate(run_cmd[:-1]) if tok == "-e"]
+    assert not any(entry.startswith("DOCKER_HOST=") for entry in env_args)
+    assert "SAFE=1" in env_args
+
+    # Explicit docker_binary overrides config.binary
+    explicit_runner = DockerAgentRunner(
+        inner=AgyCliRunner(),
+        config=cfg,
+        docker_binary="docker-custom",
+    )
+    explicit_runner.run(RunRequest(workspace_dir=workspace, prompt="hello", timeout_sec=5))
+    assert calls[2]["cmd"][0] == "docker-custom"
+    assert calls[2]["env_overrides"] == {"DOCKER_HOST": "unix:///run/user/2000/podman.sock"}
+

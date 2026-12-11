@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
@@ -13,9 +14,11 @@ from compass_factory.adapters.runner_common import (
     normalize_subprocess_outcome,
 )
 from compass_factory.core.models import (
+    DockerMountSpec,
     DockerRunnerConfig,
     RunRequest,
     RunResult,
+    VerifyDockerConfig,
 )
 
 SECRET_ENV_DENYLIST: frozenset[str] = frozenset(
@@ -112,6 +115,126 @@ def _resolve_effective_user(configured_user: str | None) -> str:
     return f"{uid}:{gid}"
 
 
+def resolve_host_docker_env(docker_host: str | None) -> dict[str, str] | None:
+    """Return host CLI env overrides for DOCKER_HOST without exposing it inside containers."""
+    if docker_host and docker_host.strip():
+        return {"DOCKER_HOST": docker_host.strip()}
+    return None
+
+
+def resolve_host_workspace(workspace_dir: Path) -> str:
+    """Return an absolute string path for workspace_dir."""
+    return str(workspace_dir) if workspace_dir.is_absolute() else str(workspace_dir.resolve())
+
+
+def collect_container_env(
+    env_passthrough: Sequence[str],
+    extra_env: Mapping[str, str] | None = None,
+    *,
+    excluded_keys: frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Collect allowed passthrough and override environment variables excluding secrets."""
+    denied_upper = {k.upper() for k in excluded_keys} | {"DOCKER_HOST"}
+    env_map: dict[str, str] = {}
+    for raw_name in env_passthrough:
+        key = raw_name.strip()
+        upper = key.upper()
+        if not key or upper in SECRET_ENV_DENYLIST or upper in denied_upper:
+            continue
+        if key in os.environ:
+            env_map[key] = os.environ[key]
+
+    if extra_env:
+        for raw_key, value in extra_env.items():
+            key = raw_key.strip()
+            upper = key.upper()
+            if not key or upper in SECRET_ENV_DENYLIST or upper in denied_upper:
+                continue
+            env_map[key] = value
+
+    return env_map
+
+
+def append_valid_extra_mounts(
+    cmd: list[str],
+    extra_mounts: Sequence[DockerMountSpec],
+) -> None:
+    """Append safe absolute bind mounts, dropping forbidden or relative paths in runtime."""
+    for mount in extra_mounts:
+        source = mount.source.strip()
+        target = mount.target.strip()
+        if (
+            not source
+            or not target
+            or not PurePosixPath(source).is_absolute()
+            or not PurePosixPath(target).is_absolute()
+            or is_forbidden_mount_path(source)
+            or is_forbidden_mount_path(target)
+        ):
+            continue
+        mount_mode = "ro" if mount.read_only else "rw"
+        cmd.extend(["-v", f"{source}:{target}:{mount_mode}"])
+
+
+def build_hardened_container_prefix(
+    *,
+    binary: str,
+    config: DockerRunnerConfig | VerifyDockerConfig,
+    container_name: str,
+    workspace_dir: Path,
+    workspace_mode: str,
+    git_common_mode: str,
+    shm_size: str | None = None,
+) -> list[str]:
+    """Build hardened `docker run` flags, workspace mount, git worktree mount, and extra_mounts."""
+    host_workspace = resolve_host_workspace(workspace_dir)
+    cmd = [binary, "run"]
+    if config.remove_container:
+        cmd.append("--rm")
+    cmd.extend(
+        [
+            "--name",
+            container_name,
+            "--cap-drop=ALL",
+            "--security-opt",
+            "no-new-privileges:true",
+        ]
+    )
+    if config.seccomp_profile is not None and is_valid_seccomp_profile(config.seccomp_profile):
+        cmd.extend(["--security-opt", f"seccomp={config.seccomp_profile.strip()}"])
+    cmd.extend(
+        [
+            "--user",
+            _resolve_effective_user(config.user),
+            "--memory",
+            config.memory_limit,
+            "--cpus",
+            str(config.cpus),
+            "--pids-limit",
+            str(config.pids_limit),
+        ]
+    )
+    if shm_size is not None and shm_size.strip():
+        cmd.extend(["--shm-size", shm_size.strip()])
+    cmd.extend(
+        [
+            "--network",
+            config.network,
+            "--workdir",
+            config.workdir_container,
+            "-v",
+            f"{host_workspace}:{config.workdir_container}:{workspace_mode}",
+        ]
+    )
+
+    common_git_dir = resolve_git_common_dir(workspace_dir)
+    if common_git_dir is not None and not is_forbidden_mount_path(str(common_git_dir)):
+        cmd.extend(["-v", f"{common_git_dir}:{common_git_dir}:{git_common_mode}"])
+
+    append_valid_extra_mounts(cmd, config.extra_mounts)
+    return cmd
+
+
 class DockerAgentRunner:
     """Decorator wrapping any CliAgentRunnerProtocol inside an ephemeral hardened container."""
 
@@ -119,11 +242,11 @@ class DockerAgentRunner:
         self,
         inner: CliAgentRunnerProtocol,
         config: DockerRunnerConfig,
-        docker_binary: str = "docker",
+        docker_binary: str | None = None,
     ) -> None:
         self._inner = inner
         self._config = config
-        self._docker_binary = docker_binary
+        self._docker_binary = docker_binary if docker_binary is not None else config.binary
 
     @property
     def name(self) -> str:
@@ -145,87 +268,28 @@ class DockerAgentRunner:
         """Return the effective Docker runner configuration."""
         return self._config
 
+    def _host_docker_env(self) -> dict[str, str] | None:
+        """Return host CLI env overrides for DOCKER_HOST without exposing it inside containers."""
+        return resolve_host_docker_env(self._config.docker_host)
+
     def _build_container_env(self, request: RunRequest) -> dict[str, str]:
         """Collect allowed passthrough and override environment variables excluding secrets."""
-        env_map: dict[str, str] = {}
-        for raw_name in self._config.env_passthrough:
-            key = raw_name.strip()
-            if not key or key.upper() in SECRET_ENV_DENYLIST:
-                continue
-            if key in os.environ:
-                env_map[key] = os.environ[key]
-
-        if request.env_overrides:
-            for raw_key, value in request.env_overrides.items():
-                key = raw_key.strip()
-                if not key or key.upper() in SECRET_ENV_DENYLIST:
-                    continue
-                env_map[key] = value
-
-        return env_map
+        return collect_container_env(
+            self._config.env_passthrough,
+            request.env_overrides,
+        )
 
     def build_docker_command(self, request: RunRequest, container_name: str) -> list[str]:
         """Build hardened `docker run` CLI vector wrapping the inner runner command."""
         mode = "ro" if request.read_only else "rw"
-        host_workspace = (
-            str(request.workspace_dir)
-            if request.workspace_dir.is_absolute()
-            else str(request.workspace_dir.resolve())
+        cmd = build_hardened_container_prefix(
+            binary=self._docker_binary,
+            config=self._config,
+            container_name=container_name,
+            workspace_dir=request.workspace_dir,
+            workspace_mode=mode,
+            git_common_mode=mode,
         )
-
-        cmd = [self._docker_binary, "run"]
-        if self._config.remove_container:
-            cmd.append("--rm")
-        cmd.extend(
-            [
-                "--name",
-                container_name,
-                "--cap-drop=ALL",
-                "--security-opt",
-                "no-new-privileges:true",
-            ]
-        )
-        if self._config.seccomp_profile is not None and is_valid_seccomp_profile(
-            self._config.seccomp_profile
-        ):
-            cmd.extend(["--security-opt", f"seccomp={self._config.seccomp_profile.strip()}"])
-        cmd.extend(
-            [
-                "--user",
-                _resolve_effective_user(self._config.user),
-                "--memory",
-                self._config.memory_limit,
-                "--cpus",
-                str(self._config.cpus),
-                "--pids-limit",
-                str(self._config.pids_limit),
-                "--network",
-                self._config.network,
-                "--workdir",
-                self._config.workdir_container,
-                "-v",
-                f"{host_workspace}:{self._config.workdir_container}:{mode}",
-            ]
-        )
-
-        common_git_dir = resolve_git_common_dir(request.workspace_dir)
-        if common_git_dir is not None and not is_forbidden_mount_path(str(common_git_dir)):
-            cmd.extend(["-v", f"{common_git_dir}:{common_git_dir}:{mode}"])
-
-        for mount in self._config.extra_mounts:
-            source = mount.source.strip()
-            target = mount.target.strip()
-            if (
-                not source
-                or not target
-                or not PurePosixPath(source).is_absolute()
-                or not PurePosixPath(target).is_absolute()
-                or is_forbidden_mount_path(source)
-                or is_forbidden_mount_path(target)
-            ):
-                continue
-            mount_mode = "ro" if mount.read_only else "rw"
-            cmd.extend(["-v", f"{source}:{target}:{mount_mode}"])
 
         for key, value in self._build_container_env(request).items():
             cmd.extend(["-e", f"{key}={value}"])
@@ -245,6 +309,7 @@ class DockerAgentRunner:
                 cmd=[self._docker_binary, "rm", "-f", container_name],
                 cwd=cwd,
                 timeout_sec=self._config.cleanup_timeout_sec,
+                env_overrides=self._host_docker_env(),
             )
         except Exception:
             pass
@@ -253,11 +318,13 @@ class DockerAgentRunner:
         """Execute one isolated agent turn inside an ephemeral Docker container."""
         container_name = f"compass-turn-{uuid.uuid4().hex[:12]}"
         cmd = self.build_docker_command(request, container_name=container_name)
+        host_env = self._host_docker_env()
         if request.on_output_line is not None:
             outcome = execute_subprocess(
                 cmd=cmd,
                 cwd=request.workspace_dir,
                 timeout_sec=request.timeout_sec,
+                env_overrides=host_env,
                 on_output_line=request.on_output_line,
             )
         else:
@@ -265,6 +332,7 @@ class DockerAgentRunner:
                 cmd=cmd,
                 cwd=request.workspace_dir,
                 timeout_sec=request.timeout_sec,
+                env_overrides=host_env,
             )
         if outcome.timed_out:
             self._cleanup_container(container_name, cwd=request.workspace_dir)

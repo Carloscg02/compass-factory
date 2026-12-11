@@ -23,7 +23,7 @@ Arquitectura Hexagonal (Puertos y Adaptadores) orientada a **Core Engine / Queue
   - `SqliteTaskStore` (`factory.db` en modo WAL).
   - `GitWorktreeManager` y `GhPrDelivery`.
   - `AgyCliRunner` (`agy -p --output-format json --dangerously-skip-permissions`) y `OpenCodeCliRunner` (`opencode run --format json --auto`).
-  - `CascadeConfigLoader` y `SubprocessChecker`.
+  - `CascadeConfigLoader`, `SubprocessChecker` y `DockerChecker`.
 
 ### Estructura Objetivo del Repositorio (`src/` layout)
 ```text

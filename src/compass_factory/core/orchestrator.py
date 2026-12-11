@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
@@ -1436,28 +1437,26 @@ class SddPipelineOrchestrator:
         config: FactoryConfig,
         extra_env: dict[str, str] | None = None,
     ) -> StageCheckReport:
-        """Invoke checker.run_commands passing extra_env only when supported by the port impl."""
-        if extra_env:
-            try:
-                params = inspect.signature(self._checker.run_commands).parameters
-                supports_extra_env = "extra_env" in params or any(
-                    p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-                )
-            except (TypeError, ValueError):
-                supports_extra_env = False
-            if supports_extra_env:
-                return self._checker.run_commands(
-                    workspace_dir=worktree_path,
-                    commands=commands,
-                    command_config=config.commands,
-                    timeout_sec=config.timeouts.command_timeout_sec,
-                    extra_env=extra_env,
-                )
+        """Invoke checker.run_commands passing optional extra_env/verify_docker when supported."""
+        kwargs: dict[str, Any] = {}
+        try:
+            params = inspect.signature(self._checker.run_commands).parameters
+            supports_kwargs = any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if extra_env and ("extra_env" in params or supports_kwargs):
+                kwargs["extra_env"] = extra_env
+            if "verify_docker" in params or supports_kwargs:
+                kwargs["verify_docker"] = config.verify_docker
+        except (TypeError, ValueError):
+            pass
+
         return self._checker.run_commands(
             workspace_dir=worktree_path,
             commands=commands,
             command_config=config.commands,
             timeout_sec=config.timeouts.command_timeout_sec,
+            **kwargs,
         )
 
     def _run_command_stage(
@@ -1549,7 +1548,7 @@ class SddPipelineOrchestrator:
             StepRunInput(
                 stage_id=stage.id,
                 role=stage.role,
-                runner="subprocess_checker",
+                runner="docker_checker" if config.verify_docker.enabled else "subprocess_checker",
                 model=None,
                 attempt=attempt,
                 exit_code=exit_code,
@@ -1726,11 +1725,10 @@ class SddPipelineOrchestrator:
         """Run all enabled StageKind.COMMAND stages before completing a conflict merge."""
         for stage in config.stages:
             if stage.enabled and stage.kind == StageKind.COMMAND:
-                report = self._checker.run_commands(
-                    workspace_dir=worktree_path,
+                report = self._run_checker_commands(
+                    worktree_path=worktree_path,
                     commands=stage.commands,
-                    command_config=config.commands,
-                    timeout_sec=config.timeouts.command_timeout_sec,
+                    config=config,
                 )
                 if not report.passed:
                     return (

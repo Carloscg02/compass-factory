@@ -209,12 +209,37 @@ class DockerRunnerConfig:
 
     enabled: bool = False
     image: str = "compass-factory-runner:latest"
+    binary: str = "docker"
+    docker_host: str | None = None
     network: str = "bridge"
     memory_limit: str = "2g"
     cpus: float = 1.0
     pids_limit: int = 256
     user: str | None = None
     workdir_container: str = "/workspace"
+    remove_container: bool = True
+    cleanup_timeout_sec: int = 5
+    seccomp_profile: str | None = None
+    extra_mounts: tuple[DockerMountSpec, ...] = ()
+    env_passthrough: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class VerifyDockerConfig:
+    """Per-command container isolation settings for DockerChecker."""
+
+    enabled: bool = False
+    image: str = ""
+    binary: str = "docker"
+    docker_host: str | None = None
+    network: str = "none"
+    memory_limit: str = "2g"
+    cpus: float = 1.0
+    pids_limit: int = 256
+    shm_size: str | None = "512m"
+    user: str | None = None
+    workdir_container: str = "/workspace"
+    artifacts_container_dir: str = "/compass-artifacts"
     remove_container: bool = True
     cleanup_timeout_sec: int = 5
     seccomp_profile: str | None = None
@@ -392,6 +417,7 @@ class FactoryConfig:
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     docker: DockerRunnerConfig = field(default_factory=DockerRunnerConfig)
+    verify_docker: VerifyDockerConfig = field(default_factory=VerifyDockerConfig)
     git_sync: GitSyncConfig = field(default_factory=GitSyncConfig)
     issues: IssueTriggerConfig = field(default_factory=IssueTriggerConfig)
     artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)

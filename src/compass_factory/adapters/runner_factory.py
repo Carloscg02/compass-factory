@@ -18,7 +18,7 @@ def build_default_runner_registry(
     claude_binary: str = "claude",
     codex_binary: str = "codex",
     docker_config: DockerRunnerConfig | None = None,
-    docker_binary: str = "docker",
+    docker_binary: str | None = None,
 ) -> RunnerRegistry:
     """Create a RunnerRegistry pre-populated with default CLI agent runners."""
     registry = RunnerRegistry()

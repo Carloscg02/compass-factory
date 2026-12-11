@@ -19,6 +19,7 @@ from rich.table import Table
 
 from compass_factory import __version__
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
+from compass_factory.adapters.docker_checker import DockerChecker
 from compass_factory.adapters.gh_issue_tracker import GhIssueTracker
 from compass_factory.adapters.gh_pr_delivery import GhPrDelivery, PrDeliveryError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
@@ -32,7 +33,6 @@ from compass_factory.adapters.notifiers import (
 )
 from compass_factory.adapters.runner_factory import build_default_runner_registry
 from compass_factory.adapters.sqlite_store import SqliteTaskStore, TaskNotFoundError
-from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.adapters.telegram_client import UrllibTelegramClient
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
 from compass_factory.core.decision_gate import (
@@ -152,6 +152,14 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
     cmd_table.add_row("docker.memory_limit", cfg.docker.memory_limit)
     cmd_table.add_row("docker.cpus", str(cfg.docker.cpus))
     cmd_table.add_row("docker.pids_limit", str(cfg.docker.pids_limit))
+    cmd_table.add_row("verify_docker.enabled", str(cfg.verify_docker.enabled))
+    cmd_table.add_row("verify_docker.image", cfg.verify_docker.image or "N/A")
+    cmd_table.add_row("verify_docker.binary", cfg.verify_docker.binary)
+    cmd_table.add_row("verify_docker.network", cfg.verify_docker.network)
+    cmd_table.add_row("verify_docker.memory_limit", cfg.verify_docker.memory_limit)
+    cmd_table.add_row("verify_docker.cpus", str(cfg.verify_docker.cpus))
+    cmd_table.add_row("verify_docker.pids_limit", str(cfg.verify_docker.pids_limit))
+    cmd_table.add_row("verify_docker.shm_size", cfg.verify_docker.shm_size or "none")
     cmd_table.add_row("git_sync.fetch_before_worktree", str(cfg.git_sync.fetch_before_worktree))
     cmd_table.add_row("git_sync.remote", cfg.git_sync.remote)
     cmd_table.add_row("git_sync.default_branch", cfg.git_sync.default_branch or "auto")
@@ -556,7 +564,7 @@ def _build_orchestrator(
         store=store,
         worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
         runner_registry=build_default_runner_registry(docker_config=cfg.docker),
-        checker=SubprocessChecker(),
+        checker=DockerChecker(default_config=cfg.verify_docker),
         notifier=notifier if notifier is not None else _build_notifier(events_file),
         pr_delivery=pr_delivery if pr_delivery is not None else GhPrDelivery(),
         workflow_loader=FileWorkflowLoader(),

@@ -37,6 +37,7 @@ from compass_factory.core.models import (
     TelegramConfig,
     TimeoutConfig,
     VerificationCommands,
+    VerifyDockerConfig,
     WebConfig,
 )
 from compass_factory.ports.workflow_loader import WorkflowLoadError
@@ -356,60 +357,147 @@ def _parse_strict_int(value: Any, field_name: str) -> int:
         raise ConfigLoadError(f"'{field_name}' must be a valid integer.") from exc
 
 
-def _validate_docker_config(config: DockerRunnerConfig) -> None:
-    """Enforce security and resource invariants on a DockerRunnerConfig."""
+def _parse_no_whitespace_token(
+    raw_value: Any,
+    field_name: str,
+    *,
+    allow_none: bool,
+) -> str | None:
+    """Parse a string token without internal whitespace, optionally allowing None."""
+    if allow_none and raw_value is None:
+        return None
+    if isinstance(raw_value, bool) or not isinstance(raw_value, str):
+        expectation = "a string or null" if allow_none else "a non-empty string"
+        raise ConfigLoadError(f"'{field_name}' must be {expectation}.")
+    stripped = raw_value.strip()
+    if not stripped or any(ch.isspace() for ch in stripped):
+        raise ConfigLoadError(
+            f"'{field_name}' must be a non-empty string without whitespace."
+        )
+    return stripped
+
+
+def _parse_optional_non_empty_str(raw_value: Any, field_name: str) -> str | None:
+    """Parse an optional non-empty string (allowing explicit null)."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, bool) or not isinstance(raw_value, str):
+        raise ConfigLoadError(f"'{field_name}' must be a non-empty string or null.")
+    stripped = raw_value.strip()
+    if not stripped:
+        raise ConfigLoadError(f"'{field_name}' must be non-empty when set.")
+    return stripped
+
+
+def _validate_common_container_config(
+    config: DockerRunnerConfig | VerifyDockerConfig,
+    section: str,
+) -> None:
+    """Enforce shared security and resource invariants for container configs."""
     if config.enabled and not config.image.strip():
-        raise ConfigLoadError("'docker.image' must be non-empty when docker.enabled is true.")
+        raise ConfigLoadError(
+            f"'{section}.image' must be non-empty when {section}.enabled is true."
+        )
+    if not config.binary.strip() or any(ch.isspace() for ch in config.binary):
+        raise ConfigLoadError(
+            f"'{section}.binary' must be a non-empty executable name without whitespace."
+        )
+    if config.docker_host is not None and (
+        not config.docker_host.strip() or any(ch.isspace() for ch in config.docker_host)
+    ):
+        raise ConfigLoadError(
+            f"'{section}.docker_host' must be a non-empty URI without whitespace."
+        )
     if not config.network.strip():
-        raise ConfigLoadError("'docker.network' must be non-empty.")
+        raise ConfigLoadError(f"'{section}.network' must be non-empty.")
     if not config.memory_limit.strip():
-        raise ConfigLoadError("'docker.memory_limit' must be non-empty.")
+        raise ConfigLoadError(f"'{section}.memory_limit' must be non-empty.")
     if config.cpus <= 0 or math.isnan(config.cpus) or math.isinf(config.cpus):
-        raise ConfigLoadError("'docker.cpus' must be > 0.")
+        raise ConfigLoadError(f"'{section}.cpus' must be > 0.")
     if config.pids_limit < 16:
-        raise ConfigLoadError("'docker.pids_limit' must be >= 16.")
+        raise ConfigLoadError(f"'{section}.pids_limit' must be >= 16.")
     if config.cleanup_timeout_sec <= 0:
-        raise ConfigLoadError("'docker.cleanup_timeout_sec' must be > 0.")
+        raise ConfigLoadError(f"'{section}.cleanup_timeout_sec' must be > 0.")
     if not config.workdir_container.strip() or not PurePosixPath(
         config.workdir_container
     ).is_absolute():
-        raise ConfigLoadError("'docker.workdir_container' must be a non-empty absolute path.")
+        raise ConfigLoadError(f"'{section}.workdir_container' must be a non-empty absolute path.")
 
     for mount in config.extra_mounts:
         for label, raw_path in (("source", mount.source), ("target", mount.target)):
             if not raw_path.strip() or not PurePosixPath(raw_path).is_absolute():
                 raise ConfigLoadError(
-                    f"'docker.extra_mounts.{label}' must be a non-empty absolute path."
+                    f"'{section}.extra_mounts.{label}' must be a non-empty absolute path."
                 )
             if is_forbidden_mount_path(raw_path):
                 raise ConfigLoadError(
-                    f"Forbidden docker mount path '{raw_path}' in docker.extra_mounts.{label}."
+                    f"Forbidden docker mount path '{raw_path}' in {section}.extra_mounts.{label}."
                 )
 
     for env_name in config.env_passthrough:
         stripped = env_name.strip()
         if not stripped:
-            raise ConfigLoadError("'docker.env_passthrough' entries must be non-empty strings.")
+            raise ConfigLoadError(f"'{section}.env_passthrough' entries must be non-empty strings.")
         if stripped.upper() in SECRET_ENV_DENYLIST:
             raise ConfigLoadError(
-                f"Forbidden secret variable '{stripped}' in docker.env_passthrough."
+                f"Forbidden secret variable '{stripped}' in {section}.env_passthrough."
             )
 
     if config.seccomp_profile is not None and not is_valid_seccomp_profile(config.seccomp_profile):
         raise ConfigLoadError(
-            "'docker.seccomp_profile' must be 'unconfined' or a valid non-forbidden absolute path."
+            f"'{section}.seccomp_profile' must be 'unconfined' or a valid non-forbidden "
+            "absolute path."
         )
 
 
-def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
-    """Merge and validate a docker YAML mapping onto an existing DockerRunnerConfig."""
+def _validate_docker_config(config: DockerRunnerConfig) -> None:
+    """Enforce security and resource invariants on a DockerRunnerConfig."""
+    _validate_common_container_config(config, "docker")
+
+
+def _validate_verify_docker_config(config: VerifyDockerConfig) -> None:
+    """Enforce security and resource invariants on a VerifyDockerConfig."""
+    _validate_common_container_config(config, "verify_docker")
+    if config.shm_size is not None and not config.shm_size.strip():
+        raise ConfigLoadError("'verify_docker.shm_size' must be non-empty when set.")
+    if (
+        not config.artifacts_container_dir.strip()
+        or not PurePosixPath(config.artifacts_container_dir).is_absolute()
+    ):
+        raise ConfigLoadError(
+            "'verify_docker.artifacts_container_dir' must be a non-empty absolute path."
+        )
+    if is_forbidden_mount_path(config.artifacts_container_dir):
+        raise ConfigLoadError(
+            f"Forbidden path '{config.artifacts_container_dir}' in "
+            "'verify_docker.artifacts_container_dir'."
+        )
+
+
+def _parse_common_container_fields(
+    prev: DockerRunnerConfig | VerifyDockerConfig,
+    raw: Any,
+    section: str,
+) -> dict[str, Any]:
+    """Parse shared container configuration fields from a YAML mapping."""
     if not isinstance(raw, dict):
-        raise ConfigLoadError("'docker' must be a mapping.")
+        raise ConfigLoadError(f"'{section}' must be a mapping.")
 
     image = (
         ""
         if "image" in raw and raw["image"] is None
         else str(raw.get("image", prev.image)).strip()
+    )
+    binary = (
+        _parse_no_whitespace_token(raw["binary"], f"{section}.binary", allow_none=False)
+        if "binary" in raw
+        else prev.binary
+    )
+    assert binary is not None
+    docker_host = (
+        _parse_no_whitespace_token(raw["docker_host"], f"{section}.docker_host", allow_none=True)
+        if "docker_host" in raw
+        else prev.docker_host
     )
     network = (
         ""
@@ -422,17 +510,17 @@ def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
         else str(raw.get("memory_limit", prev.memory_limit)).strip()
     )
     cpus = (
-        _parse_strict_float(raw["cpus"], "docker.cpus")
+        _parse_strict_float(raw["cpus"], f"{section}.cpus")
         if "cpus" in raw
         else prev.cpus
     )
     pids_limit = (
-        _parse_strict_int(raw["pids_limit"], "docker.pids_limit")
+        _parse_strict_int(raw["pids_limit"], f"{section}.pids_limit")
         if "pids_limit" in raw
         else prev.pids_limit
     )
     cleanup_timeout_sec = (
-        _parse_strict_int(raw["cleanup_timeout_sec"], "docker.cleanup_timeout_sec")
+        _parse_strict_int(raw["cleanup_timeout_sec"], f"{section}.cleanup_timeout_sec")
         if "cleanup_timeout_sec" in raw
         else prev.cleanup_timeout_sec
     )
@@ -447,11 +535,11 @@ def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
         if raw_seccomp is None:
             seccomp_profile = None
         elif isinstance(raw_seccomp, bool) or not isinstance(raw_seccomp, str):
-            raise ConfigLoadError("'docker.seccomp_profile' must be a string or null.")
+            raise ConfigLoadError(f"'{section}.seccomp_profile' must be a string or null.")
         else:
             seccomp_profile = raw_seccomp.strip()
             if not seccomp_profile:
-                raise ConfigLoadError("'docker.seccomp_profile' must be non-empty when set.")
+                raise ConfigLoadError(f"'{section}.seccomp_profile' must be non-empty when set.")
     else:
         seccomp_profile = prev.seccomp_profile
 
@@ -467,12 +555,14 @@ def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
         if raw_mounts is None:
             extra_mounts = ()
         elif not isinstance(raw_mounts, (list, tuple)):
-            raise ConfigLoadError("'docker.extra_mounts' must be a list of mappings.")
+            raise ConfigLoadError(f"'{section}.extra_mounts' must be a list of mappings.")
         else:
             parsed_mounts: list[DockerMountSpec] = []
             for item in raw_mounts:
                 if not isinstance(item, dict):
-                    raise ConfigLoadError("Each entry in 'docker.extra_mounts' must be a mapping.")
+                    raise ConfigLoadError(
+                        f"Each entry in '{section}.extra_mounts' must be a mapping."
+                    )
                 src = "" if item.get("source") is None else str(item.get("source")).strip()
                 tgt = "" if item.get("target") is None else str(item.get("target")).strip()
                 parsed_mounts.append(
@@ -490,27 +580,64 @@ def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
         if raw_env is None:
             env_passthrough = ()
         elif not isinstance(raw_env, (list, tuple)):
-            raise ConfigLoadError("'docker.env_passthrough' must be a list of variable names.")
+            raise ConfigLoadError(f"'{section}.env_passthrough' must be a list of variable names.")
         else:
             env_passthrough = tuple("" if item is None else str(item).strip() for item in raw_env)
 
-    docker_cfg = DockerRunnerConfig(
-        enabled=bool(raw.get("enabled", prev.enabled)),
-        image=image,
-        network=network,
-        memory_limit=memory_limit,
-        cpus=cpus,
-        pids_limit=pids_limit,
-        user=user,
-        workdir_container=workdir_container,
-        remove_container=bool(raw.get("remove_container", prev.remove_container)),
-        cleanup_timeout_sec=cleanup_timeout_sec,
-        seccomp_profile=seccomp_profile,
-        extra_mounts=extra_mounts,
-        env_passthrough=env_passthrough,
-    )
+    return {
+        "enabled": bool(raw.get("enabled", prev.enabled)),
+        "image": image,
+        "binary": binary,
+        "docker_host": docker_host,
+        "network": network,
+        "memory_limit": memory_limit,
+        "cpus": cpus,
+        "pids_limit": pids_limit,
+        "user": user,
+        "workdir_container": workdir_container,
+        "remove_container": bool(raw.get("remove_container", prev.remove_container)),
+        "cleanup_timeout_sec": cleanup_timeout_sec,
+        "seccomp_profile": seccomp_profile,
+        "extra_mounts": extra_mounts,
+        "env_passthrough": env_passthrough,
+    }
+
+
+def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
+    """Merge and validate a docker YAML mapping onto an existing DockerRunnerConfig."""
+    fields = _parse_common_container_fields(prev, raw, "docker")
+    docker_cfg = DockerRunnerConfig(**fields)
     _validate_docker_config(docker_cfg)
     return docker_cfg
+
+
+def _parse_verify_docker(prev: VerifyDockerConfig, raw: Any) -> VerifyDockerConfig:
+    """Merge and validate a verify_docker YAML mapping onto an existing VerifyDockerConfig."""
+    fields = _parse_common_container_fields(prev, raw, "verify_docker")
+    shm_size = (
+        _parse_optional_non_empty_str(raw["shm_size"], "verify_docker.shm_size")
+        if "shm_size" in raw
+        else prev.shm_size
+    )
+    if "artifacts_container_dir" in raw:
+        raw_artifacts_dir = raw["artifacts_container_dir"]
+        if isinstance(raw_artifacts_dir, bool) or (
+            raw_artifacts_dir is not None and not isinstance(raw_artifacts_dir, str)
+        ):
+            raise ConfigLoadError("'verify_docker.artifacts_container_dir' must be a string.")
+        artifacts_container_dir = (
+            "" if raw_artifacts_dir is None else raw_artifacts_dir.strip()
+        )
+    else:
+        artifacts_container_dir = prev.artifacts_container_dir
+
+    verify_cfg = VerifyDockerConfig(
+        **fields,
+        shm_size=shm_size,
+        artifacts_container_dir=artifacts_container_dir,
+    )
+    _validate_verify_docker_config(verify_cfg)
+    return verify_cfg
 
 
 def _validate_git_ref_field(value: str, field_name: str) -> None:
@@ -1085,6 +1212,10 @@ def _apply_yaml_layer(
     if "docker" in data and data["docker"] is not None:
         docker = _parse_docker(docker, data["docker"])
 
+    verify_docker = config.verify_docker
+    if "verify_docker" in data and data["verify_docker"] is not None:
+        verify_docker = _parse_verify_docker(verify_docker, data["verify_docker"])
+
     git_sync = config.git_sync
     if "git_sync" in data and data["git_sync"] is not None:
         git_sync = _parse_git_sync(git_sync, data["git_sync"])
@@ -1113,6 +1244,7 @@ def _apply_yaml_layer(
         delivery=delivery,
         telegram=telegram,
         docker=docker,
+        verify_docker=verify_docker,
         git_sync=git_sync,
         issues=issues,
         artifacts=artifacts,
@@ -1148,6 +1280,7 @@ def load_factory_config(
         delivery=DeliveryConfig(),
         telegram=TelegramConfig(),
         docker=DockerRunnerConfig(),
+        verify_docker=VerifyDockerConfig(),
         git_sync=GitSyncConfig(),
         issues=IssueTriggerConfig(),
     )

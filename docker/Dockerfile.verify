@@ -1,0 +1,113 @@
+# Multi-architecture isolated verification image for compass-factory (linux/amd64, linux/arm64)
+FROM ubuntu:24.04
+
+ARG TARGETARCH=""
+ARG NODE_MAJOR=22
+ARG NODE_VERSION=22.14.0
+ARG RUNNER_UID=1000
+ARG RUNNER_GID=1000
+ARG RUNNER_USER=compass
+ARG INSTALL_COMPASS=false
+ARG COMPASS_INSTALL_CMD=""
+ARG INSTALL_PLAYWRIGHT=true
+ARG WEB_NODE_MODULES_INSTALL_CMD=""
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
+    PATH="/opt/verify-venv/bin:/usr/local/bin:${PATH}"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        python3 \
+        python3-pip \
+        python3-venv \
+        xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Node.js 22 for linux/amd64 and linux/arm64
+RUN arch="${TARGETARCH}" \
+    && if [ -z "${arch}" ]; then \
+        case "$(uname -m)" in \
+            x86_64) arch="amd64" ;; \
+            aarch64|arm64) arch="arm64" ;; \
+            *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+        esac; \
+    fi \
+    && case "${arch}" in \
+        amd64) node_arch="x64" ;; \
+        arm64) node_arch="arm64" ;; \
+        *) echo "Unsupported TARGETARCH: ${arch}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+        -o /tmp/node.tar.xz \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm -f /tmp/node.tar.xz \
+    && node --version && npm --version
+
+# Python verification venv
+RUN python3 -m venv /opt/verify-venv \
+    && /opt/verify-venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/verify-venv/bin/pip install --no-cache-dir \
+        pytest \
+        ruff \
+        httpx \
+        fastapi \
+        uvicorn \
+        pyyaml \
+        typer \
+        rich
+
+# Optional parametrized compass harness installation
+RUN if [ "${INSTALL_COMPASS}" = "true" ] && [ -n "${COMPASS_INSTALL_CMD}" ]; then \
+        sh -c "${COMPASS_INSTALL_CMD}"; \
+    fi
+
+# Optional Playwright Chromium + system deps installation and shared web node_modules cache dir
+RUN mkdir -p /opt/ms-playwright /opt/web-node-modules \
+    && if [ "${INSTALL_PLAYWRIGHT}" = "true" ]; then \
+        npx --yes playwright install --with-deps chromium \
+        && rm -rf /var/lib/apt/lists/* /root/.npm; \
+    fi \
+    && if [ -n "${WEB_NODE_MODULES_INSTALL_CMD}" ]; then \
+        sh -c "${WEB_NODE_MODULES_INSTALL_CMD}"; \
+    fi
+
+# Create configurable non-root user (handling ubuntu:24.04 default UID/GID 1000 if present)
+RUN existing_group="$(getent group "${RUNNER_GID}" | cut -d: -f1 || true)" \
+    && if [ -n "${existing_group}" ] && [ "${existing_group}" != "${RUNNER_USER}" ]; then \
+        groupmod -n "${RUNNER_USER}" "${existing_group}"; \
+    elif [ -z "${existing_group}" ]; then \
+        groupadd --gid "${RUNNER_GID}" "${RUNNER_USER}"; \
+    fi \
+    && existing_user="$(getent passwd "${RUNNER_UID}" | cut -d: -f1 || true)" \
+    && if [ -n "${existing_user}" ] && [ "${existing_user}" != "${RUNNER_USER}" ]; then \
+        usermod -l "${RUNNER_USER}" -d "/var/lib/${RUNNER_USER}" -m "${existing_user}"; \
+    elif [ -z "${existing_user}" ]; then \
+        useradd --uid "${RUNNER_UID}" --gid "${RUNNER_GID}" --create-home --home-dir "/var/lib/${RUNNER_USER}" --shell /bin/bash "${RUNNER_USER}"; \
+    fi \
+    && mkdir -p \
+        /workspace \
+        /compass-artifacts \
+        "/var/lib/${RUNNER_USER}/.local/share" \
+        "/var/lib/${RUNNER_USER}/.local/state" \
+        "/var/lib/${RUNNER_USER}/.config" \
+        "/var/lib/${RUNNER_USER}/.cache" \
+    && chown -R "${RUNNER_UID}:${RUNNER_GID}" \
+        /workspace \
+        /compass-artifacts \
+        /opt/ms-playwright \
+        /opt/web-node-modules \
+        "/var/lib/${RUNNER_USER}"
+
+LABEL org.opencontainers.image.title="compass-factory-verify" \
+      org.opencontainers.image.description="Hardened non-root ephemeral verification image (Python + Node 22 + Playwright)" \
+      compass.target.arch="${TARGETARCH}" \
+      compass.node.major="${NODE_MAJOR}"
+
+WORKDIR /workspace
+USER ${RUNNER_USER}
