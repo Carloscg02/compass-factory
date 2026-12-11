@@ -22,7 +22,7 @@
 - **[`handoff.md`](handoff.md)** - Estado del turno actual y siguiente paso inmediato (maximo 30 lineas).
 - **[`decisions/index.md`](decisions/index.md)** - Sub-indice de decisiones tecnicas irreversibles (ADRs). Consultar solo ante decisiones arquitectonicas.
 - **[`deferred.md`](deferred.md)** - Ideas pospuestas/diferidas (p. ej. *Holdout Scenarios*, `high_risk_checks`). Consultar **solo bajo demanda** cuando el usuario pida retomarlas.
-- **`../PRIVATE_LOCAL.md`** *(opcional, solo local en `.gitignore`)* - Datos privados de infraestructura personal (acceso SSH/IP de la VPS, servicios coexistentes, nombres de repositorios personales) e índice de guías locales en `guides/`.
+- **`../PRIVATE_LOCAL.md`** *(opcional, solo local en `.gitignore`)* - Datos privados de infraestructura personal (acceso SSH/IP de la VPS, topología real desplegada en `systemd`/Caddy/Cloudflare/firewall para tareas de CI/CD, servicios coexistentes y repos personales) e índice de guías locales en `guides/`.
 
 ---
 

@@ -2,6 +2,12 @@
 
 > Guía operativa paso a paso para exponer el Control Center PWA (`kband`) en internet de forma segura a **coste 0 €** (salvo el coste del dominio), aislando la app privada en un subdominio dedicado (`app.tu-dominio.com`).
 
+> [!TIP]
+> **¿Qué servidor y qué opción de acceso elegir?**
+> - **Servidor**: funciona en cualquier Linux con 1–2 GB de RAM (un mini-PC o Raspberry Pi en casa, un VPS económico de ~4 €/mes, o Oracle Cloud *Always Free*).
+> - **Opción A — Con dominio propio (esta guía)**: Caddy + Cloudflare Proxy + Cloudflare Zero Trust Access. Ideal si ya tienes un dominio (o usas un subdominio gratuito delegable como `.dpdns.org`) y quieres acceso desde cualquier navegador sin instalar VPN.
+> - **Opción B — Sin comprar dominio ni abrir puertos (`Tailscale Serve`, 0 €)**: instala [Tailscale](https://tailscale.com/) en tu servidor y en tu móvil y ejecuta `tailscale serve https / http://127.0.0.1:8787`. Te da una URL privada `https://<maquina>.<tailnet>.ts.net` con certificado válido para instalar la PWA en iOS sin Caddy, sin Cloudflare y sin exponer ningún puerto público.
+
 ---
 
 ## Arquitectura del perímetro
