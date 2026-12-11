@@ -1,0 +1,5 @@
+{
+  "task_id": "task-completed-004",
+  "source": "artifact_store",
+  "diff": "diff --git a/app.py b/app.py\nindex 1111111..2222222 100644\n--- a/app.py\n+++ b/app.py\n@@ -1 +1,2 @@\n print('kband')\n+print('ready')\n"
+}

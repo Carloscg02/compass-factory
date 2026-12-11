@@ -1,0 +1,81 @@
+{
+  "task": {
+    "task_id": "task-adr-001",
+    "repo_path": "/tmp/kband-fixtures-gvzp2m8o/repo-alpha",
+    "title": "Elegir almacenamiento de sesiones",
+    "status": "AWAITING_APPROVAL",
+    "current_stage": "spec",
+    "paused_from_stage": null,
+    "retry_after": null,
+    "worktree_path": null,
+    "branch_name": null,
+    "error": null,
+    "total_input_tokens": 400,
+    "total_output_tokens": 220,
+    "total_cached_tokens": 80,
+    "total_cost_usd": 0.012,
+    "created_at": "2026-12-11T08:48:35.461591+00:00",
+    "updated_at": "2026-12-11T08:48:35.462875+00:00",
+    "pr_url": null,
+    "context_brief": null,
+    "pause_after_spec": false,
+    "pending_decision_json": "{\"summary\": \"\\u00bfD\\u00f3nde persistir las sesiones activas?\", \"affected_adrs\": [\"ADR-0002\", \"ADR-0003\"], \"options\": [\"SQLite local (sin dependencias externas, latencia < 2ms)\", \"Redis compartido (multi-instancia, requiere servicio extra)\", \"Memoria del proceso (se pierde al reiniciar)\"], \"raw_block\": \"SPEC_DECISION: NEEDS_HUMAN_DECISION\"}",
+    "depends_on_task_id": null,
+    "workflow_name": "sdd",
+    "model_preset": "balanced",
+    "role_overrides_json": null,
+    "verification_evidence_json": null,
+    "source_issue_number": null,
+    "source_issue_url": null,
+    "verification_evidence": null,
+    "pending_decision": {
+      "summary": "¿Dónde persistir las sesiones activas?",
+      "affected_adrs": [
+        "ADR-0002",
+        "ADR-0003"
+      ],
+      "options": [
+        "SQLite local (sin dependencias externas, latencia < 2ms)",
+        "Redis compartido (multi-instancia, requiere servicio extra)",
+        "Memoria del proceso (se pierde al reiniciar)"
+      ],
+      "raw_block": "SPEC_DECISION: NEEDS_HUMAN_DECISION"
+    }
+  },
+  "step_runs": [
+    {
+      "id": 1,
+      "task_id": "task-adr-001",
+      "stage_id": "spec",
+      "role": "spec_writer",
+      "runner": "agy",
+      "model": "fast",
+      "attempt": 1,
+      "exit_code": 0,
+      "status": "success",
+      "duration_sec": 4.2,
+      "input_tokens": 400,
+      "output_tokens": 220,
+      "cached_tokens": 80,
+      "cost_usd": 0.012,
+      "summary": "Se detecta decision arquitectonica sobre persistencia.",
+      "error": null,
+      "created_at": "2026-12-11T08:48:35.462473+00:00"
+    }
+  ],
+  "verification_evidence": null,
+  "pending_decision": {
+    "summary": "¿Dónde persistir las sesiones activas?",
+    "affected_adrs": [
+      "ADR-0002",
+      "ADR-0003"
+    ],
+    "options": [
+      "SQLite local (sin dependencias externas, latencia < 2ms)",
+      "Redis compartido (multi-instancia, requiere servicio extra)",
+      "Memoria del proceso (se pierde al reiniciar)"
+    ],
+    "raw_block": "SPEC_DECISION: NEEDS_HUMAN_DECISION"
+  },
+  "artifacts": []
+}

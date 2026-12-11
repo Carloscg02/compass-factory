@@ -61,5 +61,9 @@ Comandos oficiales de verificacion ejecutados por el subagente constructor en ca
   Ejecutado en cada iteracion red-green-refactor sobre los seams publicos.
 - **Static / Lint Gate**: `ruff check`
   Ejecutado como barrera de calidad estatica y tipado.
-- **E2E / Browser UI Tests (Optional)**: `N/A`
-  Ejecutado al completar features que toquen interfaz de usuario o flujos end-to-end completos.
+- **Frontend Unit (web/)**: `npm --prefix web run test`
+  Tests unitarios y de integracion frontend (Vitest + Testing Library + MSW).
+- **Frontend Static (web/)**: `npm --prefix web run typecheck && npm --prefix web run lint && npm --prefix web run check:tokens`
+  Verificacion de tipos TypeScript, ESLint y cumplimiento estricto de tokens de diseno.
+- **E2E / Browser UI Tests (Agent Eyes)**: `npm --prefix web run test:e2e`
+  Ejecutado al completar features que toquen interfaz de usuario (Playwright: `ariaSnapshot`, 0 overflow horizontal en 375x812/1280x800 y 0 errores de consola).

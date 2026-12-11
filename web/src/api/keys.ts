@@ -1,0 +1,16 @@
+import type { DiscoverySessionFilters, MetricsFilters, TaskListFilters } from "./types";
+
+export const queryKeys = {
+  session: ["session"] as const,
+  meta: ["meta"] as const,
+  metricsRoot: ["metrics"] as const,
+  metrics: (filters?: MetricsFilters) => ["metrics", filters ?? {}] as const,
+  tasksRoot: ["tasks"] as const,
+  tasks: (filters?: TaskListFilters) => ["tasks", filters ?? {}] as const,
+  task: (taskId: string) => ["task", taskId] as const,
+  diff: (taskId: string) => ["diff", taskId] as const,
+  artifacts: (taskId: string) => ["artifacts", taskId] as const,
+  discoveryRoot: ["discovery"] as const,
+  discoveryList: (filters?: DiscoverySessionFilters) => ["discovery", "list", filters ?? {}] as const,
+  discovery: (sessionId: string) => ["discovery", sessionId] as const,
+} as const;

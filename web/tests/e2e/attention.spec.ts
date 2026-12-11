@@ -1,0 +1,398 @@
+import { expect, test } from "@playwright/test";
+import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
+import { mockApi } from "./helpers/mockApi";
+
+test.describe("Atención space", () => {
+  for (const theme of ["light", "dark"] as const) {
+    test(`renders populated sections, ADR/approval actions, live SSE & console in ${theme}`, async ({
+      page,
+    }) => {
+      await page.addInitScript((t) => localStorage.setItem("kband.theme", t), theme);
+
+      let adrDecided = false;
+      let approved = false;
+
+      const controller = await mockApi(page, {
+        "GET /api/tasks": (req) => {
+          const sp = new URLSearchParams(req.search);
+          const statusFilter = sp.get("status")?.toUpperCase();
+          const repoFilter = sp.get("repo");
+          // Start from fixture tasks and apply interactive mutations in memory.
+          return {
+            status: 200,
+            body: (() => {
+              // Let default fixture logic be reproduced cleanly with live state
+              const base = [
+                {
+                  task_id: "task-227d852b8a",
+                  repo_path: "/tmp/kband-fixtures-gvzp2m8o/repo-beta",
+                  title: "Implement auth audit endpoint",
+                  status: "QUEUED",
+                  current_stage: "spec",
+                  paused_from_stage: null,
+                  retry_after: null,
+                  worktree_path: null,
+                  branch_name: null,
+                  error: null,
+                  total_input_tokens: 0,
+                  total_output_tokens: 0,
+                  total_cached_tokens: 0,
+                  total_cost_usd: 0,
+                  created_at: "2026-12-11T08:39:49.943218+00:00",
+                  updated_at: "2026-12-11T08:39:49.943218+00:00",
+                  pr_url: null,
+                  context_brief: null,
+                  pause_after_spec: false,
+                  pending_decision_json: null,
+                  depends_on_task_id: null,
+                  workflow_name: "sdd",
+                  model_preset: "fast",
+                  role_overrides_json: null,
+                  verification_evidence_json: null,
+                  source_issue_number: null,
+                  source_issue_url: null,
+                  verification_evidence: null,
+                  pending_decision: null,
+                },
+                {
+                  task_id: "task-failed-005",
+                  repo_path: "/tmp/kband-fixtures-gvzp2m8o/repo-beta",
+                  title: "Migrar esquema legado",
+                  status: "FAILED",
+                  current_stage: "check",
+                  paused_from_stage: null,
+                  retry_after: null,
+                  worktree_path: null,
+                  branch_name: null,
+                  error: "Command 'pytest' failed with exit code 1.",
+                  total_input_tokens: 0,
+                  total_output_tokens: 0,
+                  total_cached_tokens: 0,
+                  total_cost_usd: 0,
+                  created_at: "2026-12-11T08:39:49.809419+00:00",
+                  updated_at: "2026-12-11T08:39:49.810019+00:00",
+                  pr_url: null,
+                  context_brief: null,
+                  pause_after_spec: false,
+                  pending_decision_json: null,
+                  depends_on_task_id: null,
+                  workflow_name: "sdd",
+                  model_preset: null,
+                  role_overrides_json: null,
+                  verification_evidence_json: null,
+                  source_issue_number: null,
+                  source_issue_url: null,
+                  verification_evidence: null,
+                  pending_decision: null,
+                },
+                {
+                  task_id: "task-completed-004",
+                  repo_path: "/tmp/kband-fixtures-gvzp2m8o/repo-alpha",
+                  title: "Corregir fallback SPA 404/405",
+                  status: "COMPLETED",
+                  current_stage: "risk_gate",
+                  paused_from_stage: null,
+                  retry_after: null,
+                  worktree_path: null,
+                  branch_name: null,
+                  error: null,
+                  total_input_tokens: 1200,
+                  total_output_tokens: 600,
+                  total_cached_tokens: 300,
+                  total_cost_usd: 0.045,
+                  created_at: "2026-12-11T08:39:49.806000+00:00",
+                  updated_at: "2026-12-11T08:39:49.808446+00:00",
+                  pr_url: null,
+                  context_brief: null,
+                  pause_after_spec: false,
+                  pending_decision_json: null,
+                  depends_on_task_id: null,
+                  workflow_name: "sdd",
+                  model_preset: null,
+                  role_overrides_json: null,
+                  verification_evidence_json: null,
+                  source_issue_number: null,
+                  source_issue_url: null,
+                  verification_evidence: null,
+                  pending_decision: null,
+                },
+                {
+                  task_id: "task-running-003",
+                  repo_path: "/tmp/kband-fixtures-gvzp2m8o/repo-alpha",
+                  title: "Refactorizar adaptador de logs en vivo",
+                  status: "RUNNING",
+                  current_stage: "build",
+                  paused_from_stage: null,
+                  retry_after: null,
+                  worktree_path: null,
+                  branch_name: null,
+                  error: null,
+                  total_input_tokens: 320,
+                  total_output_tokens: 180,
+                  total_cached_tokens: 0,
+                  total_cost_usd: 0.009,
+                  created_at: new Date(Date.now() - 125_000).toISOString(),
+                  updated_at: new Date().toISOString(),
+                  pr_url: null,
+                  context_brief: null,
+                  pause_after_spec: false,
+                  pending_decision_json: null,
+                  depends_on_task_id: null,
+                  workflow_name: "sdd",
+                  model_preset: null,
+                  role_overrides_json: null,
+                  verification_evidence_json: null,
+                  source_issue_number: null,
+                  source_issue_url: null,
+                  verification_evidence: null,
+                  pending_decision: null,
+                },
+                {
+                  task_id: "task-approval-002",
+                  repo_path: "/tmp/kband-fixtures-gvzp2m8o/repo-beta",
+                  title: "Añadir exportacion CSV en métricas",
+                  status: approved ? "COMPLETED" : "AWAITING_APPROVAL",
+                  current_stage: "risk_gate",
+                  paused_from_stage: null,
+                  retry_after: null,
+                  worktree_path: null,
+                  branch_name: null,
+                  error: null,
+                  total_input_tokens: 900,
+                  total_output_tokens: 450,
+                  total_cached_tokens: 150,
+                  total_cost_usd: 0.031,
+                  created_at: "2026-12-11T08:39:49.803557+00:00",
+                  updated_at: "2026-12-11T08:39:49.804354+00:00",
+                  pr_url: null,
+                  context_brief: null,
+                  pause_after_spec: true,
+                  pending_decision_json: null,
+                  depends_on_task_id: null,
+                  workflow_name: "sdd",
+                  model_preset: null,
+                  role_overrides_json: null,
+                  verification_evidence_json: null,
+                  source_issue_number: null,
+                  source_issue_url: null,
+                  verification_evidence: null,
+                  pending_decision: null,
+                },
+                {
+                  task_id: "task-adr-001",
+                  repo_path: "/tmp/kband-fixtures-gvzp2m8o/repo-alpha",
+                  title: "Elegir almacenamiento de sesiones",
+                  status: adrDecided ? "QUEUED" : "AWAITING_APPROVAL",
+                  current_stage: "spec",
+                  paused_from_stage: null,
+                  retry_after: null,
+                  worktree_path: null,
+                  branch_name: null,
+                  error: null,
+                  total_input_tokens: 400,
+                  total_output_tokens: 220,
+                  total_cached_tokens: 80,
+                  total_cost_usd: 0.012,
+                  created_at: "2026-12-11T08:39:49.801630+00:00",
+                  updated_at: "2026-12-11T08:39:49.803003+00:00",
+                  pr_url: null,
+                  context_brief: null,
+                  pause_after_spec: false,
+                  pending_decision_json: null,
+                  depends_on_task_id: null,
+                  workflow_name: "sdd",
+                  model_preset: "balanced",
+                  role_overrides_json: null,
+                  verification_evidence_json: null,
+                  source_issue_number: null,
+                  source_issue_url: null,
+                  verification_evidence: null,
+                  pending_decision: adrDecided
+                    ? null
+                    : {
+                        summary: "¿Dónde persistir las sesiones activas?",
+                        affected_adrs: ["ADR-0002", "ADR-0003"],
+                        options: [
+                          "SQLite local (sin dependencias externas, latencia < 2ms)",
+                          "Redis compartido (multi-instancia, requiere servicio extra)",
+                          "Memoria del proceso (se pierde al reiniciar)",
+                        ],
+                        raw_block: "SPEC_DECISION: NEEDS_HUMAN_DECISION",
+                      },
+                },
+              ];
+              let filtered = base;
+              if (statusFilter) {
+                filtered = filtered.filter((t) => t.status === statusFilter);
+              }
+              if (repoFilter) {
+                filtered = filtered.filter((t) => t.repo_path.endsWith(`repo-${repoFilter}`));
+              }
+              return { tasks: filtered };
+            })(),
+          };
+        },
+        "POST /api/tasks/task-adr-001/decide": () => {
+          adrDecided = true;
+          return { status: 200, body: { task: { task_id: "task-adr-001", status: "QUEUED" } } };
+        },
+        "POST /api/tasks/task-approval-002/approve": () => {
+          approved = true;
+          return { status: 200, body: { task: { task_id: "task-approval-002", status: "COMPLETED" } } };
+        },
+        "GET /api/events": {
+          status: 200,
+          delayMs: 250,
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+          body: [
+            "retry: 60000",
+            "id: 1",
+            "event: stage_completed",
+            `data: ${JSON.stringify({
+              event_type: "stage_completed",
+              task_id: "task-running-003",
+              repo_path: "/tmp/kband-fixtures-gvzp2m8o/repo-alpha",
+              title: "Refactorizar adaptador de logs en vivo",
+              status: "RUNNING",
+              stage_id: "build",
+              total_cost_usd: 0.011,
+              message: "build completed",
+              created_at: new Date().toISOString(),
+            })}`,
+            "",
+            "",
+          ].join("\n"),
+        },
+        "GET /api/tasks/task-running-003/stream": {
+          status: 200,
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+          body: [
+            "retry: 60000",
+            "id: evt:1|log:2",
+            "event: live_log",
+            `data: ${JSON.stringify({
+              seq: 1,
+              ts: new Date().toISOString(),
+              task_id: "task-running-003",
+              stage_id: "build",
+              stream: "stdout",
+              text: "$ pytest tests/test_web_spa_fallback.py",
+            })}`,
+            "",
+            "id: evt:1|log:3",
+            "event: live_log",
+            `data: ${JSON.stringify({
+              seq: 2,
+              ts: new Date().toISOString(),
+              task_id: "task-running-003",
+              stage_id: "build",
+              stream: "stdout",
+              text: "4 passed in 0.44s",
+            })}`,
+            "",
+            "",
+          ].join("\n"),
+        },
+      });
+
+      const guard = attachConsoleGuard(page);
+      await page.goto("/");
+
+      await expect(page.getByRole("heading", { level: 1, name: "Atención" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 2, name: /Requiere tu atención/ })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 2, name: /En curso/ })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 2, name: /Recientes/ })).toBeVisible();
+
+      // Badge on Atención nav link shows 2 pending items
+      const nav = page.getByRole("navigation", { name: "Espacios" });
+      await expect(nav.getByRole("link", { name: /Atención.*2 pendientes/ })).toBeVisible();
+
+      // Live run starts at 2/6 ("build") and advances to 3/6 ("check") after SSE stage_completed
+      const liveSection = page.locator("section", {
+        has: page.getByRole("heading", { level: 2, name: /En curso/ }),
+      });
+      await expect(liveSection.getByText("Refactorizar adaptador de logs en vivo")).toBeVisible();
+      await expect(liveSection.getByText("3/6")).toBeVisible({ timeout: 5000 });
+
+      // Stream for task logs is NOT opened until Consola is expanded
+      expect(
+        controller.requests.filter((r) => r.pathname === "/api/tasks/task-running-003/stream"),
+      ).toHaveLength(0);
+      await liveSection.getByRole("button", { name: /Consola/ }).click();
+      await expect(liveSection.getByText("$ pytest tests/test_web_spa_fallback.py")).toBeVisible();
+      await expect(liveSection.getByText("4 passed in 0.44s")).toBeVisible();
+
+      // Anti-Carditis check: no box-shadows on canvas sections
+      const shadows = await page.evaluate(() =>
+        Array.from(document.querySelectorAll("main section *"))
+          .filter((el) => getComputedStyle(el).boxShadow !== "none")
+          .map((el) => el.className),
+      );
+      expect(shadows).toEqual([]);
+
+      await expectHealthyView(page, `attention-populated-${theme}`, guard);
+
+      // Decide ADR option 2 -> POST /api/tasks/task-adr-001/decide { option: 2 }
+      const adrGroup = page.getByRole("group", { name: "¿Dónde persistir las sesiones activas?" });
+      await adrGroup.getByText(/Redis compartido/).click();
+      await page.getByRole("button", { name: "Decidir" }).click();
+      await expect.poll(() =>
+        controller.requests.find((r) => r.pathname === "/api/tasks/task-adr-001/decide")?.bodyJson,
+      ).toEqual({ option: 2 });
+
+      // Badge decrements to 1
+      await expect(nav.getByRole("link", { name: /Atención.*1 pendientes/ })).toBeVisible();
+
+      // Approve task-approval-002 with optional note -> POST .../approve
+      await page.getByLabel("Nota (opcional)").fill("LGTM");
+      await page.getByRole("button", { name: "Aprobar" }).click();
+      await expect.poll(() =>
+        controller.requests.find((r) => r.pathname === "/api/tasks/task-approval-002/approve")?.bodyJson,
+      ).toEqual({ note: "LGTM" });
+
+      await expect(page.getByText("Nada requiere tu atención")).toBeVisible();
+
+      // Recientes filters
+      const recentSection = page.locator("section", {
+        has: page.getByRole("heading", { level: 2, name: /Recientes/ }),
+      });
+      await recentSection.getByRole("radio", { name: "Completadas" }).click();
+      await expect(recentSection.getByText("Corregir fallback SPA 404/405")).toBeVisible();
+      await expect(recentSection.getByText("Migrar esquema legado")).toHaveCount(0);
+
+      await recentSection.getByRole("radio", { name: "Todas" }).click();
+      await recentSection.getByLabel("Filtrar por repositorio").selectOption("alpha");
+      await expect(recentSection.getByText("Refactorizar adaptador de logs en vivo")).toBeVisible();
+      await expect(recentSection.getByText("Migrar esquema legado")).toHaveCount(0);
+    });
+  }
+
+  test("handles Loading, Empty and Error states cleanly", async ({ page }) => {
+    let failTasks = true;
+    await mockApi(page, {
+      "GET /api/tasks": () => {
+        if (failTasks) {
+          return { status: 500, delayMs: 200, body: { detail: "DB offline" } };
+        }
+        return { status: 200, body: { tasks: [] } };
+      },
+    });
+
+    const guard = attachConsoleGuard(page, { ignoreResourceStatuses: [500] });
+    await page.goto("/");
+
+    // Loading state shows skeleton rows
+    await expect(page.getByRole("status", { name: /Cargando/ }).first()).toBeVisible();
+
+    // Error state appears and recovers on retry
+    await expect(page.getByRole("alert").filter({ hasText: "DB offline" }).first()).toBeVisible();
+    failTasks = false;
+    await page.getByRole("button", { name: "Reintentar" }).first().click();
+
+    // Empty state across all 3 sections
+    await expect(page.getByText("Nada requiere tu atención")).toBeVisible();
+    await expect(page.getByText("Sin tareas en ejecución")).toBeVisible();
+    await expect(page.getByText("No hay tareas que coincidan")).toBeVisible();
+    await expectHealthyView(page, "attention-empty", guard);
+  });
+});

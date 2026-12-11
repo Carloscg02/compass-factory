@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 import threading
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from compass_factory.core.decision_gate import sanitize_mobile_links
 from compass_factory.core.fsm import InvalidStateTransitionError
@@ -159,20 +161,45 @@ class _PathLockRegistry:
 
     def __init__(self) -> None:
         self._guard = threading.Lock()
-        self._locks: dict[Path, threading.Lock] = {}
+        self._locks: dict[Path, list[Any]] = {}
 
-    def for_path(self, path: Path) -> threading.Lock:
+    @contextmanager
+    def hold(
+        self,
+        path: Path,
+        *,
+        blocking: bool = True,
+        timeout: float = -1,
+    ) -> Iterator[bool]:
+        """Acquire the mutex for *path* while keeping its refcount positive."""
         resolved = path.resolve()
         with self._guard:
-            lock = self._locks.get(resolved)
-            if lock is None:
+            entry = self._locks.get(resolved)
+            if entry is None:
                 if len(self._locks) >= self._MAX_ENTRIES:
-                    stale = [k for k, v in self._locks.items() if not v.locked()]
+                    stale = [k for k, v in self._locks.items() if v[1] == 0]
                     for k in stale[: len(self._locks) - self._MAX_ENTRIES + 1]:
                         self._locks.pop(k, None)
-                lock = threading.Lock()
-                self._locks[resolved] = lock
-            return lock
+                entry = [threading.Lock(), 0]
+                self._locks[resolved] = entry
+            entry[1] += 1
+            lock: threading.Lock = entry[0]
+
+        acquired = False
+        try:
+            acquired = (
+                lock.acquire(blocking=True, timeout=timeout)
+                if blocking
+                else lock.acquire(blocking=False)
+            )
+            yield acquired
+        finally:
+            if acquired:
+                lock.release()
+            with self._guard:
+                entry[1] -= 1
+                if entry[1] <= 0 and self._locks.get(resolved) is entry:
+                    self._locks.pop(resolved, None)
 
 
 def build_task_qa_prompt(
@@ -295,8 +322,9 @@ class DiscoveryService:
         guard_fn: Callable[[], None] | None = None,
     ) -> RunResult:
         runner, model = self._resolve_discovery_runner(config)
-        path_lock = self._path_locks.for_path(repo_path)
-        with path_lock:
+        with self._path_locks.hold(repo_path) as acquired:
+            if not acquired:
+                raise RuntimeError(f"Could not acquire path lock for '{repo_path}'.")
             if guard_fn is not None:
                 guard_fn()
             snapshot: WorktreeSnapshot | None = (

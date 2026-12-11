@@ -1,0 +1,143 @@
+/*
+ * kband design tokens — single source of truth (docs/brain/design.md §2).
+ * Raw values live ONLY in this file. Components consume Tailwind utilities
+ * generated from the `@theme` block below (bg-surface, text-muted, ...).
+ */
+
+:root {
+  color-scheme: light;
+  --kb-surface: #ffffff;
+  --kb-surface-elevated: #ffffff;
+  --kb-surface-subtle: #fafafa;
+  --kb-text-primary: #0a0a0a;
+  --kb-text-secondary: #525252;
+  --kb-text-muted: #8f8f8f;
+  --kb-border-subtle: #ebebeb;
+  --kb-border-strong: #d4d4d4;
+  --kb-accent-primary: #0a0a0a;
+  --kb-accent-contrast: #ffffff;
+  --kb-signal-running: #2f6feb;
+  --kb-signal-attention: #b7791f;
+  --kb-signal-pass: #1a7f37;
+  --kb-signal-fail: #cf222e;
+  --kb-signal-idle: #a3a3a3;
+  --kb-diff-alpha: 8%;
+  --kb-overlay: rgb(0 0 0 / 0.32);
+  --kb-shadow-sheet: 0 8px 24px rgb(0 0 0 / 0.08);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --kb-surface: #000000;
+  --kb-surface-elevated: #0a0a0a;
+  --kb-surface-subtle: #0f0f0f;
+  --kb-text-primary: #ededed;
+  --kb-text-secondary: #a1a1a1;
+  --kb-text-muted: #6e6e6e;
+  --kb-border-subtle: #1f1f1f;
+  --kb-border-strong: #2e2e2e;
+  --kb-accent-primary: #ededed;
+  --kb-accent-contrast: #000000;
+  --kb-signal-running: #5b9bff;
+  --kb-signal-attention: #f0b232;
+  --kb-signal-pass: #3fb950;
+  --kb-signal-fail: #f85149;
+  --kb-signal-idle: #525252;
+  --kb-diff-alpha: 12%;
+  --kb-overlay: rgb(0 0 0 / 0.64);
+  --kb-shadow-sheet: none;
+}
+
+/* Remove Tailwind's default palette and type scale: only kband tokens exist. */
+@theme {
+  --color-*: initial;
+  --text-*: initial;
+  --shadow-*: initial;
+  --radius-*: initial;
+}
+
+@theme inline {
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --color-surface: var(--kb-surface);
+  --color-surface-elevated: var(--kb-surface-elevated);
+  --color-surface-subtle: var(--kb-surface-subtle);
+  --color-text-primary: var(--kb-text-primary);
+  --color-text-secondary: var(--kb-text-secondary);
+  --color-text-muted: var(--kb-text-muted);
+  --color-border-subtle: var(--kb-border-subtle);
+  --color-border-strong: var(--kb-border-strong);
+  --color-accent-primary: var(--kb-accent-primary);
+  --color-accent-contrast: var(--kb-accent-contrast);
+  --color-signal-running: var(--kb-signal-running);
+  --color-signal-attention: var(--kb-signal-attention);
+  --color-signal-pass: var(--kb-signal-pass);
+  --color-signal-fail: var(--kb-signal-fail);
+  --color-signal-idle: var(--kb-signal-idle);
+  --color-diff-add-bg: color-mix(in srgb, var(--kb-signal-pass) var(--kb-diff-alpha), transparent);
+  --color-diff-del-bg: color-mix(in srgb, var(--kb-signal-fail) var(--kb-diff-alpha), transparent);
+  --color-overlay: var(--kb-overlay);
+
+  --shadow-sheet: var(--kb-shadow-sheet);
+}
+
+@theme {
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-display: "Doto Variable", "JetBrains Mono Variable", ui-monospace, monospace;
+
+  /* Type scale (design.md §3) */
+  --text-meta: 0.75rem;
+  --text-meta--line-height: 1rem;
+  --text-mono: 0.8125rem;
+  --text-mono--line-height: 1.25rem;
+  --text-dense: 0.875rem;
+  --text-dense--line-height: 1.25rem;
+  --text-body: 0.9375rem;
+  --text-body--line-height: 1.375rem;
+  --text-title: 1.0625rem;
+  --text-title--line-height: 1.5rem;
+  --text-view: 1.25rem;
+  --text-view--line-height: 1.75rem;
+  --text-display: 1.5rem;
+  --text-display--line-height: 2rem;
+
+  /* Radii: rows are square; controls 6px; sheets 12px (top corners) */
+  --radius-control: 6px;
+  --radius-sheet: 12px;
+  --radius-full: 9999px;
+
+  /* Layout dimensions */
+  --spacing-rail: 220px;
+  --spacing-tabbar: 49px;
+  --spacing-glyph: 13px;
+  --spacing-progress: 5px;
+  --spacing-touch: 44px;
+  --container-reading: 720px;
+  --container-wide: 1100px;
+
+  /* Motion */
+  --ease-kb: cubic-bezier(0.2, 0, 0, 1);
+  --animate-led-chase: kb-led-chase 1s steps(1, end) infinite;
+  --animate-led-scan: kb-led-scan 1.4s var(--ease-kb) infinite;
+  --animate-progress-sweep: kb-progress-sweep 1.4s var(--ease-kb) infinite;
+  --animate-skeleton: kb-skeleton 1.2s ease-in-out infinite;
+
+  @keyframes kb-led-chase {
+    0%, 35% { opacity: 1; }
+    36%, 100% { opacity: 0.35; }
+  }
+  @keyframes kb-led-scan {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.28; }
+  }
+  @keyframes kb-progress-sweep {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(250%); }
+  }
+  @keyframes kb-skeleton {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+  }
+}

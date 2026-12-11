@@ -1,0 +1,20 @@
+{
+  "metrics": [
+    {
+      "workflow_name": "sdd",
+      "total_tasks": 6,
+      "completed_tasks": 1,
+      "failed_tasks": 1,
+      "cancelled_tasks": 0,
+      "active_tasks": 4,
+      "success_rate": 0.5,
+      "total_cost_usd": 0.097,
+      "avg_cost_usd": 0.016166666666666666,
+      "total_input_tokens": 2820,
+      "total_output_tokens": 1450,
+      "total_cached_tokens": 530,
+      "avg_duration_sec": 7.083333333333333,
+      "avg_step_runs": 0.8333333333333334
+    }
+  ]
+}

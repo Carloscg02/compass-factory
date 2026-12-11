@@ -1,0 +1,19 @@
+{
+  "task_id": "task-completed-004",
+  "artifacts": [
+    {
+      "path": "diff.patch",
+      "kind": "diff",
+      "mime_type": "text/x-diff",
+      "size_bytes": 131,
+      "url": "/api/tasks/task-completed-004/artifacts/diff.patch"
+    },
+    {
+      "path": "home-mobile.png",
+      "kind": "screenshot",
+      "mime_type": "image/png",
+      "size_bytes": 67,
+      "url": "/api/tasks/task-completed-004/artifacts/home-mobile.png"
+    }
+  ]
+}

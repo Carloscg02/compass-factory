@@ -1,0 +1,70 @@
+{
+  "sessions": [
+    {
+      "session_id": "disc-b1e4d51d",
+      "chat_id": 0,
+      "repo_alias": "beta",
+      "repo_path": "/tmp/kband-fixtures-gvzp2m8o/repo-beta",
+      "initial_idea": "Soporte de webhooks",
+      "status": "CONFIRMED",
+      "turns": [
+        {
+          "role": "user",
+          "content": "Soporte de webhooks",
+          "created_at": "2026-12-11T08:48:35.568836+00:00"
+        },
+        {
+          "role": "assistant",
+          "content": "He revisado el repositorio y detecto dos puntos clave.\n\n- El modulo principal requiere endpoints REST.\n- Conviene validar cobertura antes de abrir PR.",
+          "created_at": "2026-12-11T08:48:35.569239+00:00"
+        }
+      ],
+      "latest_brief": "Title: Implement auth audit endpoint\nAdd read-only endpoint and tests for audit trail.",
+      "created_task_id": "task-40358a72c7",
+      "total_input_tokens": 120,
+      "total_output_tokens": 64,
+      "total_cached_tokens": 16,
+      "total_cost_usd": 0.0042,
+      "created_at": "2026-12-11T08:48:35.568455+00:00",
+      "updated_at": "2026-12-11T08:48:35.577787+00:00"
+    },
+    {
+      "session_id": "disc-b38c6153",
+      "chat_id": 0,
+      "repo_alias": "alpha",
+      "repo_path": "/tmp/kband-fixtures-gvzp2m8o/repo-alpha",
+      "initial_idea": "Panel de metricas por repo",
+      "status": "ACTIVE",
+      "turns": [
+        {
+          "role": "user",
+          "content": "Panel de metricas por repo",
+          "created_at": "2026-12-11T08:48:35.536853+00:00"
+        },
+        {
+          "role": "assistant",
+          "content": "He revisado el repositorio y detecto dos puntos clave.\n\n- El modulo principal requiere endpoints REST.\n- Conviene validar cobertura antes de abrir PR.",
+          "created_at": "2026-12-11T08:48:35.537275+00:00"
+        },
+        {
+          "role": "user",
+          "content": "Incluye tasa de exito y coste medio.",
+          "created_at": "2026-12-11T08:48:35.553619+00:00"
+        },
+        {
+          "role": "assistant",
+          "content": "He revisado el repositorio y detecto dos puntos clave.\n\n- El modulo principal requiere endpoints REST.\n- Conviene validar cobertura antes de abrir PR.",
+          "created_at": "2026-12-11T08:48:35.554062+00:00"
+        }
+      ],
+      "latest_brief": "Title: Implement auth audit endpoint\nAdd read-only endpoint and tests for audit trail.",
+      "created_task_id": null,
+      "total_input_tokens": 240,
+      "total_output_tokens": 128,
+      "total_cached_tokens": 32,
+      "total_cost_usd": 0.0084,
+      "created_at": "2026-12-11T08:48:35.536376+00:00",
+      "updated_at": "2026-12-11T08:48:35.554062+00:00"
+    }
+  ]
+}

@@ -1,0 +1,256 @@
+import { useState } from "react";
+import Markdown from "react-markdown";
+import type { StepRunRecord } from "@/api/types";
+import type { SignalTone } from "@/domain/status";
+import { AttentionBlock } from "@/features/attention/AttentionBlock";
+import { formatCostUsd, formatElapsed, useNowMs } from "@/features/attention/time";
+import { getWorkflowStages, resolveRepoAlias } from "@/hooks/useMeta";
+import { useTaskAskHistory } from "@/hooks/useTaskDetail";
+import type { NotificationSsePayload } from "@/realtime/events";
+import { useRealtimeEvents } from "@/realtime/RealtimeProvider";
+import { useTaskStream } from "@/realtime/useTaskStream";
+import { ConsoleBlock, Disclosure } from "@/ui/Disclosure";
+import { MetaSep, Row, RowList, Section } from "@/ui/Layout";
+import { ProgressLine } from "@/ui/ProgressLine";
+import { EmptyState } from "@/ui/States";
+import { SignalGlyph } from "@/ui/Status";
+import { DualComposer } from "./DualComposer";
+import { useTaskDetailContext } from "./TaskDetailLayout";
+
+function stepTone(run: StepRunRecord): SignalTone {
+  const normalized = run.status.toLowerCase();
+  if (normalized === "success" || normalized === "completed" || (normalized === "" && run.exit_code === 0)) {
+    return "pass";
+  }
+  if (normalized === "failed" || normalized === "error" || run.exit_code !== 0) {
+    return "fail";
+  }
+  return "idle";
+}
+
+function LiveThreadSection() {
+  const { detail, meta } = useTaskDetailContext();
+  const task = detail.task;
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [sseOverride, setSseOverride] = useState<{
+    stageId: string;
+    completed: boolean;
+    baseStage: string;
+  } | null>(null);
+  const nowMs = useNowMs(1000);
+
+  useRealtimeEvents((event) => {
+    if (event.type !== "stage_started" && event.type !== "stage_completed") return;
+    const payload = event.data as Partial<NotificationSsePayload> | null;
+    if (!payload || payload.task_id !== task.task_id || !payload.stage_id) return;
+    setSseOverride({
+      stageId: payload.stage_id,
+      completed: event.type === "stage_completed",
+      baseStage: task.current_stage,
+    });
+  });
+
+  const { lines } = useTaskStream(task.task_id, consoleOpen);
+  const stages = getWorkflowStages(task.workflow_name, meta);
+  const effectiveOverride =
+    sseOverride && sseOverride.baseStage === task.current_stage ? sseOverride : null;
+
+  let displayStage = effectiveOverride ? effectiveOverride.stageId : task.current_stage;
+  let currentStep = 0;
+  const totalSteps = stages.length;
+  if (totalSteps > 0) {
+    const rawIdx = stages.findIndex((s) => s.id === displayStage);
+    if (rawIdx >= 0) {
+      const idx = effectiveOverride?.completed ? Math.min(totalSteps - 1, rawIdx + 1) : rawIdx;
+      currentStep = idx + 1;
+      displayStage = stages[idx].id;
+    }
+  }
+
+  const progressValue = totalSteps > 0 && currentStep > 0 ? currentStep / totalSteps : undefined;
+  const progressLabel =
+    totalSteps > 0 && currentStep > 0
+      ? `Progreso de ${task.title}: etapa ${currentStep} de ${totalSteps}`
+      : `Progreso de ${task.title}: etapa ${displayStage}`;
+
+  return (
+    <Section id="thread-live" title="En curso" tone="running">
+      <Row
+        className="border-b-0"
+        leading={<SignalGlyph tone="running" active />}
+        title={`Etapa ${displayStage}`}
+        meta={
+          <>
+            <span>{task.workflow_name}</span>
+            {totalSteps > 0 && currentStep > 0 && (
+              <>
+                <MetaSep />
+                <span className="num font-mono text-text-primary">
+                  {currentStep}/{totalSteps}
+                </span>
+              </>
+            )}
+          </>
+        }
+        trailing={<span className="num font-mono">{formatElapsed(task.created_at, nowMs)}</span>}
+      />
+      <ProgressLine value={progressValue} label={progressLabel} />
+      <div className="border-b border-border-subtle px-4 py-1.5 lg:px-6">
+        <Disclosure
+          summary="Consola"
+          hint={lines.length > 0 ? String(lines.length) : undefined}
+          open={consoleOpen}
+          onOpenChange={setConsoleOpen}
+        >
+          <div className="pb-2">
+            <ConsoleBlock label={`Consola de ${task.title}`} lines={lines} />
+          </div>
+        </Disclosure>
+      </div>
+    </Section>
+  );
+}
+
+/**
+ * Task detail `Hilo` subtab: pending ADR/approval block, live execution state,
+ * failure alert, chronological `step_runs`, in-memory `/ask` Q&A exchanges,
+ * and sticky bottom `DualComposer`.
+ */
+export function ThreadTab() {
+  const { detail, meta } = useTaskDetailContext();
+  const task = detail.task;
+  const stepRuns = detail.step_runs;
+  const askHistory = useTaskAskHistory(task.task_id);
+
+  const pendingDecision = task.pending_decision ?? detail.pending_decision;
+  const taskForAttention = pendingDecision ? { ...task, pending_decision: pendingDecision } : task;
+  const needsAttention = task.status === "AWAITING_APPROVAL" || pendingDecision !== null;
+  const repoLabel = resolveRepoAlias(task.repo_path, meta?.repos);
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-col">
+      <div className="min-w-0 flex-1">
+        {needsAttention && (
+          <Section
+            id="thread-attention"
+            title="Requiere tu atención"
+            tone="attention"
+          >
+            <AttentionBlock task={taskForAttention} repoLabel={repoLabel} showHeaderLink={false} />
+          </Section>
+        )}
+
+        {task.status === "RUNNING" && <LiveThreadSection />}
+
+        {task.error && (
+          <div
+            role="alert"
+            className="flex min-w-0 items-start gap-3 border-b border-border-subtle bg-surface px-4 py-3 lg:px-6"
+          >
+            <SignalGlyph tone="fail" className="mt-1 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <p className="text-body font-medium text-text-primary lg:text-dense">
+                Ejecución detenida con error
+              </p>
+              <p className="mt-0.5 break-words font-mono text-mono text-text-secondary">
+                {task.error}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {task.context_brief && (
+          <Section id="thread-context" title="Contexto">
+            <div className="border-b border-border-subtle px-4 py-3 text-dense text-text-secondary whitespace-pre-wrap lg:px-6">
+              {task.context_brief}
+            </div>
+          </Section>
+        )}
+
+        <Section id="thread-steps" title="Historial de etapas" count={stepRuns.length}>
+          {stepRuns.length === 0 ? (
+            <EmptyState
+              compact
+              title="Sin etapas ejecutadas todavía"
+              description="Los pasos del workflow aparecerán aquí en orden cronológico."
+            />
+          ) : (
+            <RowList label="Historial de etapas">
+              {stepRuns.map((run) => {
+                const hasDetail = Boolean(run.summary || run.error);
+                const modelTag = [run.runner, run.model].filter(Boolean).join(" / ");
+                return (
+                  <li key={run.id} className="min-w-0 border-b border-border-subtle">
+                    <Row
+                      className="border-b-0"
+                      leading={<SignalGlyph tone={stepTone(run)} />}
+                      title={
+                        run.attempt > 1 ? `${run.stage_id} · intento ${run.attempt}` : run.stage_id
+                      }
+                      meta={
+                        <>
+                          {run.role && <span>{run.role}</span>}
+                          {run.role && modelTag && <MetaSep />}
+                          {modelTag && <span className="font-mono">{modelTag}</span>}
+                          {(run.role || modelTag) && <MetaSep />}
+                          <span className="num font-mono">exit {run.exit_code}</span>
+                          {run.cost_usd > 0 && (
+                            <>
+                              <MetaSep />
+                              <span className="num font-mono">{formatCostUsd(run.cost_usd)}</span>
+                            </>
+                          )}
+                        </>
+                      }
+                      trailing={
+                        <span className="num font-mono">{run.duration_sec.toFixed(1)}s</span>
+                      }
+                    />
+                    {hasDetail && (
+                      <div className="px-4 pb-3 pl-10 lg:px-6 lg:pl-12">
+                        {run.summary && (
+                          <p className="text-dense text-text-secondary">{run.summary}</p>
+                        )}
+                        {run.error && (
+                          <p className="mt-1 break-words font-mono text-mono text-signal-fail">
+                            {run.error}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </RowList>
+          )}
+        </Section>
+
+        {askHistory.length > 0 && (
+          <Section id="thread-ask" title="Consultas" count={askHistory.length}>
+            <div className="min-w-0">
+              {askHistory.map((item) => (
+                <article
+                  key={item.id}
+                  className="flex min-w-0 flex-col gap-2 border-b border-border-subtle px-4 py-3 lg:px-6"
+                >
+                  <p className="text-body font-medium text-text-primary lg:text-dense">
+                    {item.question}
+                  </p>
+                  <div className="min-w-0 space-y-2 text-dense text-text-secondary [&_code]:font-mono [&_code]:text-mono [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border-strong [&_pre]:bg-surface-subtle [&_pre]:p-3 [&_ul]:list-disc [&_ul]:pl-5">
+                    <Markdown>{item.answer}</Markdown>
+                  </div>
+                  <p className="num font-mono text-meta text-text-muted">
+                    {[item.runner, item.model].filter(Boolean).join(" / ")} ·{" "}
+                    {formatCostUsd(item.cost_usd)}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </Section>
+        )}
+      </div>
+
+      <DualComposer task={task} meta={meta} />
+    </div>
+  );
+}

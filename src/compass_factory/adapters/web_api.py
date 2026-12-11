@@ -16,11 +16,15 @@ from dataclasses import asdict, dataclass, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.local_live_log import validate_task_id as validate_live_log_task_id
@@ -768,13 +772,13 @@ def create_web_app(
         first_repo = next(iter(repos.values()), None)
         workflows_list: list[dict[str, Any]] = []
         try:
-            profiles = ctx.workflow_loader.list_available(
+            profiles = ctx.workflow_loader.list_workflows(
                 repo_path=first_repo if first_repo and first_repo.is_dir() else None,
                 workflows_dir=ctx.config.workflows_dir,
                 global_workflows_dir=global_wf_dir,
             )
             workflows_list = [_to_jsonable(p) for p in profiles]
-        except Exception:
+        except (WorkflowLoadError, OSError):
             workflows_list = [{"name": ctx.config.workflow, "description": "", "source": "config"}]
 
         eff_preset, eff_roles, sources = describe_effective_roles(
@@ -1453,34 +1457,50 @@ def create_web_app(
         resolved_static = static_dir.resolve()
         index_html = resolved_static / "index.html"
         if index_html.is_file():
+            assets_dir = resolved_static / "assets"
+            if assets_dir.is_dir():
+                app.mount("/assets", StaticFiles(directory=assets_dir), name="spa_assets")
 
-            @app.get("/{full_path:path}", include_in_schema=False)
-            def serve_spa(full_path: str) -> Response:
-                if full_path == "api" or full_path.startswith("api/"):
-                    return JSONResponse(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        content={"detail": "Not Found"},
-                    )
-                if "\x00" in full_path:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Invalid static path.",
-                    )
-                rel = full_path.lstrip("/")
-                if rel:
-                    if ".." in Path(rel).parts or "\\" in rel:
-                        raise HTTPException(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Forbidden static path.",
+            @app.exception_handler(StarletteHTTPException)
+            async def spa_http_exception_handler(
+                request: Request,
+                exc: StarletteHTTPException,
+            ) -> Response:
+                req_path = request.url.path
+                is_api_path = req_path == "/api" or req_path.startswith("/api/")
+                if (
+                    exc.status_code == status.HTTP_404_NOT_FOUND
+                    and not is_api_path
+                    and request.method in {"GET", "HEAD"}
+                ):
+                    decoded_path = unquote(req_path)
+                    if "\x00" in req_path or "\x00" in decoded_path:
+                        return JSONResponse(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            content={"detail": "Invalid static path."},
                         )
-                    candidate = (resolved_static / rel).resolve()
-                    if not candidate.is_relative_to(resolved_static):
-                        raise HTTPException(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Forbidden static path.",
-                        )
-                    if candidate.is_file():
-                        return FileResponse(candidate)
-                return FileResponse(index_html)
+                    rel = req_path.lstrip("/")
+                    decoded_rel = decoded_path.lstrip("/")
+                    if rel:
+                        if (
+                            ".." in Path(rel).parts
+                            or "\\" in rel
+                            or ".." in Path(decoded_rel).parts
+                            or "\\" in decoded_rel
+                        ):
+                            return JSONResponse(
+                                status_code=status.HTTP_403_FORBIDDEN,
+                                content={"detail": "Forbidden static path."},
+                            )
+                        candidate = (resolved_static / rel).resolve()
+                        if not candidate.is_relative_to(resolved_static):
+                            return JSONResponse(
+                                status_code=status.HTTP_403_FORBIDDEN,
+                                content={"detail": "Forbidden static path."},
+                            )
+                        if candidate.is_file():
+                            return FileResponse(candidate)
+                    return FileResponse(index_html)
+                return await http_exception_handler(request, exc)
 
     return app

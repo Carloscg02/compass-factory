@@ -1,0 +1,169 @@
+{
+  "task": {
+    "task_id": "task-completed-004",
+    "repo_path": "/tmp/kband-fixtures-gvzp2m8o/repo-alpha",
+    "title": "Corregir fallback SPA 404/405",
+    "status": "COMPLETED",
+    "current_stage": "risk_gate",
+    "paused_from_stage": null,
+    "retry_after": null,
+    "worktree_path": null,
+    "branch_name": null,
+    "error": null,
+    "total_input_tokens": 1200,
+    "total_output_tokens": 600,
+    "total_cached_tokens": 300,
+    "total_cost_usd": 0.045,
+    "created_at": "2026-12-11T08:48:35.465947+00:00",
+    "updated_at": "2026-12-11T08:48:35.467983+00:00",
+    "pr_url": null,
+    "context_brief": null,
+    "pause_after_spec": false,
+    "pending_decision_json": null,
+    "depends_on_task_id": null,
+    "workflow_name": "sdd",
+    "model_preset": null,
+    "role_overrides_json": null,
+    "verification_evidence_json": "{\"stage_id\": \"check\", \"checks\": [{\"command\": \"pytest\", \"passed\": true, \"exit_code\": 0, \"duration_sec\": 1.8, \"error_excerpt\": null}, {\"command\": \"ruff check\", \"passed\": true, \"exit_code\": 0, \"duration_sec\": 0.5, \"error_excerpt\": null}], \"all_checks_passed\": true, \"tampering\": {\"flagged\": false, \"deleted_test_files\": [], \"modified_test_files\": [], \"added_skip_markers\": [], \"modified_check_configs\": [], \"reasons\": []}, \"risk_level\": \"low_risk\", \"triggered_risk_rules\": [], \"exception_summary\": null, \"artifacts\": [{\"path\": \"home-mobile.png\", \"kind\": \"screenshot\", \"mime_type\": \"image/png\", \"size_bytes\": 67}], \"recorded_at\": \"2026-12-11T08:00:00Z\"}",
+    "source_issue_number": null,
+    "source_issue_url": null,
+    "verification_evidence": {
+      "stage_id": "check",
+      "checks": [
+        {
+          "command": "pytest",
+          "passed": true,
+          "exit_code": 0,
+          "duration_sec": 1.8,
+          "error_excerpt": null
+        },
+        {
+          "command": "ruff check",
+          "passed": true,
+          "exit_code": 0,
+          "duration_sec": 0.5,
+          "error_excerpt": null
+        }
+      ],
+      "all_checks_passed": true,
+      "tampering": {
+        "flagged": false,
+        "deleted_test_files": [],
+        "modified_test_files": [],
+        "added_skip_markers": [],
+        "modified_check_configs": [],
+        "reasons": []
+      },
+      "risk_level": "low_risk",
+      "triggered_risk_rules": [],
+      "exception_summary": null,
+      "artifacts": [
+        {
+          "path": "home-mobile.png",
+          "kind": "screenshot",
+          "mime_type": "image/png",
+          "size_bytes": 67
+        }
+      ],
+      "recorded_at": "2026-12-11T08:00:00Z"
+    },
+    "pending_decision": null
+  },
+  "step_runs": [
+    {
+      "id": 4,
+      "task_id": "task-completed-004",
+      "stage_id": "build",
+      "role": "builder",
+      "runner": "opencode",
+      "model": "sonnet",
+      "attempt": 1,
+      "exit_code": 0,
+      "status": "success",
+      "duration_sec": 18.4,
+      "input_tokens": 1200,
+      "output_tokens": 600,
+      "cached_tokens": 300,
+      "cost_usd": 0.045,
+      "summary": "Fallback SPA implementado con tests.",
+      "error": null,
+      "created_at": "2026-12-11T08:48:35.466444+00:00"
+    },
+    {
+      "id": 5,
+      "task_id": "task-completed-004",
+      "stage_id": "check",
+      "role": null,
+      "runner": null,
+      "model": null,
+      "attempt": 1,
+      "exit_code": 0,
+      "status": "success",
+      "duration_sec": 2.3,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cached_tokens": 0,
+      "cost_usd": 0.0,
+      "summary": "pytest y ruff en verde.",
+      "error": null,
+      "created_at": "2026-12-11T08:48:35.466746+00:00"
+    }
+  ],
+  "verification_evidence": {
+    "stage_id": "check",
+    "checks": [
+      {
+        "command": "pytest",
+        "passed": true,
+        "exit_code": 0,
+        "duration_sec": 1.8,
+        "error_excerpt": null
+      },
+      {
+        "command": "ruff check",
+        "passed": true,
+        "exit_code": 0,
+        "duration_sec": 0.5,
+        "error_excerpt": null
+      }
+    ],
+    "all_checks_passed": true,
+    "tampering": {
+      "flagged": false,
+      "deleted_test_files": [],
+      "modified_test_files": [],
+      "added_skip_markers": [],
+      "modified_check_configs": [],
+      "reasons": []
+    },
+    "risk_level": "low_risk",
+    "triggered_risk_rules": [],
+    "exception_summary": null,
+    "artifacts": [
+      {
+        "path": "home-mobile.png",
+        "kind": "screenshot",
+        "mime_type": "image/png",
+        "size_bytes": 67
+      }
+    ],
+    "recorded_at": "2026-12-11T08:00:00Z"
+  },
+  "pending_decision": null,
+  "artifacts": [
+    {
+      "path": "diff.patch",
+      "kind": "diff",
+      "mime_type": "text/x-diff",
+      "size_bytes": 131,
+      "url": "/api/tasks/task-completed-004/artifacts/diff.patch"
+    },
+    {
+      "path": "home-mobile.png",
+      "kind": "screenshot",
+      "mime_type": "image/png",
+      "size_bytes": 67,
+      "url": "/api/tasks/task-completed-004/artifacts/home-mobile.png"
+    }
+  ]
+}

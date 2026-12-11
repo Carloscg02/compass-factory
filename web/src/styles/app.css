@@ -1,0 +1,115 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@layer base {
+  html {
+    background-color: var(--color-surface);
+    color: var(--color-text-primary);
+    font-family: var(--font-sans);
+    font-size: 100%;
+    scroll-padding-top: calc(4rem + env(safe-area-inset-top));
+    scroll-padding-bottom: calc(var(--spacing-tabbar) + env(safe-area-inset-bottom) + 1rem);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    text-size-adjust: 100%;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  body {
+    min-height: 100dvh;
+    background-color: var(--color-surface);
+    overscroll-behavior-y: none;
+  }
+
+  ::selection {
+    background-color: var(--color-accent-primary);
+    color: var(--color-accent-contrast);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent-primary);
+    outline-offset: 2px;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+  }
+}
+
+@layer utilities {
+  /* Mandatory for metrics, times, tokens, costs, counters and +N -M. */
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum", "cv11";
+  }
+
+  /* Circular LED dots for Doto Variable display headings. */
+  .font-display {
+    font-variation-settings: "ROND" 100;
+  }
+
+  /* Quantizes ProgressLine into discrete circular LED cells across the viewport. */
+  .kb-led-strip {
+    -webkit-mask-image: radial-gradient(circle, #000 1.65px, transparent 1.85px);
+    -webkit-mask-size: 6px 5px;
+    -webkit-mask-repeat: repeat-x;
+    -webkit-mask-position: left center;
+    mask-image: radial-gradient(circle, #000 1.65px, transparent 1.85px);
+    mask-size: 6px 5px;
+    mask-repeat: repeat-x;
+    mask-position: left center;
+  }
+
+  /* Quarter-cycle phase offsets for the 4-dot chasing LED SignalGlyph. */
+  .kb-led-chase-0 {
+    animation-delay: 0s;
+  }
+  .kb-led-chase-1 {
+    animation-delay: 0.25s;
+  }
+  .kb-led-chase-2 {
+    animation-delay: 0.5s;
+  }
+  .kb-led-chase-3 {
+    animation-delay: 0.75s;
+  }
+
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .pl-safe {
+    padding-left: env(safe-area-inset-left);
+  }
+  .pr-safe {
+    padding-right: env(safe-area-inset-right);
+  }
+  /* Space reserved under content for the fixed mobile tab bar. */
+  .pb-tabbar {
+    padding-bottom: calc(var(--spacing-tabbar) + env(safe-area-inset-bottom));
+  }
+  @media (min-width: 1024px) {
+    .pb-tabbar {
+      padding-bottom: 0;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

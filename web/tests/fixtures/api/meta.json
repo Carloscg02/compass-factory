@@ -1,0 +1,537 @@
+{
+  "repos": [
+    {
+      "alias": "alpha",
+      "path": "/tmp/kband-fixtures-gvzp2m8o/repo-alpha"
+    },
+    {
+      "alias": "beta",
+      "path": "/tmp/kband-fixtures-gvzp2m8o/repo-beta"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "sdd",
+      "description": "Spec-Driven Development (formal spec, TDD build, deterministic check, read-only audit, consolidate, risk gate)",
+      "stages": [
+        {
+          "id": "spec",
+          "kind": "agent",
+          "enabled": true,
+          "role": "spec_writer",
+          "skills": [
+            "sdd-workflow"
+          ],
+          "commands": [],
+          "read_only": false,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Analyze the repository and task goal. Outline the design/spec briefly. Do NOT modify production code or mark tasks as [x] without observed test output.",
+          "decision_gate": true,
+          "inject_context_brief": true,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "build",
+          "kind": "agent",
+          "enabled": true,
+          "role": "builder",
+          "skills": [
+            "tdd"
+          ],
+          "commands": [],
+          "read_only": false,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 3,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Implement the required changes and tests using TDD (RED -> GREEN). Run the repository test and lint commands to verify everything passes. If you update any tasks.md file, every [x] task MUST include a valid `Prueba Observada:` block with real console output.",
+          "decision_gate": false,
+          "inject_context_brief": true,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "check",
+          "kind": "command",
+          "enabled": true,
+          "role": null,
+          "skills": [],
+          "commands": [
+            "test_cmd",
+            "lint_cmd",
+            "e2e_cmd",
+            "compass check"
+          ],
+          "read_only": false,
+          "on_failure_goto": "build",
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "code_audit",
+          "kind": "agent",
+          "enabled": true,
+          "role": "auditor",
+          "skills": [
+            "sdd-workflow"
+          ],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": "build",
+          "on_escalate_goto": "spec",
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": true,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "consolidate",
+          "kind": "agent",
+          "enabled": true,
+          "role": "spec_writer",
+          "skills": [
+            "sdd-workflow"
+          ],
+          "commands": [],
+          "read_only": false,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to reflect the completed task, and ensure all tests and compass check still pass.",
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "risk_gate",
+          "kind": "gate",
+          "enabled": true,
+          "role": null,
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 1,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        }
+      ],
+      "source": "builtin"
+    },
+    {
+      "name": "odd",
+      "description": "Organic-Driven Development + Risk-Tiered RDD (explore handoff, proportional TDD implement, verify, 4R RDD review, risk gate)",
+      "stages": [
+        {
+          "id": "explore",
+          "kind": "agent",
+          "enabled": true,
+          "role": "spec_writer",
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Explore the repository in READ-ONLY mode to map affected files, existing patterns, and potential ADR/architecture risks before any edits. Apply the resume test: classify the work as Small (clear scope, bounded risk, resumable from the request plus git diff alone) or Large (fails the resume test, multi-file/stateful/high risk). Include your concise exploration map and an explicit `## Allowed edit surfaces` section listing the exact files/directories the implementer may edit. Do NOT impose formal SDD ceremony unless real business/ADR uncertainty requires a human decision.",
+          "decision_gate": true,
+          "inject_context_brief": true,
+          "audit_verdict": false,
+          "risk_tiered_review": false,
+          "handoff_output": true
+        },
+        {
+          "id": "implement",
+          "kind": "agent",
+          "enabled": true,
+          "role": "builder",
+          "skills": [
+            "tdd"
+          ],
+          "commands": [],
+          "read_only": false,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 3,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Implement strictly within the `## Allowed edit surfaces` from the Explore Stage Handoff. For Small tasks, proceed directly with TDD; for Large tasks, first create a single lightweight tracker at `odd/tasks/<task_id>.md` containing `## Specs` (literal `S#` bullets), `## Tasks`, and `## Log` (append `L1` summary at the end) before writing code. Follow TDD strictly: at least 1 RED test per requested rule plus 1 regression test per touched existing surface, then minimal GREEN implementation. Run repository test and lint commands. If docs/brain/handoff.md exists in the repository, update it concisely (strictly <= 30 lines) to reflect the completed change so the project brain stays aligned.",
+          "decision_gate": false,
+          "inject_context_brief": true,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "verify",
+          "kind": "command",
+          "enabled": true,
+          "role": null,
+          "skills": [],
+          "commands": [
+            "test_cmd",
+            "lint_cmd",
+            "e2e_cmd"
+          ],
+          "read_only": false,
+          "on_failure_goto": "implement",
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "review",
+          "kind": "agent",
+          "enabled": true,
+          "role": "auditor",
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": "implement",
+          "on_escalate_goto": "explore",
+          "max_retries": 1,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Perform an independent READ-ONLY Receipt-Driven Development (RDD) review of the frozen candidate diff against the selected 4R lenses. Only block (`VERDICT: REQUEST_CHANGES`) for severe candidate-caused issues; treat non-severe observations as `WARNING` or `SUGGESTION` without blocking. You have at most 1 bounded correction cycle; do not claim commit/push/PR authority.",
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": true,
+          "risk_tiered_review": true,
+          "handoff_output": false
+        },
+        {
+          "id": "risk_gate",
+          "kind": "gate",
+          "enabled": true,
+          "role": null,
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 1,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        }
+      ],
+      "source": "builtin"
+    },
+    {
+      "name": "compass-odd",
+      "description": "Organic-Driven Development + Risk-Tiered RDD with Compass Brain Alignment (explore, implement, verify + compass check, 4R RDD review, consolidate handoff, risk gate)",
+      "stages": [
+        {
+          "id": "explore",
+          "kind": "agent",
+          "enabled": true,
+          "role": "spec_writer",
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Explore the repository in READ-ONLY mode to map affected files, existing patterns, docs/brain/index.md and docs/brain/handoff.md (if present), and potential ADR/architecture risks before any edits. Apply the resume test: classify the work as Small (clear scope, bounded risk, resumable from the request plus git diff alone) or Large (fails the resume test, multi-file/stateful/high risk). Include your concise exploration map and an explicit `## Allowed edit surfaces` section listing the exact files/directories the implementer may edit. Do NOT impose formal SDD ceremony unless real business/ADR uncertainty requires a human decision.",
+          "decision_gate": true,
+          "inject_context_brief": true,
+          "audit_verdict": false,
+          "risk_tiered_review": false,
+          "handoff_output": true
+        },
+        {
+          "id": "implement",
+          "kind": "agent",
+          "enabled": true,
+          "role": "builder",
+          "skills": [
+            "tdd"
+          ],
+          "commands": [],
+          "read_only": false,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 3,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Implement strictly within the `## Allowed edit surfaces` from the Explore Stage Handoff. For Small tasks, proceed directly with TDD; for Large tasks, first create a single lightweight tracker at `odd/tasks/<task_id>.md` containing `## Specs` (literal `S#` bullets), `## Tasks`, and `## Log` (append `L1` summary at the end) before writing code. Follow TDD strictly: at least 1 RED test per requested rule plus 1 regression test per touched existing surface, then minimal GREEN implementation. Run repository test and lint commands.",
+          "decision_gate": false,
+          "inject_context_brief": true,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "verify",
+          "kind": "command",
+          "enabled": true,
+          "role": null,
+          "skills": [],
+          "commands": [
+            "test_cmd",
+            "lint_cmd",
+            "e2e_cmd",
+            "compass check"
+          ],
+          "read_only": false,
+          "on_failure_goto": "implement",
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "review",
+          "kind": "agent",
+          "enabled": true,
+          "role": "auditor",
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": "implement",
+          "on_escalate_goto": "explore",
+          "max_retries": 1,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Perform an independent READ-ONLY Receipt-Driven Development (RDD) review of the frozen candidate diff against the selected 4R lenses. Only block (`VERDICT: REQUEST_CHANGES`) for severe candidate-caused issues; treat non-severe observations as `WARNING` or `SUGGESTION` without blocking. You have at most 1 bounded correction cycle; do not claim commit/push/PR authority.",
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": true,
+          "risk_tiered_review": true,
+          "handoff_output": false
+        },
+        {
+          "id": "consolidate",
+          "kind": "agent",
+          "enabled": true,
+          "role": "spec_writer",
+          "skills": [
+            "sdd-workflow"
+          ],
+          "commands": [],
+          "read_only": false,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) and any affected docs/brain/index.md or module doc to keep the Compass project brain aligned after this ODD task. Ensure all tests and compass check still pass.",
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "risk_gate",
+          "kind": "gate",
+          "enabled": true,
+          "role": null,
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 1,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        }
+      ],
+      "source": "builtin"
+    },
+    {
+      "name": "odd-no-rdd",
+      "description": "Organic-Driven Development without RDD review (explore handoff, proportional TDD implement, verify, risk gate)",
+      "stages": [
+        {
+          "id": "explore",
+          "kind": "agent",
+          "enabled": true,
+          "role": "spec_writer",
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Explore the repository in READ-ONLY mode to map affected files, existing patterns, and potential ADR/architecture risks before any edits. Apply the resume test (Small vs Large) and include an explicit `## Allowed edit surfaces` section listing the exact files/directories the implementer may edit.",
+          "decision_gate": true,
+          "inject_context_brief": true,
+          "audit_verdict": false,
+          "risk_tiered_review": false,
+          "handoff_output": true
+        },
+        {
+          "id": "implement",
+          "kind": "agent",
+          "enabled": true,
+          "role": "builder",
+          "skills": [
+            "tdd"
+          ],
+          "commands": [],
+          "read_only": false,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 3,
+          "require_approval": false,
+          "prompt_instructions": "Instructions: Implement strictly within the `## Allowed edit surfaces` from the Explore Stage Handoff. For Small tasks, proceed directly with TDD; for Large tasks, track lightweight steps in `odd/tasks/<task_id>.md` (`## Specs` with literal `S#`, `## Tasks`, `## Log`) before coding. Follow TDD strictly (1 RED test per requested rule + 1 regression test per touched surface). If docs/brain/handoff.md exists in the repository, update it concisely (strictly <= 30 lines) to reflect the completed change so the project brain stays aligned.",
+          "decision_gate": false,
+          "inject_context_brief": true,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "verify",
+          "kind": "command",
+          "enabled": true,
+          "role": null,
+          "skills": [],
+          "commands": [
+            "test_cmd",
+            "lint_cmd",
+            "e2e_cmd"
+          ],
+          "read_only": false,
+          "on_failure_goto": "implement",
+          "on_escalate_goto": null,
+          "max_retries": 2,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        },
+        {
+          "id": "risk_gate",
+          "kind": "gate",
+          "enabled": true,
+          "role": null,
+          "skills": [],
+          "commands": [],
+          "read_only": true,
+          "on_failure_goto": null,
+          "on_escalate_goto": null,
+          "max_retries": 1,
+          "require_approval": false,
+          "prompt_instructions": null,
+          "decision_gate": false,
+          "inject_context_brief": false,
+          "audit_verdict": null,
+          "risk_tiered_review": false,
+          "handoff_output": false
+        }
+      ],
+      "source": "builtin"
+    }
+  ],
+  "default_workflow": "sdd",
+  "presets": {
+    "balanced": {
+      "name": "balanced",
+      "description": "Equilibrado",
+      "roles": {
+        "builder": {
+          "runner": "opencode",
+          "model": "sonnet"
+        }
+      }
+    },
+    "fast": {
+      "name": "fast",
+      "description": "Rápido",
+      "roles": {
+        "spec_writer": {
+          "runner": "agy",
+          "model": "fast"
+        }
+      }
+    }
+  },
+  "model_catalog": {
+    "agy": [
+      "fast",
+      "pro"
+    ],
+    "opencode": [
+      "fast",
+      "sonnet"
+    ]
+  },
+  "registered_runners": [
+    "agy",
+    "opencode"
+  ],
+  "effective_settings": {
+    "active_preset": null,
+    "roles": {
+      "auditor": {
+        "runner": "opencode",
+        "model": "fast",
+        "source": "base"
+      },
+      "builder": {
+        "runner": "agy",
+        "model": "fast",
+        "source": "base"
+      },
+      "discovery": {
+        "runner": "agy",
+        "model": "fast",
+        "source": "base"
+      },
+      "spec_writer": {
+        "runner": "agy",
+        "model": "fast",
+        "source": "base"
+      }
+    }
+  }
+}

@@ -1,0 +1,204 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { describe, expect, it, vi } from "vitest";
+import { createAppQueryClient } from "@/api/queryClient";
+import type { DiscoveryConfirmBody, MetaResponse } from "@/api/types";
+import { LaunchSheet } from "@/features/discovery/LaunchSheet";
+import metaFixture from "../fixtures/api/meta.json";
+import sessionFixture from "../fixtures/api/discovery-session.json";
+import { server } from "./msw/server";
+
+const META = metaFixture as unknown as MetaResponse;
+
+function renderLaunchSheet(onClose = vi.fn()) {
+  const queryClient = createAppQueryClient({ onUnauthorized: vi.fn() });
+  queryClient.setDefaultOptions({
+    queries: { retry: false },
+    mutations: { retry: false },
+  });
+
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/discovery/:sessionId",
+        element: (
+          <LaunchSheet
+            open
+            onClose={onClose}
+            sessionId="disc-b38c6153"
+            meta={META}
+          />
+        ),
+      },
+      {
+        path: "/tasks/:taskId/thread",
+        element: <h1>Task Thread View</h1>,
+      },
+    ],
+    { initialEntries: ["/discovery/disc-b38c6153"] },
+  );
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  return { router, onClose };
+}
+
+describe("LaunchSheet", () => {
+  it("submits workflow_name, model_preset, role_overrides and pause_after_spec and navigates to task thread", async () => {
+    let capturedBody: DiscoveryConfirmBody | null = null;
+    server.use(
+      http.post("/api/discovery/sessions/disc-b38c6153/confirm", async ({ request }) => {
+        capturedBody = (await request.json()) as DiscoveryConfirmBody;
+        return HttpResponse.json({
+          session: {
+            ...sessionFixture.session,
+            status: "CONFIRMED",
+            created_task_id: "task-created-123",
+          },
+          task: {
+            task_id: "task-created-123",
+            repo_path: sessionFixture.session.repo_path,
+            title: "Panel de metricas por repo",
+            status: "QUEUED",
+            current_stage: "spec",
+            paused_from_stage: null,
+            retry_after: null,
+            worktree_path: null,
+            branch_name: null,
+            error: null,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            total_cached_tokens: 0,
+            total_cost_usd: 0,
+            created_at: "2026-12-11T09:00:00Z",
+            updated_at: "2026-12-11T09:00:00Z",
+            pr_url: null,
+            context_brief: sessionFixture.session.latest_brief,
+            pause_after_spec: Boolean(capturedBody?.pause_after_spec),
+            pending_decision_json: null,
+            depends_on_task_id: null,
+            workflow_name: capturedBody?.workflow_name ?? "sdd",
+            model_preset: capturedBody?.model_preset ?? null,
+            role_overrides_json: null,
+            verification_evidence_json: null,
+            source_issue_number: null,
+            source_issue_url: null,
+            verification_evidence: null,
+            pending_decision: null,
+          },
+        });
+      }),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    const { router } = renderLaunchSheet(onClose);
+
+    await user.selectOptions(screen.getByLabelText("Workflow"), "odd");
+    await user.selectOptions(screen.getByLabelText("Preset de modelo"), "balanced");
+    await user.selectOptions(screen.getByLabelText("Runner (builder)"), "opencode");
+    await user.selectOptions(screen.getByLabelText("Modelo (builder)"), "sonnet");
+    await user.click(screen.getByRole("switch", { name: /Pausar tras la spec/i }));
+
+    await user.click(screen.getByRole("button", { name: "Confirmar y lanzar" }));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/tasks/task-created-123/thread");
+    });
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(capturedBody).toEqual({
+      workflow_name: "odd",
+      model_preset: "balanced",
+      role_overrides: {
+        builder: { runner: "opencode", model: "sonnet" },
+      },
+      pause_after_spec: true,
+    });
+  });
+
+  it("submits default payload with null preset and role_overrides when unchanged", async () => {
+    let capturedBody: DiscoveryConfirmBody | null = null;
+    server.use(
+      http.post("/api/discovery/sessions/disc-b38c6153/confirm", async ({ request }) => {
+        capturedBody = (await request.json()) as DiscoveryConfirmBody;
+        return HttpResponse.json({
+          session: { ...sessionFixture.session, status: "CONFIRMED", created_task_id: "task-default-1" },
+          task: {
+            task_id: "task-default-1",
+            repo_path: sessionFixture.session.repo_path,
+            title: "Panel de metricas por repo",
+            status: "QUEUED",
+            current_stage: "spec",
+            paused_from_stage: null,
+            retry_after: null,
+            worktree_path: null,
+            branch_name: null,
+            error: null,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            total_cached_tokens: 0,
+            total_cost_usd: 0,
+            created_at: "2026-12-11T09:00:00Z",
+            updated_at: "2026-12-11T09:00:00Z",
+            pr_url: null,
+            context_brief: null,
+            pause_after_spec: false,
+            pending_decision_json: null,
+            depends_on_task_id: null,
+            workflow_name: "sdd",
+            model_preset: null,
+            role_overrides_json: null,
+            verification_evidence_json: null,
+            source_issue_number: null,
+            source_issue_url: null,
+            verification_evidence: null,
+            pending_decision: null,
+          },
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    const { router } = renderLaunchSheet();
+
+    await user.click(screen.getByRole("button", { name: "Confirmar y lanzar" }));
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/tasks/task-default-1/thread");
+    });
+
+    expect(capturedBody).toEqual({
+      workflow_name: "sdd",
+      model_preset: null,
+      role_overrides: null,
+      pause_after_spec: false,
+    });
+  });
+
+  it("displays an inline alert and stays open when confirm fails", async () => {
+    server.use(
+      http.post("/api/discovery/sessions/disc-b38c6153/confirm", () =>
+        HttpResponse.json({ detail: "Discovery session has an operation in flight." }, { status: 409 }),
+      ),
+    );
+
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    renderLaunchSheet(onClose);
+
+    await user.click(screen.getByRole("button", { name: "Confirmar y lanzar" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Discovery session has an operation in flight.",
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

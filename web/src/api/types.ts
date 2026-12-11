@@ -1,0 +1,325 @@
+import type { TaskStatus } from "@/domain/status";
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  mode: string;
+}
+
+export interface LogoutResponse {
+  authenticated: boolean;
+}
+
+export interface HealthResponse {
+  status: string;
+}
+
+export interface RepoEntry {
+  alias: string;
+  path: string;
+}
+
+export interface WorkflowStageConfig {
+  id: string;
+  kind: string;
+  enabled: boolean;
+  role: string | null;
+  skills: string[];
+  commands: string[];
+  read_only: boolean;
+  on_failure_goto: string | null;
+  on_escalate_goto: string | null;
+  max_retries: number;
+  require_approval: boolean;
+  prompt_instructions: string | null;
+  decision_gate: boolean;
+  inject_context_brief: boolean;
+  audit_verdict: boolean | null;
+  risk_tiered_review: boolean;
+  handoff_output: boolean;
+}
+
+export interface WorkflowProfile {
+  name: string;
+  description: string;
+  source: string;
+  stages?: WorkflowStageConfig[];
+}
+
+export interface RoleRouting {
+  runner: string;
+  model: string;
+}
+
+export interface EffectiveRoleSetting {
+  runner: string;
+  model: string;
+  source: string;
+}
+
+export interface ModelPreset {
+  name: string;
+  description: string;
+  roles: Record<string, RoleRouting>;
+}
+
+export interface EffectiveModelSettings {
+  active_preset: string | null;
+  roles: Record<string, EffectiveRoleSetting>;
+}
+
+export interface MetaResponse {
+  repos: RepoEntry[];
+  workflows: WorkflowProfile[];
+  default_workflow: string;
+  presets: Record<string, ModelPreset>;
+  model_catalog: Record<string, string[]>;
+  registered_runners: string[];
+  effective_settings: EffectiveModelSettings;
+}
+
+export interface PatchModelSettingsBody {
+  active_preset?: string | null;
+  clear_preset?: boolean;
+  role_overrides?: Record<string, RoleRouting | null> | null;
+  reset_role_overrides?: boolean;
+}
+
+export interface WorkflowMetricsSummary {
+  workflow_name: string;
+  total_tasks: number;
+  completed_tasks: number;
+  failed_tasks: number;
+  cancelled_tasks: number;
+  active_tasks: number;
+  success_rate: number;
+  total_cost_usd: number;
+  avg_cost_usd: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cached_tokens: number;
+  avg_duration_sec: number;
+  avg_step_runs: number;
+}
+
+export interface MetricsResponse {
+  metrics: WorkflowMetricsSummary[];
+}
+
+export interface MetricsFilters {
+  repo?: string;
+  workflow?: string;
+}
+
+export interface PendingDecision {
+  summary: string;
+  affected_adrs: string[];
+  options: string[];
+  raw_block: string;
+}
+
+export interface CheckEvidenceItem {
+  command: string;
+  passed: boolean;
+  exit_code: number;
+  duration_sec: number;
+  error_excerpt: string | null;
+}
+
+export interface TamperingReport {
+  flagged: boolean;
+  deleted_test_files: string[];
+  modified_test_files: string[];
+  added_skip_markers: string[];
+  modified_check_configs: string[];
+  reasons: string[];
+}
+
+export interface ArtifactItem {
+  path: string;
+  kind: string;
+  mime_type: string | null;
+  size_bytes: number | null;
+  url?: string;
+}
+
+export interface VerificationEvidence {
+  stage_id: string;
+  checks: CheckEvidenceItem[];
+  all_checks_passed: boolean;
+  tampering: TamperingReport;
+  risk_level: string | null;
+  triggered_risk_rules: string[];
+  exception_summary: string | null;
+  artifacts: ArtifactItem[];
+  recorded_at: string;
+}
+
+export interface TaskRecord {
+  task_id: string;
+  repo_path: string;
+  title: string;
+  status: TaskStatus;
+  current_stage: string;
+  paused_from_stage: string | null;
+  retry_after: string | null;
+  worktree_path: string | null;
+  branch_name: string | null;
+  error: string | null;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cached_tokens: number;
+  total_cost_usd: number;
+  created_at: string;
+  updated_at: string;
+  pr_url: string | null;
+  context_brief: string | null;
+  pause_after_spec: boolean;
+  pending_decision_json: string | null;
+  depends_on_task_id: string | null;
+  workflow_name: string;
+  model_preset: string | null;
+  role_overrides_json: string | null;
+  verification_evidence_json: string | null;
+  source_issue_number: number | null;
+  source_issue_url: string | null;
+  verification_evidence: VerificationEvidence | null;
+  pending_decision: PendingDecision | null;
+}
+
+export interface StepRunRecord {
+  id: number;
+  task_id: string;
+  stage_id: string;
+  role: string | null;
+  runner: string | null;
+  model: string | null;
+  attempt: number;
+  exit_code: number;
+  status: string;
+  duration_sec: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cost_usd: number;
+  summary: string | null;
+  error: string | null;
+  created_at: string;
+}
+
+export interface TaskDetailResponse {
+  task: TaskRecord;
+  step_runs: StepRunRecord[];
+  verification_evidence: VerificationEvidence | null;
+  pending_decision: PendingDecision | null;
+  artifacts: ArtifactItem[];
+}
+
+export interface TaskListResponse {
+  tasks: TaskRecord[];
+}
+
+export interface TaskListFilters {
+  status?: TaskStatus | "";
+  repo?: string;
+  limit?: number;
+}
+
+export interface CreateTaskBody {
+  repo_alias: string;
+  title: string;
+  workflow_name?: string | null;
+  model_preset?: string | null;
+  role_overrides?: Record<string, RoleRouting> | null;
+  pause_after_spec?: boolean;
+  depends_on_task_id?: string | null;
+  context_brief?: string | null;
+}
+
+export interface FeedbackBody {
+  message: string;
+  target_stage?: string | null;
+}
+
+export interface TaskQuestionAnswer {
+  task_id: string;
+  answer: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cost_usd: number;
+  runner: string;
+  model: string;
+}
+
+export interface TaskDiffResponse {
+  task_id: string;
+  source: string;
+  diff: string;
+}
+
+export interface TaskArtifactsResponse {
+  task_id: string;
+  artifacts: ArtifactItem[];
+}
+
+export type DiscoveryStatus = "ACTIVE" | "CONFIRMED" | "DISCARDED";
+
+export interface DiscoveryTurn {
+  role: string;
+  content: string;
+  created_at: string;
+}
+
+export interface DiscoverySessionRecord {
+  session_id: string;
+  chat_id: number;
+  repo_alias: string;
+  repo_path: string;
+  initial_idea: string;
+  status: DiscoveryStatus;
+  turns: DiscoveryTurn[];
+  latest_brief: string | null;
+  created_task_id: string | null;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cached_tokens: number;
+  total_cost_usd: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DiscoverySessionListResponse {
+  sessions: DiscoverySessionRecord[];
+}
+
+export interface DiscoverySessionFilters {
+  status?: DiscoveryStatus | "";
+  limit?: number;
+}
+
+export interface CreateDiscoveryBody {
+  repo_alias: string;
+  initial_idea: string;
+  chat_id?: number;
+}
+
+export interface DiscoverySessionResponse {
+  session: DiscoverySessionRecord;
+}
+
+export interface DiscoveryReplyResponse {
+  session: DiscoverySessionRecord;
+  reply: string;
+}
+
+export interface DiscoveryConfirmBody {
+  pause_after_spec?: boolean;
+  workflow_name?: string | null;
+  model_preset?: string | null;
+  role_overrides?: Record<string, RoleRouting> | null;
+}
+
+export interface DiscoveryConfirmResponse {
+  session: DiscoverySessionRecord;
+  task: TaskRecord;
+}
