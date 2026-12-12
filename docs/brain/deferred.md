@@ -37,3 +37,6 @@
 7. **Empaquetado universal "clonar y listo" de las dos capas de dependencias en `verify_docker`**:
    - Separar limpiamente la **Capa 1** (herramientas de la fábrica: `compass-harness` instalable desde PyPI/Git, imagen base oficial con Playwright) de la **Capa 2** (dependencias propias de cada repo objetivo como `pyproject.toml` o `package-lock.json`, sin reconstruir imágenes a mano ni depender de overlays locales).
    - Ver análisis detallado de opciones y criterio de diseño en [`docs/VERIFY_DEPENDENCY_PACKAGING.md`](../VERIFY_DEPENDENCY_PACKAGING.md).
+8. **Reintento de tareas `FAILED` desde la etapa fallida (`factory retry` + botón en PWA/Telegram)**:
+   - Hoy `TaskStatus.FAILED` es terminal (`feedback` solo aplica a `AWAITING_APPROVAL`), por lo que un fallo externo recuperable al final del pipeline (p. ej. permisos/red en `pr_delivery` o `git_sync` dentro de `risk_gate`) impide reanudar la tarea desde `current_stage` conservando el worktree y los tokens ya invertidos.
+   - Objetivo: añadir transición controlada `FAILED -> QUEUED` (`factory retry <task-id> [--stage <stage_id>]`, endpoint en Control Center API y botón "Reintentar" en la PWA y Telegram).
