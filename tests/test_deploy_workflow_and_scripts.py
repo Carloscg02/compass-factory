@@ -6,6 +6,7 @@ import stat
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -17,6 +18,16 @@ VPS_REMOTE_SCRIPT = PROJECT_ROOT / "scripts" / "vps_remote_deploy.sh"
 def _write_executable(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+@pytest.fixture(autouse=True)
+def isolate_service_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never use the host's sudo. Individual tests may provide their own stub first."""
+    guard = tmp_path / "test-tools"
+    guard.mkdir()
+    for name in ("sudo", "systemctl"):
+        _write_executable(guard / name, "#!/bin/sh\nexit 1\n")
+    monkeypatch.setenv("PATH", f"{guard}:{os.environ['PATH']}")
 
 
 def test_deploy_workflow_triggers_concurrency_build_and_security_invariants() -> None:
