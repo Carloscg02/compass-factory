@@ -275,3 +275,53 @@ def test_docker_config_rejects_invalid_and_insecure_values(
 
     with pytest.raises(ConfigLoadError):
         load_factory_config(repo)
+
+
+@pytest.mark.parametrize("runner", ['"  "', "null", "false", "[]"])
+def test_explicit_mount_runner_must_be_nonempty_string(tmp_path: Path, runner: str) -> None:
+    (tmp_path / "factory.yaml").write_text(
+        f"""
+docker:
+  extra_mounts:
+    - source: /opt/session
+      target: /root/.codex
+      runner: {runner}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigLoadError, match="runner"):
+        load_factory_config(tmp_path)
+
+
+def test_codex_rootless_setfcap_only_from_global_config(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert load_factory_config(repo).docker.codex_rootless_setfcap is False
+    global_yaml = tmp_path / "global.yaml"
+    settings = 'docker: {user: "0:0", codex_rootless_setfcap: true}\n'
+    global_yaml.write_text(settings)
+    local_yaml = repo / "factory.yaml"
+    local_yaml.write_text("docker: {memory_limit: 2g}\n")
+    assert load_factory_config(repo, global_yaml).docker.codex_rootless_setfcap is True
+    local_yaml.write_text(settings)
+    with pytest.raises(ConfigLoadError, match="codex_rootless_setfcap"):
+        load_factory_config(repo)
+    local_yaml.write_text("docker: {binary: other}\n")
+    with pytest.raises(ConfigLoadError, match="codex_rootless_setfcap"):
+        load_factory_config(repo, global_yaml)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        'user: "0:0", codex_rootless_setfcap: "false"',
+        "codex_rootless_setfcap: 1",
+        "codex_rootless_setfcap: true",
+        'user: "1000:1000", codex_rootless_setfcap: true',
+    ],
+)
+def test_invalid_codex_rootless_config(tmp_path: Path, settings: str) -> None:
+    global_yaml = tmp_path / "global.yaml"
+    global_yaml.write_text(f"docker: {{{settings}}}\n")
+    with pytest.raises(ConfigLoadError, match="codex_rootless_setfcap"):
+        load_factory_config(tmp_path, global_yaml)

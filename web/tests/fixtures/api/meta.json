@@ -500,6 +500,10 @@
       "fast",
       "pro"
     ],
+    "codex": [
+      "default",
+      "gpt-6-luna"
+    ],
     "opencode": [
       "fast",
       "sonnet"
@@ -507,6 +511,7 @@
   },
   "registered_runners": [
     "agy",
+    "codex",
     "opencode"
   ],
   "effective_settings": {

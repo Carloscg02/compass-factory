@@ -177,3 +177,29 @@ test.describe("Fábrica space", () => {
     await expectHealthyView(page, "factory-empty", guard);
   });
 });
+
+test("Fábrica saves Codex model and reasoning independently", async ({ page }) => {
+  const meta = structuredClone(META_FIXTURE);
+  const controller = await mockApi(page, {
+    "GET /api/meta": () => ({ body: meta }),
+    "PATCH /api/settings/models": (req) => {
+      const body = req.bodyJson as {
+        role_overrides: { builder: { runner: string; model: string } };
+      };
+      meta.effective_settings.roles.builder = {
+        ...body.role_overrides.builder,
+        source: "override",
+      };
+      return { body: meta.effective_settings };
+    },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto("/factory");
+  await page.getByLabel("Runner para builder").selectOption("codex");
+  await page.getByLabel("Modelo para builder").selectOption("gpt-6-luna");
+  await page.getByLabel("Razonamiento para builder").selectOption("medium");
+  await expect.poll(() =>
+    controller.requests.filter((r) => r.method === "PATCH").at(-1)?.bodyJson,
+  ).toEqual({ role_overrides: { builder: { runner: "codex", model: "gpt-6-luna@medium" } } });
+  await expectHealthyView(page, "factory-codex", guard);
+});

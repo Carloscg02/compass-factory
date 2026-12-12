@@ -68,7 +68,7 @@ def _parse_codex_ndjson(stdout: str) -> ParsedCliPayload:
     output_tokens = 0
     cached_tokens = 0
     cost_usd = 0.0
-    is_error = False
+    reconnect_message: str | None = None
     error_message: str | None = None
     json_events_seen = 0
 
@@ -89,22 +89,31 @@ def _parse_codex_ndjson(stdout: str) -> ParsedCliPayload:
         if event_type == "item.completed":
             item = event.get("item")
             if isinstance(item, dict) and item.get("type") in {"agent_message", "message"}:
-                text_chunks.extend(_extract_text_from_item(item))
+                # Codex emits progress updates as separate agent messages.
+                # Only the last message belongs in the downstream stage prompt.
+                if item.get("phase") != "commentary":
+                    text_chunks = _extract_text_from_item(item)
         elif event_type == "message":
-            text_chunks.extend(_extract_text_from_item(event))
+            text_chunks = _extract_text_from_item(event)
         elif event_type == "turn.completed":
+            # A successful turn supersedes transient reconnect notifications.
+            reconnect_message = None
             in_tok, out_tok, cached_tok, ev_cost = _extract_usage_metrics(event)
             input_tokens += in_tok
             output_tokens += out_tok
             cached_tokens += cached_tok
             cost_usd += ev_cost
         elif event_type in {"error", "turn.failed"} or event.get("error"):
-            is_error = True
             raw_err = event.get("error") or event.get("message")
-            if raw_err:
-                error_message = _extract_codex_error_message(raw_err)
-            elif error_message is None:
-                error_message = f"codex emitted {event_type or 'error'} event"
+            message = (
+                _extract_codex_error_message(raw_err)
+                if raw_err
+                else f"codex emitted {event_type or 'error'} event"
+            )
+            if event_type == "error" and message.startswith("Reconnecting"):
+                reconnect_message = message
+            else:
+                error_message = message
 
         if event_type != "turn.completed" and isinstance(event.get("usage"), dict):
             in_tok, out_tok, cached_tok, ev_cost = _extract_usage_metrics(event)
@@ -114,13 +123,16 @@ def _parse_codex_ndjson(stdout: str) -> ParsedCliPayload:
             cost_usd += ev_cost
 
     output = "\n".join(text_chunks) if json_events_seen > 0 else stdout.strip()
+    error_message = error_message or reconnect_message
+    if json_events_seen and not output.strip() and not error_message:
+        error_message = "Codex returned no final message."
     return ParsedCliPayload(
         output=output,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cached_tokens=cached_tokens,
         cost_usd=cost_usd,
-        is_error=is_error,
+        is_error=error_message is not None or not output.strip(),
         error_message=error_message,
     )
 
@@ -154,17 +166,20 @@ class CodexCliRunner:
             self._binary,
             "exec",
             "--json",
+            "--ephemeral",
             "-C",
             str(request.workspace_dir),
             "--sandbox",
             sandbox_mode,
         ]
-        if not request.read_only:
-            cmd.append("--full-auto")
         model = request.model.strip()
+        base_model, _, effort = model.rpartition("@")
+        if base_model and effort in {"low", "medium", "high", "xhigh"}:
+            model = base_model
+            cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
         if model and model != "default":
             cmd.extend(["-m", model])
-        cmd.append(request.prompt)
+        cmd.extend(["--", request.prompt])
         return cmd
 
     def run(self, request: RunRequest) -> RunResult:

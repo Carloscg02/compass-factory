@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from collections.abc import Mapping, Sequence
@@ -18,6 +19,7 @@ from compass_factory.core.models import (
     DockerRunnerConfig,
     RunRequest,
     RunResult,
+    RunStatus,
     VerifyDockerConfig,
 )
 
@@ -158,9 +160,12 @@ def collect_container_env(
 def append_valid_extra_mounts(
     cmd: list[str],
     extra_mounts: Sequence[DockerMountSpec],
+    runner: str | None = None,
 ) -> None:
     """Append safe absolute bind mounts, dropping forbidden or relative paths in runtime."""
     for mount in extra_mounts:
+        if mount.runner is not None and mount.runner != runner:
+            continue
         source = mount.source.strip()
         target = mount.target.strip()
         if (
@@ -185,6 +190,7 @@ def build_hardened_container_prefix(
     workspace_mode: str,
     git_common_mode: str,
     shm_size: str | None = None,
+    runner: str | None = None,
 ) -> list[str]:
     """Build hardened `docker run` flags, workspace mount, git worktree mount, and extra_mounts."""
     host_workspace = resolve_host_workspace(workspace_dir)
@@ -231,8 +237,12 @@ def build_hardened_container_prefix(
     if common_git_dir is not None and not is_forbidden_mount_path(str(common_git_dir)):
         cmd.extend(["-v", f"{common_git_dir}:{common_git_dir}:{git_common_mode}"])
 
-    append_valid_extra_mounts(cmd, config.extra_mounts)
+    append_valid_extra_mounts(cmd, config.extra_mounts, runner)
     return cmd
+
+
+class RootlessDockerRequiredError(RuntimeError):
+    """Codex requested SETFCAP without a verified rootless daemon."""
 
 
 class DockerAgentRunner:
@@ -279,6 +289,22 @@ class DockerAgentRunner:
             request.env_overrides,
         )
 
+    def _is_rootless(self, cwd: Path) -> bool:
+        """Check the target daemon at launch time, never from a cached result."""
+        try:
+            probe = execute_subprocess(
+                cmd=[self._docker_binary, "info", "--format", "{{json .SecurityOptions}}"],
+                cwd=cwd,
+                timeout_sec=self._config.cleanup_timeout_sec,
+                env_overrides=self._host_docker_env(),
+            )
+            if probe.exit_code != 0 or probe.timed_out or probe.not_found or probe.error:
+                return False
+            options = json.loads(probe.stdout)
+        except (OSError, ValueError):
+            return False
+        return isinstance(options, list) and "name=rootless" in options
+
     def build_docker_command(self, request: RunRequest, container_name: str) -> list[str]:
         """Build hardened `docker run` CLI vector wrapping the inner runner command."""
         mode = "ro" if request.read_only else "rw"
@@ -289,7 +315,15 @@ class DockerAgentRunner:
             workspace_dir=request.workspace_dir,
             workspace_mode=mode,
             git_common_mode=mode,
+            runner=self.name,
         )
+
+        if self.name == "codex" and self._config.codex_rootless_setfcap:
+            if self._config.user != "0:0" or not self._is_rootless(request.workspace_dir):
+                raise RootlessDockerRequiredError(
+                    "Codex SETFCAP requires user 0:0 and confirmed rootless Docker (docker info)."
+                )
+            cmd.append("--cap-add=SETFCAP")
 
         for key, value in self._build_container_env(request).items():
             cmd.extend(["-e", f"{key}={value}"])
@@ -317,7 +351,17 @@ class DockerAgentRunner:
     def run(self, request: RunRequest) -> RunResult:
         """Execute one isolated agent turn inside an ephemeral Docker container."""
         container_name = f"compass-turn-{uuid.uuid4().hex[:12]}"
-        cmd = self.build_docker_command(request, container_name=container_name)
+        try:
+            cmd = self.build_docker_command(request, container_name=container_name)
+        except RootlessDockerRequiredError as exc:
+            return RunResult(
+                status=RunStatus.ERROR,
+                exit_code=125,
+                output="",
+                error=str(exc),
+                runner=self.name,
+                model=request.model,
+            )
         host_env = self._host_docker_env()
         if request.on_output_line is not None:
             outcome = execute_subprocess(

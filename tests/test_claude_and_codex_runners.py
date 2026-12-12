@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from compass_factory.adapters.claude_runner import ClaudeCliRunner
 from compass_factory.adapters.codex_runner import CodexCliRunner
 from compass_factory.adapters.docker_runner import DockerAgentRunner
@@ -31,6 +33,8 @@ def test_claude_runner_write_mode_flags_cwd_stdin_and_json_parsing(tmp_path: Pat
         f"""
 import json, os, sys
 from pathlib import Path
+
+import pytest
 
 Path({str(capture_file)!r}).write_text(json.dumps({{
     "argv": sys.argv[1:],
@@ -114,6 +118,8 @@ def test_claude_runner_read_only_default_model_errors_cooldown_timeout_and_missi
         f"""
 import json, sys
 from pathlib import Path
+
+import pytest
 
 Path({str(capture_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
 print(json.dumps({{
@@ -229,6 +235,8 @@ def test_codex_runner_write_mode_flags_cwd_and_ndjson_parsing(tmp_path: Path) ->
 import json, os, sys
 from pathlib import Path
 
+import pytest
+
 Path({str(capture_file)!r}).write_text(json.dumps({{
     "argv": sys.argv[1:],
     "cwd": os.getcwd(),
@@ -266,7 +274,7 @@ print(json.dumps({{
     result = runner.run(
         RunRequest(
             workspace_dir=workspace,
-            prompt="implement endpoint",
+            prompt="--implement endpoint",
             model="gpt-5-codex",
             timeout_sec=120,
             read_only=False,
@@ -277,21 +285,22 @@ print(json.dumps({{
     assert captured["argv"] == [
         "exec",
         "--json",
+        "--ephemeral",
         "-C",
         str(workspace),
         "--sandbox",
         "workspace-write",
-        "--full-auto",
         "-m",
         "gpt-5-codex",
-        "implement endpoint",
+        "--",
+        "--implement endpoint",
     ]
     assert Path(captured["cwd"]).resolve() == workspace.resolve()
     assert captured["stdin"] == ""
 
     assert result.status == RunStatus.SUCCESS
     assert result.exit_code == 0
-    assert result.output == "Implemented part 1.\nImplemented part 2."
+    assert result.output == "Implemented part 2."
     assert result.input_tokens == 2200
     assert result.output_tokens == 510
     assert result.cached_tokens == 1100
@@ -312,6 +321,8 @@ def test_codex_runner_read_only_default_model_turn_failed_cooldown_timeout_and_m
         f"""
 import json, sys
 from pathlib import Path
+
+import pytest
 
 Path({str(capture_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
 print(json.dumps({{
@@ -336,10 +347,12 @@ print(json.dumps({{
     assert argv == [
         "exec",
         "--json",
+        "--ephemeral",
         "-C",
         str(workspace),
         "--sandbox",
         "read-only",
+        "--",
         "audit diff",
     ]
     assert ro_result.status == RunStatus.SUCCESS
@@ -413,6 +426,8 @@ def test_default_registry_and_docker_wrapping_for_claude_and_codex(tmp_path: Pat
         f"""
 import json, sys
 from pathlib import Path
+
+import pytest
 
 argv = sys.argv[1:]
 with Path({str(capture_file)!r}).open("a", encoding="utf-8") as fh:
@@ -555,3 +570,75 @@ print(json.dumps([
     assert cd_res.status == RunStatus.COOLDOWN
     assert cd_res.retry_after_sec == 45
     assert "429" in (cd_res.error or "")
+
+
+def test_codex_final_response_excludes_progress_and_recovered_errors(tmp_path: Path) -> None:
+    stub = _write_executable_stub(
+        tmp_path / "codex_progress.py",
+        """
+import json
+print(json.dumps({"type": "error", "message": "Reconnecting... 1/5"}))
+for text in ["Checking the diff", "VERDICT: APPROVED"]:
+    print(json.dumps({
+        "type": "item.completed",
+        "item": {"type": "agent_message", "text": text},
+    }))
+print(json.dumps({"type": "turn.completed"}))
+""",
+    )
+    result = CodexCliRunner(binary=str(stub)).run(
+        RunRequest(workspace_dir=tmp_path, prompt="audit", timeout_sec=10)
+    )
+    assert result.status == RunStatus.SUCCESS
+    assert result.output == "VERDICT: APPROVED"
+    assert "Checking the diff" in result.raw_stdout
+
+
+def test_codex_progress_only_is_not_a_valid_response(tmp_path: Path) -> None:
+    stub = _write_executable_stub(
+        tmp_path / "codex_incomplete.py",
+        """
+import json
+print(json.dumps({
+    "type": "item.completed",
+    "item": {"type": "agent_message", "phase": "commentary", "text": "Checking"},
+}))
+""",
+    )
+    result = CodexCliRunner(binary=str(stub)).run(
+        RunRequest(workspace_dir=tmp_path, prompt="audit", timeout_sec=10)
+    )
+    assert result.status == RunStatus.ERROR
+    assert result.output == ""
+
+
+def test_codex_reconnect_cannot_mask_permanent_error() -> None:
+    result = CodexCliRunner().parse_stdout(
+        """
+{"type":"error","message":"Model unavailable"}
+{"type":"error","message":"Reconnecting... 1/5"}
+{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}
+{"type":"turn.completed"}
+"""
+    )
+    assert result.is_error
+    assert result.error_message == "Model unavailable"
+
+
+@pytest.mark.parametrize(
+    ("model", "options"),
+    [
+        ("default", []),
+        ("gpt-6-luna", ["-m", "gpt-6-luna"]),
+        ("gpt-6-luna@preview", ["-m", "gpt-6-luna@preview"]),
+        ("default@low", ["-c", 'model_reasoning_effort="low"']),
+        ("default@medium", ["-c", 'model_reasoning_effort="medium"']),
+        ("gpt-6-luna@high", ["-c", 'model_reasoning_effort="high"', "-m", "gpt-6-luna"]),
+        ("gpt-6-sol@xhigh", ["-c", 'model_reasoning_effort="xhigh"', "-m", "gpt-6-sol"]),
+    ],
+)
+def test_codex_reasoning_effort(tmp_path: Path, model: str, options: list[str]) -> None:
+    command = CodexCliRunner().build_command(
+        RunRequest(workspace_dir=tmp_path, prompt="inspect", model=model)
+    )
+    assert command[command.index("--sandbox") + 2 :] == [*options, "--", "inspect"]

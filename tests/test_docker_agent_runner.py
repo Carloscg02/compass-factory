@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from compass_factory.adapters.agy_runner import AgyCliRunner
+from compass_factory.adapters.codex_runner import CodexCliRunner
+from compass_factory.adapters.config_loader import load_factory_config
 from compass_factory.adapters.docker_runner import (
     SECRET_ENV_DENYLIST,
     DockerAgentRunner,
@@ -546,3 +548,79 @@ def test_docker_runner_binary_and_docker_host_isolation(
     assert calls[2]["cmd"][0] == "docker-custom"
     assert calls[2]["env_overrides"] == {"DOCKER_HOST": "unix:///run/user/2000/podman.sock"}
 
+
+
+def test_only_selected_runner_receives_session_mount(tmp_path: Path) -> None:
+    (tmp_path / "factory.yaml").write_text(
+        """
+docker:
+  enabled: true
+  extra_mounts:
+    - {source: /opt/session, target: /root/.codex, runner: codex}
+    - {source: /opt/tools, target: /tools, read_only: true}
+""",
+        encoding="utf-8",
+    )
+    config = load_factory_config(tmp_path).docker
+    req = RunRequest(workspace_dir=tmp_path, prompt="check")
+    codex = DockerAgentRunner(CodexCliRunner(), config).build_docker_command(req, "codex-test")
+    agy = DockerAgentRunner(AgyCliRunner(), config).build_docker_command(req, "agy-test")
+    assert "/opt/session:/root/.codex:rw" in codex
+    assert all("/opt/session" not in arg for arg in agy)
+    assert "/opt/tools:/tools:ro" in codex and "/opt/tools:/tools:ro" in agy
+
+
+def test_rootless_cap_only_for_codex_on_verified_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+
+    def docker(cmd, cwd, timeout_sec, env_overrides):
+        calls.append((cmd, env_overrides))
+        stdout = '["name=seccomp,profile=builtin","name=rootless"]' if cmd[1] == "info" else "ok"
+        return SubprocessOutcome(0, stdout, "", 0, False, False, None)
+
+    monkeypatch.setattr("compass_factory.adapters.docker_runner.execute_subprocess", docker)
+    config = DockerRunnerConfig(
+        user="0:0", codex_rootless_setfcap=True, docker_host="unix:///run/user/1002/docker.sock"
+    )
+    request = RunRequest(workspace_dir=tmp_path, prompt="hi")
+    result = DockerAgentRunner(CodexCliRunner(), config).run(request)
+    assert result.status == RunStatus.SUCCESS
+    assert len(calls) == 2
+    (probe, probe_env), (cmd, run_env) = calls
+    assert probe == ["docker", "info", "--format", "{{json .SecurityOptions}}"]
+    assert probe_env == run_env == {"DOCKER_HOST": config.docker_host}
+    assert "--cap-add=SETFCAP" in cmd and "--cap-drop=ALL" in cmd
+    assert "no-new-privileges:true" in cmd and "--sandbox" in cmd
+    for inner, cfg in [(AgyCliRunner(), config), (CodexCliRunner(), DockerRunnerConfig())]:
+        calls.clear()
+        DockerAgentRunner(inner, cfg).run(request)
+        assert len(calls) == 1
+        assert "--cap-add=SETFCAP" not in calls[0][0]
+
+
+@pytest.mark.parametrize(
+    ("user", "stdout", "code"),
+    [
+        ("0:0", '["name=not-rootless"]', 0),
+        ("0:0", '["name=rootless"]', 1),
+        ("0:0", "malformed", 0),
+        ("0:0", '"name=rootless"', 0),
+        ("1:1", '["name=rootless"]', 0),
+    ],
+)
+def test_codex_rootless_preflight_rejects_unconfirmed_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user: str, stdout: str, code: int
+) -> None:
+    def docker(cmd, cwd, timeout_sec, env_overrides):
+        assert cmd[1] == "info"
+        return SubprocessOutcome(code, stdout, "", 0, False, False, None)
+
+    monkeypatch.setattr("compass_factory.adapters.docker_runner.execute_subprocess", docker)
+    config = DockerRunnerConfig(user=user, codex_rootless_setfcap=True)
+    result = DockerAgentRunner(CodexCliRunner(), config).run(
+        RunRequest(workspace_dir=tmp_path, prompt="hi")
+    )
+    assert result.status == RunStatus.ERROR
+    assert "rootless" in (result.error or "")

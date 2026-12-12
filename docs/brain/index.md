@@ -7,7 +7,7 @@
 ## 1. Identidad del Proyecto
 - **Nombre**: `compass-factory`
 - **Objetivo**: Software Factory remota autonoma, auditable y de bajo presupuesto alineada con compass-harness y centro de control personal
-- **Stack Tecnologico**: `Python 3.12, SQLite (WAL), Git Worktrees, Docker ARM64, Telegram Bot, Antigravity CLI (agy) / OpenCode / DeepSeek`
+- **Stack Tecnologico**: `Python 3.12, SQLite (WAL), Git Worktrees, Docker ARM64, Telegram Bot, Antigravity CLI (agy) / OpenCode / DeepSeek / Codex`
 - **Dominio**: Autonomous AI Software Factories, Multi-Agent Orchestration & Distributed Systems
 
 ---
@@ -30,7 +30,7 @@
 ## 3. Modulos del Sistema (`modules/`)
 Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 - **[`modules/config-and-task-store.md`](modules/config-and-task-store.md)** — CLI `factory` (*thin client*), pipeline enchufable de 2 niveles (`TaskStatus` + `PipelineStageConfig`), `CascadeConfigLoader` (`factory.yaml` + `docs/brain/architecture.md`) y cola transaccional `SqliteTaskStore` (WAL).
-- **[`modules/worktree-and-agent-runners.md`](modules/worktree-and-agent-runners.md)** — Aislamiento `GitWorktreeManager` (`factory/<task-id>` + `worktree_setup_cmd` con rollback), `RunnerRegistry`, detección `COOLDOWN`/`429` y adaptadores `AgyCliRunner` / `OpenCodeCliRunner`.
+- **[`modules/worktree-and-agent-runners.md`](modules/worktree-and-agent-runners.md)** — [Codex en VPS y autenticación](modules/worktree-and-agent-runners.md#codex-en-el-vps), aislamiento `GitWorktreeManager` (`factory/<task-id>` + `worktree_setup_cmd` con rollback), `RunnerRegistry`, detección `COOLDOWN`/`429` y adaptadores `AgyCliRunner` / `OpenCodeCliRunner`.
 - **[`modules/sdd-pipeline-orchestrator.md`](modules/sdd-pipeline-orchestrator.md)** — Orquestador `SddPipelineOrchestrator`, `RiskGate` determinista, `SubprocessChecker`, guardarraíl `read_only` con restauración de snapshot y CLI `factory run`/`resume`/`logs`.
 - **[`modules/worker-daemon-and-governance.md`](modules/worker-daemon-and-governance.md)** — Daemon `FactoryWorker` (`concurrency=1`, multi-repo y parada elegante), recuperación `recover_stale_running_tasks`, checkpoints `require_approval`, gobernanza interactiva (`approve`, `feedback`, `cancel`) y puerto `NotifierPort` (`JsonlFileNotifier`).
 - **[`modules/remote-delivery-and-telegram-bot.md`](modules/remote-delivery-and-telegram-bot.md)** — Entrega remota GitHub (`PrDeliveryPort` / `GhPrDelivery` sin `--force`, Draft PR en `HIGH_RISK`, `auto_merge_low_risk`), cliente stdlib `UrllibTelegramClient`, `TelegramNotifier` + `CompositeNotifier`, servicio bidireccional `TelegramBotService` (*fail-closed*) y CLI `factory telegram` / `factory worker --telegram-notify` / `factory run --pr`.
@@ -71,6 +71,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 - [x] **Spec 15 (`15-control-center-pwa-ui`)**: UI Design Gate (`docs/brain/design.md` + `e2e_cmd` Playwright *Agent Eyes*) y PWA instalable `kband` en `web/` (React 19 + Vite 8 + TypeScript + Tailwind v4 + `vite-plugin-pwa`, compilado a `web/dist/` servido por `factory serve`): `Atención` (ADR/aprobación/live SSE), detalle `Hilo`/`Diff`/`Evidencias` + compositor dual, `Discovery` multi-hilo y `Fábrica` ([Spec](../../specs/15-control-center-pwa-ui/spec.md)).
 - [x] **Spec 16 (`16-isolated-docker-verify`)**: Aislamiento de etapa `verify` / `check` en contenedores efímeros con `DockerChecker` (`VerifyDockerConfig` global/por repo, fallback multi-repo, `network: none`, `--shm-size`, `COMPASS_ARTIFACTS_DIR`, `binary`/`docker_host` para Docker Rootless dedicado e imagen multi-arch `docker/Dockerfile.verify` Python + Node 22 + Playwright) ([Spec](../../specs/16-isolated-docker-verify/spec.md)).
 - [x] **Spec 17 (`17-backlog-management`)**: Backlog híbrido (`factory.db` + `docs/brain/backlog.md`) con Fases/Specs (1 nivel), CRUD + import read-only / export CLI, integración bidireccional con `Discovery` (`Guardar en Backlog` + desglose `---BACKLOG_SPLIT---`), lanzamiento directo a la fábrica con workflow/modelos/dependencias y 4.º espacio `Backlog` en PWA `kband` ([Spec](../../specs/17-backlog-management/spec.md)).
+
+- [x] **Codex en kband** · [18 · Integración](../../specs/18-codex/spec.md), [19 · Razonamiento por rol](../../specs/19-codex-effort/spec.md) y [20 · Docker rootless](../../specs/20-rootless-codex/spec.md).
 
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 

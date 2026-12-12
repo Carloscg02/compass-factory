@@ -195,6 +195,7 @@ def test_docker_checker_hardened_flags_worktree_artifacts_and_filtering(
         remove_container=True,
         seccomp_profile="/etc/seccomp/verify.json",
         extra_mounts=(
+            DockerMountSpec(source="/opt/session", target="/root/.codex", runner="codex"),
             DockerMountSpec(source="/var/run/docker.sock", target="/var/run/docker.sock"),
             DockerMountSpec(source="/opt/app/.env", target="/mnt/.env"),
             DockerMountSpec(source="/opt/app/.env.prod", target="/mnt/env"),
@@ -245,6 +246,7 @@ def test_docker_checker_hardened_flags_worktree_artifacts_and_filtering(
     assert f"{main_git.resolve()}:{main_git.resolve()}:ro" in mount_args
     assert f"{staging_dir}:/compass-artifacts:rw" in mount_args
     assert "/opt/web-node-modules:/opt/web-node-modules:ro" in mount_args
+    assert all("/opt/session" not in m for m in mount_args)
     assert all("docker.sock" not in m and ".env" not in m for m in mount_args)
     assert all("relative/src" not in m for m in mount_args)
 

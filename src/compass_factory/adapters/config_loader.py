@@ -565,11 +565,17 @@ def _parse_common_container_fields(
                     )
                 src = "" if item.get("source") is None else str(item.get("source")).strip()
                 tgt = "" if item.get("target") is None else str(item.get("target")).strip()
+                runner = item.get("runner")
+                if "runner" in item and (not isinstance(runner, str) or not runner.strip()):
+                    raise ConfigLoadError(
+                        f"'{section}.extra_mounts.runner' must be a non-empty string."
+                    )
                 parsed_mounts.append(
                     DockerMountSpec(
                         source=src,
                         target=tgt,
                         read_only=bool(item.get("read_only", False)),
+                        runner=runner.strip() if runner is not None else None,
                     )
                 )
             extra_mounts = tuple(parsed_mounts)
@@ -603,10 +609,23 @@ def _parse_common_container_fields(
     }
 
 
-def _parse_docker(prev: DockerRunnerConfig, raw: Any) -> DockerRunnerConfig:
+def _parse_docker(prev: DockerRunnerConfig, raw: Any, *, global_layer: bool) -> DockerRunnerConfig:
     """Merge and validate a docker YAML mapping onto an existing DockerRunnerConfig."""
     fields = _parse_common_container_fields(prev, raw, "docker")
-    docker_cfg = DockerRunnerConfig(**fields)
+    key = "codex_rootless_setfcap"
+    enabled = raw.get(key, prev.codex_rootless_setfcap)
+    if not isinstance(enabled, bool):
+        raise ConfigLoadError(f"'docker.{key}' must be a boolean.")
+    if enabled:
+        if not global_layer and (
+            key in raw
+            or fields["binary"] != prev.binary
+            or fields["docker_host"] != prev.docker_host
+        ):
+            raise ConfigLoadError(f"'docker.{key}' and its daemon must be configured globally.")
+        if fields["user"] != "0:0":
+            raise ConfigLoadError(f"'docker.{key}' requires docker.user = '0:0'.")
+    docker_cfg = DockerRunnerConfig(**fields, codex_rootless_setfcap=enabled)
     _validate_docker_config(docker_cfg)
     return docker_cfg
 
@@ -1069,6 +1088,7 @@ def _apply_yaml_layer(
     *,
     yaml_dir: Path | None = None,
     defer_stages: bool = False,
+    global_layer: bool = False,
 ) -> (
     tuple[FactoryConfig, tuple[PipelineStageConfig, ...] | None, list[dict[str, Any]]]
     | FactoryConfig
@@ -1210,7 +1230,7 @@ def _apply_yaml_layer(
 
     docker = config.docker
     if "docker" in data and data["docker"] is not None:
-        docker = _parse_docker(docker, data["docker"])
+        docker = _parse_docker(docker, data["docker"], global_layer=global_layer)
 
     verify_docker = config.verify_docker
     if "verify_docker" in data and data["verify_docker"] is not None:
@@ -1293,6 +1313,7 @@ def load_factory_config(
             config,
             _load_yaml_mapping(global_config_path),
             yaml_dir=global_config_path.parent,
+            global_layer=True,
             defer_stages=True,
         )
         assert isinstance(layer_result, tuple)

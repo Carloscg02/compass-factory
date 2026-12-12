@@ -32,3 +32,6 @@ Aislamiento fuerte por turno de ejecución de agentes CLI mediante el patrón **
 - `tests/test_docker_agent_runner.py` (6 casos: `CliAgentRunnerProtocol` con `AgyCliRunner`/`OpenCodeCliRunner`/runner futuro genérico, hardening flags, `seccomp_profile`, `:ro`/`:rw`, worktree `commondir`, denylist en runtime y `docker rm -f` en timeout).
 - `tests/test_docker_registry_and_cli.py` (3 casos: fallback nativo, wrapping condicional y propagación en `_build_orchestrator`/`telegram_command`/`_render_config_tables`).
 - `tests/test_dockerfile_runner.py` (1 caso: validación estática multi-arch, no-root y ausencia de secretos/hardcoding en `docker/Dockerfile.runner`).
+
+## Spec 20 · Codex en Docker rootless
+El paquete completo ARM64 incluye los ejecutables auxiliares que requiere Codex. Ver [instalación y montajes](../../DEPLOYMENT.md#codex-en-docker-arm64). Con `docker.codex_rootless_setfcap` global y usuario interno `0:0`, DockerAgentRunner verifica `name=rootless` mediante docker info antes de añadir SETFCAP al contenedor de Codex. Si no puede confirmarlo devuelve error 125. Los demás runners y DockerChecker conservan sus permisos anteriores. Cobertura en test_docker_config y test_docker_agent_runner.

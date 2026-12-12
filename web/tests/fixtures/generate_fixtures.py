@@ -163,7 +163,11 @@ def main() -> None:
                     roles={"spec_writer": RoleRoutingConfig(runner="agy", model="fast")},
                 ),
             },
-            model_catalog={"agy": ("fast", "pro"), "opencode": ("fast", "sonnet")},
+            model_catalog={
+                "agy": ("fast", "pro"),
+                "codex": ("default", "gpt-6-luna"),
+                "opencode": ("fast", "sonnet"),
+            },
         )
 
         store = SqliteTaskStore(db_path)
@@ -175,6 +179,7 @@ def main() -> None:
 
         registry = RunnerRegistry()
         registry.register("agy", _FakeRunner("agy"))
+        registry.register("codex", _FakeRunner("codex"))
         registry.register("opencode", _FakeRunner("opencode"))
 
         orchestrator = SddPipelineOrchestrator(

@@ -224,3 +224,57 @@ sudo systemctl status compass-worker compass-serve
 3. En **Safari (iPhone / iPad)**:
    - Entra en `https://app.tu-dominio.com`, autentícate y pulsa **Compartir → Añadir a pantalla de inicio**.
    - Verifica que aparece el icono monocromo **`K`** de `kband` y que al abrirlo desde el escritorio de iOS arranca en modo `standalone` sin barra de navegador.
+
+## Codex en Docker ARM64
+
+El adaptador se registra siempre. El selector de kband lee `model_catalog` de la configuración activa del servidor. Editar solo `factory.example.yaml` no actualiza la instalación.
+
+1. Como usuario del worker, descarga el paquete completo `codex-package-aarch64-unknown-linux-musl.tar.gz` de la [versión oficial](https://github.com/openai/codex/releases/tag/rust-v0.177.1). Comprueba el SHA-256 antes de instalarlo.
+
+   ```bash
+   set -eu
+   file=codex-package-aarch64-unknown-linux-musl.tar.gz
+   curl -fLsS "https://github.com/openai/codex/releases/download/rust-v0.177.1/$file" -o "$file"
+   echo "0524f51c4a8a70af7d34b233fe637fb766283b6aa9803f73d4d9bbf0d8cde305  $file" | sha256sum -c -
+   pkg="$HOME/.local/opt/codex-0.177.1"
+   mkdir -p "$pkg"
+   tar xzf "$file" -C "$pkg"
+   install -dm700 "$HOME/.codex"
+   "$pkg/bin/codex" login --device-auth
+   "$pkg/bin/codex" login status
+   ```
+
+2. Completa el [acceso por dispositivo](https://developers.openai.com/codex/auth/) con la cuenta destinada al worker. La sesión debe ser exclusiva de la fábrica. El directorio necesita escritura para renovarla. Limita la ejecución a repositorios de confianza, pues el contenedor de Codex tiene acceso a esa sesión.
+3. Haz una copia del YAML activo. Integra estos campos en los bloques existentes para Docker rootless con usuario interno `0:0`. Adapta el destino de la sesión a la carpeta personal del usuario interno si difiere. Pon también `runner: agy` o `runner: opencode` en los montajes privados de esos proveedores. Los montajes sin filtro se comparten.
+
+   ```yaml
+   docker:
+     user: "0:0"
+     # Solo en configuración global y con Docker rootless verificado.
+     codex_rootless_setfcap: true
+     extra_mounts:
+       - {runner: codex, source: /home/factory/.local/opt/codex-0.177.1/bin/codex, target: /usr/local/bin/codex, read_only: true}
+       - {runner: codex, source: /home/factory/.local/opt/codex-0.177.1/bin/codex-code-mode-host, target: /usr/local/bin/codex-code-mode-host, read_only: true}
+       - {runner: codex, source: /home/factory/.local/opt/codex-0.177.1/bin/codex-exec-server, target: /usr/local/bin/codex-exec-server, read_only: true}
+       - {runner: codex, source: /home/factory/.local/opt/codex-0.177.1/codex-path, target: /usr/local/codex-path, read_only: true}
+       - {runner: codex, source: /home/factory/.local/opt/codex-0.177.1/codex-resources, target: /usr/local/codex-resources, read_only: true}
+       - {runner: codex, source: /home/factory/.local/opt/codex-0.177.1/codex-package.json, target: /usr/local/codex-package.json, read_only: true}
+       - runner: codex
+         source: /home/factory/.codex
+         target: /root/.codex
+         read_only: false
+   model_catalog:
+     codex: [default, gpt-6-luna, gpt-6-sol]
+   ```
+
+   En este VPS Bubblewrap requiere SETFCAP para mapear el usuario interno 0. La opción es voluntaria y permite asignar capacidades a archivos dentro del entorno rootless. Actívala solo si es necesaria y limita el acceso a proyectos de confianza. Verifica una escritura real en un repositorio temporal antes de dar el runner por operativo.
+
+4. Comprueba los modelos disponibles para esa cuenta. El catálogo es explícito y requiere actualización manual. `default` delega la elección al CLI y puede consumir más cuota. Conserva los roles existentes para evitar cambiar el consumo global.
+5. Con la cola libre, reinicia los procesos que leen el YAML y comprueba `factory models` con la configuración del servicio. En kband abre Backlog, lanza una tarea de prueba y selecciona `codex` y el modelo en el rol deseado. En Fábrica los ajustes por rol son persistentes. Si falta el selector, actualiza la PWA y comprueba `registered_runners` y `model_catalog.codex` en la respuesta autenticada de `/api/meta`.
+6. Para revertir, restaura juntos el código, el YAML y la compilación web anteriores y reinicia los servicios. Una versión antigua puede ignorar el filtro por runner. Revoca la sesión con `codex logout` si retiras la integración.
+
+### Razonamiento por rol
+
+En Fábrica elige el runner Codex y, bajo el modelo, el nivel de razonamiento. En Backlog o Discovery puedes ajustar solo el lanzamiento actual. Automático conserva el valor del CLI. Ligero, Medio, Alto y Muy alto se traducen a `low`, `medium`, `high` y `xhigh`. Por ejemplo, la API guarda `gpt-6-luna@low` y el runner ejecuta `-m gpt-6-luna -c 'model_reasoning_effort="low"'`. El catálogo YAML conserva los nombres de modelo sin sufijo.
+
+Para verificar el acceso usa `codex login status` con el usuario del worker y repite en un contenedor nuevo con los mismos montajes. Una sesión válida se reutiliza mientras el proveedor permita renovarla. Si el navegador confirma y el CLI sigue esperando, comprueba el código de la solicitud activa y el usuario antes de volver a iniciar sesión.

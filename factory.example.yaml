@@ -54,6 +54,8 @@ model_catalog:
     - "default"
   codex:
     - "default"
+    - "gpt-6-luna"
+    - "gpt-6-sol"
 
 # Named presets selectable via `active_preset`, `factory preset`, `--preset`, or Telegram `/preset`
 presets:

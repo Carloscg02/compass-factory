@@ -30,6 +30,30 @@ function renderPresetPanel() {
 }
 
 describe("PresetPanel", () => {
+  it("separates saved Codex effort and sends the base model for automatic", async () => {
+    const meta = cloneMeta();
+    meta.effective_settings.roles.builder = {
+      runner: "codex", model: "gpt-6-luna@xhigh", source: "override",
+    };
+    let patch: unknown;
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(meta)),
+      http.patch("/api/settings/models", async ({ request }) => {
+        patch = await request.json();
+        return HttpResponse.json(meta.effective_settings);
+      }),
+    );
+    const user = userEvent.setup();
+    renderPresetPanel();
+    expect(await screen.findByLabelText("Modelo para builder")).toHaveValue("gpt-6-luna");
+    const effort = screen.getByLabelText("Razonamiento para builder");
+    expect(effort).toHaveValue("xhigh");
+    await user.selectOptions(effort, "");
+    await waitFor(() => expect(patch).toEqual({
+      role_overrides: { builder: { runner: "codex", model: "gpt-6-luna" } },
+    }));
+  });
+
   it("optimistically updates active_preset and sends PATCH /api/settings/models", async () => {
     const currentMeta = cloneMeta();
     let capturedPatch: PatchModelSettingsBody | null = null;

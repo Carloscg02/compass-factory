@@ -1,3 +1,4 @@
+import { reasoningOptions, splitModel, withEffort } from "./modelRouting";
 import { useState } from "react";
 import type { MetaResponse } from "@/api/types";
 import { useMeta } from "@/hooks/useMeta";
@@ -73,7 +74,7 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
   function handleRunnerChange(role: string, nextRunner: string, currentModel: string) {
     const catalog = meta.model_catalog[nextRunner] ?? [];
     const nextModel =
-      (catalog.includes(currentModel) ? currentModel : catalog[0]) ?? currentModel;
+      (catalog.includes(currentModel) ? currentModel : catalog[0]) ?? "default";
     patchMutation.mutate({
       role_overrides: {
         [role]: { runner: nextRunner, model: nextModel },
@@ -130,12 +131,13 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
             const runnerList = meta.registered_runners.includes(setting.runner)
               ? meta.registered_runners
               : [setting.runner, ...meta.registered_runners];
+            const { base, effort } = splitModel(setting);
             const catalog = meta.model_catalog[setting.runner] ?? [];
             const modelOptions =
               catalog.length > 0
-                ? catalog.includes(setting.model)
+                ? catalog.includes(base)
                   ? catalog
-                  : [setting.model, ...catalog]
+                  : [base, ...catalog]
                 : [];
 
             return (
@@ -156,6 +158,7 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
                   <SelectField
                     label={`Runner para ${role}`}
                     value={setting.runner}
+                    disabled={patchMutation.isPending}
                     onChange={(event) =>
                       handleRunnerChange(role, event.target.value, setting.model)
                     }
@@ -165,9 +168,10 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
                   {modelOptions.length > 0 ? (
                     <SelectField
                       label={`Modelo para ${role}`}
-                      value={setting.model}
+                      value={base}
+                      disabled={patchMutation.isPending}
                       onChange={(event) =>
-                        handleModelChange(role, setting.runner, event.target.value)
+                        handleModelChange(role, setting.runner, withEffort(event.target.value, effort))
                       }
                       options={modelOptions.map((model) => ({ value: model, label: model }))}
                     />
@@ -175,9 +179,20 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
                     <CustomModelField
                       role={role}
                       runner={setting.runner}
-                      model={setting.model}
+                      model={base}
                       disabled={patchMutation.isPending}
-                      onCommit={(nextModel) => handleModelChange(role, setting.runner, nextModel)}
+                      onCommit={(nextModel) => handleModelChange(role, setting.runner, withEffort(nextModel, effort))}
+                    />
+                  )}
+                  {setting.runner === "codex" && (
+                    <SelectField
+                      label={`Razonamiento para ${role}`}
+                      value={effort}
+                      options={reasoningOptions}
+                      disabled={patchMutation.isPending}
+                      onChange={(event) =>
+                        handleModelChange(role, setting.runner, withEffort(base, event.target.value))
+                      }
                     />
                   )}
                 </div>

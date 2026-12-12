@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -163,6 +164,7 @@ def _build_test_context(
     registry = RunnerRegistry()
     registry.register("agy", _FakeRunner("agy", _agent_handler))
     registry.register("opencode", _FakeRunner("opencode", _agent_handler))
+    registry.register("codex", _FakeRunner("codex", _agent_handler))
 
     orchestrator = SddPipelineOrchestrator(
         store=store,
@@ -711,3 +713,29 @@ def test_web_api_discovery_concurrency_409_task_ask_and_spa_fallback(tmp_path: P
         f_fb = pool.submit(_call_feedback)
         task_codes = sorted([f_ask.result(), f_fb.result()])
     assert task_codes == [200, 409]
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6-luna@low", "default@xhigh"])
+def test_example_codex_models_are_selectable_and_persisted_by_role(
+    tmp_path: Path, model: str
+) -> None:
+    ctx, _, _, _, repo = _build_test_context(tmp_path)
+    example = Path(__file__).resolve().parents[1] / "factory.example.yaml"
+    config = CascadeConfigLoader().load(repo_path=repo, global_config_path=example)
+    ctx.config = replace(ctx.config, model_catalog=config.model_catalog)
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+    client = TestClient(create_web_app(ctx), headers=headers)
+
+    meta = client.get("/api/meta").json()
+    assert "codex" in meta["registered_runners"]
+    assert meta["model_catalog"]["codex"] == ["default", "gpt-6-luna", "gpt-6-sol"]
+    selection = {"runner": "codex", "model": model}
+    response = client.patch(
+        "/api/settings/models", json={"role_overrides": {"builder": selection}}
+    )
+    assert response.status_code == 200
+    fresh_client = TestClient(create_web_app(ctx), headers=headers)
+    roles = fresh_client.get("/api/meta").json()["effective_settings"]["roles"]
+    assert roles["builder"]["runner"] == "codex"
+    assert roles["builder"]["model"] == model
+    assert roles["auditor"]["runner"] == "opencode"

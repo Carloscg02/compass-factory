@@ -201,6 +201,7 @@ class DockerMountSpec:
     source: str
     target: str
     read_only: bool = False
+    runner: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +223,7 @@ class DockerRunnerConfig:
     seccomp_profile: str | None = None
     extra_mounts: tuple[DockerMountSpec, ...] = ()
     env_passthrough: tuple[str, ...] = ()
+    codex_rootless_setfcap: bool = False
 
 
 @dataclass(frozen=True, slots=True)

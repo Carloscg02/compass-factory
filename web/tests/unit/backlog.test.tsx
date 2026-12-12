@@ -277,7 +277,7 @@ describe("BacklogView & BacklogDetail", () => {
     });
 
     // Edit details_md
-    await user.click(screen.getByRole("button", { name: "Editar" }));
+    await user.click(await screen.findByRole("button", { name: "Editar" }));
     const editDialog = screen.getByRole("dialog");
     const detailsBox = within(editDialog).getByLabelText("Detalles (Markdown)");
     await user.clear(detailsBox);

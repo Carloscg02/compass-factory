@@ -1,3 +1,4 @@
+import { reasoningOptions, splitModel, withEffort } from "@/features/factory/modelRouting";
 import type { MetaResponse, RoleRouting } from "@/api/types";
 import { SelectField, Toggle } from "@/ui/Field";
 
@@ -37,7 +38,7 @@ export function LaunchConfigFields({
   const roleEntries = Object.entries(meta?.effective_settings.roles ?? {});
   const registeredRunners = meta?.registered_runners ?? [];
 
-  function handleRunnerChange(role: string, nextRunner: string, fallbackModel: string) {
+  function handleRunnerChange(role: string, nextRunner: string) {
     if (!nextRunner) {
       const next = { ...roleOverrides };
       delete next[role];
@@ -47,7 +48,7 @@ export function LaunchConfigFields({
     const catalog = meta?.model_catalog[nextRunner] ?? [];
     const currentModel = roleOverrides[role]?.model;
     const nextModel =
-      (currentModel && catalog.includes(currentModel) ? currentModel : catalog[0]) ?? fallbackModel;
+      (currentModel && catalog.includes(currentModel) ? currentModel : catalog[0]) ?? "default";
     onRoleOverridesChange({
       ...roleOverrides,
       [role]: { runner: nextRunner, model: nextModel },
@@ -96,10 +97,9 @@ export function LaunchConfigFields({
             {roleEntries.map(([role, effective]) => {
               const override = roleOverrides[role];
               const activeRunner = override?.runner || effective.runner;
+              const { base, effort } = splitModel(override ?? effective);
               const catalog = meta?.model_catalog[activeRunner] ?? [];
-              const modelChoices = catalog.includes(effective.model)
-                ? catalog
-                : [effective.model, ...catalog];
+              const modelChoices = catalog.includes(base) ? catalog : [base, ...catalog];
               return (
                 <div key={role} className="flex flex-col gap-2 py-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -115,7 +115,7 @@ export function LaunchConfigFields({
                       label={`Runner (${role})`}
                       value={override?.runner ?? ""}
                       onChange={(event) =>
-                        handleRunnerChange(role, event.target.value, effective.model)
+                        handleRunnerChange(role, event.target.value)
                       }
                       placeholder="Por defecto"
                       options={registeredRunners.map((runner) => ({
@@ -126,9 +126,9 @@ export function LaunchConfigFields({
                     />
                     <SelectField
                       label={`Modelo (${role})`}
-                      value={override?.model ?? ""}
+                      value={override ? base : ""}
                       onChange={(event) =>
-                        handleModelChange(role, event.target.value, effective.runner)
+                        handleModelChange(role, withEffort(event.target.value, effort), activeRunner)
                       }
                       placeholder="Por defecto"
                       options={modelChoices.map((model) => ({
@@ -137,6 +137,17 @@ export function LaunchConfigFields({
                       }))}
                       disabled={disabled}
                     />
+                    {activeRunner === "codex" && (
+                      <SelectField
+                        label={`Razonamiento (${role})`}
+                        value={effort}
+                        options={reasoningOptions}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          handleModelChange(role, withEffort(base, event.target.value), activeRunner)
+                        }
+                      />
+                    )}
                   </div>
                 </div>
               );

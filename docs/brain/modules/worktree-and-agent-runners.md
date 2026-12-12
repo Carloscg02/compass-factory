@@ -32,3 +32,26 @@ Capa de aislamiento de repositorios en disco (`git worktree` con rama `factory/<
 - `tests/test_runner_registry.py` (`RunnerRegistry`, `detect_cooldown` y `execute_subprocess`).
 - `tests/test_agy_runner.py` (`AgyCliRunner` con scripts stub ejecutables reales en `tmp_path`).
 - `tests/test_opencode_runner.py` (`OpenCodeCliRunner` con stream NDJSON, ruido no-JSON y `build_default_runner_registry` contra `factory.example.yaml`).
+
+## Spec 18 · Codex en kband
+`model_catalog.codex` alimenta `/api/meta`, Fábrica y LaunchConfigFields (Backlog y Discovery). El selector por rol transmite el modelo a RunRequest. CodexCliRunner usa exec efímero, omite -m para default y conserva el último mensaje del agente. Una reconexión recuperada no borra errores permanentes. DockerAgentRunner admite `runner` por montaje, excluido del verificador cuando se especifica. Ver [despliegue ARM64](../../DEPLOYMENT.md#codex-en-docker-arm64) y las pruebas test_claude_and_codex_runners, test_docker_agent_runner, test_web_api_auth_and_rest y backlog.spec.ts.
+
+## Spec 19 · Razonamiento por rol
+En Fábrica, Backlog y Discovery, elegir Codex activa el selector de razonamiento. Automático deja el modelo sin sufijo. Ligero, Medio, Alto y Muy alto añaden respectivamente `@low`, `@medium`, `@high` y `@xhigh` al identificador persistido. Solo CodexCliRunner lo descompone en modelo y configuración de ejecución, también para `default@low`. El catálogo sigue conteniendo modelos base. Pruebas en PresetPanel, LaunchSheet, factory.spec.ts, backlog.spec.ts, test_web_api_auth_and_rest y test_claude_and_codex_runners.
+
+## Codex en el VPS
+
+### Evidencia del 12 de diciembre de 2026
+
+- En ARM64, el primer intento con el binario suelto devolvió `OK` sin crear el archivo. Faltaba `codex-code-mode-host`. La prueba fiable comprueba el contenido desde fuera del contenedor.
+- Con el paquete completo 0.177.1, [Docker rootless](docker-agent-runner.md#spec-20--codex-en-docker-rootless) y `gpt-6-luna@low`, el runner creó `proof.txt` con `KBAND_OK` en un Git temporal. La prueba se hizo antes de activar la configuración verificada. Se contrastaron los archivos desplegados y la configuración de producción. [Prueba observada](../../../specs/20-rootless-codex/tasks.md).
+- Playwright comprobó selección y envío con API simulada en móvil y escritorio. La API y la PWA de producción se comprobaron por separado. Quedan sin validar un ciclo SDD completo iniciado desde un teléfono y la ejecución real de los demás modelos.
+- Suites finales de las specs 18–20. Pytest 446 aprobadas, Vitest 47, Playwright 65 y una omitida. Ruff, TypeScript, ESLint, tokens y build correctos.
+
+### Autenticación persistente
+
+El usuario del worker completó el inicio de sesión por dispositivo. El código enviado por correo verifica la identidad. El código mostrado en el terminal vincula el dispositivo. La sesión reside en el directorio privado `~/.codex` del usuario del servicio y se monta con escritura solo para Codex. Un contenedor nuevo y la comprobación tras reiniciar los servicios devolvieron `Logged in using ChatGPT`.
+
+**Por comprobar a largo plazo.** Falta observar la renovación al vencer el acceso y la reutilización después de reiniciar la máquina. Un estado de sesión local positivo no garantiza que la siguiente solicitud remota vaya a funcionar. En el siguiente uso normal, registrar fecha y resultado de una operación real. No cerrar sesión para ensayar la renovación.
+
+Si falla una tarea, comprobar primero `codex login status` con el usuario del worker y en un contenedor nuevo con los mismos montajes. Si difieren, revisar HOME, ruta y permisos de escritura antes de repetir la autorización. Si coinciden, distinguir un fallo de autenticación de un error del modelo, cuota o ejecución de herramientas. Consultar el [procedimiento de despliegue](../../DEPLOYMENT.md#codex-en-docker-arm64). No registrar códigos ni credenciales.

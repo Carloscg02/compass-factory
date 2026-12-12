@@ -51,6 +51,21 @@ function renderLaunchSheet(onClose = vi.fn()) {
 }
 
 describe("LaunchSheet", () => {
+  it("keeps Codex reasoning across models and clears it on a runner switch", async () => {
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    const runner = screen.getByLabelText("Runner (builder)");
+    const label = "Razonamiento (builder)";
+    await user.selectOptions(runner, "codex");
+    await user.selectOptions(screen.getByLabelText(label), "high");
+    await user.selectOptions(screen.getByLabelText("Modelo (builder)"), "gpt-6-luna");
+    expect(screen.getByLabelText(label)).toHaveValue("high");
+    await user.selectOptions(runner, "opencode");
+    expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    await user.selectOptions(runner, "codex");
+    expect(screen.getByLabelText(label)).toHaveValue("");
+  });
+
   it("submits workflow_name, model_preset, role_overrides and pause_after_spec and navigates to task thread", async () => {
     let capturedBody: DiscoveryConfirmBody | null = null;
     server.use(

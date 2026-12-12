@@ -1,14 +1,15 @@
 {
   "project_name": "compass-factory",
   "project_goal": "Software Factory remota autonoma, auditable y de bajo presupuesto alineada con compass-harness y centro de control personal",
-  "tech_stack": "Python 3.12, SQLite (WAL), Git Worktrees, Docker ARM64, Telegram Bot, Antigravity CLI (agy) / OpenCode / DeepSeek",
+  "tech_stack": "Python 3.12, SQLite (WAL), Git Worktrees, Docker ARM64, Telegram Bot, Antigravity CLI (agy) / OpenCode / DeepSeek / Codex",
   "domain": "Autonomous AI Software Factories, Multi-Agent Orchestration & Distributed Systems",
   "architecture_style": "hexagonal",
   "model_strategy": "subagent-fast",
   "target_assistants": [
-    "antigravity"
+    "antigravity",
+    "codex"
   ],
   "test_command": "pytest",
   "lint_command": "ruff check",
-  "e2e_command": "N/A"
+  "e2e_command": "npm --prefix web run test:e2e"
 }
