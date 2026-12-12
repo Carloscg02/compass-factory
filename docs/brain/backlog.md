@@ -36,9 +36,9 @@ Objetivo:
 <!-- key: revision-legible-pwa-threadtab -->
 Renderizar `step_runs.summary` en Markdown (como `/ask`) y evitar cortes bruscos de texto al revisar `explore`/`spec` desde el móvil.
 
-### [P2] Duración total en TaskHeader y aislamiento de useTaskStream por taskId [OPEN]
+### [P2] Duración total en TaskHeader y aislamiento de useTaskStream por taskId [DONE]
 <!-- key: duracion-total-taskheader-aislamiento-stream -->
-Sumar `duration_sec` de `stepRuns` en cabecera y limpiar el estado de consola al cambiar de tarea en vivo.
+Sumar `duration_sec` de `stepRuns` en cabecera y limpiar el estado de consola al cambiar de tarea en vivo (integrado desde `origin/factory/task-41bae11485`).
 
 ### [P2] Empaquetado universal "clonar y listo" de dependencias en verify_docker [OPEN]
 <!-- key: empaquetado-universal-dependencias-verify-docker -->

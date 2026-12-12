@@ -51,3 +51,18 @@ export function formatTokensCompact(total: number): string {
   if (total >= 1000) return `${(total / 1000).toFixed(1)}k tok`;
   return `${Math.round(total)} tok`;
 }
+
+/** Compact duration in seconds, minutes, or hours for stage/task summaries. */
+export function formatDurationSec(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0s";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const totalSec = Math.round(seconds);
+  if (totalSec >= 3600) {
+    const hours = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    return `${hours}h ${pad2(mins)}m`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  return `${mins}m ${pad2(rem)}s`;
+}
