@@ -6,7 +6,11 @@
 
 ### [P1] CI/CD automático en GitHub Actions hacia la VPS [OPEN]
 <!-- key: cicd-automatico-github-actions-vps -->
-Al hacer push o merge a `master`: compilar `web/dist`, sincronizar a `/home/factory/src/compass-factory`, actualizar `.venv`, ejecutar `git pull --ff-only` en `/home/factory/repos/compass-factory` y reiniciar `compass-worker` y `compass-serve`.
+Al hacer push o merge a `master`:
+1. Compilar `web/dist` (`npm --prefix web ci && npm --prefix web run build`) en el runner de GitHub Actions (la VPS no tiene Node.js instalado).
+2. Sincronizar el código fuente + `web/dist` compilado a `/home/factory/src/compass-factory` (directorio de runtime sin `.git`, propiedad de `factory`) y actualizar `/home/factory/.venv` si cambia `pyproject.toml` (`uv pip install --python /home/factory/.venv/bin/python -e "/home/factory/src/compass-factory[web]"`).
+3. Hacer `git pull --ff-only origin master` en `/home/factory/repos/compass-factory` (si el árbol está limpio) para mantener actualizado el repo objetivo de la fábrica.
+4. Reiniciar `compass-serve.service`, `compass-worker.service` y `compass-telegram.service` y verificar `/api/health`.
 
 ### [P1] Sincronización automática de Discovery con origin [OPEN]
 <!-- key: sync-automatica-discovery-origin -->
