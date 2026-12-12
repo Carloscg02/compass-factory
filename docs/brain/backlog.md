@@ -4,13 +4,11 @@
 
 ## Standalone Features
 
-### [P1] CI/CD automático en GitHub Actions hacia la VPS [OPEN]
+### [P1] CI/CD automático en GitHub Actions hacia la VPS [DONE]
 <!-- key: cicd-automatico-github-actions-vps -->
-Al hacer push o merge a `master`:
-1. Compilar `web/dist` (`npm --prefix web ci && npm --prefix web run build`) en el runner de GitHub Actions (la VPS no tiene Node.js instalado).
-2. Sincronizar el código fuente + `web/dist` compilado a `/home/factory/src/compass-factory` (directorio de runtime sin `.git`, propiedad de `factory`) y actualizar `/home/factory/.venv` si cambia `pyproject.toml` (`uv pip install --python /home/factory/.venv/bin/python -e "/home/factory/src/compass-factory[web]"`).
-3. Hacer `git pull --ff-only origin master` en `/home/factory/repos/compass-factory` (si el árbol está limpio) para mantener actualizado el repo objetivo de la fábrica.
-4. Reiniciar `compass-serve.service`, `compass-worker.service` y `compass-telegram.service` y verificar `/api/health`.
+GitHub Actions prueba los cambios y publica la PWA al actualizar master. El VPS instala la revisión aprobada en un directorio independiente, guarda SQLite, comprueba los tres servicios y los archivos servidos y recupera la versión previa si falla la activación. El clon de trabajo se adelanta solo si está limpio en master.
+
+Primera entrega verificada en [cb5dca7](https://github.com/Carloscg02/compass-factory/actions/runs/49012094339). La tarea original `task-e5c1b3b7a6` conserva su fallo histórico. Ver [operación y rollback](../../deploy/README.md).
 
 ### [P1] Sincronización automática de Discovery con origin [DONE]
 <!-- key: sync-automatica-discovery-origin -->

@@ -433,6 +433,23 @@ def test_cli_factory_serve_fail_closed_validation(
     assert "loopback" in res_bad_insecure.output.lower()
 
 
+def test_serve_bounds_shutdown_for_open_sse_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    options = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: options.update(kwargs))
+    result = CliRunner().invoke(
+        cli_app,
+        ["serve", "--repo", str(repo), "--host", "127.0.0.1", "--insecure-dev"],
+    )
+    assert result.exit_code == 0, result.output
+    assert options["timeout_graceful_shutdown"] == 10
+
+
 def test_cli_module_imports_lazily_without_web_extras() -> None:
     proc = subprocess.run(
         [

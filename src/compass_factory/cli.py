@@ -2410,4 +2410,12 @@ def serve_command(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
-    uvicorn.run(web_app, host=effective_host, port=effective_port, log_level="info")
+    # SSE clients can stay connected indefinitely during a release. Let them
+    # reconnect to the next version instead of waiting for systemd's hard stop.
+    uvicorn.run(
+        web_app,
+        host=effective_host,
+        port=effective_port,
+        log_level="info",
+        timeout_graceful_shutdown=10,
+    )

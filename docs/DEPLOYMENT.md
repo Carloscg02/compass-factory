@@ -1,5 +1,7 @@
 # Guía de Despliegue en Producción (VPS + Caddy + Cloudflare Access)
 
+> Para actualizar la instalación de kband que ya usa versiones independientes, consultar [CI/CD, comprobaciones y rollback](../deploy/README.md). Esta guía describe el montaje inicial.
+
 > Guía operativa paso a paso para exponer el Control Center PWA (`kband`) en internet de forma segura a **coste 0 €** (salvo el coste del dominio), aislando la app privada en un subdominio dedicado (`app.tu-dominio.com`).
 
 > [!TIP]

@@ -2,6 +2,10 @@
 
 La fábrica ejecuta un programa que observa el resultado solicitado y compara su salida con una expectativa fijada por el operador. El agente puede anunciar éxito y aun así incumplir el criterio. La suite es optativa, se configura por proyecto y funciona con SDD, ODD y compass-odd. No añade llamadas a modelos para evaluar.
 
+## Estado en kband
+
+La [primera política](../../../examples/factory-shadow/README.md) se activa solo en el YAML de control de compass-factory. Verificador externo versionado, montado en solo lectura en Docker. Tres pases de calibración con la instalación de producción, sin escritura en la cola. Ver [qué se ha comprobado y por dónde continuar](../../EVALS-Y-ENTREGA.md).
+
 ## Empezar con una prueba reproducible
 
 1. Ejecuta el [piloto de despliegue](../../../examples/acceptance/README.md) o el [piloto de Chromium](../../../examples/acceptance-pwa/README.md). Ambos incluyen controles negativos.

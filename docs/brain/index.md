@@ -21,7 +21,7 @@
 - **[`design.md`](design.md)** - Contrato visual `kband` (UI Design Gate): `precision-light` + modo oscuro, tokens claro/oscuro, tipografia `tabular-nums` y reglas Anti-Slop / Anti-Carditis. Obligatorio antes de tocar `web/`.
 - **[`handoff.md`](handoff.md)** - Estado del turno actual y siguiente paso inmediato (maximo 30 lineas).
 - **[`decisions/index.md`](decisions/index.md)** - Sub-indice de decisiones tecnicas irreversibles (ADRs). Consultar solo ante decisiones arquitectonicas.
-- [Contexto operativo bajo demanda](modules/operational-context.md) — Propuesta compartida con Compass Harness y caso de CI/CD. Consultar al planificar esta mejora o recuperar la tarea.
+- [Contexto operativo bajo demanda](modules/operational-context.md) — Propuesta compartida con Compass Harness y caso de CI/CD. Consultar al planificar esta mejora o estudiar el fallo original.
 - **[`backlog.md`](backlog.md)** - Backlog operativo canónico compatible con `factory backlog import`/`export` y la vista **Backlog** de la PWA `kband`.
 - **[`deferred.md`](deferred.md)** - Ideas pospuestas/diferidas sin compromiso (p. ej. *Holdout Scenarios*, `high_risk_checks`). Consultar **solo bajo demanda** cuando el usuario pida retomarlas.
 - **`../PRIVATE_LOCAL.md`** *(opcional, solo local en `.gitignore`)* - Datos privados de infraestructura personal (acceso SSH/IP de la VPS, topología real desplegada en `systemd`/Caddy/Cloudflare/firewall para tareas de CI/CD, servicios coexistentes y repos personales) e índice de guías locales en `guides/`.
@@ -32,6 +32,7 @@
 Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 - **[`modules/config-and-task-store.md`](modules/config-and-task-store.md)** — CLI `factory` (*thin client*), pipeline enchufable de 2 niveles (`TaskStatus` + `PipelineStageConfig`), `CascadeConfigLoader` (`factory.yaml` + `docs/brain/architecture.md`) y cola transaccional `SqliteTaskStore` (WAL).
 - **[`modules/worktree-and-agent-runners.md`](modules/worktree-and-agent-runners.md)** — [Codex en VPS y autenticación](modules/worktree-and-agent-runners.md#codex-en-el-vps), aislamiento `GitWorktreeManager` (`factory/<task-id>` + `worktree_setup_cmd` con rollback), `RunnerRegistry`, detección `COOLDOWN`/`429` y adaptadores `AgyCliRunner` / `OpenCodeCliRunner`.
+- [Evals y entrega en producción](../EVALS-Y-ENTREGA.md) — Qué demuestra cada resultado en la PWA, qué sigue pendiente y [cómo operar el CI/CD](../../deploy/README.md).
 - [Aceptación funcional](modules/deterministic-acceptance.md) — Spec 22, selección por tarea, calibración, desacuerdos con el auditor y métricas de SDD y ODD.
 - **[`modules/sdd-pipeline-orchestrator.md`](modules/sdd-pipeline-orchestrator.md)** — Orquestador `SddPipelineOrchestrator`, `RiskGate` determinista, `SubprocessChecker`, guardarraíl `read_only` con restauración de snapshot y CLI `factory run`/`resume`/`logs`.
 - **[`modules/worker-daemon-and-governance.md`](modules/worker-daemon-and-governance.md)** — Daemon `FactoryWorker` (`concurrency=1`, multi-repo y parada elegante), recuperación `recover_stale_running_tasks`, checkpoints `require_approval`, gobernanza interactiva (`approve`, `feedback`, `cancel`) y puerto `NotifierPort` (`JsonlFileNotifier`).
@@ -75,6 +76,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 - [x] **Spec 17 (`17-backlog-management`)**: Backlog híbrido (`factory.db` + `docs/brain/backlog.md`) con Fases/Specs (1 nivel), CRUD + import read-only / export CLI, integración bidireccional con `Discovery` (`Guardar en Backlog` + desglose `---BACKLOG_SPLIT---`), lanzamiento directo a la fábrica con workflow/modelos/dependencias y 4.º espacio `Backlog` en PWA `kband` ([Spec](../../specs/17-backlog-management/spec.md)).
 
 - [x] **Codex en kband** · [18 · Integración](../../specs/18-codex/spec.md), [19 · Razonamiento por rol](../../specs/19-codex-effort/spec.md) y [20 · Docker rootless](../../specs/20-rootless-codex/spec.md).
+
+- [x] **21 · CI/CD y 22 · Aceptación funcional** · [Entrega vigente](../../deploy/README.md) y [escenarios para SDD y ODD](modules/deterministic-acceptance.md).
 
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 

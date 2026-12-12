@@ -6,7 +6,7 @@ Estado pendiente. Ver las claves `contexto-operativo-bajo-demanda` y `retry-tare
 
 La tarea SDD `task-e5c1b3b7a6` de CI/CD partió de `28771a0`. La spec 21 adoptó la dirección de loopback de la guía genérica. Durante el diagnóstico esa dirección rechazó la conexión. La ruta de salud del servicio configurado en la interfaz del puente respondió HTTP 200. Es una observación histórica. Consultar la instalación vigente antes de reutilizarla.
 
-La ejecución terminó por agotar los reintentos de `code_audit`, no por ejecutar el despliegue. Los tres ciclos de build y check pasaron y hubo tres dictámenes REQUEST_CHANGES. El fallo de contexto se identificó después. No se creó PR. En la inspección había siete archivos nuevos sin seguimiento en el worktree. Comprobar su estado actual antes de recuperar. No usar la tarea de producción como fixture destructivo.
+La ejecución terminó por agotar los reintentos de `code_audit`, no por ejecutar el despliegue. Los tres ciclos de build y check pasaron y hubo tres dictámenes REQUEST_CHANGES. El fallo de contexto se identificó después. No se creó PR. En la inspección había siete archivos nuevos sin seguimiento en el worktree. Se recuperaron por copia y se adaptaron para el [CI/CD en producción](../../../deploy/README.md). El cierre del elemento de backlog es independiente del estado histórico de la tarea. No usar la tarea de producción como fixture destructivo.
 
 ## Puntos de integración para la futura spec
 
