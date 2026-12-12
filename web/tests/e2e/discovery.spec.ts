@@ -34,6 +34,8 @@ test.describe("Discovery space", () => {
         ],
         latest_brief: "Title: Panel de metricas\nAdd metrics table by workflow.",
         created_task_id: null as string | null,
+        backlog_item_id: null as string | null,
+        latest_split: [],
         total_input_tokens: 240,
         total_output_tokens: 128,
         total_cached_tokens: 32,

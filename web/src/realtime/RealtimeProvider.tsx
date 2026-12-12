@@ -103,6 +103,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           ) {
             void queryClient.invalidateQueries({ queryKey: queryKeys.metricsRoot });
           }
+          if (eventType === "task_completed" || eventType === "task_cancelled") {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
+          }
+        } else if (eventType.startsWith("backlog_")) {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
+          if (targetId) {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.backlogItem(targetId) });
+          }
         }
 
         for (const listener of listenersRef.current) {
@@ -117,6 +125,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       stream.reconnectNow();
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
       void queryClient.invalidateQueries({ queryKey: queryKeys.discoveryRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
     };
 
     const onVisibilityChange = () => {

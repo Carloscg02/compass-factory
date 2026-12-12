@@ -19,6 +19,7 @@ _FINE_GRAINED_EVENTS = frozenset(
         "stage_completed",
         "discovery_turn_started",
         "discovery_turn_completed",
+        "backlog_updated",
     }
 )
 

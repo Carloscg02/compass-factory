@@ -30,6 +30,8 @@
     ],
     "latest_brief": "Title: Implement auth audit endpoint\nAdd read-only endpoint and tests for audit trail.",
     "created_task_id": null,
+    "backlog_item_id": null,
+    "latest_split": [],
     "total_input_tokens": 240,
     "total_output_tokens": 128,
     "total_cached_tokens": 32,

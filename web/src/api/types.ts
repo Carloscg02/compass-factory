@@ -264,6 +264,19 @@ export interface TaskArtifactsResponse {
 
 export type DiscoveryStatus = "ACTIVE" | "CONFIRMED" | "DISCARDED";
 
+export type BacklogItemKind = "feature" | "phase";
+
+export type BacklogItemStatus = "OPEN" | "IN_DISCOVERY" | "QUEUED" | "DONE" | "ARCHIVED";
+
+export type BacklogPriority = "P0" | "P1" | "P2" | "P3";
+
+export interface BacklogSplitProposal {
+  title: string;
+  summary: string;
+  details_md: string;
+  priority: BacklogPriority;
+}
+
 export interface DiscoveryTurn {
   role: string;
   content: string;
@@ -280,6 +293,8 @@ export interface DiscoverySessionRecord {
   turns: DiscoveryTurn[];
   latest_brief: string | null;
   created_task_id: string | null;
+  backlog_item_id: string | null;
+  latest_split: BacklogSplitProposal[];
   total_input_tokens: number;
   total_output_tokens: number;
   total_cached_tokens: number;
@@ -322,4 +337,129 @@ export interface DiscoveryConfirmBody {
 export interface DiscoveryConfirmResponse {
   session: DiscoverySessionRecord;
   task: TaskRecord;
+}
+
+export interface BacklogItem {
+  item_id: string;
+  repo_alias: string;
+  repo_path: string;
+  parent_id: string | null;
+  kind: BacklogItemKind;
+  title: string;
+  summary: string;
+  details_md: string;
+  priority: BacklogPriority;
+  status: BacklogItemStatus;
+  position: number;
+  discovery_session_id: string | null;
+  task_id: string | null;
+  source_key: string | null;
+  created_at: string;
+  updated_at: string;
+  task_status: TaskStatus | null;
+  discovery_status: DiscoveryStatus | null;
+}
+
+export interface BacklogListFilters {
+  repo?: string;
+  status?: BacklogItemStatus | "";
+  kind?: BacklogItemKind | "";
+  include_archived?: boolean;
+}
+
+export interface BacklogListResponse {
+  items: BacklogItem[];
+}
+
+export interface BacklogDetailResponse {
+  item: BacklogItem;
+  children: BacklogItem[];
+}
+
+export interface CreateBacklogItemBody {
+  repo_alias: string;
+  title: string;
+  kind?: BacklogItemKind;
+  parent_id?: string | null;
+  summary?: string;
+  details_md?: string;
+  priority?: BacklogPriority;
+  position?: number;
+}
+
+export interface UpdateBacklogItemBody {
+  title?: string;
+  summary?: string;
+  details_md?: string;
+  priority?: BacklogPriority;
+  status?: BacklogItemStatus;
+  kind?: BacklogItemKind;
+  parent_id?: string | null;
+  position?: number;
+}
+
+export interface DeleteBacklogItemResponse {
+  item_id: string;
+  deleted_count: number;
+}
+
+export interface DiscussBacklogBody {
+  chat_id?: number;
+}
+
+export interface DiscussBacklogResponse {
+  item: BacklogItem;
+  session: DiscoverySessionRecord;
+  reply: string;
+}
+
+export interface LaunchBacklogBody {
+  workflow_name?: string | null;
+  model_preset?: string | null;
+  role_overrides?: Record<string, RoleRouting> | null;
+  pause_after_spec?: boolean;
+  depends_on_task_id?: string | null;
+}
+
+export interface LaunchBacklogResponse {
+  item: BacklogItem;
+  task: TaskRecord;
+}
+
+export interface ImportBacklogBody {
+  repo_alias: string;
+  file_path?: string | null;
+}
+
+export interface ImportBacklogResponse {
+  repo_alias: string;
+  file_path: string;
+  scanned: number;
+  created: number;
+  skipped_existing: number;
+  items: BacklogItem[];
+}
+
+export interface SaveDiscoveryToBacklogBody {
+  title?: string | null;
+  summary?: string | null;
+  priority?: BacklogPriority;
+  kind?: BacklogItemKind;
+  parent_id?: string | null;
+}
+
+export interface SaveDiscoveryToBacklogResponse {
+  item: BacklogItem;
+  session: DiscoverySessionRecord;
+}
+
+export interface ApplyDiscoverySplitBody {
+  phase_item_id?: string | null;
+  proposals?: BacklogSplitProposal[] | null;
+}
+
+export interface ApplyDiscoverySplitResponse {
+  phase: BacklogItem;
+  items: BacklogItem[];
+  session: DiscoverySessionRecord | null;
 }

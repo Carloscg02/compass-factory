@@ -3,15 +3,19 @@ import Markdown from "react-markdown";
 import { ApiError } from "@/api/client";
 import type { MetaResponse } from "@/api/types";
 import { formatCostUsd, formatRelativeTime, useNowMs } from "@/features/attention/time";
+import { useBacklogItems } from "@/hooks/useBacklog";
 import {
+  useApplyDiscoverySplit,
   useDiscardDiscoverySession,
   useDiscoverySession,
+  useSaveDiscoveryToBacklog,
   useSendDiscoveryMessage,
 } from "@/hooks/useDiscovery";
 import { useDiscoveryThinking } from "@/realtime/RealtimeProvider";
 import { Button, ButtonLink } from "@/ui/Button";
 import { Disclosure } from "@/ui/Disclosure";
-import { MetaSep } from "@/ui/Layout";
+import { SelectField } from "@/ui/Field";
+import { MetaSep, Section } from "@/ui/Layout";
 import { Sheet } from "@/ui/Sheet";
 import { EmptyState, QueryState, SkeletonRows, errorMessage } from "@/ui/States";
 import { SignalLabel } from "@/ui/Status";
@@ -29,11 +33,23 @@ export function SessionChat({
   const sessionQuery = useDiscoverySession(sessionId);
   const sendMutation = useSendDiscoveryMessage(sessionId);
   const discardMutation = useDiscardDiscoverySession(sessionId);
+  const saveBacklogMutation = useSaveDiscoveryToBacklog(sessionId);
+  const applySplitMutation = useApplyDiscoverySplit(sessionId);
+  const backlogItemsQuery = useBacklogItems({
+    repo: sessionQuery.data?.repo_alias || undefined,
+    kind: "phase",
+  });
   const now = useNowMs(60_000);
 
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [discardError, setDiscardError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedItemId, setSavedItemId] = useState<string | null>(null);
+  const [excludedSplitIdx, setExcludedSplitIdx] = useState<Set<number>>(() => new Set());
+  const [selectedPhaseId, setSelectedPhaseId] = useState("");
+  const [splitError, setSplitError] = useState<string | null>(null);
+  const [splitResult, setSplitResult] = useState<{ phaseId: string; count: number } | null>(null);
   const [briefOpen, setBriefOpen] = useState(true);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
@@ -79,6 +95,42 @@ export function SessionChat({
     }
   }
 
+  async function handleSaveToBacklog() {
+    setSaveError(null);
+    try {
+      const res = await saveBacklogMutation.mutateAsync({});
+      setSavedItemId(res.item.item_id);
+    } catch (err) {
+      setSaveError(errorMessage(err));
+    }
+  }
+
+  function toggleSplitProposal(index: number) {
+    setExcludedSplitIdx((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }
+
+  async function handleApplySplit(
+    proposals: Array<{ title: string; summary: string; details_md: string; priority: "P0" | "P1" | "P2" | "P3" }>,
+    phaseItemId?: string | null,
+  ) {
+    if (proposals.length === 0) return;
+    setSplitError(null);
+    try {
+      const res = await applySplitMutation.mutateAsync({
+        phase_item_id: phaseItemId || undefined,
+        proposals,
+      });
+      setSplitResult({ phaseId: res.phase.item_id, count: res.items.length });
+    } catch (err) {
+      setSplitError(errorMessage(err));
+    }
+  }
+
   return (
     <QueryState
       query={sessionQuery}
@@ -115,6 +167,19 @@ export function SessionChat({
                 <>
                   <MetaSep />
                   <span className="num font-mono">{formatCostUsd(session.total_cost_usd)}</span>
+                </>
+              )}
+              {session.backlog_item_id && (
+                <>
+                  <MetaSep />
+                  <ButtonLink
+                    variant="ghost"
+                    size="sm"
+                    to={`/backlog/${encodeURIComponent(session.backlog_item_id)}`}
+                    className="h-auto min-h-0 px-1 py-0 text-meta underline"
+                  >
+                    Backlog
+                  </ButtonLink>
                 </>
               )}
             </div>
@@ -175,6 +240,109 @@ export function SessionChat({
             )}
           </div>
 
+          {/* Proposed split section */}
+          {session.latest_split && session.latest_split.length > 0 && (() => {
+            const selectedProposals = session.latest_split.filter(
+              (_p, idx) => !excludedSplitIdx.has(idx),
+            );
+            const repoPhases = (backlogItemsQuery.data ?? []).filter((i) => i.kind === "phase");
+            const effectivePhaseId =
+              session.backlog_item_id || selectedPhaseId || repoPhases[0]?.item_id || "";
+
+            return (
+              <Section
+                id="discovery-split"
+                title="PROPUESTA DE DESGLOSE"
+                count={session.latest_split.length}
+                tone="attention"
+              >
+                <div className="flex flex-col divide-y divide-border-subtle border-b border-border-subtle">
+                  {session.latest_split.map((proposal, idx) => {
+                    const checked = !excludedSplitIdx.has(idx);
+                    return (
+                      <label
+                        key={`${proposal.title}-${idx}`}
+                        className="flex min-h-12 cursor-pointer items-start gap-3 px-4 py-3 transition-colors duration-150 ease-kb hover:bg-surface-subtle lg:px-6"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSplitProposal(idx)}
+                          className="mt-1 size-4 shrink-0 accent-accent-primary"
+                        />
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-meta font-semibold text-text-secondary">
+                              {proposal.priority}
+                            </span>
+                            <span className="text-body font-medium text-text-primary lg:text-dense">
+                              {proposal.title}
+                            </span>
+                          </span>
+                          {proposal.summary && (
+                            <span className="text-meta text-text-secondary">
+                              {proposal.summary}
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+                  {!session.backlog_item_id && repoPhases.length > 0 && (
+                    <SelectField
+                      label="Fase destino"
+                      value={effectivePhaseId}
+                      onChange={(event) => setSelectedPhaseId(event.target.value)}
+                      options={repoPhases.map((p) => ({ value: p.item_id, label: p.title }))}
+                      disabled={applySplitMutation.isPending}
+                    />
+                  )}
+
+                  {splitError && (
+                    <p role="alert" className="text-meta text-signal-fail">
+                      {splitError}
+                    </p>
+                  )}
+
+                  {splitResult && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-text-secondary">
+                      <span className="num">
+                        {splitResult.count} specs creadas en Backlog.
+                      </span>
+                      <ButtonLink
+                        variant="secondary"
+                        size="sm"
+                        to={`/backlog/${encodeURIComponent(splitResult.phaseId)}`}
+                      >
+                        Ver fase en Backlog
+                      </ButtonLink>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      busy={applySplitMutation.isPending}
+                      disabled={selectedProposals.length === 0 || !effectivePhaseId}
+                      onClick={() =>
+                        void handleApplySplit(
+                          selectedProposals,
+                          session.backlog_item_id ? null : effectivePhaseId,
+                        )
+                      }
+                    >
+                      {`Crear ${selectedProposals.length} specs en Backlog`}
+                    </Button>
+                  </div>
+                </div>
+              </Section>
+            );
+          })()}
+
           {/* Bottom bar */}
           {session.status === "ACTIVE" ? (
             <div className="sticky bottom-tabbar z-10 border-t border-border-subtle bg-surface px-4 py-3 lg:bottom-0 lg:px-6">
@@ -204,6 +372,23 @@ export function SessionChat({
                     Enviar
                   </Button>
                 </div>
+                {saveError && (
+                  <p role="alert" className="text-meta text-signal-fail">
+                    {saveError}
+                  </p>
+                )}
+                {savedItemId && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2 text-meta text-text-secondary">
+                    <span>Guardado en Backlog.</span>
+                    <ButtonLink
+                      variant="secondary"
+                      size="sm"
+                      to={`/backlog/${encodeURIComponent(savedItemId)}`}
+                    >
+                      Ver en Backlog
+                    </ButtonLink>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <Button
                     variant="danger"
@@ -216,13 +401,23 @@ export function SessionChat({
                   >
                     Descartar
                   </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => setLaunchOpen(true)}
-                  >
-                    Lanzar a fábrica
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      busy={saveBacklogMutation.isPending}
+                      onClick={() => void handleSaveToBacklog()}
+                    >
+                      Guardar en Backlog
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setLaunchOpen(true)}
+                    >
+                      Lanzar a fábrica
+                    </Button>
+                  </div>
                 </div>
               </form>
 

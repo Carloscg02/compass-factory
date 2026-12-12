@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from compass_factory.core.models import DiscoverySessionRecord, DiscoveryStatus
+from compass_factory.core.models import (
+    BacklogSplitProposal,
+    DiscoverySessionRecord,
+    DiscoveryStatus,
+)
 
 
 class DiscoveryStorePort(Protocol):
@@ -17,6 +21,8 @@ class DiscoveryStorePort(Protocol):
         repo_alias: str,
         repo_path: str,
         initial_idea: str,
+        *,
+        backlog_item_id: str | None = None,
     ) -> DiscoverySessionRecord:
         """Insert a new Discovery session in ACTIVE status."""
         ...
@@ -44,12 +50,21 @@ class DiscoveryStorePort(Protocol):
         content: str,
         *,
         latest_brief: str | None = None,
+        latest_split: tuple[BacklogSplitProposal, ...] | None = None,
         input_tokens: int = 0,
         output_tokens: int = 0,
         cached_tokens: int = 0,
         cost_usd: float = 0.0,
     ) -> DiscoverySessionRecord:
         """Append a turn to an ACTIVE Discovery session and accumulate metrics."""
+        ...
+
+    def set_discovery_backlog_item(
+        self,
+        session_id: str,
+        backlog_item_id: str | None,
+    ) -> DiscoverySessionRecord:
+        """Link or unlink a Discovery session with a backlog item id."""
         ...
 
     def complete_discovery_session(

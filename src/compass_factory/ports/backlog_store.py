@@ -1,0 +1,90 @@
+"""Port protocol for persistent integrated backlog management."""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+from compass_factory.core.models import (
+    UNSET,
+    BacklogItemKind,
+    BacklogItemRecord,
+    BacklogItemStatus,
+    BacklogPriority,
+    _UnsetType,
+)
+
+
+class BacklogItemNotFoundError(LookupError):
+    """Raised when referencing a backlog item_id that does not exist in the store."""
+
+
+class BacklogStorePort(Protocol):
+    """Contract for transactional CRUD persistence of backlog phases and features."""
+
+    def create_backlog_item(
+        self,
+        item_id: str,
+        repo_alias: str,
+        repo_path: str,
+        title: str,
+        *,
+        parent_id: str | None = None,
+        kind: BacklogItemKind = BacklogItemKind.FEATURE,
+        summary: str = "",
+        details_md: str = "",
+        priority: BacklogPriority = BacklogPriority.P2,
+        status: BacklogItemStatus = BacklogItemStatus.OPEN,
+        position: int = 0,
+        discovery_session_id: str | None = None,
+        task_id: str | None = None,
+        source_key: str | None = None,
+    ) -> BacklogItemRecord:
+        """Insert a new backlog item."""
+        ...
+
+    def get_backlog_item(self, item_id: str) -> BacklogItemRecord:
+        """Fetch a backlog item by id or raise BacklogItemNotFoundError."""
+        ...
+
+    def list_backlog_items(
+        self,
+        *,
+        repo_alias: str | None = None,
+        status: BacklogItemStatus | None = None,
+        kind: BacklogItemKind | None = None,
+        parent_id: str | None = None,
+        include_archived: bool = False,
+    ) -> list[BacklogItemRecord]:
+        """List backlog items ordered by position, priority, and creation time."""
+        ...
+
+    def update_backlog_item(
+        self,
+        item_id: str,
+        *,
+        parent_id: str | None | _UnsetType = UNSET,
+        kind: BacklogItemKind | _UnsetType = UNSET,
+        title: str | _UnsetType = UNSET,
+        summary: str | _UnsetType = UNSET,
+        details_md: str | _UnsetType = UNSET,
+        priority: BacklogPriority | _UnsetType = UNSET,
+        status: BacklogItemStatus | _UnsetType = UNSET,
+        position: int | _UnsetType = UNSET,
+        discovery_session_id: str | None | _UnsetType = UNSET,
+        task_id: str | None | _UnsetType = UNSET,
+        source_key: str | None | _UnsetType = UNSET,
+    ) -> BacklogItemRecord:
+        """Update fields of an existing backlog item."""
+        ...
+
+    def delete_backlog_item(self, item_id: str) -> int:
+        """Delete a backlog item (cascading children if phase) and return deleted count."""
+        ...
+
+    def find_backlog_item_by_source_key(
+        self,
+        repo_alias: str,
+        source_key: str,
+    ) -> BacklogItemRecord | None:
+        """Fetch a backlog item by (repo_alias, source_key) or return None."""
+        ...

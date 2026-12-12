@@ -3,6 +3,7 @@ import { AppShell } from "@/shell/AppShell";
 import { LoginView } from "@/features/auth/LoginView";
 import { RequireAuth } from "@/features/auth/RequireAuth";
 import { AttentionView } from "@/features/attention/AttentionView";
+import { BacklogView } from "@/features/backlog/BacklogView";
 import { DiffTab } from "@/features/diff/DiffTab";
 import { DiscoveryView } from "@/features/discovery/DiscoveryView";
 import { EvidenceTab } from "@/features/evidence/EvidenceTab";
@@ -16,6 +17,14 @@ const shellChildren: RouteObject[] = [
   {
     index: true,
     element: <AttentionView />,
+  },
+  {
+    path: "backlog",
+    element: <BacklogView />,
+  },
+  {
+    path: "backlog/:itemId",
+    element: <BacklogView />,
   },
   {
     path: "discovery",

@@ -11,9 +11,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from compass_factory.core.decision_gate import sanitize_mobile_links
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import (
+    BacklogItemKind,
+    BacklogPriority,
+    BacklogSplitProposal,
     DiscoverySessionRecord,
     DiscoveryStatus,
     DiscoveryTurn,
@@ -42,11 +47,21 @@ _BRIEF_BLOCK_RE = re.compile(
     r"---DISCOVERY_BRIEF---\s*(.*?)\s*---END_DISCOVERY_BRIEF---",
     re.DOTALL,
 )
+_SPLIT_BLOCK_RE = re.compile(
+    r"---BACKLOG_SPLIT---\s*(.*?)\s*---END_BACKLOG_SPLIT---",
+    re.DOTALL,
+)
 _BRIEF_TITLE_RE = re.compile(
     r"^\s*(?:[-*]\s+)?(?:\*{1,2})?(?:Title|T[ií]tulo)(?:\*{1,2})?\s*:\s*(.+)$",
     re.IGNORECASE,
 )
 _MAX_TITLE_LEN = 120
+
+_PHASE_SPLIT_INSTRUCTIONS = (
+    "Phase Split Mode: This item is a multi-spec Phase (or the user asked to split it). "
+    "When proposing child specs, include a `---BACKLOG_SPLIT--- ... ---END_BACKLOG_SPLIT---` "
+    "YAML list ordered for sequential execution."
+)
 
 
 def sanitize_mobile_text(text: str) -> str:
@@ -59,6 +74,8 @@ def build_discovery_prompt(
     initial_idea: str,
     turns: Sequence[DiscoveryTurn],
     user_message: str,
+    *,
+    extra_prompt_instructions: str | None = None,
 ) -> str:
     """Build a read-only conversational discovery prompt tailored for mobile review."""
     lines = [
@@ -91,9 +108,21 @@ def build_discovery_prompt(
             "<concise technical summary, likely files, and key acceptance criteria>\n"
             "---END_DISCOVERY_BRIEF---"
         ),
-        "",
-        f"Initial Idea:\n{initial_idea.strip()}",
+        (
+            "6. If this is a large Phase or the user asks to split the initiative into multiple "
+            "specs, you may also emit an ordered YAML list block:\n"
+            "---BACKLOG_SPLIT---\n"
+            "- title: <concise spec title>\n"
+            "  priority: P1\n"
+            "  summary: <short summary>\n"
+            "  details_md: |\n"
+            "    <initial requirements and acceptance criteria in Markdown>\n"
+            "---END_BACKLOG_SPLIT---"
+        ),
     ]
+    if extra_prompt_instructions and extra_prompt_instructions.strip():
+        lines.extend(["", f"Additional Context Instructions:\n{extra_prompt_instructions.strip()}"])
+    lines.extend(["", f"Initial Idea:\n{initial_idea.strip()}"])
     if turns:
         lines.extend(["", "Conversation History:"])
         for turn in turns:
@@ -102,25 +131,83 @@ def build_discovery_prompt(
     return "\n".join(lines)
 
 
+def _strip_all_matches(text: str, pattern: re.Pattern[str]) -> str:
+    return pattern.sub("", text)
+
+
+def _parse_split_yaml(raw_yaml: str) -> tuple[BacklogSplitProposal, ...] | None:
+    cleaned = raw_yaml.strip()
+    if not cleaned:
+        return None
+    try:
+        loaded = yaml.safe_load(cleaned)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(loaded, list):
+        return None
+    proposals: list[BacklogSplitProposal] = []
+    for entry in loaded:
+        if not isinstance(entry, dict):
+            return None
+        raw_title = entry.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            return None
+        raw_priority = str(entry.get("priority", BacklogPriority.P2.value)).strip().upper()
+        try:
+            priority = BacklogPriority(raw_priority)
+        except ValueError:
+            priority = BacklogPriority.P2
+        summary_val = entry.get("summary", "")
+        details_val = entry.get("details_md", "")
+        proposals.append(
+            BacklogSplitProposal(
+                title=sanitize_mobile_text(" ".join(raw_title.split())),
+                summary=sanitize_mobile_text(str(summary_val).strip()) if summary_val else "",
+                details_md=sanitize_mobile_text(str(details_val).strip()) if details_val else "",
+                priority=priority,
+            )
+        )
+    return tuple(proposals) if proposals else None
+
+
+def parse_discovery_response_full(
+    raw_output: str,
+) -> tuple[str, str | None, tuple[BacklogSplitProposal, ...] | None]:
+    """Separate visible reply, optional brief block, and optional ---BACKLOG_SPLIT--- block."""
+    split_matches = list(_SPLIT_BLOCK_RE.finditer(raw_output))
+    latest_split: tuple[BacklogSplitProposal, ...] | None = None
+    if split_matches:
+        latest_split = _parse_split_yaml(split_matches[-1].group(1))
+
+    without_split = _strip_all_matches(raw_output, _SPLIT_BLOCK_RE)
+
+    brief_matches = list(_BRIEF_BLOCK_RE.finditer(without_split))
+    latest_brief: str | None = None
+    brief_text = ""
+    if brief_matches:
+        last_match = brief_matches[-1]
+        brief_text = sanitize_mobile_text(last_match.group(1).strip())
+        latest_brief = brief_text if brief_text else None
+        without_blocks = _strip_all_matches(without_split, _BRIEF_BLOCK_RE).strip()
+    else:
+        without_blocks = without_split.strip()
+
+    visible = sanitize_mobile_text(without_blocks)
+    if not visible:
+        visible = brief_text or (
+            "Split proposal updated." if latest_split else "Brief updated. Ready to launch."
+        )
+    return visible, latest_brief, latest_split
+
+
 def parse_discovery_response(raw_output: str) -> tuple[str, str | None]:
     """Separate the visible conversational reply from the optional structured brief block."""
-    matches = list(_BRIEF_BLOCK_RE.finditer(raw_output))
-    if not matches:
-        return sanitize_mobile_text(raw_output.strip()), None
-
-    last_match = matches[-1]
-    brief_text = sanitize_mobile_text(last_match.group(1).strip())
-    latest_brief: str | None = brief_text if brief_text else None
-    visible = sanitize_mobile_text(
-        (raw_output[: last_match.start()] + raw_output[last_match.end() :]).strip()
-    )
-    if not visible:
-        visible = brief_text or "Brief updated. Ready to launch."
+    visible, latest_brief, _ = parse_discovery_response_full(raw_output)
     return visible, latest_brief
 
 
-def _synthesize_title(initial_idea: str, latest_brief: str | None = None) -> str:
-    """Derive a clean, bounded task/PR title from the brief's Title line or initial idea."""
+def extract_title_from_brief(initial_idea: str, latest_brief: str | None = None) -> str:
+    """Derive a clean, bounded title from the brief's Title line or initial idea."""
     candidate = ""
     if latest_brief:
         for line in latest_brief.splitlines():
@@ -141,6 +228,10 @@ def _synthesize_title(initial_idea: str, latest_brief: str | None = None) -> str
     if len(candidate) <= _MAX_TITLE_LEN:
         return candidate
     return f"{candidate[: _MAX_TITLE_LEN - 3].rstrip()}..."
+
+
+def _synthesize_title(initial_idea: str, latest_brief: str | None = None) -> str:
+    return extract_title_from_brief(initial_idea, latest_brief)
 
 
 def _synthesize_context_brief(session: DiscoverySessionRecord) -> str:
@@ -376,6 +467,14 @@ class DiscoveryService:
         """List Discovery sessions ordered by most recently updated."""
         return self._store.list_discovery_sessions(status=status, limit=limit)
 
+    def set_session_backlog_item(
+        self,
+        session_id: str,
+        backlog_item_id: str | None,
+    ) -> DiscoverySessionRecord:
+        """Link or unlink a Discovery session with a backlog item id."""
+        return self._store.set_discovery_backlog_item(session_id, backlog_item_id)
+
     def start_session(
         self,
         *,
@@ -385,6 +484,8 @@ class DiscoveryService:
         initial_idea: str,
         config: FactoryConfig,
         allow_multiple_active: bool = False,
+        backlog_item_id: str | None = None,
+        extra_prompt_instructions: str | None = None,
     ) -> tuple[DiscoverySessionRecord, str]:
         """Start a new read-only Discovery session and execute turn 1."""
         cleaned_idea = initial_idea.strip()
@@ -421,6 +522,7 @@ class DiscoveryService:
             initial_idea=cleaned_idea,
             turns=(),
             user_message=cleaned_idea,
+            extra_prompt_instructions=extra_prompt_instructions,
         )
         try:
             result = self._run_read_only_turn(
@@ -438,7 +540,7 @@ class DiscoveryService:
                 status=TaskStatus.FAILED,
             )
             raise
-        visible_reply, latest_brief = parse_discovery_response(result.output)
+        visible_reply, latest_brief, latest_split = parse_discovery_response_full(result.output)
 
         self._store.create_discovery_session(
             session_id=session_id,
@@ -446,6 +548,7 @@ class DiscoveryService:
             repo_alias=repo_alias,
             repo_path=str(resolved_repo),
             initial_idea=cleaned_idea,
+            backlog_item_id=backlog_item_id,
         )
         self._store.append_discovery_turn(session_id, "user", cleaned_idea)
         updated = self._store.append_discovery_turn(
@@ -453,6 +556,7 @@ class DiscoveryService:
             "assistant",
             visible_reply,
             latest_brief=latest_brief,
+            latest_split=latest_split,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
             cached_tokens=result.cached_tokens,
@@ -468,6 +572,20 @@ class DiscoveryService:
             cost_usd=updated.total_cost_usd,
         )
         return updated, visible_reply
+
+    def _resolve_session_extra_instructions(self, session: DiscoverySessionRecord) -> str | None:
+        if not session.backlog_item_id:
+            return None
+        get_item_fn = getattr(self._store, "get_backlog_item", None)
+        if not callable(get_item_fn):
+            return None
+        try:
+            item = get_item_fn(session.backlog_item_id)
+        except Exception:
+            return None
+        if getattr(item, "kind", None) == BacklogItemKind.PHASE:
+            return _PHASE_SPLIT_INSTRUCTIONS
+        return None
 
     def _execute_reply(
         self,
@@ -496,6 +614,7 @@ class DiscoveryService:
             initial_idea=session.initial_idea,
             turns=session.turns,
             user_message=cleaned_msg,
+            extra_prompt_instructions=self._resolve_session_extra_instructions(session),
         )
         try:
             result = self._run_read_only_turn(
@@ -514,7 +633,7 @@ class DiscoveryService:
                 cost_usd=session.total_cost_usd,
             )
             raise
-        visible_reply, latest_brief = parse_discovery_response(result.output)
+        visible_reply, latest_brief, latest_split = parse_discovery_response_full(result.output)
 
         self._store.append_discovery_turn(session.session_id, "user", cleaned_msg)
         updated = self._store.append_discovery_turn(
@@ -522,6 +641,7 @@ class DiscoveryService:
             "assistant",
             visible_reply,
             latest_brief=latest_brief,
+            latest_split=latest_split,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
             cached_tokens=result.cached_tokens,

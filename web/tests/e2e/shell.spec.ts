@@ -3,7 +3,7 @@ import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
 
 test.describe("AppShell", () => {
-  test("navigates the 3 spaces with aria-current and the right chrome per viewport", async ({ page }, testInfo) => {
+  test("navigates the 4 spaces with aria-current and the right chrome per viewport", async ({ page }, testInfo) => {
     await mockApi(page);
     const guard = attachConsoleGuard(page);
     await page.goto("/");
@@ -17,7 +17,7 @@ test.describe("AppShell", () => {
     if (isMobile) {
       // Bottom tab bar, full width, 44px+ targets.
       expect(bar!.y + bar!.height).toBeGreaterThanOrEqual(811);
-      for (const label of ["Atención", "Discovery", "Fábrica"]) {
+      for (const label of ["Atención", "Backlog", "Discovery", "Fábrica"]) {
         const box = await nav.getByRole("link", { name: label }).boundingBox();
         expect(box!.height).toBeGreaterThanOrEqual(44);
       }
@@ -32,6 +32,12 @@ test.describe("AppShell", () => {
     await expect(nav.getByRole("link", { name: "Atención" })).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("heading", { level: 1, name: "Atención" })).toBeVisible();
     await expectHealthyView(page, "shell-attention", guard);
+
+    await nav.getByRole("link", { name: "Backlog" }).click();
+    await expect(page).toHaveURL(/\/backlog$/);
+    await expect(nav.getByRole("link", { name: "Backlog" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", { level: 1, name: "Backlog" })).toBeVisible();
+    await expectHealthyView(page, "shell-backlog", guard);
 
     await nav.getByRole("link", { name: "Discovery" }).click();
     await expect(page).toHaveURL(/\/discovery$/);

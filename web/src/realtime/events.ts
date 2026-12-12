@@ -18,6 +18,7 @@ export const KNOWN_SSE_EVENTS = [
   "task_started",
   "task_decided",
   "task_event",
+  "backlog_updated",
   "message",
 ] as const;
 

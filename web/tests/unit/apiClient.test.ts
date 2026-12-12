@@ -3,22 +3,30 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, request } from "@/api/client";
 import {
+  applyDiscoverySplit,
   approveTask,
   artifactUrl,
   askTask,
   cancelTask,
   confirmDiscoverySession,
+  createBacklogItem,
   createDiscoverySession,
   createTask,
   decideTask,
+  deleteBacklogItem,
   discardDiscoverySession,
+  discussBacklogItem,
   feedbackTask,
+  getBacklogItem,
   getDiscoverySession,
   getMe,
   getMeta,
   getMetrics,
   getTask,
   getTaskDiff,
+  importBacklogMarkdown,
+  launchBacklogItem,
+  listBacklogItems,
   listDiscoverySessions,
   listTaskArtifacts,
   listTasks,
@@ -26,6 +34,8 @@ import {
   logout,
   patchModelSettings,
   postDiscoveryMessage,
+  saveDiscoveryToBacklog,
+  updateBacklogItem,
 } from "@/api/endpoints";
 import { queryKeys } from "@/api/keys";
 import { createAppQueryClient } from "@/api/queryClient";
@@ -142,6 +152,21 @@ describe("api/client & endpoints", () => {
       http.post("/api/discovery/sessions/:id/messages", () => HttpResponse.json({ session: {}, reply: "ok" })),
       http.post("/api/discovery/sessions/:id/confirm", () => HttpResponse.json({ session: {}, task: {} })),
       http.post("/api/discovery/sessions/:id/discard", () => HttpResponse.json({ session: {} })),
+      http.post("/api/discovery/sessions/:id/save-backlog", () => HttpResponse.json({ item: {}, session: {} })),
+      http.post("/api/discovery/sessions/:id/apply-split", () => HttpResponse.json({ phase: {}, items: [], session: {} })),
+      http.get("/api/backlog", ({ request: req }) => {
+        requestedUrls.push(req.url);
+        return HttpResponse.json({ items: [] });
+      }),
+      http.post("/api/backlog", () => HttpResponse.json({ item: {}, children: [] }, { status: 201 })),
+      http.get("/api/backlog/:id", () => HttpResponse.json({ item: {}, children: [] })),
+      http.patch("/api/backlog/:id", () => HttpResponse.json({ item: {}, children: [] })),
+      http.delete("/api/backlog/:id", () => HttpResponse.json({ item_id: "bl-1", deleted_count: 1 })),
+      http.post("/api/backlog/:id/discuss", () => HttpResponse.json({ item: {}, session: {}, reply: "ok" })),
+      http.post("/api/backlog/:id/launch", () => HttpResponse.json({ item: {}, task: {} })),
+      http.post("/api/backlog/import", () =>
+        HttpResponse.json({ repo_alias: "alpha", file_path: "docs/brain/backlog.md", scanned: 2, created: 2, skipped_existing: 0, items: [] }),
+      ),
     );
 
     await getMe();
@@ -164,10 +189,25 @@ describe("api/client & endpoints", () => {
     await postDiscoveryMessage("disc-1", "msg");
     await confirmDiscoverySession("disc-1", { pause_after_spec: true });
     await discardDiscoverySession("disc-1");
+    await saveDiscoveryToBacklog("disc-1", { title: "Saved item" });
+    await applyDiscoverySplit("disc-1", { phase_item_id: "bl-phase-1" });
+    await listBacklogItems({ repo: "alpha", status: "OPEN", kind: "feature", include_archived: true });
+    await createBacklogItem({ repo_alias: "alpha", title: "New item" });
+    await getBacklogItem("bl-1");
+    await updateBacklogItem("bl-1", { priority: "P1" });
+    await deleteBacklogItem("bl-1");
+    await discussBacklogItem("bl-1", { chat_id: 0 });
+    await launchBacklogItem("bl-1", { workflow_name: "odd", depends_on_task_id: "task-0" });
+    await importBacklogMarkdown({ repo_alias: "alpha" });
 
     expect(requestedUrls.some((u) => u.includes("/api/metrics?repo=alpha&workflow=sdd"))).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/api/tasks?status=RUNNING&repo=alpha&limit=25"))).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/api/discovery/sessions?status=ACTIVE&limit=10"))).toBe(true);
+    expect(
+      requestedUrls.some((u) =>
+        u.includes("/api/backlog?repo=alpha&status=OPEN&kind=feature&include_archived=true"),
+      ),
+    ).toBe(true);
     expect(artifactUrl("task/1", "screens/shot #1.png")).toBe("/api/tasks/task%2F1/artifacts/screens/shot%20%231.png");
   });
 });

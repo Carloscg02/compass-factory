@@ -1,4 +1,9 @@
-import type { DiscoverySessionFilters, MetricsFilters, TaskListFilters } from "./types";
+import type {
+  BacklogListFilters,
+  DiscoverySessionFilters,
+  MetricsFilters,
+  TaskListFilters,
+} from "./types";
 
 export const queryKeys = {
   session: ["session"] as const,
@@ -13,4 +18,7 @@ export const queryKeys = {
   discoveryRoot: ["discovery"] as const,
   discoveryList: (filters?: DiscoverySessionFilters) => ["discovery", "list", filters ?? {}] as const,
   discovery: (sessionId: string) => ["discovery", sessionId] as const,
+  backlogRoot: ["backlog"] as const,
+  backlogList: (filters?: BacklogListFilters) => ["backlog", "list", filters ?? {}] as const,
+  backlogItem: (itemId: string) => ["backlog", itemId] as const,
 } as const;

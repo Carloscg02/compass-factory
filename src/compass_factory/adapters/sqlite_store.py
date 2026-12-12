@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from compass_factory.core.fsm import (
     DuplicateIssueTaskError,
@@ -16,6 +17,12 @@ from compass_factory.core.fsm import (
     validate_status_transition,
 )
 from compass_factory.core.models import (
+    UNSET,
+    BacklogItemKind,
+    BacklogItemRecord,
+    BacklogItemStatus,
+    BacklogPriority,
+    BacklogSplitProposal,
     DiscoverySessionRecord,
     DiscoveryStatus,
     DiscoveryTurn,
@@ -24,7 +31,9 @@ from compass_factory.core.models import (
     TaskRecord,
     TaskStatus,
     WorkflowMetricsSummary,
+    _UnsetType,
 )
+from compass_factory.ports.backlog_store import BacklogItemNotFoundError
 
 
 class TaskNotFoundError(LookupError):
@@ -107,11 +116,42 @@ CREATE TABLE IF NOT EXISTS discovery_sessions (
     total_cached_tokens INTEGER NOT NULL DEFAULT 0,
     total_cost_usd REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    backlog_item_id TEXT,
+    latest_split_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_discovery_sessions_chat_status
 ON discovery_sessions (chat_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS backlog_items (
+    item_id TEXT PRIMARY KEY,
+    repo_alias TEXT NOT NULL,
+    repo_path TEXT NOT NULL,
+    parent_id TEXT REFERENCES backlog_items(item_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'feature',
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    details_md TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'P2',
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    position INTEGER NOT NULL DEFAULT 0,
+    discovery_session_id TEXT,
+    task_id TEXT,
+    source_key TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_backlog_repo_status
+ON backlog_items (repo_alias, status, priority, position, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_backlog_parent_pos
+ON backlog_items (parent_id, position, created_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_backlog_repo_source_key
+ON backlog_items (repo_alias, source_key)
+WHERE source_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS runtime_settings (
     scope TEXT NOT NULL,
@@ -204,6 +244,57 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
     )
 
 
+def _serialize_split_proposals(
+    proposals: tuple[BacklogSplitProposal, ...] | list[BacklogSplitProposal] | None,
+) -> str | None:
+    if proposals is None:
+        return None
+    return json.dumps(
+        [
+            {
+                "title": item.title,
+                "summary": item.summary,
+                "details_md": item.details_md,
+                "priority": item.priority.value,
+            }
+            for item in proposals
+        ],
+        ensure_ascii=False,
+    )
+
+
+def _deserialize_split_proposals(raw_json: str | None) -> tuple[BacklogSplitProposal, ...]:
+    if not raw_json or not raw_json.strip():
+        return ()
+    try:
+        parsed = json.loads(raw_json)
+    except ValueError:
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    proposals: list[BacklogSplitProposal] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title", "")).strip()
+        if not title:
+            continue
+        raw_priority = str(item.get("priority", BacklogPriority.P2.value)).upper()
+        try:
+            priority = BacklogPriority(raw_priority)
+        except ValueError:
+            priority = BacklogPriority.P2
+        proposals.append(
+            BacklogSplitProposal(
+                title=title,
+                summary=str(item.get("summary", "") or ""),
+                details_md=str(item.get("details_md", "") or ""),
+                priority=priority,
+            )
+        )
+    return tuple(proposals)
+
+
 def _row_to_discovery_session(row: sqlite3.Row) -> DiscoverySessionRecord:
     """Convert a SQLite row into a DiscoverySessionRecord."""
     raw_turns = json.loads(str(row["turns_json"] or "[]"))
@@ -214,6 +305,17 @@ def _row_to_discovery_session(row: sqlite3.Row) -> DiscoverySessionRecord:
             created_at=str(item["created_at"]),
         )
         for item in raw_turns
+    )
+    keys = row.keys()
+    backlog_item_id = (
+        str(row["backlog_item_id"])
+        if "backlog_item_id" in keys and row["backlog_item_id"] is not None
+        else None
+    )
+    latest_split_raw = (
+        str(row["latest_split_json"])
+        if "latest_split_json" in keys and row["latest_split_json"] is not None
+        else None
     )
     return DiscoverySessionRecord(
         session_id=str(row["session_id"]),
@@ -231,6 +333,32 @@ def _row_to_discovery_session(row: sqlite3.Row) -> DiscoverySessionRecord:
         total_output_tokens=int(row["total_output_tokens"]),
         total_cached_tokens=int(row["total_cached_tokens"]),
         total_cost_usd=float(row["total_cost_usd"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+        backlog_item_id=backlog_item_id,
+        latest_split=_deserialize_split_proposals(latest_split_raw),
+    )
+
+
+def _row_to_backlog_item(row: sqlite3.Row) -> BacklogItemRecord:
+    """Convert a SQLite row into a BacklogItemRecord."""
+    return BacklogItemRecord(
+        item_id=str(row["item_id"]),
+        repo_alias=str(row["repo_alias"]),
+        repo_path=str(row["repo_path"]),
+        parent_id=str(row["parent_id"]) if row["parent_id"] is not None else None,
+        kind=BacklogItemKind(str(row["kind"])),
+        title=str(row["title"]),
+        summary=str(row["summary"] or ""),
+        details_md=str(row["details_md"] or ""),
+        priority=BacklogPriority(str(row["priority"])),
+        status=BacklogItemStatus(str(row["status"])),
+        position=int(row["position"]),
+        discovery_session_id=(
+            str(row["discovery_session_id"]) if row["discovery_session_id"] is not None else None
+        ),
+        task_id=str(row["task_id"]) if row["task_id"] is not None else None,
+        source_key=str(row["source_key"]) if row["source_key"] is not None else None,
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
     )
@@ -341,6 +469,14 @@ class SqliteTaskStore:
                 "ON tasks (repo_path, source_issue_number) "
                 "WHERE source_issue_number IS NOT NULL;"
             )
+            disc_columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(discovery_sessions);").fetchall()
+            }
+            if "backlog_item_id" not in disc_columns:
+                conn.execute("ALTER TABLE discovery_sessions ADD COLUMN backlog_item_id TEXT;")
+            if "latest_split_json" not in disc_columns:
+                conn.execute("ALTER TABLE discovery_sessions ADD COLUMN latest_split_json TEXT;")
 
     def create_task(
         self,
@@ -904,6 +1040,8 @@ class SqliteTaskStore:
         repo_alias: str,
         repo_path: str,
         initial_idea: str,
+        *,
+        backlog_item_id: str | None = None,
     ) -> DiscoverySessionRecord:
         """Insert a new Discovery session in ACTIVE status."""
         now = _utc_now_iso()
@@ -912,8 +1050,8 @@ class SqliteTaskStore:
                 """
                 INSERT INTO discovery_sessions (
                     session_id, chat_id, repo_alias, repo_path, initial_idea,
-                    status, turns_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?);
+                    status, turns_json, backlog_item_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?);
                 """,
                 (
                     session_id,
@@ -922,6 +1060,7 @@ class SqliteTaskStore:
                     repo_path,
                     initial_idea,
                     DiscoveryStatus.ACTIVE.value,
+                    backlog_item_id,
                     now,
                     now,
                 ),
@@ -989,6 +1128,7 @@ class SqliteTaskStore:
         content: str,
         *,
         latest_brief: str | None = None,
+        latest_split: tuple[BacklogSplitProposal, ...] | None = None,
         input_tokens: int = 0,
         output_tokens: int = 0,
         cached_tokens: int = 0,
@@ -996,6 +1136,7 @@ class SqliteTaskStore:
     ) -> DiscoverySessionRecord:
         """Append a turn to an ACTIVE Discovery session and accumulate metrics."""
         now = _utc_now_iso()
+        split_json = _serialize_split_proposals(latest_split)
         with self._connect(write=True) as conn:
             existing_row = self._require_discovery_row(conn, session_id)
             existing = _row_to_discovery_session(existing_row)
@@ -1010,6 +1151,7 @@ class SqliteTaskStore:
                 UPDATE discovery_sessions
                 SET turns_json = ?,
                     latest_brief = COALESCE(?, latest_brief),
+                    latest_split_json = COALESCE(?, latest_split_json),
                     total_input_tokens = total_input_tokens + ?,
                     total_output_tokens = total_output_tokens + ?,
                     total_cached_tokens = total_cached_tokens + ?,
@@ -1020,6 +1162,7 @@ class SqliteTaskStore:
                 (
                     json.dumps(raw_turns, ensure_ascii=False),
                     latest_brief,
+                    split_json,
                     input_tokens,
                     output_tokens,
                     cached_tokens,
@@ -1027,6 +1170,26 @@ class SqliteTaskStore:
                     now,
                     session_id,
                 ),
+            )
+            return _row_to_discovery_session(self._require_discovery_row(conn, session_id))
+
+    def set_discovery_backlog_item(
+        self,
+        session_id: str,
+        backlog_item_id: str | None,
+    ) -> DiscoverySessionRecord:
+        """Link or unlink a Discovery session with a backlog item id."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            self._require_discovery_row(conn, session_id)
+            conn.execute(
+                """
+                UPDATE discovery_sessions
+                SET backlog_item_id = ?,
+                    updated_at = ?
+                WHERE session_id = ?;
+                """,
+                (backlog_item_id, now, session_id),
             )
             return _row_to_discovery_session(self._require_discovery_row(conn, session_id))
 
@@ -1223,3 +1386,211 @@ class SqliteTaskStore:
                 )
             )
         return summaries
+
+    def _require_backlog_row(self, conn: sqlite3.Connection, item_id: str) -> sqlite3.Row:
+        row = conn.execute(
+            "SELECT * FROM backlog_items WHERE item_id = ?;",
+            (item_id,),
+        ).fetchone()
+        if row is None:
+            raise BacklogItemNotFoundError(f"Backlog item '{item_id}' was not found.")
+        return row
+
+    def create_backlog_item(
+        self,
+        item_id: str,
+        repo_alias: str,
+        repo_path: str,
+        title: str,
+        *,
+        parent_id: str | None = None,
+        kind: BacklogItemKind = BacklogItemKind.FEATURE,
+        summary: str = "",
+        details_md: str = "",
+        priority: BacklogPriority = BacklogPriority.P2,
+        status: BacklogItemStatus = BacklogItemStatus.OPEN,
+        position: int = 0,
+        discovery_session_id: str | None = None,
+        task_id: str | None = None,
+        source_key: str | None = None,
+    ) -> BacklogItemRecord:
+        """Insert a new backlog item."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO backlog_items (
+                    item_id, repo_alias, repo_path, parent_id, kind, title,
+                    summary, details_md, priority, status, position,
+                    discovery_session_id, task_id, source_key, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    item_id,
+                    repo_alias,
+                    repo_path,
+                    parent_id,
+                    kind.value,
+                    title,
+                    summary,
+                    details_md,
+                    priority.value,
+                    status.value,
+                    position,
+                    discovery_session_id,
+                    task_id,
+                    source_key,
+                    now,
+                    now,
+                ),
+            )
+            return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+
+    def get_backlog_item(self, item_id: str) -> BacklogItemRecord:
+        """Fetch a backlog item by id or raise BacklogItemNotFoundError."""
+        with self._connect() as conn:
+            return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+
+    def list_backlog_items(
+        self,
+        *,
+        repo_alias: str | None = None,
+        status: BacklogItemStatus | None = None,
+        kind: BacklogItemKind | None = None,
+        parent_id: str | None = None,
+        include_archived: bool = False,
+    ) -> list[BacklogItemRecord]:
+        """List backlog items ordered by position, priority, and creation time."""
+        filters: list[str] = []
+        params: list[Any] = []
+        if repo_alias is not None:
+            filters.append("repo_alias = ?")
+            params.append(repo_alias)
+        if status is not None:
+            filters.append("status = ?")
+            params.append(status.value)
+        elif not include_archived:
+            filters.append("status != ?")
+            params.append(BacklogItemStatus.ARCHIVED.value)
+        if kind is not None:
+            filters.append("kind = ?")
+            params.append(kind.value)
+        if parent_id is not None:
+            filters.append("parent_id = ?")
+            params.append(parent_id)
+        where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+        query = f"""
+            SELECT * FROM backlog_items
+            {where_clause}
+            ORDER BY
+                position ASC,
+                CASE priority
+                    WHEN 'P0' THEN 0
+                    WHEN 'P1' THEN 1
+                    WHEN 'P2' THEN 2
+                    WHEN 'P3' THEN 3
+                    ELSE 4
+                END ASC,
+                created_at ASC,
+                rowid ASC;
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, tuple(params)).fetchall()
+            return [_row_to_backlog_item(row) for row in rows]
+
+    def update_backlog_item(
+        self,
+        item_id: str,
+        *,
+        parent_id: str | None | _UnsetType = UNSET,
+        kind: BacklogItemKind | _UnsetType = UNSET,
+        title: str | _UnsetType = UNSET,
+        summary: str | _UnsetType = UNSET,
+        details_md: str | _UnsetType = UNSET,
+        priority: BacklogPriority | _UnsetType = UNSET,
+        status: BacklogItemStatus | _UnsetType = UNSET,
+        position: int | _UnsetType = UNSET,
+        discovery_session_id: str | None | _UnsetType = UNSET,
+        task_id: str | None | _UnsetType = UNSET,
+        source_key: str | None | _UnsetType = UNSET,
+    ) -> BacklogItemRecord:
+        """Update fields of an existing backlog item."""
+        now = _utc_now_iso()
+        updates: list[str] = []
+        params: list[Any] = []
+
+        if not isinstance(parent_id, _UnsetType):
+            updates.append("parent_id = ?")
+            params.append(parent_id)
+        if not isinstance(kind, _UnsetType):
+            updates.append("kind = ?")
+            params.append(kind.value)
+        if not isinstance(title, _UnsetType):
+            updates.append("title = ?")
+            params.append(title)
+        if not isinstance(summary, _UnsetType):
+            updates.append("summary = ?")
+            params.append(summary)
+        if not isinstance(details_md, _UnsetType):
+            updates.append("details_md = ?")
+            params.append(details_md)
+        if not isinstance(priority, _UnsetType):
+            updates.append("priority = ?")
+            params.append(priority.value)
+        if not isinstance(status, _UnsetType):
+            updates.append("status = ?")
+            params.append(status.value)
+        if not isinstance(position, _UnsetType):
+            updates.append("position = ?")
+            params.append(position)
+        if not isinstance(discovery_session_id, _UnsetType):
+            updates.append("discovery_session_id = ?")
+            params.append(discovery_session_id)
+        if not isinstance(task_id, _UnsetType):
+            updates.append("task_id = ?")
+            params.append(task_id)
+        if not isinstance(source_key, _UnsetType):
+            updates.append("source_key = ?")
+            params.append(source_key)
+
+        with self._connect(write=True) as conn:
+            self._require_backlog_row(conn, item_id)
+            if not updates:
+                return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+            updates.append("updated_at = ?")
+            params.append(now)
+            params.append(item_id)
+            conn.execute(
+                f"UPDATE backlog_items SET {', '.join(updates)} WHERE item_id = ?;",
+                tuple(params),
+            )
+            return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+
+    def delete_backlog_item(self, item_id: str) -> int:
+        """Delete a backlog item (cascading children if phase) and return deleted count."""
+        with self._connect(write=True) as conn:
+            self._require_backlog_row(conn, item_id)
+            count_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM backlog_items WHERE item_id = ? OR parent_id = ?;",
+                (item_id, item_id),
+            ).fetchone()
+            expected_deleted = int(count_row["cnt"]) if count_row is not None else 1
+            conn.execute("DELETE FROM backlog_items WHERE item_id = ?;", (item_id,))
+            return expected_deleted
+
+    def find_backlog_item_by_source_key(
+        self,
+        repo_alias: str,
+        source_key: str,
+    ) -> BacklogItemRecord | None:
+        """Fetch a backlog item by (repo_alias, source_key) or return None."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM backlog_items
+                WHERE repo_alias = ? AND source_key = ?
+                LIMIT 1;
+                """,
+                (repo_alias, source_key),
+            ).fetchone()
+            return _row_to_backlog_item(row) if row is not None else None

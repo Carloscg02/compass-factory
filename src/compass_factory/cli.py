@@ -32,9 +32,14 @@ from compass_factory.adapters.notifiers import (
     TelegramNotifier,
 )
 from compass_factory.adapters.runner_factory import build_default_runner_registry
-from compass_factory.adapters.sqlite_store import SqliteTaskStore, TaskNotFoundError
+from compass_factory.adapters.sqlite_store import (
+    BacklogItemNotFoundError,
+    SqliteTaskStore,
+    TaskNotFoundError,
+)
 from compass_factory.adapters.telegram_client import UrllibTelegramClient
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+from compass_factory.core.backlog import BacklogService
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     format_decision_for_notification,
@@ -49,6 +54,10 @@ from compass_factory.core.fsm import (
 from compass_factory.core.hygiene import WorktreeHygieneService
 from compass_factory.core.issue_triggers import IssueTriggerService
 from compass_factory.core.models import (
+    BacklogItemKind,
+    BacklogItemRecord,
+    BacklogItemStatus,
+    BacklogPriority,
     FactoryConfig,
     IssueSyncReport,
     PruneReport,
@@ -97,6 +106,12 @@ issues_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(issues_app, name="issues")
+backlog_app = typer.Typer(
+    name="backlog",
+    help="Manage integrated backlog phases, feature specs, and docs/brain/backlog.md.",
+    no_args_is_help=True,
+)
+app.add_typer(backlog_app, name="backlog")
 console = Console(width=140, markup=False)
 
 
@@ -1848,6 +1863,350 @@ def issues_sync_command(
     _render_issue_sync_report(report)
 
 
+def _resolve_backlog_repo(
+    cfg: FactoryConfig,
+    repo: str,
+) -> tuple[str, Path]:
+    """Resolve a backlog repo alias or local path into (repo_alias, resolved_path)."""
+    cleaned = repo.strip()
+    if not cleaned:
+        raise ValueError("--repo must not be empty.")
+    known_repos = {**cfg.telegram.repos, **cfg.web.repos}
+    if cleaned in known_repos:
+        return cleaned, known_repos[cleaned].resolve()
+    candidate = Path(cleaned)
+    if candidate.is_dir():
+        resolved = candidate.resolve()
+        return resolved.name, resolved
+    cwd_resolved = Path(".").resolve()
+    if cwd_resolved.name == cleaned:
+        return cleaned, cwd_resolved
+    available = ", ".join(sorted(known_repos)) or "(none configured)"
+    raise ValueError(
+        f"Unknown repo alias '{cleaned}'. Configured aliases: {available} "
+        "(or pass a valid directory path)."
+    )
+
+
+def _build_backlog_service(
+    *,
+    global_config: Path | None,
+    db: Path | None,
+    repo_dir: Path | None = None,
+) -> tuple[FactoryConfig, BacklogService]:
+    cfg = _load_effective_config(
+        repo=repo_dir or Path("."),
+        global_config=global_config,
+        db=db,
+    )
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    return cfg, BacklogService(store=store)
+
+
+def _render_backlog_list(items: list[BacklogItemRecord]) -> None:
+    if not items:
+        typer.echo("No backlog items found.")
+        return
+    table = Table(title="Backlog Items")
+    table.add_column("ID", style="cyan", overflow="fold")
+    table.add_column("Repo")
+    table.add_column("Kind")
+    table.add_column("Prio")
+    table.add_column("Status", style="bold")
+    table.add_column("Parent")
+    table.add_column("Title", overflow="fold")
+    for item in items:
+        table.add_row(
+            item.item_id,
+            item.repo_alias,
+            item.kind.value,
+            item.priority.value,
+            item.status.value,
+            item.parent_id or "-",
+            item.title,
+        )
+    console.print(table)
+
+
+@backlog_app.command("list")
+def backlog_list_command(
+    repo: Annotated[
+        str | None,
+        typer.Option("--repo", help="Optional repository alias filter."),
+    ] = None,
+    status_filter: Annotated[
+        BacklogItemStatus | None,
+        typer.Option("--status", help="Filter by BacklogItemStatus."),
+    ] = None,
+    kind_filter: Annotated[
+        BacklogItemKind | None,
+        typer.Option("--kind", help="Filter by kind (feature|phase)."),
+    ] = None,
+    include_archived: Annotated[
+        bool,
+        typer.Option("--include-archived", help="Include ARCHIVED items."),
+    ] = False,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit JSON output."),
+    ] = False,
+) -> None:
+    """List backlog phases and feature specs."""
+    _, svc = _build_backlog_service(global_config=global_config, db=db)
+    alias_filter = repo.strip() if repo is not None and repo.strip() else None
+    items = svc.list_items(
+        repo_alias=alias_filter,
+        status=status_filter,
+        kind=kind_filter,
+        include_archived=include_archived,
+    )
+    if json_output:
+        typer.echo(json.dumps([_to_jsonable(item) for item in items], indent=2))
+        return
+    _render_backlog_list(items)
+
+
+@backlog_app.command("add")
+def backlog_add_command(
+    repo: Annotated[
+        str,
+        typer.Option("--repo", help="Repository alias (from factory.yaml) or directory path."),
+    ],
+    title: Annotated[
+        str,
+        typer.Option("--title", help="Title for the backlog item."),
+    ],
+    kind: Annotated[
+        BacklogItemKind,
+        typer.Option("--kind", help="Item kind: feature or phase."),
+    ] = BacklogItemKind.FEATURE,
+    parent: Annotated[
+        str | None,
+        typer.Option("--parent", help="Optional parent phase item_id."),
+    ] = None,
+    priority: Annotated[
+        BacklogPriority,
+        typer.Option("--priority", help="Priority P0..P3."),
+    ] = BacklogPriority.P2,
+    summary: Annotated[
+        str,
+        typer.Option("--summary", help="Short summary."),
+    ] = "",
+    details_file: Annotated[
+        Path | None,
+        typer.Option("--details-file", help="Optional Markdown file for details_md."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit JSON output."),
+    ] = False,
+) -> None:
+    """Add a new phase or feature spec to the backlog."""
+    cfg, svc = _build_backlog_service(global_config=global_config, db=db)
+    details_md = ""
+    if details_file is not None:
+        if not details_file.is_file():
+            typer.echo(f"Error: Details file not found: '{details_file}'.", err=True)
+            raise typer.Exit(code=1)
+        details_md = details_file.read_text(encoding="utf-8")
+    try:
+        repo_alias, repo_path = _resolve_backlog_repo(cfg, repo)
+        created = svc.create_item(
+            repo_alias=repo_alias,
+            repo_path=repo_path,
+            title=title,
+            kind=kind,
+            parent_id=parent,
+            priority=priority,
+            summary=summary,
+            details_md=details_md,
+        )
+    except (ValueError, BacklogItemNotFoundError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(created), indent=2))
+        return
+    typer.echo(f"Created {created.kind.value} {created.item_id}: {created.title}")
+
+
+@backlog_app.command("show")
+def backlog_show_command(
+    item_id: Annotated[str, typer.Argument(help="Backlog item id (bl-...).")],
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit JSON output."),
+    ] = False,
+) -> None:
+    """Show details for a single backlog item."""
+    _, svc = _build_backlog_service(global_config=global_config, db=db)
+    try:
+        item = svc.get_item(item_id)
+    except BacklogItemNotFoundError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(item), indent=2))
+        return
+    typer.echo(f"{item.item_id} [{item.kind.value}] [{item.priority.value}] [{item.status.value}]")
+    typer.echo(f"Repo: {item.repo_alias} ({item.repo_path})")
+    typer.echo(f"Title: {item.title}")
+    if item.parent_id:
+        typer.echo(f"Parent: {item.parent_id}")
+    if item.summary:
+        typer.echo(f"Summary: {item.summary}")
+    if item.details_md:
+        typer.echo("")
+        typer.echo(item.details_md)
+
+
+@backlog_app.command("remove")
+def backlog_remove_command(
+    item_id: Annotated[str, typer.Argument(help="Backlog item id (bl-...).")],
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit JSON output."),
+    ] = False,
+) -> None:
+    """Delete a backlog item (and cascaded child specs if it is a phase)."""
+    _, svc = _build_backlog_service(global_config=global_config, db=db)
+    try:
+        deleted = svc.delete_item(item_id)
+    except BacklogItemNotFoundError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(json.dumps({"item_id": item_id, "deleted_count": deleted}, indent=2))
+        return
+    typer.echo(f"Deleted {deleted} backlog item(s) starting at {item_id}.")
+
+
+@backlog_app.command("import")
+def backlog_import_command(
+    repo: Annotated[
+        str,
+        typer.Option("--repo", help="Repository alias or directory path."),
+    ],
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="Optional repo-relative/local Markdown file path."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit JSON output."),
+    ] = False,
+) -> None:
+    """Import items idempotently from docs/brain/backlog.md (read-only)."""
+    cfg, svc = _build_backlog_service(global_config=global_config, db=db)
+    try:
+        repo_alias, repo_path = _resolve_backlog_repo(cfg, repo)
+        report = svc.import_from_markdown(repo_alias, repo_path, file_path=file)
+    except (ValueError, FileNotFoundError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(report), indent=2))
+        return
+    typer.echo(
+        f"Imported {report.created} item(s) from {report.file_path} "
+        f"(scanned={report.scanned}, skipped={report.skipped_existing})."
+    )
+
+
+@backlog_app.command("export")
+def backlog_export_command(
+    repo: Annotated[
+        str,
+        typer.Option("--repo", help="Repository alias or directory path."),
+    ],
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="Optional repo-relative/local output Markdown file path."),
+    ] = None,
+    include_archived: Annotated[
+        bool,
+        typer.Option("--include-archived", help="Include ARCHIVED items."),
+    ] = False,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit JSON output."),
+    ] = False,
+) -> None:
+    """Export repository backlog snapshot to docs/brain/backlog.md."""
+    cfg, svc = _build_backlog_service(global_config=global_config, db=db)
+    try:
+        repo_alias, repo_path = _resolve_backlog_repo(cfg, repo)
+        output_path = svc.export_to_markdown(
+            repo_alias,
+            repo_path,
+            file_path=file,
+            include_archived=include_archived,
+        )
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(
+            json.dumps({"repo_alias": repo_alias, "file_path": str(output_path)}, indent=2)
+        )
+        return
+    typer.echo(f"Exported backlog for '{repo_alias}' to {output_path}.")
+
+
 @app.command("serve")
 def serve_command(
     repo: Annotated[
@@ -1936,6 +2295,12 @@ def serve_command(
         worktree_manager=worktree_mgr,
         notifier=notifier,
     )
+    backlog_service = BacklogService(
+        store=store,
+        orchestrator=orchestrator,
+        discovery_service=discovery_service,
+        notifier=notifier,
+    )
 
     auth_token = os.environ.get(effective_web.token_env, "").strip() or None
     ctx = WebAppContext(
@@ -1952,6 +2317,7 @@ def serve_command(
         auth_token=auth_token,
         insecure_dev=insecure_dev,
         global_config_path=global_config,
+        backlog_service=backlog_service,
     )
     try:
         web_app = create_web_app(ctx)

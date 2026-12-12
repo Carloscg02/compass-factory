@@ -102,6 +102,9 @@ function defaultResponse(method: string, pathname: string, search: string): Mock
   if (method === "GET" && pathname.startsWith("/api/discovery/sessions/")) {
     return { status: 200, body: DEFAULT_FIXTURES.discoverySession() };
   }
+  if (method === "GET" && pathname === "/api/backlog") {
+    return { status: 200, body: { items: [] } };
+  }
   if (method === "GET" && pathname === "/api/events") {
     return {
       status: 200,

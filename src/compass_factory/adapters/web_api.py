@@ -28,11 +28,19 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.local_live_log import validate_task_id as validate_live_log_task_id
+from compass_factory.adapters.notifiers import JsonlFileNotifier
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
+from compass_factory.core.backlog import BacklogService
 from compass_factory.core.decision_gate import deserialize_human_decision
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
 from compass_factory.core.models import (
+    UNSET,
+    BacklogItemKind,
+    BacklogItemRecord,
+    BacklogItemStatus,
+    BacklogPriority,
+    BacklogSplitProposal,
     DiscoverySessionRecord,
     DiscoveryStatus,
     FactoryConfig,
@@ -108,6 +116,7 @@ class WebAppContext:
     insecure_dev: bool = False
     global_config_path: Path | None = None
     session_ttl_sec: int = DEFAULT_SESSION_TTL_SEC
+    backlog_service: BacklogService | None = None
 
 
 class _LoginRequest(BaseModel):
@@ -177,6 +186,65 @@ class _DiscoveryConfirmBody(BaseModel):
     workflow_name: str | None = None
     model_preset: str | None = None
     role_overrides: dict[str, _RoleOverrideBody] | None = None
+
+
+class _CreateBacklogItemBody(BaseModel):
+    repo_alias: NonEmptyStr
+    title: NonEmptyStr
+    kind: BacklogItemKind = BacklogItemKind.FEATURE
+    parent_id: str | None = None
+    summary: str = ""
+    details_md: str = ""
+    priority: BacklogPriority = BacklogPriority.P2
+    position: int = 0
+
+
+class _UpdateBacklogItemBody(BaseModel):
+    title: str | None = None
+    summary: str | None = None
+    details_md: str | None = None
+    priority: BacklogPriority | None = None
+    status: BacklogItemStatus | None = None
+    kind: BacklogItemKind | None = None
+    parent_id: str | None = None
+    position: int | None = None
+
+
+class _DiscussBacklogBody(BaseModel):
+    chat_id: int = 0
+
+
+class _LaunchBacklogBody(BaseModel):
+    workflow_name: str | None = None
+    model_preset: str | None = None
+    role_overrides: dict[str, _RoleOverrideBody] | None = None
+    pause_after_spec: bool = False
+    depends_on_task_id: str | None = None
+
+
+class _ImportBacklogBody(BaseModel):
+    repo_alias: NonEmptyStr
+    file_path: str | None = None
+
+
+class _SaveDiscoveryToBacklogBody(BaseModel):
+    title: str | None = None
+    summary: str | None = None
+    priority: BacklogPriority = BacklogPriority.P2
+    kind: BacklogItemKind = BacklogItemKind.FEATURE
+    parent_id: str | None = None
+
+
+class _SplitProposalBody(BaseModel):
+    title: NonEmptyStr
+    summary: str = ""
+    details_md: str = ""
+    priority: BacklogPriority = BacklogPriority.P2
+
+
+class _ApplyDiscoverySplitBody(BaseModel):
+    phase_item_id: str | None = None
+    proposals: list[_SplitProposalBody] | None = None
 
 
 class _InFlightGuard:
@@ -604,7 +672,7 @@ def _map_domain_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if isinstance(exc, (ArtifactSecurityError, LiveLogSecurityError)):
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    if isinstance(exc, (ArtifactNotFoundError, LookupError)):
+    if isinstance(exc, (ArtifactNotFoundError, LookupError, FileNotFoundError)):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, InvalidStateTransitionError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
@@ -638,6 +706,41 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
     }
 
 
+def _serialize_backlog_item(
+    item: BacklogItemRecord,
+    *,
+    backlog_service: BacklogService,
+) -> dict[str, Any]:
+    payload = dict(_to_jsonable(item))
+    task_status = backlog_service.get_linked_task_status(item.task_id)
+    discovery_status = backlog_service.get_linked_discovery_status(item.discovery_session_id)
+    payload["task_status"] = task_status.value if task_status is not None else None
+    payload["discovery_status"] = discovery_status.value if discovery_status is not None else None
+    return payload
+
+
+def _build_backlog_detail_payload(
+    item: BacklogItemRecord,
+    *,
+    backlog_service: BacklogService,
+) -> dict[str, Any]:
+    serialized = _serialize_backlog_item(item, backlog_service=backlog_service)
+    children: list[dict[str, Any]] = []
+    if item.kind == BacklogItemKind.PHASE:
+        child_records = backlog_service.list_items(
+            parent_id=item.item_id,
+            include_archived=True,
+        )
+        children = [
+            _serialize_backlog_item(child, backlog_service=backlog_service)
+            for child in child_records
+        ]
+    return {
+        "item": serialized,
+        "children": children,
+    }
+
+
 def create_web_app(
     ctx: WebAppContext,
     *,
@@ -658,6 +761,13 @@ def create_web_app(
     )
     discovery_guard = _InFlightGuard()
     task_guard = _InFlightGuard()
+    backlog_guard = _InFlightGuard()
+    backlog_service = ctx.backlog_service or BacklogService(
+        store=ctx.store,
+        orchestrator=ctx.orchestrator,
+        discovery_service=ctx.discovery_service,
+        notifier=JsonlFileNotifier(ctx.events_path),
+    )
 
     app = FastAPI(title="Compass Control Center API", docs_url=None, redoc_url=None)
 
@@ -1274,6 +1384,264 @@ def create_web_app(
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
             return {"session": _serialize_session(discarded)}
+
+    @app.post(
+        "/api/discovery/sessions/{session_id}/save-backlog",
+        dependencies=[Depends(_authenticate)],
+    )
+    def save_discovery_to_backlog(
+        session_id: str,
+        body: _SaveDiscoveryToBacklogBody | None = None,
+    ) -> dict[str, Any]:
+        payload = body or _SaveDiscoveryToBacklogBody()
+        with discovery_guard.acquire_or_conflict(
+            session_id,
+            f"Discovery session '{session_id}' already has an operation in flight.",
+        ):
+            try:
+                item, session = backlog_service.save_discovery_to_backlog(
+                    session_id,
+                    title=payload.title,
+                    summary=payload.summary,
+                    priority=payload.priority,
+                    kind=payload.kind,
+                    parent_id=payload.parent_id,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return {
+                "item": _serialize_backlog_item(item, backlog_service=backlog_service),
+                "session": _serialize_session(session),
+            }
+
+    @app.post(
+        "/api/discovery/sessions/{session_id}/apply-split",
+        dependencies=[Depends(_authenticate)],
+    )
+    def apply_discovery_split(
+        session_id: str,
+        body: _ApplyDiscoverySplitBody | None = None,
+    ) -> dict[str, Any]:
+        payload = body or _ApplyDiscoverySplitBody()
+        with discovery_guard.acquire_or_conflict(
+            session_id,
+            f"Discovery session '{session_id}' already has an operation in flight.",
+        ):
+            try:
+                proposals = (
+                    [
+                        BacklogSplitProposal(
+                            title=p.title.strip(),
+                            summary=p.summary.strip(),
+                            details_md=p.details_md,
+                            priority=p.priority,
+                        )
+                        for p in payload.proposals
+                    ]
+                    if payload.proposals is not None
+                    else None
+                )
+                phase, created = backlog_service.apply_discovery_split(
+                    session_id,
+                    proposals=proposals,
+                    phase_item_id=payload.phase_item_id,
+                )
+                updated_session = ctx.discovery_service.get_session(session_id)
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return {
+                "phase": _serialize_backlog_item(phase, backlog_service=backlog_service),
+                "items": [
+                    _serialize_backlog_item(item, backlog_service=backlog_service)
+                    for item in created
+                ],
+                "session": _serialize_session(updated_session) if updated_session else None,
+            }
+
+    @app.get("/api/backlog", dependencies=[Depends(_authenticate)])
+    def list_backlog(
+        repo: str | None = Query(default=None),
+        status_filter: str | None = Query(default=None, alias="status"),
+        kind_filter: str | None = Query(default=None, alias="kind"),
+        include_archived: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        repo_alias: str | None = None
+        if repo is not None and repo.strip():
+            _resolve_repo_alias(ctx, repo)
+            repo_alias = repo.strip()
+
+        parsed_status: BacklogItemStatus | None = None
+        if status_filter is not None and status_filter.strip():
+            try:
+                parsed_status = BacklogItemStatus(status_filter.strip().upper())
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid BacklogItemStatus '{status_filter}'.",
+                ) from exc
+
+        parsed_kind: BacklogItemKind | None = None
+        if kind_filter is not None and kind_filter.strip():
+            try:
+                parsed_kind = BacklogItemKind(kind_filter.strip().lower())
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid BacklogItemKind '{kind_filter}'.",
+                ) from exc
+
+        items = backlog_service.list_items(
+            repo_alias=repo_alias,
+            status=parsed_status,
+            kind=parsed_kind,
+            include_archived=include_archived,
+        )
+        return {
+            "items": [
+                _serialize_backlog_item(item, backlog_service=backlog_service)
+                for item in items
+            ]
+        }
+
+    @app.post(
+        "/api/backlog",
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(_authenticate)],
+    )
+    def create_backlog_item(body: _CreateBacklogItemBody) -> dict[str, Any]:
+        repo_path = _resolve_repo_alias(ctx, body.repo_alias)
+        try:
+            created = backlog_service.create_item(
+                repo_alias=body.repo_alias.strip(),
+                repo_path=repo_path,
+                title=body.title,
+                kind=body.kind,
+                parent_id=body.parent_id,
+                summary=body.summary,
+                details_md=body.details_md,
+                priority=body.priority,
+                position=body.position,
+            )
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return _build_backlog_detail_payload(created, backlog_service=backlog_service)
+
+    @app.post("/api/backlog/import", dependencies=[Depends(_authenticate)])
+    def import_backlog_markdown(body: _ImportBacklogBody) -> dict[str, Any]:
+        repo_path = _resolve_repo_alias(ctx, body.repo_alias)
+        try:
+            report = backlog_service.import_from_markdown(
+                body.repo_alias.strip(),
+                repo_path,
+                file_path=body.file_path,
+            )
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        payload = _to_jsonable(report)
+        payload["items"] = [
+            _serialize_backlog_item(item, backlog_service=backlog_service)
+            for item in report.items
+        ]
+        return payload
+
+    @app.get("/api/backlog/{item_id}", dependencies=[Depends(_authenticate)])
+    def get_backlog_item(item_id: str) -> dict[str, Any]:
+        try:
+            item = backlog_service.get_item(item_id)
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return _build_backlog_detail_payload(item, backlog_service=backlog_service)
+
+    @app.patch("/api/backlog/{item_id}", dependencies=[Depends(_authenticate)])
+    def update_backlog_item(item_id: str, body: _UpdateBacklogItemBody) -> dict[str, Any]:
+        fields = body.model_fields_set
+        try:
+            updated = backlog_service.update_item(
+                item_id,
+                title=body.title if "title" in fields and body.title is not None else UNSET,
+                summary=body.summary if "summary" in fields and body.summary is not None else UNSET,
+                details_md=(
+                    body.details_md
+                    if "details_md" in fields and body.details_md is not None
+                    else UNSET
+                ),
+                priority=(
+                    body.priority if "priority" in fields and body.priority is not None else UNSET
+                ),
+                status=body.status if "status" in fields and body.status is not None else UNSET,
+                kind=body.kind if "kind" in fields and body.kind is not None else UNSET,
+                parent_id=body.parent_id if "parent_id" in fields else UNSET,
+                position=(
+                    body.position if "position" in fields and body.position is not None else UNSET
+                ),
+            )
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return _build_backlog_detail_payload(updated, backlog_service=backlog_service)
+
+    @app.delete("/api/backlog/{item_id}", dependencies=[Depends(_authenticate)])
+    def delete_backlog_item(item_id: str) -> dict[str, Any]:
+        try:
+            deleted_count = backlog_service.delete_item(item_id)
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return {"item_id": item_id, "deleted_count": deleted_count}
+
+    @app.post("/api/backlog/{item_id}/discuss", dependencies=[Depends(_authenticate)])
+    def discuss_backlog_item(
+        item_id: str,
+        body: _DiscussBacklogBody | None = None,
+    ) -> dict[str, Any]:
+        payload = body or _DiscussBacklogBody()
+        with backlog_guard.acquire_or_conflict(
+            f"discuss:{item_id}",
+            f"Backlog item '{item_id}' already has a Discovery request in flight.",
+        ):
+            try:
+                existing = backlog_service.get_item(item_id)
+                repo_cfg = _resolve_repo_config(ctx, Path(existing.repo_path))
+                updated_item, session, reply = backlog_service.start_discovery_from_item(
+                    item_id,
+                    config=repo_cfg,
+                    chat_id=payload.chat_id,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return {
+                "item": _serialize_backlog_item(updated_item, backlog_service=backlog_service),
+                "session": _serialize_session(session),
+                "reply": reply,
+            }
+
+    @app.post("/api/backlog/{item_id}/launch", dependencies=[Depends(_authenticate)])
+    def launch_backlog_item(
+        item_id: str,
+        body: _LaunchBacklogBody | None = None,
+    ) -> dict[str, Any]:
+        payload = body or _LaunchBacklogBody()
+        with backlog_guard.acquire_or_conflict(
+            f"launch:{item_id}",
+            f"Backlog item '{item_id}' already has a launch request in flight.",
+        ):
+            try:
+                existing = backlog_service.get_item(item_id)
+                repo_cfg = _resolve_repo_config(ctx, Path(existing.repo_path))
+                overrides = _convert_role_overrides(payload.role_overrides)
+                updated_item, task = backlog_service.launch_item(
+                    item_id,
+                    config=repo_cfg,
+                    workflow_name=payload.workflow_name,
+                    model_preset=payload.model_preset,
+                    role_overrides=overrides,
+                    pause_after_spec=payload.pause_after_spec,
+                    depends_on_task_id=payload.depends_on_task_id,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return {
+                "item": _serialize_backlog_item(updated_item, backlog_service=backlog_service),
+                "task": _serialize_task(task),
+            }
 
     @app.get("/api/events", dependencies=[Depends(_authenticate)])
     async def stream_global_events(

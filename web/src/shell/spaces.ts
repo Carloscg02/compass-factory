@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Factory, Inbox, MessagesSquare } from "lucide-react";
+import { Factory, Inbox, ListTodo, MessagesSquare } from "lucide-react";
 import { useAttentionCount } from "@/features/attention/useAttentionCount";
 
 /**
@@ -19,6 +19,7 @@ export type Space = {
 
 export const SPACES: readonly Space[] = [
   { id: "attention", label: "Atención", path: "/", icon: Inbox, end: true, useBadge: useAttentionCount },
+  { id: "backlog", label: "Backlog", path: "/backlog", icon: ListTodo },
   { id: "discovery", label: "Discovery", path: "/discovery", icon: MessagesSquare },
   { id: "factory", label: "Fábrica", path: "/factory", icon: Factory },
 ];

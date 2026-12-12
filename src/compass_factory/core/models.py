@@ -462,6 +462,88 @@ class TaskRecord:
     source_issue_url: str | None = None
 
 
+class _UnsetType:
+    """Sentinel type distinguishing omitted update parameters from explicit None."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+UNSET = _UnsetType()
+
+
+class BacklogItemKind(StrEnum):
+    """Granularity kind for an integrated backlog item (1-level phase -> feature)."""
+
+    FEATURE = "feature"
+    PHASE = "phase"
+
+
+class BacklogItemStatus(StrEnum):
+    """Lifecycle status for a persistent backlog item."""
+
+    OPEN = "OPEN"
+    IN_DISCOVERY = "IN_DISCOVERY"
+    QUEUED = "QUEUED"
+    DONE = "DONE"
+    ARCHIVED = "ARCHIVED"
+
+
+class BacklogPriority(StrEnum):
+    """Operational priority levels for backlog ordering."""
+
+    P0 = "P0"
+    P1 = "P1"
+    P2 = "P2"
+    P3 = "P3"
+
+
+@dataclass(frozen=True, slots=True)
+class BacklogSplitProposal:
+    """Structured child spec proposal extracted from a Discovery phase split."""
+
+    title: str
+    summary: str = ""
+    details_md: str = ""
+    priority: BacklogPriority = BacklogPriority.P2
+
+
+@dataclass(frozen=True, slots=True)
+class BacklogItemRecord:
+    """Persistent backlog phase or feature item stored in SQLite."""
+
+    item_id: str
+    repo_alias: str
+    repo_path: str
+    parent_id: str | None
+    kind: BacklogItemKind
+    title: str
+    summary: str
+    details_md: str
+    priority: BacklogPriority
+    status: BacklogItemStatus
+    position: int
+    discovery_session_id: str | None
+    task_id: str | None
+    source_key: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class BacklogImportReport:
+    """Summary returned by BacklogService.import_from_markdown."""
+
+    repo_alias: str
+    file_path: str
+    scanned: int
+    created: int
+    skipped_existing: int
+    items: tuple[BacklogItemRecord, ...] = ()
+
+
 class DiscoveryStatus(StrEnum):
     """Lifecycle states for a pre-spec conversational Discovery session."""
 
@@ -498,6 +580,8 @@ class DiscoverySessionRecord:
     total_cost_usd: float
     created_at: str
     updated_at: str
+    backlog_item_id: str | None = None
+    latest_split: tuple[BacklogSplitProposal, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

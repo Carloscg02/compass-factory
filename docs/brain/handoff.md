@@ -1,12 +1,11 @@
 # Handoff del Proyecto: `compass-factory`
 
-- **Estado Actual**: **Spec 16 (`16-isolated-docker-verify`) COMPLETADA y AUDITADA (`VERDICT: APPROVED`)**. `pytest`: `401 passed`, `ruff check`: OK, `compass check`: OK.
-- **Ultima Tarea**: Implementación de verificación aislada en contenedores efímeros (`DockerChecker` + `VerifyDockerConfig` + `docker/Dockerfile.verify` multi-arch Python/Node 22/Playwright) y soporte `binary`/`docker_host` en `DockerAgentRunner` y `DockerChecker`:
-  - `DockerChecker` (`adapters/docker_checker.py`) implementa `DeterministicCheckerPort` como Strategy/Decorator sobre `SubprocessChecker`, con override por repo, `--cap-drop=ALL`, `--network none`, `--shm-size`, montaje `:ro` de worktree `commondir`, limpieza `rm -f` en timeout y reescritura `COMPASS_ARTIFACTS_DIR` compatible con Spec 13/14.
-  - `DOCKER_HOST` se inyecta únicamente en el subproceso host (nunca en `-e` dentro del contenedor) para aislar Docker Rootless bajo `factory` en la VPS ARM64.
+- **Estado Actual**: **Spec 17 (`17-backlog-management`) COMPLETADA y AUDITADA (`VERDICT: APPROVED`)**. `pytest`: `417 passed`, `ruff check`: OK, `web` (`typecheck`, `lint`, `check:tokens`): `0` violaciones, Vitest: `45 passed`, Playwright E2E (*Agent Eyes*): `63 passed, 1 skipped`, `web/dist` compilado, `compass check`: OK.
+- **Última Tarea**: Implementación del sistema híbrido de Backlog (`factory.db` + `docs/brain/backlog.md`) integrado en CLI, Control Center API + SSE y PWA `kband`:
+  - **Backend**: `BacklogStorePort` / `BacklogItemNotFoundError` (`ports/backlog_store.py`), migración idempotente SQLite WAL (`backlog_items` + `discovery_sessions.{backlog_item_id, latest_split_json}`), `BacklogService` (jerarquía `phase -> feature` de 1 nivel, `launch_item` con contexto padre+hijo y workflow/modelos/dependencias, `start_discovery_from_item`, `save_discovery_to_backlog`, `apply_discovery_split`), parser/render puro `core/backlog_markdown.py`, CLI `factory backlog` y endpoints REST `/api/backlog/*` + `/api/discovery/sessions/{id}/{save-backlog,apply-split}` + SSE `backlog_updated`.
+  - **Frontend (`web/`)**: 4.º espacio **`Backlog`** (`Atención · Backlog · Discovery · Fábrica`), `LaunchConfigFields` compartido entre `Discovery` y `Backlog`, `BacklogView`/`BacklogList`/`BacklogDetail`/`BacklogItemSheet`/`BacklogLaunchSheet` (Anti-Carditis), botones `Guardar en Backlog` y `Crear N specs en Backlog` en `SessionChat`, y `docs/brain/backlog.md` migrado desde `deferred.md`.
 - **Siguiente Paso**:
-  1. Validar en vivo la ejecución de una tarea completa sobre `compass-factory` en la VPS ARM64 con `verify_docker` + Docker Rootless dedicado.
-  2. Ejecutar el **rename mecánico del paquete Python (`compass-factory` → `kband-factory` / `kband`)** alineado con la PWA `kband`.
-  3. Rebuild limpio de `web/dist` (`npm --prefix web run build`) sin `_kitchen` cuando toque tocar `web/`.
-- **Hallazgos Menores No Bloqueantes de Auditoría**: `[NIT]` consolidar `_cleanup_container` entre `DockerAgentRunner`/`DockerChecker` y validar path absoluto runtime en `artifacts_container_dir`.
+  1. Desplegar Spec 17 en la VPS ARM64 (pull + `web/dist` + reiniciar `compass-serve` / `compass-worker`) e importar `docs/brain/backlog.md` desde la vista **Backlog** de `kband`.
+  2. Elegir el siguiente ítem del backlog directamente desde la PWA `kband` (p. ej. CI/CD automático a VPS, `factory retry` para tareas `FAILED`, o captura automática de evidencias UI).
+  3. Ejecutar el rename mecánico del paquete Python (`compass-factory` → `kband-factory` / `kband`) cuando toque.
 - **Bloqueos Activos**: Ninguno.

@@ -1,27 +1,43 @@
 import { request } from "./client";
 import type {
+  ApplyDiscoverySplitBody,
+  ApplyDiscoverySplitResponse,
   AuthMeResponse,
+  BacklogDetailResponse,
+  BacklogListFilters,
+  BacklogListResponse,
+  CreateBacklogItemBody,
   CreateDiscoveryBody,
   CreateTaskBody,
+  DeleteBacklogItemResponse,
   DiscoveryConfirmBody,
   DiscoveryConfirmResponse,
   DiscoveryReplyResponse,
   DiscoverySessionFilters,
   DiscoverySessionListResponse,
   DiscoverySessionResponse,
+  DiscussBacklogBody,
+  DiscussBacklogResponse,
   EffectiveModelSettings,
   FeedbackBody,
+  ImportBacklogBody,
+  ImportBacklogResponse,
+  LaunchBacklogBody,
+  LaunchBacklogResponse,
   LogoutResponse,
   MetaResponse,
   MetricsFilters,
   MetricsResponse,
   PatchModelSettingsBody,
+  SaveDiscoveryToBacklogBody,
+  SaveDiscoveryToBacklogResponse,
   TaskArtifactsResponse,
   TaskDetailResponse,
   TaskDiffResponse,
   TaskListFilters,
   TaskListResponse,
   TaskQuestionAnswer,
+  UpdateBacklogItemBody,
 } from "./types";
 
 function jsonInit(method: "POST" | "PATCH", body: unknown): RequestInit {
@@ -31,7 +47,7 @@ function jsonInit(method: "POST" | "PATCH", body: unknown): RequestInit {
   };
 }
 
-function buildQuery(params: Record<string, string | number | undefined>): string {
+function buildQuery(params: Record<string, string | number | boolean | undefined>): string {
   const sp = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== "") {
@@ -174,4 +190,82 @@ export function discardDiscoverySession(sessionId: string): Promise<DiscoverySes
     `/discovery/sessions/${encodeURIComponent(sessionId)}/discard`,
     { method: "POST" },
   );
+}
+
+export function saveDiscoveryToBacklog(
+  sessionId: string,
+  body?: SaveDiscoveryToBacklogBody,
+): Promise<SaveDiscoveryToBacklogResponse> {
+  return request<SaveDiscoveryToBacklogResponse>(
+    `/discovery/sessions/${encodeURIComponent(sessionId)}/save-backlog`,
+    jsonInit("POST", body ?? {}),
+  );
+}
+
+export function applyDiscoverySplit(
+  sessionId: string,
+  body?: ApplyDiscoverySplitBody,
+): Promise<ApplyDiscoverySplitResponse> {
+  return request<ApplyDiscoverySplitResponse>(
+    `/discovery/sessions/${encodeURIComponent(sessionId)}/apply-split`,
+    jsonInit("POST", body ?? {}),
+  );
+}
+
+export function listBacklogItems(filters?: BacklogListFilters): Promise<BacklogListResponse> {
+  const qs = buildQuery({
+    repo: filters?.repo,
+    status: filters?.status,
+    kind: filters?.kind,
+    include_archived: filters?.include_archived ? "true" : undefined,
+  });
+  return request<BacklogListResponse>(`/backlog${qs}`);
+}
+
+export function createBacklogItem(body: CreateBacklogItemBody): Promise<BacklogDetailResponse> {
+  return request<BacklogDetailResponse>("/backlog", jsonInit("POST", body));
+}
+
+export function getBacklogItem(itemId: string): Promise<BacklogDetailResponse> {
+  return request<BacklogDetailResponse>(`/backlog/${encodeURIComponent(itemId)}`);
+}
+
+export function updateBacklogItem(
+  itemId: string,
+  body: UpdateBacklogItemBody,
+): Promise<BacklogDetailResponse> {
+  return request<BacklogDetailResponse>(
+    `/backlog/${encodeURIComponent(itemId)}`,
+    jsonInit("PATCH", body),
+  );
+}
+
+export function deleteBacklogItem(itemId: string): Promise<DeleteBacklogItemResponse> {
+  return request<DeleteBacklogItemResponse>(`/backlog/${encodeURIComponent(itemId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function discussBacklogItem(
+  itemId: string,
+  body?: DiscussBacklogBody,
+): Promise<DiscussBacklogResponse> {
+  return request<DiscussBacklogResponse>(
+    `/backlog/${encodeURIComponent(itemId)}/discuss`,
+    jsonInit("POST", body ?? {}),
+  );
+}
+
+export function launchBacklogItem(
+  itemId: string,
+  body?: LaunchBacklogBody,
+): Promise<LaunchBacklogResponse> {
+  return request<LaunchBacklogResponse>(
+    `/backlog/${encodeURIComponent(itemId)}/launch`,
+    jsonInit("POST", body ?? {}),
+  );
+}
+
+export function importBacklogMarkdown(body: ImportBacklogBody): Promise<ImportBacklogResponse> {
+  return request<ImportBacklogResponse>("/backlog/import", jsonInit("POST", body));
 }
