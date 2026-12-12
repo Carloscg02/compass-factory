@@ -22,9 +22,8 @@
 
 > **Estado**: Confirmado por el usuario (2026-12-11) tras las primeras pruebas reales en VPS + iPhone PWA. A diferencia de las secciones 1–2, estos puntos **sí se van a implementar**.
 
-1. **`[Spec 16 — Siguiente]` Aislamiento de dependencias en `verify` (`DockerChecker`) por proyecto**:
-   - Hoy `DockerAgentRunner` aísla los turnos de agente, pero `SubprocessChecker` (`verify`/`check`) corre en el host del worker (`factory`), fallando si el proyecto requiere extras (`httpx`) o stacks distintos (`npm` / Playwright).
-   - Objetivo: que la verificación determinista corra en contenedor aislado con la imagen/dependencias propias de cada proyecto (sin instalar toolchains de cada repo a mano en la VPS).
+1. **`[Completada en Spec 16]` Aislamiento de dependencias en `verify` (`DockerChecker`) por proyecto**:
+   - Implementado en Spec 16 (`DockerChecker`, `VerifyDockerConfig`, `docker/Dockerfile.verify`, Docker Rootless dedicado en VPS).
 2. **CI/CD automático en GitHub Actions hacia la VPS**:
    - Al hacer push/merge a `master`: compilar `web/dist`, sincronizar a `/home/factory/src/compass-factory`, actualizar `.venv`, hacer `git pull --ff-only` en `/home/factory/repos/compass-factory` y reiniciar `compass-worker` / `compass-serve`.
 3. **Sincronización automática de `Discovery` con `origin`**:
@@ -35,3 +34,6 @@
    - Sumar `duration_sec` de `stepRuns` en cabecera y limpiar el estado de consola al cambiar de tarea en vivo (la primera tarea real que falló en VPS por falta de `httpx`/`npm`).
 6. **Backlog de ideas integrado (`compass-harness` + `factory` + vista visual en PWA)**:
    - Gestión estructurada de ideas/backlog integrada con el cerebro del proyecto y accesible visualmente desde la PWA para priorizar y lanzar directo a `Discovery`.
+7. **Empaquetado universal "clonar y listo" de las dos capas de dependencias en `verify_docker`**:
+   - Separar limpiamente la **Capa 1** (herramientas de la fábrica: `compass-harness` instalable desde PyPI/Git, imagen base oficial con Playwright) de la **Capa 2** (dependencias propias de cada repo objetivo como `pyproject.toml` o `package-lock.json`, sin reconstruir imágenes a mano ni depender de overlays locales).
+   - Ver análisis detallado de opciones y criterio de diseño en [`docs/VERIFY_DEPENDENCY_PACKAGING.md`](../VERIFY_DEPENDENCY_PACKAGING.md).
