@@ -258,6 +258,17 @@ class MergeSyncStatus(StrEnum):
     CONFLICT = "CONFLICT"
 
 
+class FastForwardSyncStatus(StrEnum):
+    """Outcome emitted by safe local repository fast-forward synchronization."""
+
+    SKIPPED_NO_REMOTE = "SKIPPED_NO_REMOTE"
+    SKIPPED_DIRTY = "SKIPPED_DIRTY"
+    SKIPPED_BRANCH_MISMATCH = "SKIPPED_BRANCH_MISMATCH"
+    SKIPPED_NON_FAST_FORWARD = "SKIPPED_NON_FAST_FORWARD"
+    UP_TO_DATE = "UP_TO_DATE"
+    FAST_FORWARDED = "FAST_FORWARDED"
+
+
 @dataclass(frozen=True, slots=True)
 class GitSyncConfig:
     """Declarative Git remote synchronization and worktree hygiene settings."""
@@ -291,6 +302,19 @@ class MergeSyncResult:
     target_ref: str
     commit_sha: str | None = None
     conflicted_files: tuple[str, ...] = ()
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class FastForwardSyncResult:
+    """Result emitted when safely fast-forwarding a clean local repository."""
+
+    status: FastForwardSyncStatus
+    remote: str
+    target_ref: str
+    previous_sha: str | None = None
+    resolved_sha: str | None = None
+    fetched: bool = False
     detail: str = ""
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import uuid
@@ -41,7 +42,9 @@ from compass_factory.core.verification import format_evidence_compact_summary
 from compass_factory.ports.agent_runner import AgentRunnerPort
 from compass_factory.ports.discovery_store import DiscoveryStorePort
 from compass_factory.ports.notifier import NotifierPort
-from compass_factory.ports.worktree_manager import WorktreeManagerPort
+from compass_factory.ports.worktree_manager import WorktreeManagerPort, WorktreeSyncError
+
+_logger = logging.getLogger(__name__)
 
 _BRIEF_BLOCK_RE = re.compile(
     r"---DISCOVERY_BRIEF---\s*(.*?)\s*---END_DISCOVERY_BRIEF---",
@@ -404,6 +407,25 @@ class DiscoveryService:
         except UnknownRoleError:
             return self._runner_registry.resolve_for_role("spec_writer", config.roles)
 
+    def _sync_repo_before_turn(self, repo_path: Path, config: FactoryConfig) -> None:
+        """Best-effort safe `git fetch` + `ff-only` sync before a Discovery turn."""
+        if self._worktree_manager is None:
+            return
+        sync_fn = getattr(self._worktree_manager, "sync_repo_fast_forward", None)
+        if not callable(sync_fn):
+            return
+        effective_default_branch = config.git_sync.default_branch or config.delivery.base_branch
+        try:
+            sync_fn(
+                repo_path=repo_path,
+                remote=config.git_sync.remote,
+                default_branch=effective_default_branch,
+                fetch=config.git_sync.fetch_before_worktree,
+                timeout_sec=config.timeouts.command_timeout_sec,
+            )
+        except WorktreeSyncError as exc:
+            _logger.warning("Discovery git sync skipped for '%s': %s", repo_path, exc)
+
     def _run_read_only_turn(
         self,
         *,
@@ -411,6 +433,7 @@ class DiscoveryService:
         prompt: str,
         config: FactoryConfig,
         guard_fn: Callable[[], None] | None = None,
+        sync_with_remote: bool = False,
     ) -> RunResult:
         runner, model = self._resolve_discovery_runner(config)
         with self._path_locks.hold(repo_path) as acquired:
@@ -418,6 +441,8 @@ class DiscoveryService:
                 raise RuntimeError(f"Could not acquire path lock for '{repo_path}'.")
             if guard_fn is not None:
                 guard_fn()
+            if sync_with_remote:
+                self._sync_repo_before_turn(repo_path, config)
             snapshot: WorktreeSnapshot | None = (
                 self._worktree_manager.capture_snapshot(repo_path)
                 if self._worktree_manager is not None
@@ -529,6 +554,7 @@ class DiscoveryService:
                 repo_path=resolved_repo,
                 prompt=prompt,
                 config=config,
+                sync_with_remote=True,
             )
         except Exception as exc:
             self._emit_discovery_event(
@@ -621,6 +647,7 @@ class DiscoveryService:
                 repo_path=repo_path,
                 prompt=prompt,
                 config=config,
+                sync_with_remote=True,
             )
         except Exception as exc:
             self._emit_discovery_event(
