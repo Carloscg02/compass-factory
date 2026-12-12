@@ -16,11 +16,28 @@ Al hacer push o merge a `master`:
 <!-- key: sync-automatica-discovery-origin -->
 Ejecutar `git fetch` + `ff-only` de forma segura (cuando el árbol local esté limpio) antes de responder en `DiscoveryService`, igual que ya hace `GitWorktreeManager` en tareas.
 
-### [P1] Reintento de tareas FAILED desde la etapa fallida [OPEN]
+### [P1] Recuperar tareas FAILED sin perder el trabajo realizado [OPEN]
 <!-- key: retry-tareas-failed-desde-etapa -->
-Hoy `TaskStatus.FAILED` es terminal (`feedback` solo aplica a `AWAITING_APPROVAL`), por lo que un fallo externo recuperable al final del pipeline (p. ej. permisos/red en `pr_delivery` o `git_sync` dentro de `risk_gate`) impide reanudar la tarea desde `current_stage` conservando el worktree y los tokens ya invertidos.
+Permitir reanudar una tarea fallida desde la etapa adecuada del workflow conservando su identidad, worktree y coste acumulado. Hoy FAILED es terminal y feedback solo acepta AWAITING_APPROVAL. En la tarea de CI/CD el motor terminó en FAILED tras tres auditorías y el backlog seguía mostrando QUEUED.
 
-Objetivo: añadir transición controlada `FAILED -> QUEUED` (`factory retry <task-id> [--stage <stage_id>]`, endpoint en Control Center API y botón "Reintentar" en la PWA y Telegram).
+Criterios de aceptación propuestos
+1. Mostrar el motivo, etapa, intentos, evidencias y cambios recuperables desde el backlog vinculado. Distinguir el estado de la tarea del estado del ítem. No lanzar otra tarea al reintentar.
+2. Ofrecer una transición explícita y atómica FAILED → QUEUED mediante factory retry <task-id> [--stage <stage_id>], API, PWA y Telegram. Rechazar dobles envíos, dependencias incumplidas y etapas inválidas. Permitir posponer sin perder el trabajo.
+3. Proponer destino según la causa. Si falla la entrega, reintentar solo la operación pendiente tras comprobar sus efectos previos. Tras una auditoría, permitir volver al constructor con el informe, revisar la spec o solicitar otra revisión independiente. Permitir cambiar runner/modelo por rol para esa tarea.
+4. Preservar rama, cambios incluidos los archivos nuevos sin seguimiento, spec, plan, tareas, evidencias, historial, configuración y consumos. Registrar cada reanudación, quién la pidió y los cambios de modelo. Asignar un nuevo presupuesto de intentos sin borrar los anteriores. Mantener al auditor libre de informes previos.
+5. Validar disponibilidad y correspondencia del worktree, revisión base y workflow. Si faltan o han divergido, explicar opciones sin sobrescribir cambios. Proteger el trabajo recuperable frente a la poda ordinaria. Invalidar evidencias afectadas por cambios y conservar los controles posteriores, sin duplicar commits, PR o entregas.
+6. Probar SDD y ODD con fixtures de rechazo de auditoría, entrega interrumpida, worktree ausente, doble reintento y archivos nuevos. Usar el incidente de CI/CD como referencia sin modificar ni relanzar la tarea real.
+
+### [P1] Resolver contexto operativo bajo demanda por proyecto y entorno [OPEN]
+<!-- key: contexto-operativo-bajo-demanda -->
+Consumir el contrato de contexto operativo de compass-harness desde la fábrica. En CI/CD el planificador asumió la URL de salud de la guía genérica. El servicio real escuchaba en otra interfaz. El worktree no incluía la información privada local. Hoy el contexto de decisión automático extrae hasta 2000 caracteres de arquitectura e índice de ADR.
+
+Criterios de aceptación propuestos
+1. Resolver por repositorio, entorno, tarea y etapa solo las fichas pertinentes desde el índice del cerebro. Alinear el formato con docs/brain/operational-context.md de compass-harness. Mantener compatibilidad con repos sin fichas.
+2. Incorporar contexto en Discovery y antes de planificar en SDD (spec) u ODD (explore). Transmitir hechos relevantes al constructor y a cada auditoría limpia, sin informes previos ni contexto global permanente.
+3. Combinar referencias versionadas, configuración operativa autorizada por instalación y observaciones de solo lectura permitidas. Registrar fuente, entorno, fecha y vigencia. No copiar PRIVATE_LOCAL.md, credenciales ni datos de otros proyectos a prompts, logs o Git. Limitar tamaño y explicar qué se omitió.
+4. Ante datos necesarios ausentes, contradictorios o caducados, verificar con una fuente autorizada o pedir aclaración antes de fijar la spec. Un ejemplo de documentación nunca debe convertirse por defecto en un hecho de producción.
+5. Probar con dos proyectos y entornos simulados, un endpoint documentado distinto del observado, un dato obsoleto y una tarea UI sin necesidad de infraestructura. Verificar selección, aislamiento, trazabilidad y límites de contexto en SDD y ODD. Consultar docs/brain/modules/operational-context.md.
 
 ### [P1] Captura automática de evidencias visuales (COMPASS_ARTIFACTS_DIR) en tareas UI [OPEN]
 <!-- key: captura-automatica-evidencias-visuales-ui -->

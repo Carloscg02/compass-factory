@@ -21,6 +21,7 @@
 - **[`design.md`](design.md)** - Contrato visual `kband` (UI Design Gate): `precision-light` + modo oscuro, tokens claro/oscuro, tipografia `tabular-nums` y reglas Anti-Slop / Anti-Carditis. Obligatorio antes de tocar `web/`.
 - **[`handoff.md`](handoff.md)** - Estado del turno actual y siguiente paso inmediato (maximo 30 lineas).
 - **[`decisions/index.md`](decisions/index.md)** - Sub-indice de decisiones tecnicas irreversibles (ADRs). Consultar solo ante decisiones arquitectonicas.
+- [Contexto operativo bajo demanda](modules/operational-context.md) — Propuesta compartida con Compass Harness y caso de CI/CD. Consultar al planificar esta mejora o recuperar la tarea.
 - **[`backlog.md`](backlog.md)** - Backlog operativo canónico compatible con `factory backlog import`/`export` y la vista **Backlog** de la PWA `kband`.
 - **[`deferred.md`](deferred.md)** - Ideas pospuestas/diferidas sin compromiso (p. ej. *Holdout Scenarios*, `high_risk_checks`). Consultar **solo bajo demanda** cuando el usuario pida retomarlas.
 - **`../PRIVATE_LOCAL.md`** *(opcional, solo local en `.gitignore`)* - Datos privados de infraestructura personal (acceso SSH/IP de la VPS, topología real desplegada en `systemd`/Caddy/Cloudflare/firewall para tareas de CI/CD, servicios coexistentes y repos personales) e índice de guías locales en `guides/`.
