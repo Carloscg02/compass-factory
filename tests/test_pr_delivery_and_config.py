@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,8 @@ from compass_factory.adapters.config_loader import ConfigLoadError, load_factory
 from compass_factory.adapters.gh_pr_delivery import GhPrDelivery, PrDeliveryError
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.models import (
+    AcceptanceReceipt,
+    AcceptanceResult,
     DeliveryConfig,
     NotificationEvent,
     PrDeliveryResult,
@@ -20,7 +23,9 @@ from compass_factory.core.models import (
     TelegramInlineButton,
     TelegramPollSummary,
     TelegramUpdate,
+    VerificationEvidence,
 )
+from compass_factory.core.verification import format_pr_evidence_markdown
 
 
 def test_delivery_and_telegram_config_defaults_and_cascade(tmp_path: Path) -> None:
@@ -331,6 +336,88 @@ def test_gh_pr_delivery_promotes_existing_draft_pr_to_ready(
         action="pr_ready",
     )
     assert ["gh", "pr", "ready", "https://github.com/org/repo/pull/21"] in calls
+
+
+@pytest.mark.parametrize(
+    ("body_state", "comment_state", "known_url", "should_comment"),
+    [
+        ("manual", None, True, True),
+        ("stale", None, False, True),
+        ("current", None, True, False),
+        ("stale", "current", True, False),
+        ("current", "stale", True, True),
+    ],
+)
+def test_gh_pr_delivery_posts_updated_acceptance_without_editing_pr_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body_state: str,
+    comment_state: str | None,
+    known_url: bool,
+    should_comment: bool,
+) -> None:
+    pr_url = "https://github.com/org/repo/pull/21"
+    marker = "<!-- compass-factory-acceptance -->"
+    calls: list[list[str]] = []
+
+    def evidence(candidate: str) -> str:
+        receipt = AcceptanceReceipt(
+            "enforce",
+            "pass",
+            "suite-id",
+            (AcceptanceResult("revision", "Expected revision", "pass", 0.1, "matched"),),
+            candidate,
+        )
+        return format_pr_evidence_markdown(VerificationEvidence("verify", acceptance=receipt))
+
+    pr_body = "Manual description"
+    if body_state != "manual":
+        pr_body += f"\n\n{evidence(body_state)}\n\nManual notes"
+    comments = []
+    if comment_state is not None:
+        section = evidence(comment_state).partition("\n### Acceptance")[2]
+        comments.append({"body": f"{marker}\nAcceptance evidence\n\n### Acceptance{section}"})
+    comments.append({"body": "Manual review comment."})
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "view"]:
+            payload = (
+                {"body": pr_body, "comments": comments}
+                if cmd[3] == pr_url
+                else {"url": pr_url, "isDraft": True}
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+        if cmd[0] == "git" or cmd[:3] in (["gh", "pr", "comment"], ["gh", "pr", "ready"]):
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = GhPrDelivery().deliver_pr(
+        worktree_path=tmp_path,
+        branch_name="factory/task-21",
+        title="Promote PR",
+        body=f"Task summary\n\n{evidence('current')}",
+        delivery_config=DeliveryConfig(enabled=True),
+        draft=False,
+        auto_merge=False,
+        existing_pr_url=pr_url if known_url else None,
+    )
+
+    assert result.action == "pr_ready"
+    assert calls[-1] == ["gh", "pr", "ready", pr_url]
+    comment_calls = [cmd for cmd in calls if cmd[:3] == ["gh", "pr", "comment"]]
+    if should_comment:
+        assert len(comment_calls) == 1
+        cmd = comment_calls[0]
+        assert cmd[:5] == ["gh", "pr", "comment", pr_url, "--body"]
+        assert marker in cmd[5]
+        assert datetime.now(UTC).date().isoformat() in cmd[5]
+        assert "Acceptance (enforce) · PASS" in cmd[5]
+        assert "**Evaluated candidate**: `current`" in cmd[5]
+        assert "Manual description" not in cmd[5]
+    else:
+        assert comment_calls == []
 
 
 def test_gh_pr_delivery_creates_and_merges_when_auto_merge_allowed(

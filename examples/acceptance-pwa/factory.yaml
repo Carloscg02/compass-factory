@@ -1,0 +1,7 @@
+acceptance:
+  mode: shadow
+  scenarios:
+    - id: mobile-login
+      criterion: La aplicación compilada muestra el formulario de acceso en un móvil.
+      command: 'node "${KBAND_PROBE:?Set KBAND_PROBE to the trusted script}"'
+      expected_stdout: "200 login-ready"

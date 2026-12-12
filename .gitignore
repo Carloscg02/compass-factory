@@ -7,6 +7,8 @@ __pycache__/
 .ruff_cache/
 factory.db*
 factory.yaml
+!examples/acceptance/factory.yaml
+!examples/acceptance-pwa/factory.yaml
 dist/
 build/
 guides/

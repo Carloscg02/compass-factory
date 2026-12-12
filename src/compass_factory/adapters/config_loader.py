@@ -20,8 +20,11 @@ from compass_factory.adapters.workflow_loader import (
     parse_stage_mapping,
     validate_workflow_name,
 )
+from compass_factory.core.acceptance import ACCEPTANCE_MODES, is_literal_command
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, validate_pipeline_stages
 from compass_factory.core.models import (
+    AcceptanceConfig,
+    AcceptanceScenario,
     ArtifactsConfig,
     DeliveryConfig,
     DockerMountSpec,
@@ -43,6 +46,7 @@ from compass_factory.core.models import (
 from compass_factory.ports.workflow_loader import WorkflowLoadError
 
 _VALID_MERGE_METHODS = frozenset({"squash", "merge", "rebase"})
+_ACCEPTANCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
 class ConfigLoadError(ValueError):
@@ -89,10 +93,44 @@ def parse_architecture_commands(arch_path: Path) -> dict[str, str]:
     return extracted
 
 
+class _ConfigYamlLoader(yaml.SafeLoader):
+    def get_single_data(self) -> Any:
+        node = self.get_single_node()
+        if isinstance(node, yaml.MappingNode):
+            self.flatten_mapping(node)
+            sections = [value for key, value in node.value if key.value == "acceptance"]
+            if len(sections) > 1:
+                raise ConfigLoadError("Duplicate 'acceptance' section.")
+            if sections:
+                self._validate_acceptance_nodes(sections[0], allow_sequences=True)
+        return self.construct_document(node) if node is not None else None
+
+    @classmethod
+    def _validate_acceptance_nodes(cls, node: yaml.Node, *, allow_sequences: bool) -> None:
+        if not isinstance(node, yaml.MappingNode):
+            return
+        keys: set[str] = set()
+        for index, (key, value) in enumerate(node.value):
+            if not isinstance(key, yaml.ScalarNode) or key.value in keys or key.value == "<<":
+                raise ConfigLoadError("Invalid or duplicate key in 'acceptance' mapping.")
+            keys.add(key.value)
+            if allow_sequences and key.value == "mode" and isinstance(value, yaml.ScalarNode):
+                # PyYAML resolves the bare string "off" as a YAML 1.1 boolean.
+                if value.value == "off" and value.tag == "tag:yaml.org,2002:bool":
+                    node.value[index] = (key, yaml.ScalarNode("tag:yaml.org,2002:str", "off"))
+            if (
+                allow_sequences
+                and key.value == "scenarios"
+                and isinstance(value, yaml.SequenceNode)
+            ):
+                for scenario in value.value:
+                    cls._validate_acceptance_nodes(scenario, allow_sequences=False)
+
+
 def _load_yaml_mapping(yaml_path: Path) -> dict[str, Any]:
     """Read a YAML file and ensure its root is a mapping."""
     try:
-        raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+        raw = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_ConfigYamlLoader)
     except yaml.YAMLError as exc:
         raise ConfigLoadError(f"Invalid YAML in {yaml_path}: {exc}") from exc
 
@@ -106,6 +144,58 @@ def _load_yaml_mapping(yaml_path: Path) -> dict[str, Any]:
 def _parse_stage(item: Any) -> PipelineStageConfig:
     """Parse a single stage mapping into PipelineStageConfig."""
     return parse_stage_mapping(item, error_cls=ConfigLoadError)
+
+
+def _parse_acceptance(prev: AcceptanceConfig, raw: Any) -> AcceptanceConfig:
+    if not isinstance(raw, dict) or raw.keys() - {"mode", "scenarios"}:
+        raise ConfigLoadError("'acceptance' must be a mapping with only mode and scenarios.")
+    mode = raw.get("mode", prev.mode)
+    if mode not in ACCEPTANCE_MODES:
+        raise ConfigLoadError("'acceptance.mode' must be off, shadow, or enforce.")
+    if ACCEPTANCE_MODES.index(mode) < ACCEPTANCE_MODES.index(prev.mode):
+        raise ConfigLoadError("'acceptance.mode' cannot lower the global acceptance mode.")
+
+    scenarios = prev.scenarios
+    if "scenarios" in raw:
+        if not isinstance(raw["scenarios"], list):
+            raise ConfigLoadError("'acceptance.scenarios' must be a list.")
+        parsed: dict[str, AcceptanceScenario] = {}
+        for index, item in enumerate(raw["scenarios"]):
+            path = f"acceptance.scenarios[{index}]"
+            fields = {"id", "criterion", "command", "expected_stdout"}
+            if not isinstance(item, dict) or item.keys() - {"on_request"} != fields:
+                raise ConfigLoadError(
+                    f"'{path}' must contain id, criterion, command, expected_stdout."
+                )
+            if any(not isinstance(item[field], str) for field in fields):
+                raise ConfigLoadError(f"'{path}' fields must be strings.")
+            if type(item.get("on_request", False)) is not bool:
+                raise ConfigLoadError(f"'{path}.on_request' must be boolean.")
+            scenario = AcceptanceScenario(**item)
+            if not _ACCEPTANCE_ID.fullmatch(scenario.id) or scenario.id in parsed:
+                raise ConfigLoadError(f"'{path}.id' must be a unique, stable identifier.")
+            if (
+                not scenario.criterion.strip()
+                or not scenario.criterion.isprintable()
+                or len(scenario.criterion) > 240
+            ):
+                raise ConfigLoadError(f"'{path}.criterion' must be one line of 1–240 characters.")
+            if not is_literal_command(scenario.command) or "\x00" in scenario.command:
+                raise ConfigLoadError(f"'{path}.command' must be a non-empty literal command.")
+            parsed[scenario.id] = scenario
+        if prev.mode != "off":
+            inherited = {scenario.id: scenario for scenario in prev.scenarios}
+            for scenario_id in inherited.keys() & parsed.keys():
+                if inherited[scenario_id] != parsed[scenario_id]:
+                    raise ConfigLoadError("Repository acceptance cannot change global scenarios.")
+            scenarios = tuple((inherited | parsed).values())
+        else:
+            scenarios = tuple(parsed.values())
+    if mode != "off" and not scenarios:
+        raise ConfigLoadError("Active acceptance requires at least one scenario.")
+    if mode != "off" and all(s.on_request for s in scenarios):
+        raise ConfigLoadError("Active acceptance requires a baseline scenario.")
+    return AcceptanceConfig(mode, scenarios)
 
 
 def _apply_stage_overrides(
@@ -1252,6 +1342,11 @@ def _apply_yaml_layer(
     if "web" in data and data["web"] is not None:
         web = _parse_web(web, data["web"], base_dir=yaml_dir)
 
+    acceptance = (
+        _parse_acceptance(config.acceptance, data["acceptance"])
+        if "acceptance" in data
+        else config.acceptance
+    )
     updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -1274,6 +1369,7 @@ def _apply_yaml_layer(
         active_preset=active_preset,
         presets=presets,
         model_catalog=model_catalog,
+        acceptance=acceptance,
     )
     if defer_stages:
         return updated_config, explicit_stages, override_patches

@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from compass_factory.core.acceptance import fingerprint, format_feedback, select_scenarios
+from compass_factory.core.acceptance_gate import AcceptanceGate, needs_operator, public_criteria
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     extract_decision_context_from_texts,
@@ -29,6 +31,7 @@ from compass_factory.core.fsm import (
     validate_status_transition,
 )
 from compass_factory.core.models import (
+    AcceptanceReceipt,
     EvidenceArtifact,
     FactoryConfig,
     HumanDecisionPrompt,
@@ -84,6 +87,7 @@ from compass_factory.ports.task_store import TaskStorePort
 from compass_factory.ports.workflow_loader import WorkflowLoaderPort
 from compass_factory.ports.worktree_manager import WorktreeError, WorktreeManagerPort
 
+_REVIEW_DISPUTE = "Acceptance passed. Independent review needs a human decision."
 _DEFAULT_COOLDOWN_SECONDS = 900
 _EXPLICIT_VERDICT_RE = re.compile(
     r"VERDICT\s*:\s*(ESCALATE_SPEC|REQUEST_CHANGES|REJECTED|APPROVED)",
@@ -317,6 +321,7 @@ class SddPipelineOrchestrator:
         self._worktree_manager = worktree_manager
         self._runner_registry = runner_registry
         self._checker = checker
+        self._acceptance = AcceptanceGate(store, worktree_manager)
         self._notifier = notifier
         self._pr_delivery = pr_delivery
         self._workflow_loader = workflow_loader
@@ -332,6 +337,7 @@ class SddPipelineOrchestrator:
         self,
         *,
         base_config: FactoryConfig,
+        task_title: str,
         repo_path: Path | None,
         workflow_name: str | None = None,
         model_preset: str | None = None,
@@ -341,7 +347,7 @@ class SddPipelineOrchestrator:
         """Resolve effective task configuration merging runtime_settings and overrides."""
         runtime_settings = self._store.list_runtime_settings()
         return resolve_effective_task_config(
-            base_config,
+            replace(base_config, acceptance=select_scenarios(base_config.acceptance, task_title)),
             repo_path=repo_path,
             runtime_settings=runtime_settings,
             workflow_name=workflow_name,
@@ -449,6 +455,7 @@ class SddPipelineOrchestrator:
         """Create a new task in QUEUED status starting at the first enabled stage."""
         effective_config = self._resolve_task_config(
             base_config=config,
+            task_title=title,
             repo_path=repo_path,
             workflow_name=workflow_name,
             model_preset=model_preset,
@@ -595,13 +602,19 @@ class SddPipelineOrchestrator:
         try:
             effective_config = self._resolve_task_config(
                 base_config=config,
+                task_title=task.title,
                 repo_path=repo_path,
                 workflow_name=task.workflow_name,
                 model_preset=task.model_preset,
                 role_overrides=task.role_overrides_json,
                 validate_runners=True,
             )
+            self._acceptance.check_policy(task_id, effective_config.acceptance)
             validated_stages = validate_pipeline_stages(effective_config.stages)
+            if effective_config.acceptance.mode == "enforce" and not any(
+                stage.enabled and stage.kind == StageKind.COMMAND for stage in validated_stages
+            ):
+                raise InvalidPipelineConfigError("Acceptance requires a verification stage.")
             worktree_path, branch_name, effective_base_ref = self._ensure_worktree(
                 task=task,
                 repo_path=repo_path,
@@ -647,6 +660,21 @@ class SddPipelineOrchestrator:
                 f"Task '{task_id}' cannot be approved from status {task.status.value}."
             )
 
+        effective_config: FactoryConfig | None = None
+        if config is not None:
+            effective_config = self._resolve_task_config(
+                base_config=config,
+                task_title=task.title,
+                repo_path=Path(task.repo_path) if task.repo_path else None,
+                workflow_name=task.workflow_name,
+                model_preset=task.model_preset,
+                role_overrides=task.role_overrides_json,
+                validate_runners=False,
+            )
+
+        self._acceptance.check_policy(
+            task_id, effective_config.acceptance if effective_config else None
+        )
         summary = note.strip() if note and note.strip() else "Approved by human operator"
         self._store.record_step_run(
             task_id,
@@ -658,17 +686,6 @@ class SddPipelineOrchestrator:
             ),
         )
 
-        effective_config: FactoryConfig | None = None
-        if config is not None:
-            effective_config = self._resolve_task_config(
-                base_config=config,
-                repo_path=Path(task.repo_path) if task.repo_path else None,
-                workflow_name=task.workflow_name,
-                model_preset=task.model_preset,
-                role_overrides=task.role_overrides_json,
-                validate_runners=False,
-            )
-
         next_stage: PipelineStageConfig | None = None
         if effective_config is not None:
             validated = validate_pipeline_stages(effective_config.stages)
@@ -679,6 +696,7 @@ class SddPipelineOrchestrator:
                 task_id,
                 TaskStatus.QUEUED,
                 current_stage=next_stage.id,
+                error="" if (task.error or "").startswith(_REVIEW_DISPUTE) else None,
             )
             self._emit_notification(
                 updated,
@@ -704,6 +722,9 @@ class SddPipelineOrchestrator:
             )
             if not synced:
                 raise PrDeliveryError(sync_err or "Pre-push Git sync failed.")
+            evidence = self._delivery_evidence(
+                task, effective_config, Path(task.worktree_path), pushing=True
+            )
             try:
                 pr_body = (
                     f"Task ID: {task.task_id}\n\nApproved: {summary}\n\n"
@@ -741,11 +762,19 @@ class SddPipelineOrchestrator:
                 ),
             )
 
+        else:
+            evidence = self._delivery_evidence(
+                task,
+                effective_config,
+                Path(task.worktree_path) if task.worktree_path else None,
+                pushing=False,
+            )
         completed = self._store.transition_task(
             task_id,
             TaskStatus.COMPLETED,
             current_stage=task.current_stage,
             pr_url=pr_url,
+            error="" if (task.error or "").startswith(_REVIEW_DISPUTE) else None,
         )
         self._emit_notification(completed, "task_approved", summary, evidence=evidence)
         completed = self._maybe_auto_prune_media_artifacts(completed, effective_config)
@@ -777,12 +806,14 @@ class SddPipelineOrchestrator:
         if config is not None:
             effective_config = self._resolve_task_config(
                 base_config=config,
+                task_title=task.title,
                 repo_path=Path(task.repo_path) if task.repo_path else None,
                 workflow_name=task.workflow_name,
                 model_preset=task.model_preset,
                 role_overrides=task.role_overrides_json,
                 validate_runners=False,
             )
+            self._acceptance.check_policy(task_id, effective_config.acceptance)
             resolved_stage = resolve_feedback_target_stage(
                 effective_config.stages,
                 task.current_stage,
@@ -808,6 +839,7 @@ class SddPipelineOrchestrator:
             task_id,
             TaskStatus.QUEUED,
             current_stage=resolved_stage,
+            error="" if (task.error or "").startswith(_REVIEW_DISPUTE) else None,
         )
         self._emit_notification(updated, "task_feedback", cleaned_feedback)
         return updated
@@ -825,8 +857,7 @@ class SddPipelineOrchestrator:
             raise LookupError(f"Task '{task_id}' not found.")
         if task.status != TaskStatus.AWAITING_APPROVAL:
             raise InvalidStateTransitionError(
-                f"Task '{task_id}' cannot choose a decision option from status "
-                f"{task.status.value}."
+                f"Task '{task_id}' cannot choose a decision option from status {task.status.value}."
             )
         if not task.pending_decision_json:
             raise ValueError(f"Task '{task_id}' has no pending decision.")
@@ -1052,11 +1083,16 @@ class SddPipelineOrchestrator:
                     )
                 )
                 latest_task = self._store.get_task(task.task_id) or task
+                pause_reason = (
+                    "human decision"
+                    if paused_task and paused_task.status == TaskStatus.AWAITING_APPROVAL
+                    else "cooldown"
+                )
                 self._emit_notification(
                     latest_task,
                     "stage_completed",
                     (
-                        f"Stage '{current_stage.id}' paused (cooldown)."
+                        f"Stage '{current_stage.id}' paused ({pause_reason})."
                         if paused_task is not None
                         else f"Stage '{current_stage.id}' finished ({outcome.value})."
                     ),
@@ -1066,7 +1102,7 @@ class SddPipelineOrchestrator:
                     stage_id=current_stage.id,
                     stream="stage",
                     text=(
-                        f"Stage '{current_stage.id}' paused (cooldown)"
+                        f"Stage '{current_stage.id}' paused ({pause_reason})"
                         if paused_task is not None
                         else f"Stage '{current_stage.id}' finished ({outcome.value})"
                     ),
@@ -1317,6 +1353,7 @@ class SddPipelineOrchestrator:
             else None
         )
         verification_context: str | None = None
+        latest_evidence = None
         if audit_mode:
             fresh_task = self._store.get_task(task.task_id) or task
             latest_evidence = self._load_task_evidence(fresh_task)
@@ -1331,6 +1368,7 @@ class SddPipelineOrchestrator:
             rdd_review_plan=rdd_plan,
             verification_context=verification_context,
         )
+        prompt += public_criteria(config.acceptance, auditor=audit_mode)
         streamed_lines = 0
 
         def _on_agent_line(stream: str, line: str) -> None:
@@ -1409,6 +1447,15 @@ class SddPipelineOrchestrator:
             if expects_audit_verdict(stage)
             else StageOutcome.SUCCESS
         )
+        # A contradictory approval must never bypass the reviewer dispute policy.
+        contradictory = (
+            audit_mode
+            and config.acceptance.mode == "enforce"
+            and outcome == StageOutcome.SUCCESS
+            and any(line.strip().startswith("BLOCKER:") for line in result.output.splitlines())
+        )
+        if contradictory:
+            outcome = StageOutcome.FAILURE
         step_status = "success" if outcome == StageOutcome.SUCCESS else outcome.value
         summary_limit = 3000 if stage.handoff_output else 400
         self._record_agent_step(
@@ -1421,12 +1468,45 @@ class SddPipelineOrchestrator:
             status=step_status,
             summary=_summarize_text(result.output, limit=summary_limit),
         )
+        if (
+            audit_mode
+            and config.acceptance.mode == "enforce"
+            and outcome == StageOutcome.FAILURE
+            and latest_evidence
+            and latest_evidence.acceptance
+            and latest_evidence.acceptance.status == "pass"
+        ):
+            if needs_operator(
+                result.output,
+                config.acceptance,
+                self._store.list_step_runs(task.task_id),
+                stage.id,
+                bool(
+                    not contradictory
+                    and stage.on_failure_goto
+                    and stage.max_retries
+                    and re.search(r"\b(REQUEST_CHANGES|REJECTED)\b", result.output, re.I)
+                ),
+            ):
+                reason = f"{_REVIEW_DISPUTE}\n{result.output[:3000]}"
+                awaiting = self._store.transition_task(
+                    task.task_id,
+                    TaskStatus.AWAITING_APPROVAL,
+                    current_stage=stage.id,
+                    error=reason,
+                )
+                self._emit_notification(
+                    awaiting, "task_awaiting_approval", reason, evidence=latest_evidence
+                )
+                return outcome, None, awaiting, None
         pending_decision: HumanDecisionPrompt | None = None
         if outcome == StageOutcome.SUCCESS and is_decision_gate_stage(stage):
             decision_outcome, parsed_decision = parse_spec_decision(result.output)
             if decision_outcome == SpecDecisionOutcome.NEEDS_HUMAN_DECISION:
                 pending_decision = parsed_decision
         next_feedback = result.output if outcome != StageOutcome.SUCCESS else None
+        if next_feedback and audit_mode and config.acceptance.mode == "enforce":
+            next_feedback = next_feedback[:3000]
         return outcome, next_feedback, None, pending_decision
 
     def _run_checker_commands(
@@ -1441,9 +1521,7 @@ class SddPipelineOrchestrator:
         kwargs: dict[str, Any] = {}
         try:
             params = inspect.signature(self._checker.run_commands).parameters
-            supports_kwargs = any(
-                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-            )
+            supports_kwargs = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
             if extra_env and ("extra_env" in params or supports_kwargs):
                 kwargs["extra_env"] = extra_env
             if "verify_docker" in params or supports_kwargs:
@@ -1458,6 +1536,53 @@ class SddPipelineOrchestrator:
             timeout_sec=config.timeouts.command_timeout_sec,
             **kwargs,
         )
+
+    def _observe_acceptance(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig,
+        workspace: Path,
+        phase: str,
+    ) -> AcceptanceReceipt:
+        return self._acceptance.observe(
+            task.task_id,
+            config.acceptance,
+            workspace,
+            lambda command: self._run_checker_commands(
+                worktree_path=workspace, commands=(command,), config=config
+            ),
+            phase,
+        )
+
+    def _delivery_evidence(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig | None,
+        workspace: Path | None,
+        *,
+        pushing: bool,
+    ) -> VerificationEvidence | None:
+        """Re-observe final state after consolidation, manual pauses and any Git sync."""
+        evidence = self._load_task_evidence(self._store.get_task(task.task_id))
+        if config is None or config.acceptance.mode != "enforce":
+            return evidence
+        if workspace is None or not evidence or not evidence.all_checks_passed:
+            raise PrDeliveryError("Missing or failed verification before acceptance.")
+        if (
+            not evidence.acceptance
+            or evidence.acceptance.status != "pass"
+            or evidence.acceptance.fingerprint != fingerprint(config.acceptance)
+            or not evidence.acceptance.candidate
+        ):
+            raise PrDeliveryError("No passing acceptance receipt. Run verification again.")
+        receipt = self._observe_acceptance(task, config, workspace, "delivery")
+        refreshed = replace(evidence, acceptance=receipt, recorded_at=datetime.now(UTC).isoformat())
+        self._save_task_evidence(task.task_id, refreshed)
+        if receipt.status != "pass":
+            raise PrDeliveryError(format_feedback(receipt))
+        if pushing and self._worktree_manager.is_worktree_dirty(workspace):
+            raise PrDeliveryError("Cannot publish uncommitted acceptance candidate.")
+        return refreshed
 
     def _run_command_stage(
         self,
@@ -1518,9 +1643,13 @@ class SddPipelineOrchestrator:
                         self._append_live_log(
                             task.task_id, stage_id=stage.id, stream="stderr", text=line
                         )
-        exit_code = 0 if report.passed else next(
-            (item.exit_code for item in report.results if not item.passed),
-            1,
+        exit_code = (
+            0
+            if report.passed
+            else next(
+                (item.exit_code for item in report.results if not item.passed),
+                1,
+            )
         )
         tampering = self._inspect_tampering(worktree_path, base_ref)
         fresh_task = self._store.get_task(task.task_id) or task
@@ -1535,11 +1664,19 @@ class SddPipelineOrchestrator:
             if self._artifact_store is not None
             else prior_artifacts
         )
+        receipt = None
+        failure = report.failure_summary
+        passed = report.passed
+        if passed and config.acceptance.mode != "off":
+            receipt = self._observe_acceptance(task, config, worktree_path, stage.id)
+            if config.acceptance.mode == "enforce" and receipt.status != "pass":
+                passed, exit_code, failure = False, 1, format_feedback(receipt)
         evidence = build_verification_evidence(
             stage_id=stage.id,
             checks=report.results,
+            acceptance=receipt,
             tampering=tampering,
-            exception_summary=report.failure_summary,
+            exception_summary=failure,
             artifacts=merged_artifacts,
         )
         self._save_task_evidence(task.task_id, evidence)
@@ -1552,15 +1689,18 @@ class SddPipelineOrchestrator:
                 model=None,
                 attempt=attempt,
                 exit_code=exit_code,
-                status="success" if report.passed else "failure",
+                status="success" if passed else "failure",
                 duration_sec=duration,
                 summary=f"Executed {len(report.results)} command(s)",
-                error=report.failure_summary,
+                error=failure,
             ),
         )
-        if report.passed:
+        if passed:
             return StageOutcome.SUCCESS, None
-        return StageOutcome.FAILURE, report.failure_summary
+        if receipt and receipt.status == "error":
+            # A missing evaluator cannot be fixed by another paid builder turn.
+            raise InvalidPipelineConfigError(failure or "Acceptance unavailable.")
+        return StageOutcome.FAILURE, failure
 
     def _run_gate_stage(
         self,
@@ -1665,6 +1805,9 @@ class SddPipelineOrchestrator:
                     notify_msg = f"{notify_msg} (PR delivery warning: {sync_err})"
                 else:
                     try:
+                        evidence = self._delivery_evidence(
+                            task, config, worktree_path, pushing=True
+                        )
                         pr_body = (
                             f"Task ID: {task.task_id}\n\n{summary}\n\n"
                             f"{format_pr_evidence_markdown(evidence)}"
@@ -2072,6 +2215,19 @@ class SddPipelineOrchestrator:
                 err_msg = sync_err or "Pre-push Git sync failed."
                 return self._fail_task(task_id, current_stage=stage_id, error=err_msg)
             try:
+                reviewed = evidence.acceptance if evidence else None
+                evidence = self._delivery_evidence(
+                    current_task, config, worktree_path, pushing=True
+                )
+                # Functional success on new content cannot confer auto-merge rights
+                # from a different reviewed candidate (e.g. after conflict resolution).
+                if config.acceptance.mode == "enforce" and (
+                    not reviewed
+                    or not evidence
+                    or not evidence.acceptance
+                    or reviewed.candidate != evidence.acceptance.candidate
+                ):
+                    auto_merge = False
                 pr_body = (
                     f"Task ID: {task_id}\n\nCompleted via compass-factory.\n\n"
                     f"{format_pr_evidence_markdown(evidence)}"
@@ -2109,6 +2265,8 @@ class SddPipelineOrchestrator:
                 ),
             )
 
+        elif current_task:
+            evidence = self._delivery_evidence(current_task, config, worktree_path, pushing=False)
         completed = self._store.transition_task(
             task_id,
             TaskStatus.COMPLETED,

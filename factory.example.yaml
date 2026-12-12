@@ -26,6 +26,19 @@ commands:
   # Active E2E / Playwright command (set to "N/A" to skip at zero cost)
   e2e_cmd: "N/A"
 
+# Acceptance observes functional outcomes declared in the control configuration.
+# Start with shadow to measure results, then switch to enforce to gate delivery.
+# A repository can add scenarios but cannot weaken an active global suite.
+acceptance:
+  mode: "off"
+  # scenarios:
+  #   - id: version-smoke
+  #     criterion: The package reports the supported format version.
+  #     command: "python -m example_package --format-version"
+  #     expected_stdout: "1"
+  # Add on_request: true to extra scenarios selected via [eval:id] in a task title.
+  # Keep at least one baseline scenario. See docs/brain/modules/deterministic-acceptance.md.
+
 # ---------------------------------------------------------------------------
 # 3. Agnostic Role Routing, Model Catalog & Named Presets
 # ---------------------------------------------------------------------------

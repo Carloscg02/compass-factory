@@ -4,12 +4,30 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 from compass_factory.core.models import DeliveryConfig, PrDeliveryResult
 from compass_factory.ports.pr_delivery import PrDeliveryError
 
 _FACTORY_BRANCH_PREFIX = "factory/"
+_ACCEPTANCE_COMMENT_MARKER = "<!-- compass-factory-acceptance -->"
+
+
+def _acceptance_section(body: str) -> str:
+    """Extract the acceptance receipt rendered by format_pr_evidence_markdown."""
+    header = "\n### Acceptance\n"
+    _, found, content = body.replace("\r\n", "\n").rpartition(header)
+    fingerprint_label = "\n- **Suite fingerprint**: "
+    feedback, fingerprint_found, metadata = content.partition(fingerprint_label)
+    if not found or not fingerprint_found:
+        return ""
+    fingerprint, _, remaining = metadata.partition("\n")
+    candidate, _, _ = remaining.partition("\n")
+    section = f"{header.strip()}\n{feedback}{fingerprint_label}{fingerprint}"
+    if candidate.startswith("- **Evaluated candidate**: "):
+        section = f"{section}\n{candidate}"
+    return section
 
 
 def _validate_factory_branch(branch_name: str) -> None:
@@ -108,6 +126,30 @@ class GhPrDelivery:
             raise PrDeliveryError("`gh pr create` succeeded without returning a PR URL.")
         return lines[-1]
 
+    def _publish_acceptance_update(self, worktree_path: Path, pr_url: str, section: str) -> None:
+        raw = self._run_checked(
+            ["gh", "pr", "view", pr_url, "--json", "body,comments"], cwd=worktree_path
+        )
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise PrDeliveryError(f"Invalid JSON from `gh pr view`: {exc}") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("comments"), list):
+            raise PrDeliveryError("Missing comments in `gh pr view` response.")
+
+        latest_section = _acceptance_section(payload.get("body") or "")
+        for comment in reversed(payload["comments"]):
+            comment_body = comment.get("body") or ""
+            if comment_body.startswith(_ACCEPTANCE_COMMENT_MARKER):
+                latest_section = _acceptance_section(comment_body)
+                break
+        if latest_section == section:
+            return
+
+        date = datetime.now(UTC).date().isoformat()
+        comment = f"{_ACCEPTANCE_COMMENT_MARKER}\nAcceptance evidence · {date} UTC\n\n{section}"
+        self._run_checked(["gh", "pr", "comment", pr_url, "--body", comment], cwd=worktree_path)
+
     def deliver_pr(
         self,
         *,
@@ -146,6 +188,9 @@ class GhPrDelivery:
             current_draft = draft
             action = "draft_created" if draft else "pr_created"
         else:
+            section = _acceptance_section(body)
+            if section and "Acceptance (enforce) ·" in section:
+                self._publish_acceptance_update(worktree_path, pr_url, section)
             if (is_draft or existing_pr_url is not None) and not draft:
                 self._run_checked(["gh", "pr", "ready", pr_url], cwd=worktree_path)
                 current_draft = False

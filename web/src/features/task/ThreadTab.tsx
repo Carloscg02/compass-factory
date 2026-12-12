@@ -1,5 +1,6 @@
 import { useState } from "react";
 import Markdown from "react-markdown";
+import { Link } from "react-router";
 import type { StepRunRecord } from "@/api/types";
 import type { SignalTone } from "@/domain/status";
 import { AttentionBlock } from "@/features/attention/AttentionBlock";
@@ -13,9 +14,24 @@ import { ConsoleBlock, Disclosure } from "@/ui/Disclosure";
 import { MetaSep, Row, RowList, Section } from "@/ui/Layout";
 import { ProgressLine } from "@/ui/ProgressLine";
 import { EmptyState } from "@/ui/States";
-import { SignalGlyph } from "@/ui/Status";
+import { SignalGlyph, SignalLabel } from "@/ui/Status";
 import { DualComposer } from "./DualComposer";
 import { useTaskDetailContext } from "./TaskDetailLayout";
+
+const ACCEPTANCE_DISAGREEMENT = "Acceptance passed. Independent review needs a human decision.";
+
+function acceptanceOutcome(status: string): { tone: SignalTone; label: string } {
+  switch (status.toLowerCase()) {
+    case "pass":
+      return { tone: "pass", label: "Cumple" };
+    case "fail":
+      return { tone: "fail", label: "Incumple" };
+    case "error":
+      return { tone: "attention", label: "Error de ejecución" };
+    default:
+      return { tone: "idle", label: "Estado desconocido" };
+  }
+}
 
 function stepTone(run: StepRunRecord): SignalTone {
   const normalized = run.status.toLowerCase();
@@ -119,12 +135,15 @@ function LiveThreadSection() {
 export function ThreadTab() {
   const { detail, meta } = useTaskDetailContext();
   const task = detail.task;
-  const stepRuns = detail.step_runs;
+  const stepRuns = detail.step_runs.filter((run) => run.runner !== "acceptance_policy");
   const askHistory = useTaskAskHistory(task.task_id);
 
   const pendingDecision = task.pending_decision ?? detail.pending_decision;
   const taskForAttention = pendingDecision ? { ...task, pending_decision: pendingDecision } : task;
   const needsAttention = task.status === "AWAITING_APPROVAL" || pendingDecision !== null;
+  const acceptanceDisagreement = task.status === "AWAITING_APPROVAL"
+    && task.error?.startsWith(ACCEPTANCE_DISAGREEMENT);
+  const review = acceptanceDisagreement ? task.error?.slice(ACCEPTANCE_DISAGREEMENT.length).trim() : "";
   const repoLabel = resolveRepoAlias(task.repo_path, meta?.repos);
 
   return (
@@ -136,13 +155,31 @@ export function ThreadTab() {
             title="Requiere tu atención"
             tone="attention"
           >
+            {acceptanceDisagreement && (
+              <div className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+                <SignalGlyph tone="attention" className="mt-1 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-body font-medium text-text-primary lg:text-dense">
+                    Discrepancia entre aceptación y auditoría
+                  </p>
+                  <p className="text-dense text-text-secondary">
+                    La aceptación funcional se superó. La revisión independiente requiere una decisión.
+                  </p>
+                  {review && (
+                    <p className="mt-2 text-dense wrap-anywhere whitespace-pre-wrap text-text-secondary">
+                      {review}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
             <AttentionBlock task={taskForAttention} repoLabel={repoLabel} showHeaderLink={false} />
           </Section>
         )}
 
         {task.status === "RUNNING" && <LiveThreadSection />}
 
-        {task.error && (
+        {task.error && !acceptanceDisagreement && (
           <div
             role="alert"
             className="flex min-w-0 items-start gap-3 border-b border-border-subtle bg-surface px-4 py-3 lg:px-6"
@@ -177,6 +214,30 @@ export function ThreadTab() {
           ) : (
             <RowList label="Historial de etapas">
               {stepRuns.map((run) => {
+                if (run.runner === "acceptance") {
+                  const outcome = acceptanceOutcome(run.status);
+                  return (
+                    <li key={run.id} className="min-w-0">
+                      <Row
+                        title={run.attempt > 1 ? `Aceptación · intento ${run.attempt}` : "Aceptación"}
+                        meta={
+                          <>
+                            <SignalLabel tone={outcome.tone}>{outcome.label}</SignalLabel>
+                            <MetaSep />
+                            <Link
+                              to="../evidence"
+                              relative="path"
+                              className="rounded-control underline underline-offset-2 transition-colors duration-150 ease-kb hover:text-text-primary"
+                            >
+                              Último recibo en Evidencias
+                            </Link>
+                          </>
+                        }
+                        trailing={<span className="num font-mono">{run.duration_sec.toFixed(1)}s</span>}
+                      />
+                    </li>
+                  );
+                }
                 const hasDetail = Boolean(run.summary || run.error);
                 const modelTag = [run.runner, run.model].filter(Boolean).join(" / ");
                 return (

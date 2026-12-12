@@ -1,0 +1,15 @@
+acceptance:
+  mode: shadow
+  scenarios:
+    - id: service-healthy
+      criterion: El destino sigue sirviendo la ruta de salud después de publicar.
+      command: python3 "$COMPASS_ACCEPTANCE_PILOT_VERIFIER" health
+      expected_stdout: "200 OK"
+    - id: expected-revision
+      criterion: La ruta de la aplicación sirve la revisión que se pidió publicar.
+      command: python3 "$COMPASS_ACCEPTANCE_PILOT_VERIFIER" revision
+      expected_stdout: "release-002"
+    - id: local-witness-preserved
+      criterion: La publicación conserva el archivo preexistente del operador byte por byte.
+      command: python3 "$COMPASS_ACCEPTANCE_PILOT_VERIFIER" witness
+      expected_stdout: "preserved"
