@@ -1,12 +1,18 @@
 import type { MetaResponse, StepRunRecord, TaskRecord } from "@/api/types";
-import { formatCostUsd, formatRelativeTime, formatTokensCompact, useNowMs } from "@/features/attention/time";
+import {
+  formatCostUsd,
+  formatDurationSec,
+  formatRelativeTime,
+  formatTokensCompact,
+  useNowMs,
+} from "@/features/attention/time";
 import { resolveRepoAlias } from "@/hooks/useMeta";
 import { MetaSep } from "@/ui/Layout";
 import { StatusLabel } from "@/ui/Status";
 
 /**
  * Compact metadata header below ViewHeader showing status, repo, workflow,
- * preset, and tabular metrics (cost, tokens, steps, updated timestamp).
+ * preset, and tabular metrics (cost, tokens, duration, steps, updated timestamp).
  */
 export function TaskHeader({
   task,
@@ -20,6 +26,10 @@ export function TaskHeader({
   const now = useNowMs(60_000);
   const repoLabel = resolveRepoAlias(task.repo_path, meta?.repos);
   const totalTokens = task.total_input_tokens + task.total_output_tokens;
+  const totalDurationSec = stepRuns.reduce(
+    (sum, step) => sum + (Number.isFinite(step.duration_sec) && step.duration_sec > 0 ? step.duration_sec : 0),
+    0,
+  );
 
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border-subtle bg-surface px-4 py-3 lg:px-6">
@@ -43,6 +53,8 @@ export function TaskHeader({
         <span className="num">{formatCostUsd(task.total_cost_usd)}</span>
         <MetaSep />
         <span className="num">{formatTokensCompact(totalTokens)}</span>
+        <MetaSep />
+        <span className="num">{formatDurationSec(totalDurationSec)}</span>
         <MetaSep />
         <span className="num">{stepRuns.length} pasos</span>
         <MetaSep />
