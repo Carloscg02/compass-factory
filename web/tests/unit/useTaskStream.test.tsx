@@ -101,6 +101,61 @@ describe("useTaskStream & RealtimeProvider", () => {
     rerender({ enabled: false });
     expect(es.closed).toBe(true);
     expect(result.current.status).toBe("idle");
+    expect(result.current.lines).toEqual([]);
+    expect(result.current.events).toEqual([]);
+  });
+
+  it("clears buffered lines and events when switching to a different taskId", () => {
+    const { result, rerender } = renderHook(
+      ({ taskId, enabled }: { taskId: string; enabled: boolean }) => useTaskStream(taskId, enabled),
+      { initialProps: { taskId: "task-alpha", enabled: true } },
+    );
+
+    expect(MockEventSource.instances).toHaveLength(1);
+    const esAlpha = MockEventSource.instances[0];
+    expect(esAlpha.url).toBe("/api/tasks/task-alpha/stream");
+
+    act(() => {
+      esAlpha.emitOpen();
+      esAlpha.emit(
+        "live_log",
+        { seq: 1, ts: "2026-12-11T08:00:00Z", task_id: "task-alpha", stage_id: "build", stream: "stdout", text: "alpha-line-1" },
+        "evt:0|log:1",
+      );
+      esAlpha.emit(
+        "stage_started",
+        { event_type: "stage_started", task_id: "task-alpha", stage_id: "build" },
+        "evt:1",
+      );
+    });
+
+    expect(result.current.status).toBe("live");
+    expect(result.current.lines).toEqual(["alpha-line-1"]);
+    expect(result.current.events).toHaveLength(1);
+
+    rerender({ taskId: "task-beta", enabled: true });
+
+    expect(esAlpha.closed).toBe(true);
+    expect(MockEventSource.instances).toHaveLength(2);
+    const esBeta = MockEventSource.instances[1];
+    expect(esBeta.url).toBe("/api/tasks/task-beta/stream");
+
+    expect(result.current.status).toBe("idle");
+    expect(result.current.lines).toEqual([]);
+    expect(result.current.events).toEqual([]);
+
+    act(() => {
+      esBeta.emitOpen();
+      esBeta.emit(
+        "live_log",
+        { seq: 1, ts: "2026-12-11T08:01:00Z", task_id: "task-beta", stage_id: "spec", stream: "stdout", text: "beta-line-1" },
+        "evt:0|log:1",
+      );
+    });
+
+    expect(result.current.status).toBe("live");
+    expect(result.current.lines).toEqual(["beta-line-1"]);
+    expect(result.current.events).toEqual([]);
   });
 
   it("RealtimeProvider invalidates tasks and discovery queries on SSE events and reconnects on visibility/online", async () => {

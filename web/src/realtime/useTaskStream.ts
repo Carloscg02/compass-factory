@@ -5,6 +5,19 @@ import type { RealtimeStatus } from "./status";
 
 const MAX_LOG_LINES = 500;
 const MAX_TASK_EVENTS = 200;
+const EMPTY_LINES: readonly string[] = [];
+const EMPTY_EVENTS: readonly RealtimeEvent[] = [];
+
+interface TaskStreamBuffer {
+  taskId: string;
+  lines: string[];
+  events: RealtimeEvent[];
+}
+
+interface TaskStreamStatusState {
+  taskId: string;
+  status: RealtimeStatus;
+}
 
 function mapStreamStatus(status: EventStreamStatus): RealtimeStatus {
   if (status === "closed") return "idle";
@@ -28,9 +41,15 @@ export function useTaskStream(
   events: readonly RealtimeEvent[];
   status: RealtimeStatus;
 } {
-  const [lines, setLines] = useState<string[]>([]);
-  const [events, setEvents] = useState<RealtimeEvent[]>([]);
-  const [streamStatus, setStreamStatus] = useState<RealtimeStatus>("idle");
+  const [buffer, setBuffer] = useState<TaskStreamBuffer>(() => ({
+    taskId,
+    lines: [],
+    events: [],
+  }));
+  const [streamStatus, setStreamStatus] = useState<TaskStreamStatusState>(() => ({
+    taskId,
+    status: "idle",
+  }));
 
   useEffect(() => {
     if (!enabled || !taskId) {
@@ -42,22 +61,34 @@ export function useTaskStream(
       buildResumeUrl: buildTaskStreamResumeUrl,
       eventNames: KNOWN_SSE_EVENTS,
       onStatusChange: (nextStatus) => {
-        setStreamStatus(mapStreamStatus(nextStatus));
+        setStreamStatus({ taskId, status: mapStreamStatus(nextStatus) });
       },
       onEvent: (event) => {
         if (event.type === "live_log") {
           const line = extractLogLine(event.data);
           if (line !== null) {
-            setLines((prev) => {
-              const next = [...prev, line];
-              return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next;
+            setBuffer((prev) => {
+              const baseLines = prev.taskId === taskId ? prev.lines : [];
+              const baseEvents = prev.taskId === taskId ? prev.events : [];
+              const next = [...baseLines, line];
+              return {
+                taskId,
+                lines: next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next,
+                events: baseEvents,
+              };
             });
           }
           return;
         }
-        setEvents((prev) => {
-          const next = [...prev, event];
-          return next.length > MAX_TASK_EVENTS ? next.slice(next.length - MAX_TASK_EVENTS) : next;
+        setBuffer((prev) => {
+          const baseLines = prev.taskId === taskId ? prev.lines : [];
+          const baseEvents = prev.taskId === taskId ? prev.events : [];
+          const next = [...baseEvents, event];
+          return {
+            taskId,
+            lines: baseLines,
+            events: next.length > MAX_TASK_EVENTS ? next.slice(next.length - MAX_TASK_EVENTS) : next,
+          };
         });
       },
     });
@@ -69,9 +100,10 @@ export function useTaskStream(
     };
   }, [taskId, enabled]);
 
+  const active = Boolean(enabled && taskId);
   return {
-    lines,
-    events,
-    status: enabled && taskId ? streamStatus : "idle",
+    lines: active && buffer.taskId === taskId ? buffer.lines : EMPTY_LINES,
+    events: active && buffer.taskId === taskId ? buffer.events : EMPTY_EVENTS,
+    status: active && streamStatus.taskId === taskId ? streamStatus.status : "idle",
   };
 }
