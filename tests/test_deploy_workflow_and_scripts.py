@@ -458,6 +458,7 @@ def _setup_fake_vps_bins(
         bin_dir / "uv",
         f"""#!/usr/bin/env bash
 echo "uv $*" >> '{log_file}'
+[[ "$PWD" == "$DEPLOY_SRC_DIR" ]] || exit 91
 exit {uv_exit}
 """,
     )

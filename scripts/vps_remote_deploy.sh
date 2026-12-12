@@ -18,6 +18,12 @@ log() {
   printf '[vps-deploy] sha=%s %s\n' "$DEPLOY_SHA" "$1"
 }
 
+# The SSH account may start in a directory that the runtime owner cannot enter.
+cd -- "$DEPLOY_SRC_DIR" || {
+  log "stage=ownership result=failed reason=runtime_directory_unavailable" >&2
+  exit 1
+}
+
 # 1. Ensure ownership of runtime source directory
 if [[ "$DEPLOY_SKIP_CHOWN" != "1" ]]; then
   log "stage=ownership status=starting"
