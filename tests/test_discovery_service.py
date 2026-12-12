@@ -23,6 +23,7 @@ from compass_factory.core.models import (
     DiscoveryStatus,
     DiscoveryTurn,
     FactoryConfig,
+    GitSyncConfig,
     RiskPolicyConfig,
     RoleRoutingConfig,
     RunRequest,
@@ -87,6 +88,7 @@ def _make_config(
     tmp_path: Path,
     *,
     roles: dict[str, RoleRoutingConfig] | None = None,
+    git_sync: GitSyncConfig | None = None,
 ) -> FactoryConfig:
     default_roles = {
         "spec_writer": RoleRoutingConfig(runner="spec-runner", model="spec-model"),
@@ -102,6 +104,7 @@ def _make_config(
         stages=DEFAULT_PIPELINE_STAGES,
         timeouts=TimeoutConfig(agent_timeout_sec=45, command_timeout_sec=30),
         risk_policy=RiskPolicyConfig(),
+        git_sync=git_sync or GitSyncConfig(),
     )
 
 
@@ -532,3 +535,209 @@ def test_discovery_strips_file_links_and_extracts_title_from_brief(tmp_path: Pat
     )
     _confirmed, task = service.confirm_session(session_id=session.session_id, config=config)
     assert task.title == "Add multiply and divide operations to calculator"
+
+
+def _git_out(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _setup_remote_and_clones(tmp_path: Path, branch: str = "main") -> tuple[Path, Path, Path]:
+    bare = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", branch, str(bare)],
+        check=True,
+        capture_output=True,
+    )
+    seed = tmp_path / "seed"
+    _init_git_repo(seed)
+    _git_out(seed, "remote", "add", "origin", str(bare))
+    _git_out(seed, "push", "-u", "origin", branch)
+
+    local = tmp_path / "local"
+    subprocess.run(["git", "clone", str(bare), str(local)], check=True, capture_output=True)
+    _git_out(local, "config", "user.name", "Local")
+    _git_out(local, "config", "user.email", "local@example.com")
+
+    contrib = tmp_path / "contrib"
+    subprocess.run(["git", "clone", str(bare), str(contrib)], check=True, capture_output=True)
+    _git_out(contrib, "config", "user.name", "Contrib")
+    _git_out(contrib, "config", "user.email", "contrib@example.com")
+    return bare, local, contrib
+
+
+def test_discovery_service_syncs_clean_repo_with_origin_before_turns(tmp_path: Path) -> None:
+    _, local, contrib = _setup_remote_and_clones(tmp_path)
+    config = _make_config(tmp_path)
+    store = SqliteTaskStore(config.db_path)
+    store.initialize()
+
+    seen_files: list[dict[str, str]] = []
+
+    def _inspect_runner(req: RunRequest, call_idx: int) -> RunResult:
+        snapshot_contents = {
+            name: (req.workspace_dir / name).read_text(encoding="utf-8")
+            for name in ("v2.txt", "v3.txt", "v4.txt")
+            if (req.workspace_dir / name).exists()
+        }
+        seen_files.append(snapshot_contents)
+        return RunResult(
+            status=RunStatus.SUCCESS,
+            exit_code=0,
+            output=(
+                f"Turn {call_idx} ok\n"
+                "---DISCOVERY_BRIEF---\n"
+                "Title: Sync check\n"
+                "Summary\n"
+                "---END_DISCOVERY_BRIEF---"
+            ),
+            runner="spec-runner",
+            model=req.model,
+        )
+
+    registry = RunnerRegistry()
+    registry.register("spec-runner", _FakeDiscoveryRunner("spec-runner", _inspect_runner))
+    wt_mgr = GitWorktreeManager(config.worktree_base_dir)
+    service = DiscoveryService(
+        store=store,
+        orchestrator=_build_orchestrator(store, config, registry),
+        runner_registry=registry,
+        worktree_manager=wt_mgr,
+    )
+
+    # Push v2 before start_session
+    (contrib / "v2.txt").write_text("from origin v2\n", encoding="utf-8")
+    _git_out(contrib, "add", "v2.txt")
+    _git_out(contrib, "commit", "-m", "Add v2")
+    _git_out(contrib, "push", "origin", "main")
+    sha_v2 = _git_out(contrib, "rev-parse", "HEAD")
+
+    session, _ = service.start_session(
+        chat_id=101,
+        repo_alias="demo",
+        repo_path=local,
+        initial_idea="Check latest origin state",
+        config=config,
+    )
+    assert seen_files[0] == {"v2.txt": "from origin v2\n"}
+    assert _git_out(local, "rev-parse", "HEAD") == sha_v2
+    assert (local / "v2.txt").read_text(encoding="utf-8") == "from origin v2\n"
+
+    # Push v3 before reply_session
+    (contrib / "v3.txt").write_text("from origin v3\n", encoding="utf-8")
+    _git_out(contrib, "add", "v3.txt")
+    _git_out(contrib, "commit", "-m", "Add v3")
+    _git_out(contrib, "push", "origin", "main")
+    sha_v3 = _git_out(contrib, "rev-parse", "HEAD")
+
+    service.reply_session(chat_id=101, message="Continue", config=config)
+    assert seen_files[1] == {"v2.txt": "from origin v2\n", "v3.txt": "from origin v3\n"}
+    assert _git_out(local, "rev-parse", "HEAD") == sha_v3
+
+    # Push v4 before reply_session_by_id
+    (contrib / "v4.txt").write_text("from origin v4\n", encoding="utf-8")
+    _git_out(contrib, "add", "v4.txt")
+    _git_out(contrib, "commit", "-m", "Add v4")
+    _git_out(contrib, "push", "origin", "main")
+    sha_v4 = _git_out(contrib, "rev-parse", "HEAD")
+
+    service.reply_session_by_id(session.session_id, "More context", config)
+    assert seen_files[2] == {
+        "v2.txt": "from origin v2\n",
+        "v3.txt": "from origin v3\n",
+        "v4.txt": "from origin v4\n",
+    }
+    assert _git_out(local, "rev-parse", "HEAD") == sha_v4
+
+
+def test_discovery_service_sync_skips_dirty_diverged_offline_and_task_qa(
+    tmp_path: Path,
+) -> None:
+    bare, local, contrib = _setup_remote_and_clones(tmp_path)
+    config = _make_config(tmp_path)
+    store = SqliteTaskStore(config.db_path)
+    store.initialize()
+
+    def _ok_runner(req: RunRequest, call_idx: int) -> RunResult:
+        return RunResult(
+            status=RunStatus.SUCCESS,
+            exit_code=0,
+            output=f"Answer {call_idx}",
+            runner="spec-runner",
+            model=req.model,
+        )
+
+    registry = RunnerRegistry()
+    registry.register("spec-runner", _FakeDiscoveryRunner("spec-runner", _ok_runner))
+    wt_mgr = GitWorktreeManager(config.worktree_base_dir)
+    orchestrator = _build_orchestrator(store, config, registry)
+    service = DiscoveryService(
+        store=store,
+        orchestrator=orchestrator,
+        runner_registry=registry,
+        worktree_manager=wt_mgr,
+    )
+
+    initial_sha = _git_out(local, "rev-parse", "HEAD")
+    (contrib / "upstream.txt").write_text("upstream\n", encoding="utf-8")
+    _git_out(contrib, "add", "upstream.txt")
+    _git_out(contrib, "commit", "-m", "Upstream commit")
+    _git_out(contrib, "push", "origin", "main")
+    remote_sha = _git_out(contrib, "rev-parse", "HEAD")
+
+    # 1. Dirty local tree -> Discovery skips ff-only, preserves dirty file, and responds
+    (local / "wip.txt").write_text("uncommitted\n", encoding="utf-8")
+    session, reply = service.start_session(
+        chat_id=202,
+        repo_alias="demo",
+        repo_path=local,
+        initial_idea="Check dirty safety",
+        config=config,
+    )
+    assert reply == "Answer 1"
+    assert _git_out(local, "rev-parse", "HEAD") == initial_sha
+    assert (local / "wip.txt").read_text(encoding="utf-8") == "uncommitted\n"
+    assert not (local / "upstream.txt").exists()
+
+    # 2. Diverged local commit -> Discovery skips ff-only, preserves local commit, and responds
+    (local / "wip.txt").unlink()
+    (local / "local_only.txt").write_text("local\n", encoding="utf-8")
+    _git_out(local, "add", "local_only.txt")
+    _git_out(local, "commit", "-m", "Diverged local commit")
+    diverged_sha = _git_out(local, "rev-parse", "HEAD")
+
+    _, reply2 = service.reply_session(chat_id=202, message="Next question", config=config)
+    assert reply2 == "Answer 2"
+    assert _git_out(local, "rev-parse", "HEAD") == diverged_sha
+
+    # 3. fetch_before_worktree=False -> does not fetch new commits when clean
+    _git_out(local, "reset", "--hard", initial_sha)
+    # Remove cached remote ref update by resetting local remote-tracking ref back to initial_sha
+    _git_out(local, "update-ref", "refs/remotes/origin/main", initial_sha)
+    no_fetch_cfg = _make_config(tmp_path, git_sync=GitSyncConfig(fetch_before_worktree=False))
+    _, reply3 = service.reply_session_by_id(session.session_id, "No fetch check", no_fetch_cfg)
+    assert reply3 == "Answer 3"
+    assert _git_out(local, "rev-parse", "HEAD") == initial_sha
+
+    # 4. Broken remote URL (git fetch fails) -> degrades gracefully without crashing
+    _git_out(local, "remote", "set-url", "origin", str(tmp_path / "missing-remote.git"))
+    _, reply4 = service.reply_session_by_id(session.session_id, "Offline check", config)
+    assert reply4 == "Answer 4"
+    assert _git_out(local, "rev-parse", "HEAD") == initial_sha
+
+    # Restore valid remote URL for ask_task_question check
+    _git_out(local, "remote", "set-url", "origin", str(bare))
+
+    # 5. ask_task_question must NOT sync/modify a clean repo or task worktree
+    task = orchestrator.enqueue_task(repo_path=local, title="Task QA", config=config)
+    store.transition_task(task.task_id, TaskStatus.RUNNING, current_stage="build")
+    awaiting = store.transition_task(
+        task.task_id,
+        TaskStatus.AWAITING_APPROVAL,
+        current_stage="risk_gate",
+    )
+    qa_answer = service.ask_task_question(awaiting, "Explain?", config=config)
+    assert qa_answer.answer == "Answer 5"
+    assert _git_out(local, "rev-parse", "HEAD") == initial_sha
+    assert _git_out(contrib, "rev-parse", "HEAD") == remote_sha

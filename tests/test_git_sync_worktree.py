@@ -12,7 +12,7 @@ from compass_factory.adapters.git_worktree import (
     GitWorktreeManager,
     WorktreeSyncError,
 )
-from compass_factory.core.models import MergeSyncStatus
+from compass_factory.core.models import FastForwardSyncStatus, MergeSyncStatus
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -251,3 +251,102 @@ def test_is_worktree_dirty_prune_metadata_and_invalid_ref_tokens(tmp_path: Path)
         mgr.resolve_base_ref(repo, remote="-origin")
     with pytest.raises(WorktreeSyncError):
         mgr.resolve_base_ref(repo, default_branch="bad..branch")
+
+
+def test_sync_repo_fast_forward_fetches_updates_clean_repo_and_handles_no_remote(
+    tmp_path: Path,
+) -> None:
+    no_remote = tmp_path / "no_remote"
+    _init_repo(no_remote)
+    mgr = GitWorktreeManager(tmp_path / "worktrees")
+
+    res_no_remote = mgr.sync_repo_fast_forward(no_remote)
+    assert res_no_remote.status == FastForwardSyncStatus.SKIPPED_NO_REMOTE
+    assert res_no_remote.fetched is False
+
+    _, local, contrib = _setup_bare_remote(tmp_path / "with_remote", default_branch="main")
+    initial_sha = _git(local, "rev-parse", "HEAD")
+
+    (contrib / "fresh.txt").write_text("from origin\n", encoding="utf-8")
+    _git(contrib, "add", "fresh.txt")
+    _git(contrib, "commit", "-m", "Upstream commit")
+    _git(contrib, "push", "origin", "main")
+    remote_sha = _git(contrib, "rev-parse", "HEAD")
+
+    res_ff = mgr.sync_repo_fast_forward(local)
+    assert res_ff.status == FastForwardSyncStatus.FAST_FORWARDED
+    assert res_ff.fetched is True
+    assert res_ff.target_ref == "origin/main"
+    assert res_ff.previous_sha == initial_sha
+    assert res_ff.resolved_sha == remote_sha
+    assert _git(local, "rev-parse", "HEAD") == remote_sha
+    assert (local / "fresh.txt").read_text(encoding="utf-8") == "from origin\n"
+
+    res_up_to_date = mgr.sync_repo_fast_forward(local)
+    assert res_up_to_date.status == FastForwardSyncStatus.UP_TO_DATE
+    assert res_up_to_date.resolved_sha == remote_sha
+
+
+def test_sync_repo_fast_forward_skips_dirty_diverged_and_branch_mismatch(
+    tmp_path: Path,
+) -> None:
+    _, local, contrib = _setup_bare_remote(tmp_path / "dirty_case", default_branch="master")
+    mgr = GitWorktreeManager(tmp_path / "worktrees")
+    initial_sha = _git(local, "rev-parse", "HEAD")
+
+    # Upstream advances on master
+    (contrib / "upstream.txt").write_text("v2\n", encoding="utf-8")
+    _git(contrib, "add", "upstream.txt")
+    _git(contrib, "commit", "-m", "Upstream v2")
+    _git(contrib, "push", "origin", "master")
+    remote_sha = _git(contrib, "rev-parse", "HEAD")
+
+    # 1. Dirty untracked file -> SKIPPED_DIRTY, HEAD unchanged
+    (local / "local_notes.txt").write_text("keep me\n", encoding="utf-8")
+    res_dirty = mgr.sync_repo_fast_forward(local)
+    assert res_dirty.status == FastForwardSyncStatus.SKIPPED_DIRTY
+    assert _git(local, "rev-parse", "HEAD") == initial_sha
+    assert (local / "local_notes.txt").read_text(encoding="utf-8") == "keep me\n"
+    assert not (local / "upstream.txt").exists()
+
+    # Clean untracked, modify tracked file -> SKIPPED_DIRTY
+    (local / "local_notes.txt").unlink()
+    (local / "README.md").write_text("# Modified locally\n", encoding="utf-8")
+    res_dirty_tracked = mgr.sync_repo_fast_forward(local)
+    assert res_dirty_tracked.status == FastForwardSyncStatus.SKIPPED_DIRTY
+    assert (local / "README.md").read_text(encoding="utf-8") == "# Modified locally\n"
+
+    # Restore tracked file and check branch mismatch (other branch & detached HEAD)
+    _git(local, "checkout", "--", "README.md")
+    _git(local, "checkout", "-b", "feature-wip")
+    res_mismatch = mgr.sync_repo_fast_forward(local)
+    assert res_mismatch.status == FastForwardSyncStatus.SKIPPED_BRANCH_MISMATCH
+    assert _git(local, "rev-parse", "--abbrev-ref", "HEAD") == "feature-wip"
+
+    _git(local, "checkout", "--detach", initial_sha)
+    res_detached = mgr.sync_repo_fast_forward(local)
+    assert res_detached.status == FastForwardSyncStatus.SKIPPED_BRANCH_MISMATCH
+
+    # Switch back to master, add local diverged commit -> SKIPPED_NON_FAST_FORWARD
+    _git(local, "checkout", "master")
+    (local / "local_only.txt").write_text("diverged\n", encoding="utf-8")
+    _git(local, "add", "local_only.txt")
+    _git(local, "commit", "-m", "Local diverged commit")
+    diverged_sha = _git(local, "rev-parse", "HEAD")
+
+    res_diverged = mgr.sync_repo_fast_forward(local)
+    assert res_diverged.status == FastForwardSyncStatus.SKIPPED_NON_FAST_FORWARD
+    assert res_diverged.fetched is True
+    assert _git(local, "rev-parse", "HEAD") == diverged_sha
+
+    # Reset local master back to initial_sha -> now fast-forwards cleanly to origin/master
+    _git(local, "reset", "--hard", initial_sha)
+    res_ff = mgr.sync_repo_fast_forward(local)
+    assert res_ff.status == FastForwardSyncStatus.FAST_FORWARDED
+    assert res_ff.resolved_sha == remote_sha
+    assert (local / "upstream.txt").read_text(encoding="utf-8") == "v2\n"
+
+    with pytest.raises(WorktreeSyncError):
+        mgr.sync_repo_fast_forward(local, remote="-origin")
+    with pytest.raises(WorktreeSyncError):
+        mgr.sync_repo_fast_forward(local, default_branch="bad..branch")

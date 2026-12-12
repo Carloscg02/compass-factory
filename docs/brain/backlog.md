@@ -12,9 +12,17 @@ Al hacer push o merge a `master`:
 3. Hacer `git pull --ff-only origin master` en `/home/factory/repos/compass-factory` (si el árbol está limpio) para mantener actualizado el repo objetivo de la fábrica.
 4. Reiniciar `compass-serve.service`, `compass-worker.service` y `compass-telegram.service` y verificar `/api/health`.
 
-### [P1] Sincronización automática de Discovery con origin [OPEN]
+### [P1] Sincronización automática de Discovery con origin [DONE]
 <!-- key: sync-automatica-discovery-origin -->
-Ejecutar `git fetch` + `ff-only` de forma segura (cuando el árbol local esté limpio) antes de responder en `DiscoveryService`, igual que ya hace `GitWorktreeManager` en tareas.
+Ejecutar `git fetch` + `ff-only` de forma segura (cuando el árbol local esté limpio) antes de responder en `DiscoveryService`, igual que ya hace `GitWorktreeManager` en tareas (integrado desde `origin/factory/task-99ef092bd1` / PR #2).
+
+### [P1] Merge automático en GitHub al aprobar PR desde PWA/Telegram [OPEN]
+<!-- key: merge-automatico-aprobar-pr-pwa -->
+Problema observado en `task-99ef092bd1` (PR #2): al aprobar una tarea en `AWAITING_APPROVAL` dentro de `risk_gate` desde la PWA (o Telegram), `GhPrDelivery` solo pasa el Draft PR a `pr_ready` (Ready for review) y marca la tarea como `COMPLETED`, pero no realiza el merge en GitHub ni siquiera cuando el operador humano acaba de aprobar explícitamente.
+
+Objetivo:
+1. Revisar el flujo `human_governance -> pr_delivery` en `SddPipelineOrchestrator` y `GhPrDelivery` para que la aprobación humana explícita en `risk_gate` pueda ejecutar el merge de la PR en GitHub (p. ej. flag/configuración `merge_on_human_approval` o acción explícita "Aprobar y mergear" en PWA/Telegram), respetando checks de branch protection si existen.
+2. Registrar el resultado (`merged` vs `pr_ready`) en `step_runs` y sincronizar el estado del ítem de backlog vinculado.
 
 ### [P1] Recuperar tareas FAILED sin perder el trabajo realizado [OPEN]
 <!-- key: retry-tareas-failed-desde-etapa -->
