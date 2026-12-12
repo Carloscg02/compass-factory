@@ -30,55 +30,45 @@ def isolate_service_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("PATH", f"{guard}:{os.environ['PATH']}")
 
 
-def test_deploy_workflow_triggers_concurrency_build_and_security_invariants() -> None:
-    assert WORKFLOW_PATH.is_file(), ".github/workflows/deploy.yml must exist"
+def test_workflow_checks_master_pushes_and_pull_requests() -> None:
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
+    assert data["name"] == "kband delivery"
+    # PyYAML treats an unquoted "on" as True.
+    assert (data.get("on") or data.get(True)) == {
+        "push": {"branches": ["master"]},
+        "pull_request": {"branches": ["master"]},
+    }
+    assert data["permissions"] == {"contents": "read"}
+    assert not re.search(r"secrets\.|ssh|deploy_vps\.sh", raw, re.IGNORECASE)
+    assert not WORKFLOW_PATH.with_name("ensayo21.yml").exists()
 
-    # PyYAML parses `on:` as boolean True
-    on_block = data.get("on") or data.get(True)
-    assert isinstance(on_block, dict), "Workflow must define 'on' triggers"
-    assert "pull_request" not in on_block, "pull_request must be excluded"
-    assert list(on_block.keys()) == ["push"], "Only push trigger is allowed"
-    assert on_block["push"]["branches"] == ["master"]
+    (job,) = data["jobs"].values()
+    assert "if" not in job
+    assert not job.get("continue-on-error")
+    steps = job["steps"]
+    actions = {s["uses"].split("@")[0]: s.get("with", {}) for s in steps if "uses" in s}
+    assert "actions/checkout" in actions
+    assert actions["actions/setup-python"]["python-version"] == "3.12"
+    assert actions["actions/setup-node"]["node-version"] == "22"
 
-    # Non-overlapping deployments to the same VPS
-    concurrency = data.get("concurrency")
-    assert isinstance(concurrency, dict), "Workflow must define concurrency group"
-    assert concurrency.get("group")
-    assert concurrency.get("cancel-in-progress") is False
-
-    jobs = data.get("jobs", {})
-    assert jobs, "Workflow must define at least one job"
-    job = next(iter(jobs.values()))
-    steps = job.get("steps", [])
-    joined_runs = "\n".join(str(s.get("run", "")) for s in steps)
-
-    # CA-1: Frontend build and web/dist/index.html gate
-    assert "npm --prefix web ci" in joined_runs
-    assert "npm --prefix web run build" in joined_runs
-    assert "web/dist/index.html" in joined_runs
-    build_idx = next(
-        i for i, s in enumerate(steps) if "npm --prefix web run build" in str(s.get("run", ""))
-    )
-    deploy_idx = next(
-        i for i, s in enumerate(steps) if "scripts/deploy_vps.sh" in str(s.get("run", ""))
-    )
-    assert build_idx < deploy_idx, "Frontend build must precede VPS deploy"
-    assert not steps[build_idx].get("continue-on-error"), "Build failure must abort workflow"
-    assert not steps[deploy_idx].get("if"), "Deploy step must not run if build failed"
-
-    # CA-6: External secrets and verified SSH host identity (no StrictHostKeyChecking=no)
-    assert "StrictHostKeyChecking=no" not in raw
-    assert "VPS_SSH_KEY" in raw
-    assert "VPS_KNOWN_HOSTS" in raw
-    assert "VPS_HOST" in raw
-    assert "VPS_USER" in raw
-    assert "github.sha" in raw
-    assert "scripts/deploy_vps.sh" in joined_runs
-
-    # No personal IPs or hardcoded secrets
-    assert not re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", raw)
+    checks = [
+        line
+        for step in steps
+        if "if" not in step and not step.get("continue-on-error")
+        for line in step.get("run", "").splitlines()
+    ]
+    assert {
+        "python -m ruff check src tests",
+        "python -m pytest -q",
+        "npm --prefix web ci",
+        "npm --prefix web run typecheck",
+        "npm --prefix web run lint",
+        "npm --prefix web run check:tokens",
+        "npm --prefix web run test",
+        "npm --prefix web run build",
+        "test -f web/dist/index.html",
+    } <= set(checks)
 
 
 def test_deploy_vps_aborts_if_web_dist_index_missing_without_touching_vps(tmp_path: Path) -> None:
@@ -1149,8 +1139,27 @@ def test_staging_refuses_default_directories_before_transfer(tmp_path: Path) -> 
     assert "stage=sync" not in result.stdout
 
 
-def test_workflow_requires_health_target_and_records_revision() -> None:
-    raw = WORKFLOW_PATH.read_text()
-    assert "vars.DEPLOY_HEALTH_URL" in raw
-    assert "DEPLOY_HEALTH_URL:?" in raw
-    assert '"$GITHUB_SHA" > web/dist/revision.txt' in raw
+def test_workflow_publishes_only_the_checked_master_push_bundle() -> None:
+    data = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    (job,) = data["jobs"].values()
+    steps = job["steps"]
+    (upload,) = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert steps[-1] == upload
+    package = steps[-2]
+    assert package["if"] == upload["if"] == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/master'"
+    )
+    assert not any(step.get("continue-on-error") for step in steps)
+    assert package["run"].splitlines() == [
+        r"""printf '%s\n' "$GITHUB_SHA" > web/dist/revision.txt""",
+        'tar -C web/dist -czf "$RUNNER_TEMP/web.tgz" .',
+        'cd "$RUNNER_TEMP"',
+        "sha256sum web.tgz > web.sha256",
+    ]
+    artifact = upload["with"]
+    assert artifact["name"] == "kband-ui-${{ github.sha }}"
+    assert artifact["path"].splitlines() == [
+        "${{ runner.temp }}/web.tgz",
+        "${{ runner.temp }}/web.sha256",
+    ]
+    assert artifact["if-no-files-found"] == "error"

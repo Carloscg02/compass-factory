@@ -1,55 +1,65 @@
-name: Deploy to VPS
+name: kband delivery
 
 on:
   push:
-    branches:
-      - master
+    branches: [master]
+  pull_request:
+    branches: [master]
 
-concurrency:
-  group: deploy-vps
-  cancel-in-progress: false
+permissions:
+  contents: read
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Python and run the full test suite
+        run: |
+          python -m pip install -e '.[dev,web]'
+          python -m ruff check src tests
+          git config --global init.defaultBranch master
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          python -m pytest -q
+
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Build frontend bundle
+      - name: Check and build kband
         run: |
           npm --prefix web ci
+          npm --prefix web run typecheck
+          npm --prefix web run lint
+          npm --prefix web run check:tokens
+          npm --prefix web run test
           npm --prefix web run build
           test -f web/dist/index.html
-          printf '%s\n' "$GITHUB_SHA" > web/dist/revision.txt
 
-      - name: Deploy to VPS
-        env:
-          DEPLOY_SHA: ${{ github.sha }}
-          DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL }}
-          DEPLOY_AS_OWNER: ${{ vars.DEPLOY_AS_OWNER }}
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_PORT: ${{ secrets.VPS_PORT }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+      - name: Package the checked revision
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
-          set -euo pipefail
-          : "${DEPLOY_HEALTH_URL:?Configure the health URL reachable from the VPS}"
-          ssh_dir="$(mktemp -d)"
-          trap 'rm -rf "$ssh_dir"' EXIT
-          chmod 700 "$ssh_dir"
-          printf '%s\n' "$VPS_SSH_KEY" > "$ssh_dir/id_deploy"
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          chmod 600 "$ssh_dir/id_deploy" "$ssh_dir/known_hosts"
+          printf '%s\n' "$GITHUB_SHA" > web/dist/revision.txt
+          tar -C web/dist -czf "$RUNNER_TEMP/web.tgz" .
+          cd "$RUNNER_TEMP"
+          sha256sum web.tgz > web.sha256
 
-          export DEPLOY_SSH_KEY_FILE="$ssh_dir/id_deploy"
-          export DEPLOY_KNOWN_HOSTS_FILE="$ssh_dir/known_hosts"
-          bash scripts/deploy_vps.sh
+      - name: Publish kband for the VPS
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kband-ui-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/web.tgz
+            ${{ runner.temp }}/web.sha256
+          if-no-files-found: error

@@ -1,5 +1,7 @@
 # Plan · Spec 21 · CI/CD automático en GitHub Actions hacia la VPS
 
+> Diseño histórico del ensayo. La [entrega vigente](../../deploy/README.md) sustituye la copia por SSH por versiones independientes que el VPS descarga y valida. Las PR ejecutan pruebas sin publicar.
+
 ## Alineación de arquitectura y ADR Gate
 - **Alineación**: El despliegue automatizado mantiene intactos el motor de `compass-factory`, la PWA (`web/dist`), el servicio systemd y el proxy en la VPS (`docs/brain/architecture.md`).
 - **ADR Gate**: Cumple [ADR 0003](../../docs/brain/decisions/0003-control-center-pwa-and-multimedia-evidence.md) compilando `web/dist` en el runner de GitHub Actions (sin requerir Node.js en la VPS) y sincronizando código + artefacto estático hacia `/home/factory/src/compass-factory` separado del clon de trabajo `/home/factory/repos/compass-factory`.

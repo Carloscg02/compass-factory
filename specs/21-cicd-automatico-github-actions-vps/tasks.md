@@ -1,5 +1,7 @@
 # Tareas · Spec 21 · CI/CD automático en GitHub Actions hacia la VPS
 
+> Diseño histórico del ensayo. La [entrega vigente](../../deploy/README.md) sustituye la copia por SSH por versiones independientes que el VPS descarga y valida. Las PR ejecutan pruebas sin publicar.
+
 - [x] CA-1 · Disparador `push` a `master`, concurrencia y compuerta de compilación en `.github/workflows/deploy.yml`
   - **Prueba Observada**: `pytest tests/test_deploy_workflow_and_scripts.py -k test_deploy_workflow_triggers_concurrency_build_and_security_invariants` + `test_deploy_vps_aborts_if_web_dist_index_missing_without_touching_vps` → incluido en `pytest tests/test_deploy_workflow_and_scripts.py` (`15 passed in 5.19s`). Verifica `on.push.branches == ["master"]`, exclusión de `pull_request`, `concurrency.cancel-in-progress: false`, orden `build_idx < deploy_idx` sin `continue-on-error` ni `if: always()`/`failure()`, y aborto sin invocar `rsync`/`ssh` si falta `web/dist/index.html`.
 

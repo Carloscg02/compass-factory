@@ -1,0 +1,10 @@
+[Unit]
+Description=Check kband delivery after each two-minute interval
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

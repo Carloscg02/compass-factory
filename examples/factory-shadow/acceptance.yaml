@@ -1,0 +1,7 @@
+acceptance:
+  mode: shadow
+  scenarios:
+    - id: queue-dependencies
+      criterion: Al reabrir la cola, una tarea independiente avanza y la dependiente espera hasta que se complete su requisito.
+      command: /usr/bin/python3 -I -S -B /opt/factory-shadow.py
+      expected_stdout: "parent independent idle child"

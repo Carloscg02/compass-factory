@@ -1,0 +1,14 @@
+[Unit]
+Description=Validate and promote the latest successful kband master build
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kband-delivery
+EnvironmentFile=/etc/kband-delivery.conf
+ExecStart=/usr/bin/python3 -I /opt/kband-delivery/promote.py
+StateDirectory=kband-delivery
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=infinity

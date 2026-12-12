@@ -1,5 +1,7 @@
 # 21 · CI/CD automático en GitHub Actions hacia la VPS
 
+> Diseño histórico del ensayo. La [entrega vigente](../../deploy/README.md) sustituye la copia por SSH por versiones independientes que el VPS descarga y valida. Las PR ejecutan pruebas sin publicar.
+
 Tarea `task-e5c1b3b7a6` · [Backlog](../../docs/brain/backlog.md) · [ADR 0003](../../docs/brain/decisions/0003-control-center-pwa-and-multimedia-evidence.md)
 
 ## Objetivo y alcance
