@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Protocol
 
 from compass_factory.core.models import (
+    FastForwardSyncResult,
     FileDiffDetail,
     GitSyncResult,
     MergeSyncResult,
@@ -111,6 +112,17 @@ class WorktreeManagerPort(Protocol):
         timeout_sec: int = 120,
     ) -> MergeSyncResult:
         """Merge remote default branch into the worktree using `git merge --no-edit`."""
+        ...
+
+    def sync_repo_fast_forward(
+        self,
+        repo_path: Path,
+        remote: str = "origin",
+        default_branch: str | None = None,
+        fetch: bool = True,
+        timeout_sec: int = 120,
+    ) -> FastForwardSyncResult:
+        """Safely fetch and fast-forward repo_path when the working tree is clean."""
         ...
 
     def complete_merge(

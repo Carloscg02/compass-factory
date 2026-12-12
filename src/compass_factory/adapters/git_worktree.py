@@ -10,6 +10,8 @@ import subprocess
 from pathlib import Path
 
 from compass_factory.core.models import (
+    FastForwardSyncResult,
+    FastForwardSyncStatus,
     FileDiffDetail,
     GitSyncResult,
     MergeSyncResult,
@@ -51,6 +53,17 @@ def _validate_git_ref_token(value: str, label: str) -> str:
             "whitespace, '..', or '-' prefix."
         )
     return value
+
+
+def _validate_remote_and_branch(remote: str, default_branch: str | None) -> tuple[str, str | None]:
+    """Validate remote and optional default_branch tokens."""
+    clean_remote = _validate_git_ref_token(remote, "remote")
+    clean_default = (
+        _validate_git_ref_token(default_branch, "default_branch")
+        if default_branch is not None
+        else None
+    )
+    return clean_remote, clean_default
 
 
 def _run_git(
@@ -747,12 +760,7 @@ class GitWorktreeManager:
     ) -> GitSyncResult:
         """Fetch remote (if configured) and resolve the effective base SHA for a new worktree."""
         resolved_repo = _ensure_git_repo(repo_path)
-        clean_remote = _validate_git_ref_token(remote, "remote")
-        clean_default = (
-            _validate_git_ref_token(default_branch, "default_branch")
-            if default_branch is not None
-            else None
-        )
+        clean_remote, clean_default = _validate_remote_and_branch(remote, default_branch)
         clean_requested = (
             _validate_git_ref_token(requested_base_ref, "base_ref")
             if requested_base_ref is not None
@@ -808,12 +816,7 @@ class GitWorktreeManager:
     ) -> MergeSyncResult:
         """Merge remote default branch into the worktree using `git merge --no-edit`."""
         resolved_wt = _ensure_git_repo(worktree_path)
-        clean_remote = _validate_git_ref_token(remote, "remote")
-        clean_default = (
-            _validate_git_ref_token(default_branch, "default_branch")
-            if default_branch is not None
-            else None
-        )
+        clean_remote, clean_default = _validate_remote_and_branch(remote, default_branch)
 
         if not _has_remote(resolved_wt, clean_remote):
             return MergeSyncResult(
@@ -869,6 +872,115 @@ class GitWorktreeManager:
         self.abort_merge(resolved_wt)
         detail = merge_proc.stderr.strip() or merge_proc.stdout.strip() or "git merge failed"
         raise WorktreeSyncError(f"Failed to merge {target_ref}: {detail}")
+
+    def sync_repo_fast_forward(
+        self,
+        repo_path: Path,
+        remote: str = "origin",
+        default_branch: str | None = None,
+        fetch: bool = True,
+        timeout_sec: int = 120,
+    ) -> FastForwardSyncResult:
+        """Safely fetch and fast-forward a clean local repo against `<remote>/<default_branch>`."""
+        resolved_repo = _ensure_git_repo(repo_path)
+        clean_remote, clean_default = _validate_remote_and_branch(remote, default_branch)
+
+        if not _has_remote(resolved_repo, clean_remote):
+            return FastForwardSyncResult(
+                status=FastForwardSyncStatus.SKIPPED_NO_REMOTE,
+                remote=clean_remote,
+                target_ref=f"{clean_remote}/{clean_default or 'HEAD'}",
+                detail=f"Remote '{clean_remote}' is not configured.",
+            )
+
+        if self.is_worktree_dirty(resolved_repo):
+            return FastForwardSyncResult(
+                status=FastForwardSyncStatus.SKIPPED_DIRTY,
+                remote=clean_remote,
+                target_ref=f"{clean_remote}/{clean_default or 'HEAD'}",
+                detail="Local working tree has uncommitted or untracked changes.",
+            )
+
+        fetched = False
+        if fetch:
+            _fetch_remote(resolved_repo, clean_remote, timeout_sec)
+            fetched = True
+
+        detected_branch = _detect_remote_default_branch(resolved_repo, clean_remote, clean_default)
+        if detected_branch is None or not _remote_ref_exists(
+            resolved_repo, clean_remote, detected_branch
+        ):
+            return FastForwardSyncResult(
+                status=FastForwardSyncStatus.SKIPPED_NO_REMOTE,
+                remote=clean_remote,
+                target_ref=f"{clean_remote}/{clean_default or 'HEAD'}",
+                fetched=fetched,
+                detail=f"No remote branch found for remote '{clean_remote}'.",
+            )
+
+        target_ref = f"{clean_remote}/{detected_branch}"
+        head_sym = _run_git(resolved_repo, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+        current_branch = head_sym.stdout.strip() if head_sym.returncode == 0 else None
+        if current_branch != detected_branch:
+            return FastForwardSyncResult(
+                status=FastForwardSyncStatus.SKIPPED_BRANCH_MISMATCH,
+                remote=clean_remote,
+                target_ref=target_ref,
+                fetched=fetched,
+                detail=(
+                    f"Current branch '{current_branch or 'DETACHED'}' does not match "
+                    f"target branch '{detected_branch}'."
+                ),
+            )
+
+        head_proc = _run_git(resolved_repo, ["rev-parse", "--verify", "--quiet", "HEAD"])
+        if head_proc.returncode != 0:
+            return FastForwardSyncResult(
+                status=FastForwardSyncStatus.SKIPPED_NON_FAST_FORWARD,
+                remote=clean_remote,
+                target_ref=target_ref,
+                fetched=fetched,
+                detail="Repository has no HEAD commit yet.",
+            )
+        previous_sha = head_proc.stdout.strip()
+
+        ancestor_proc = _run_git(resolved_repo, ["merge-base", "--is-ancestor", target_ref, "HEAD"])
+        if ancestor_proc.returncode == 0:
+            return FastForwardSyncResult(
+                status=FastForwardSyncStatus.UP_TO_DATE,
+                remote=clean_remote,
+                target_ref=target_ref,
+                previous_sha=previous_sha,
+                resolved_sha=previous_sha,
+                fetched=fetched,
+            )
+
+        ff_proc = _run_git(
+            resolved_repo,
+            ["merge", "--ff-only", target_ref],
+            timeout_sec=timeout_sec,
+        )
+        if ff_proc.returncode == 0:
+            new_sha = _resolve_commit_sha(resolved_repo, "HEAD")
+            return FastForwardSyncResult(
+                status=FastForwardSyncStatus.FAST_FORWARDED,
+                remote=clean_remote,
+                target_ref=target_ref,
+                previous_sha=previous_sha,
+                resolved_sha=new_sha,
+                fetched=fetched,
+            )
+
+        detail = ff_proc.stderr.strip() or ff_proc.stdout.strip() or "fast-forward not possible"
+        return FastForwardSyncResult(
+            status=FastForwardSyncStatus.SKIPPED_NON_FAST_FORWARD,
+            remote=clean_remote,
+            target_ref=target_ref,
+            previous_sha=previous_sha,
+            resolved_sha=previous_sha,
+            fetched=fetched,
+            detail=detail,
+        )
 
     def complete_merge(
         self,
