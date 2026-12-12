@@ -954,6 +954,20 @@ class SqliteTaskStore:
             assert step_row is not None
             return _row_to_step_run(step_row)
 
+    def iter_acceptance_runs(self, repo_path: str | None = None) -> Iterator[StepRunRecord]:
+        """Stream only observations from the selected project, in execution order."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.* FROM step_runs AS s JOIN tasks AS t ON s.task_id = t.task_id
+                WHERE s.runner = 'acceptance' AND (? IS NULL OR t.repo_path = ?)
+                ORDER BY s.id
+                """,
+                (repo_path, repo_path),
+            )
+            for row in rows:
+                yield _row_to_step_run(row)
+
     def list_step_runs(self, task_id: str) -> list[StepRunRecord]:
         """List step_runs for a task in insertion order."""
         with self._connect() as conn:

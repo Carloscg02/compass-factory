@@ -142,6 +142,22 @@ export interface ArtifactItem {
   url?: string;
 }
 
+export type AcceptanceStatus = "pass" | "fail" | "error";
+
+export interface AcceptanceEvidence {
+  mode: "shadow" | "enforce";
+  status: AcceptanceStatus;
+  fingerprint: string;
+  candidate: string;
+  results: {
+    id: string;
+    criterion: string;
+    status: AcceptanceStatus;
+    duration_sec: number;
+    reason: string;
+  }[];
+}
+
 export interface VerificationEvidence {
   stage_id: string;
   checks: CheckEvidenceItem[];
@@ -152,6 +168,7 @@ export interface VerificationEvidence {
   exception_summary: string | null;
   artifacts: ArtifactItem[];
   recorded_at: string;
+  acceptance?: AcceptanceEvidence | null;
 }
 
 export interface TaskRecord {

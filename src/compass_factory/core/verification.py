@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
 
+from compass_factory.core.acceptance import format_feedback
 from compass_factory.core.models import (
+    AcceptanceReceipt,
+    AcceptanceResult,
     CheckEvidenceItem,
     CommandCheckResult,
     EvidenceArtifact,
@@ -182,6 +187,7 @@ def build_verification_evidence(
     exception_summary: str | None = None,
     artifacts: Sequence[EvidenceArtifact] = (),
     recorded_at: str | None = None,
+    acceptance: AcceptanceReceipt | None = None,
 ) -> VerificationEvidence:
     """Construct a VerificationEvidence record from check outcomes and tampering analysis."""
     normalized_checks: list[CheckEvidenceItem] = []
@@ -210,6 +216,7 @@ def build_verification_evidence(
         exception_summary=exception_summary,
         artifacts=tuple(artifacts),
         recorded_at=recorded_at or datetime.now(UTC).isoformat(),
+        acceptance=acceptance,
     )
 
 
@@ -226,7 +233,7 @@ def _tampering_to_dict(tampering: TamperingReport) -> dict[str, Any]:
 
 def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, Any]:
     """Convert VerificationEvidence into a JSON-ready dictionary."""
-    return {
+    result = {
         "stage_id": evidence.stage_id,
         "checks": [
             {
@@ -254,6 +261,11 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
         ],
         "recorded_at": evidence.recorded_at,
     }
+    if evidence.acceptance is not None:
+        acceptance = asdict(evidence.acceptance)
+        acceptance["results"] = list(acceptance["results"])
+        result["acceptance"] = acceptance
+    return result
 
 
 def serialize_verification_evidence(evidence: VerificationEvidence) -> str:
@@ -265,6 +277,40 @@ def _as_str_tuple(raw: Any) -> tuple[str, ...]:
     if not isinstance(raw, list):
         return ()
     return tuple(str(item) for item in raw)
+
+
+def _deserialize_acceptance(raw: Any) -> AcceptanceReceipt | None:
+    if not isinstance(raw, dict):
+        return None
+    mode, status, fingerprint = raw.get("mode"), raw.get("status"), raw.get("fingerprint")
+    candidate, results = raw.get("candidate", ""), raw.get("results")
+    if (
+        mode not in ("shadow", "enforce")
+        or status not in ("pass", "fail", "error")
+        or not isinstance(fingerprint, str)
+        or not isinstance(candidate, str)
+        or not isinstance(results, list)
+    ):
+        return None
+    entries = []
+    for item in results:
+        if not isinstance(item, dict):
+            return None
+        scenario_id = item.get("id")
+        criterion, state, reason = item.get("criterion"), item.get("status"), item.get("reason")
+        duration = item.get("duration_sec")
+        if (
+            not isinstance(scenario_id, str)
+            or not isinstance(criterion, str)
+            or state not in ("pass", "fail", "error")
+            or not isinstance(reason, str)
+            or type(duration) not in (int, float)
+            or not math.isfinite(duration)
+            or duration < 0
+        ):
+            return None
+        entries.append(AcceptanceResult(scenario_id, criterion, state, duration, reason))
+    return AcceptanceReceipt(mode, status, fingerprint, tuple(entries), candidate)
 
 
 def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvidence | None:
@@ -350,6 +396,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         ),
         artifacts=tuple(artifacts),
         recorded_at=str(data.get("recorded_at", "")),
+        acceptance=_deserialize_acceptance(data.get("acceptance")),
     )
 
 
@@ -374,6 +421,9 @@ def format_auditor_verification_context(
                 lines.append(f"  excerpt: {check.error_excerpt}")
     else:
         lines.append("Executed Checks: none recorded yet.")
+
+    if evidence and evidence.acceptance and evidence.acceptance.mode == "enforce":
+        lines.append(format_feedback(evidence.acceptance))
 
     if effective_tampering.flagged:
         lines.append("Anti-Gaming Diff Inspection: FLAGGED")
@@ -427,6 +477,13 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
             )
     else:
         lines.append("_No deterministic check commands were executed._")
+
+    if evidence.acceptance is not None:
+        receipt = evidence.acceptance
+        lines.extend(["", "### Acceptance", "", format_feedback(receipt, max_results=None), ""])
+        lines.append(f"- **Suite fingerprint**: `{receipt.fingerprint}`")
+        if receipt.candidate:
+            lines.append(f"- **Evaluated candidate**: `{receipt.candidate}`")
 
     if evidence.artifacts:
         formatted_items: list[str] = []

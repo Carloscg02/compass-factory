@@ -25,6 +25,8 @@ from compass_factory.adapters.workflow_loader import FileWorkflowLoader
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES
 from compass_factory.core.models import (
+    AcceptanceReceipt,
+    AcceptanceResult,
     ArtifactsConfig,
     CheckEvidenceItem,
     FactoryConfig,
@@ -363,6 +365,11 @@ def test_web_api_rest_tasks_governance_diff_meta_metrics_and_settings(tmp_path: 
         all_checks_passed=True,
         risk_level=RiskLevel.HIGH_RISK,
         triggered_risk_rules=("diff_lines>400",),
+        acceptance=AcceptanceReceipt(
+            "shadow", "fail", "suite", (
+                AcceptanceResult("revision", "Correct release", "fail", 0.1, "Mismatch"),
+            ), "candidate",
+        ),
     )
     artifact_store.save_diff_snapshot(task_id, "diff --git a/app.py b/app.py\n+print('hi')\n")
     from compass_factory.core.verification import serialize_verification_evidence
@@ -387,6 +394,10 @@ def test_web_api_rest_tasks_governance_diff_meta_metrics_and_settings(tmp_path: 
     detail_json = detail.json()
     assert detail_json["pending_decision"]["options"] == ["Option A", "Option B"]
     assert detail_json["verification_evidence"]["all_checks_passed"] is True
+    acceptance = detail_json["verification_evidence"]["acceptance"]
+    assert acceptance["mode"] == "shadow"
+    assert acceptance["status"] == "fail"
+    assert acceptance["results"][0]["id"] == "revision"
     assert any(a["path"] == "diff.patch" for a in detail_json["artifacts"])
 
     diff_res = client.get(f"/api/tasks/{task_id}/diff", headers=headers)

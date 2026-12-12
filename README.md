@@ -6,6 +6,8 @@
 
 ## Qué es y cómo funciona
 
+La [aceptación funcional opcional](docs/brain/modules/deterministic-acceptance.md) comprueba resultados con escenarios reproducibles en SDD y ODD. Prueba los [despliegues simulados](examples/acceptance/README.md) o el [arranque de la PWA móvil](examples/acceptance-pwa/README.md) con `factory evals`.
+
 Compass Factory transforma el flujo interactivo de [`compass-harness`](docs/brain/decisions/0002-factory-architecture-and-pipeline.md) en un motor desacoplado (*Queue-First* + Arquitectura Hexagonal) que ejecuta tareas de desarrollo de principio a fin sin intervención manual en pasos mecánicos, reservando al humano para decisiones de arquitectura, riesgos elevados o aprobaciones explícitas.
 
 ```text

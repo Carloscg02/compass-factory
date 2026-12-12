@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import taskCompleted from "../fixtures/api/task-completed.json" with { type: "json" };
 import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
 
@@ -312,6 +313,88 @@ test.describe("Task Detail, NewTaskSheet & DualComposer", () => {
       await expect(page).toHaveURL(/\/$/);
     });
   }
+
+  test("shows the review disagreement and links to the acceptance receipt", async ({ page }) => {
+    const taskId = taskCompleted.task.task_id;
+    const criterion = "La configuración se lee desde el destino acordado.";
+    const review = "La auditoría solicita una segunda revisión del destino.";
+    const acceptance = {
+      mode: "enforce",
+      status: "pass",
+      fingerprint: "a1".repeat(32),
+      candidate: "ba".repeat(32),
+      results: [
+        {
+          id: "leer-configuracion",
+          criterion,
+          status: "pass",
+          duration_sec: 1.25,
+          reason: "Observed stdout matched the expected output.",
+        },
+      ],
+    };
+    const check = taskCompleted.step_runs[1];
+    await mockApi(page, {
+      [`GET /api/tasks/${taskId}`]: {
+        body: {
+          ...taskCompleted,
+          task: {
+            ...taskCompleted.task,
+            status: "AWAITING_APPROVAL",
+            current_stage: "audit",
+            error: `Acceptance passed. Independent review needs a human decision.\n${review}`,
+          },
+          step_runs: [
+            ...taskCompleted.step_runs,
+            {
+              ...check,
+              id: 20,
+              stage_id: "acceptance_policy",
+              runner: "acceptance_policy",
+              summary: "Política interna de aceptación",
+            },
+            {
+              ...check,
+              id: 21,
+              stage_id: "acceptance",
+              runner: "acceptance",
+              status: "pass",
+              duration_sec: 1.25,
+              summary: JSON.stringify({ phase: "verify", ...acceptance }),
+            },
+          ],
+          verification_evidence: { ...taskCompleted.verification_evidence, acceptance },
+        },
+      },
+      [`GET /api/tasks/${taskId}/artifacts`]: { body: { task_id: taskId, artifacts: [] } },
+    });
+
+    const guard = attachConsoleGuard(page);
+    await page.goto(`/tasks/${taskId}/thread`);
+    const attention = page.getByRole("region", { name: "Requiere tu atención" });
+    await expect(attention.getByText("Discrepancia entre aceptación y auditoría")).toBeVisible();
+    await expect(attention.getByText(review)).toBeVisible();
+    await expect(attention.getByRole("button", { name: "Aprobar" })).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    const history = page.getByRole("list", { name: "Historial de etapas" });
+    await expect(history.getByText("Fallback SPA implementado con tests.")).toBeVisible();
+    await expect(history.getByText("acceptance_policy")).toHaveCount(0);
+    await expect(history.getByText("Política interna de aceptación")).toHaveCount(0);
+    await expect(history.getByText(criterion)).toHaveCount(0);
+    const row = history.getByRole("listitem").filter({ has: page.getByText("Aceptación", { exact: true }) });
+    await expect(row.getByText("Cumple", { exact: true })).toBeVisible();
+    await expect(row.locator('[data-tone="pass"]')).toBeVisible();
+    await expectHealthyView(page, "task-detail-acceptance-disagreement", guard);
+
+    await row.getByRole("link", { name: "Último recibo en Evidencias" }).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks/${taskId}/evidence$`));
+    const receipt = page.getByRole("region", { name: "Aceptación funcional" });
+    await expect(receipt.getByText("Modo obligatorio")).toBeVisible();
+    await expect(receipt.getByText(criterion)).toBeVisible();
+    await expect(receipt.getByText("La salida observada coincide con la esperada.")).toBeVisible();
+    await expectHealthyView(page, "task-detail-acceptance-receipt", guard);
+  });
 
   test("renders ADR AttentionBlock, disables composer on RUNNING, and handles Error -> Retry", async ({
     page,

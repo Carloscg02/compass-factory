@@ -405,6 +405,41 @@ class IssueSyncReport:
 
 
 @dataclass(frozen=True, slots=True)
+class AcceptanceScenario:
+    """Observable outcome declared in the control configuration."""
+
+    id: str
+    criterion: str
+    command: str
+    expected_stdout: str
+    on_request: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptanceConfig:
+    mode: str = "off"
+    scenarios: tuple[AcceptanceScenario, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptanceResult:
+    id: str
+    criterion: str
+    status: str
+    duration_sec: float
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptanceReceipt:
+    mode: str
+    status: str
+    fingerprint: str
+    results: tuple[AcceptanceResult, ...]
+    candidate: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class FactoryConfig:
     """Effective resolved configuration for a target repository."""
 
@@ -429,6 +464,7 @@ class FactoryConfig:
     active_preset: str | None = None
     presets: dict[str, ModelPresetConfig] = field(default_factory=dict)
     model_catalog: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    acceptance: AcceptanceConfig = field(default_factory=AcceptanceConfig)
 
 
 @dataclass(frozen=True, slots=True)
@@ -758,6 +794,7 @@ class VerificationEvidence:
     exception_summary: str | None = None
     artifacts: tuple[EvidenceArtifact, ...] = ()
     recorded_at: str = ""
+    acceptance: AcceptanceReceipt | None = None
 
 
 @dataclass(frozen=True, slots=True)

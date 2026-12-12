@@ -1,0 +1,13 @@
+# Tareas
+- [x] CA-1 Configuración, política por tarea y selección aditiva
+  - **Prueba Observada**: `tests/test_acceptance_core.py` y `tests/test_acceptance_pipeline.py` pasan. Etiqueta desconocida rechazada y selección de uno o dos escenarios preservada al aprobar.
+- [x] CA-2 Ejecución y recibos
+  - **Prueba Observada**: código 0 con observación incorrecta produjo `fail`, código 127 dio `error` y se omitieron las salidas privadas en las representaciones del recibo.
+- [x] CA-3 Checks, reintentos y entrega
+  - **Prueba Observada**: `.venv/bin/pytest -q` → 514 passed, 1 warning de Starlette. Git temporal y SQLite reales. Candidato cambiado en sincronización sin auto-merge. Entrega simulada bloqueada al perder la revisión esperada.
+- [x] CA-4 Discrepancias de auditoría
+  - **Prueba Observada**: la revisión independiente reprodujo el agotamiento de reintentos por un rechazo sin prefijo. Tras la corrección comprobó 12 casos de SDD y ODD con veredicto APPROVED.
+- [x] CA-5 API, PR y navegador
+  - **Prueba Observada**: Playwright → 69 passed, 1 skipped. Vitest → 55 passed. Hilo y Evidencias comprobados en móvil y escritorio. GitHub simulado.
+- [x] CA-6 Prueba de aceptación y documentación
+  - **Prueba Observada**: Chromium sobre build de producción local → `200 login-ready` 3/3 PASS y `200 unavailable` 3/3 FAIL retirando los assets de una copia. El piloto de despliegue detectó revisión obsoleta y pérdida de datos por separado.

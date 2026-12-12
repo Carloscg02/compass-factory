@@ -39,6 +39,8 @@ from compass_factory.adapters.sqlite_store import (
 )
 from compass_factory.adapters.telegram_client import UrllibTelegramClient
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+from compass_factory.core.acceptance import evaluate, select_scenarios
+from compass_factory.core.acceptance_report import summarize_acceptance
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
@@ -62,6 +64,7 @@ from compass_factory.core.models import (
     IssueSyncReport,
     PruneReport,
     RoleRoutingConfig,
+    StageCheckReport,
     StepRunRecord,
     TaskRecord,
     TaskStatus,
@@ -389,6 +392,88 @@ def main(
     ] = False,
 ) -> None:
     """Compass Factory thin CLI entrypoint."""
+
+
+@app.command("evals")
+def evals_command(
+    repo: Annotated[Path, typer.Option("--repo", help="Trusted checkout defining factory.yaml.")],
+    candidate: Annotated[
+        Path | None, typer.Option("--candidate", help="Directory under test, defaults to --repo.")
+    ] = None,
+    global_config: Annotated[Path | None, typer.Option("--global-config")] = None,
+    title: Annotated[
+        str | None, typer.Option("--title", help="Select scenarios as for this task title.")
+    ] = None,
+    repeat: Annotated[int, typer.Option("--repeat", min=1, max=20)] = 1,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Run acceptance scenarios without models, queue writes or PR delivery."""
+    try:
+        cfg = CascadeConfigLoader().load(repo_path=repo, global_config_path=global_config)
+    except (ConfigLoadError, InvalidPipelineConfigError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    workspace = (candidate or repo).resolve()
+    if cfg.acceptance.mode == "off" or not workspace.is_dir():
+        typer.echo("Enable acceptance and provide an existing candidate directory.", err=True)
+        raise typer.Exit(2)
+    checker = DockerChecker(default_config=cfg.verify_docker)
+
+    def run(command: str) -> StageCheckReport:
+        return checker.run_commands(
+            workspace, (command,), cfg.commands, cfg.timeouts.command_timeout_sec
+        )
+
+    try:
+        # Without a task filter calibration covers every configured scenario.
+        policy = select_scenarios(cfg.acceptance, title) if title is not None else cfg.acceptance
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    receipts = [evaluate(policy, run) for _ in range(repeat)]
+    if json_output:
+        payload = receipts[0] if repeat == 1 else receipts
+        typer.echo(json.dumps(_to_jsonable(payload), indent=2))
+    else:
+        for index, receipt in enumerate(receipts, start=1):
+            typer.echo(f"{index}/{repeat} · {receipt.mode} · {receipt.fingerprint}")
+            for result in receipt.results:
+                typer.echo(
+                    f"{result.status.upper()} {result.id} ({result.duration_sec:.2f}s) "
+                    f"{result.criterion} {result.reason or ''}".rstrip()
+                )
+    if any(receipt.status == "error" for receipt in receipts):
+        raise typer.Exit(2)
+    if any(receipt.status != "pass" for receipt in receipts):
+        raise typer.Exit(1)
+
+
+@app.command("evals-report")
+def evals_report_command(
+    db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
+    repo: Annotated[Path | None, typer.Option("--repo", help="Filter by checkout path.")] = None,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Summarize pipeline observations by suite without rerunning evaluations."""
+    runs = SqliteTaskStore(db).iter_acceptance_runs(str(repo.resolve()) if repo else None)
+    report = summarize_acceptance(runs)
+    if json_output:
+        typer.echo(json.dumps(report, indent=2))
+        return
+    if not report["suites"]:
+        typer.echo("No recorded acceptance attempts.")
+    for suite in report["suites"]:
+        typer.echo(
+            "{mode} · {fingerprint}\n"
+            "First pass {first_pass_tasks}/{tasks} tasks · repaired {repaired_tasks} · "
+            "delivery regressions {delivery_regression_tasks}\n"
+            "{attempts} attempts · {tool_error_attempts} tool errors · {duration_sec:.2f}s".format(
+                **suite
+            )
+        )
+        for item in suite["scenarios"]:
+            typer.echo("  {id} · pass {pass} · fail {fail} · error {error}".format(**item))
+    if report["invalid_rows"]:
+        typer.echo(f"Ignored malformed observations: {report['invalid_rows']}", err=True)
 
 
 @app.command("config")
