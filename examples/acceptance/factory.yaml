@@ -13,3 +13,8 @@ acceptance:
       criterion: La publicación conserva el archivo preexistente del operador byte por byte.
       command: python3 "$COMPASS_ACCEPTANCE_PILOT_VERIFIER" witness
       expected_stdout: "preserved"
+    - id: repeated-delivery
+      on_request: true
+      criterion: Dos entregas sucesivas sirven la última revisión y conservan el testigo y el estado sintético intermedio.
+      command: python3 "$COMPASS_ACCEPTANCE_PILOT_VERIFIER" repeated
+      expected_stdout: "release-003 preserved"
