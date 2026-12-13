@@ -40,6 +40,8 @@ El 12 de diciembre de 2026, [Actions compiló y publicó cb5dca7](https://github
 
 ## Cobertura explícita en Discovery y calibración `shadow`
 
+Los ejemplos de la tabla son **pilotos independientes**. Cada uno tiene su propio archivo de configuración. Para probarlos usa las instrucciones de [PWA](../examples/acceptance-pwa/README.md) y [entrega](../examples/acceptance/README.md). En la fábrica de producción sigue registrado solo `queue-dependencies`. Escribir las etiquetas de los pilotos en una tarea normal dará un error de escenario desconocido hasta que se integren.
+
 Mientras Discovery no resuelva automáticamente el [contexto operativo](brain/modules/operational-context.md), cada brief (`---DISCOVERY_BRIEF---`) que utilice evals de aceptación debe dejar explícita la cobertura criterio por criterio sin atribuir cobertura inexistente:
 
 | Criterio de aceptación | Escenario `[eval:id]` | Evidencia esperada | Cobertura pendiente |

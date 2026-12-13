@@ -5,7 +5,7 @@ La raíz de cada candidato es el contenido de un build de Vite. El evaluador arr
 - `mobile-login` (base): abre `/login` y comprueba HTTP 200, el botón de entrada visible y el campo editable (`200 login-ready`).
 - `session-evidence` (`on_request: true`, `[eval:session-evidence]`): valida `/manifest.webmanifest`, inicia sesión contra una API sintética en memoria, navega a Evidencias de una tarea sintética y comprueba el recibo de aceptación sin desbordamiento horizontal (`200 evidence-ready`).
 
-La copia sin JavaScript (`assets/` retirado) conserva `index.html` y devuelve HTTP 200, pero ambos escenarios imprimen `200 unavailable` y fallan funcionalmente (código 1).
+La copia sin JavaScript (se excluyen `*.js` y `*.mjs` y se mantienen estilos y fuentes) conserva `index.html` y devuelve HTTP 200, pero ambos escenarios imprimen `200 unavailable` y fallan funcionalmente (código 1). El control exige el resultado esperado para cada escenario seleccionado en todas las repeticiones.
 
 Con la CLI `factory`, dependencias de `web` y Chromium de Playwright instalados, desde la raíz de la fábrica:
 

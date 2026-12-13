@@ -48,7 +48,7 @@ Cada piloto tiene su propio YAML de control. Con `--title` se ejecutan los escen
 
 En entrega, `candidate.py` pasa los cuatro escenarios. `stale.py` falla en revisión y `witness_loss.py` en conservación del testigo. Ambos fallan también al repetir la entrega. `repeat_reset.py` pasa los tres básicos y falla solo en la segunda publicación.
 
-En la PWA, `negative_control.py` compara el build original con una copia temporal sin `assets/`. Ambos escenarios deben pasar en el original y devolver `200 unavailable` en la copia. El control termina con éxito si la CLI devuelve 0 y 1, respectivamente. Revisa los recibos de cada escenario para confirmar ambos fallos. La [prueba Python](../../../tests/test_acceptance_pilot.py) simula Node. La navegación requiere Chromium real con Vite local, orígenes externos y service worker bloqueados. La caché real y el despliegue en producción quedan fuera de esta prueba.
+En la PWA, `negative_control.py` conserva los estilos y compara el build original con una copia temporal sin JavaScript. Cada escenario seleccionado debe pasar en el original y detectar la ausencia de JS en la copia en cada repetición. El control lee los recibos y rechaza los fallos parciales y los errores de proceso. Los recibos registran la discrepancia de salida. Para ver el texto exacto usa la [sonda directa](../../../examples/acceptance-pwa/README.md). La [prueba Python](../../../tests/test_acceptance_pilot.py) simula Node. La navegación requiere Chromium real con Vite local, orígenes externos y service worker bloqueados. La caché real y el despliegue en producción quedan fuera de esta prueba.
 
 ## Contrato de ejecución
 

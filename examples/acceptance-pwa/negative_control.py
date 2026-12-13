@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -19,14 +20,9 @@ def prepare_missing_js_candidate(source_dist: Path, target_dir: Path) -> Path:
         raise FileNotFoundError(f"Source dist directory does not exist: {resolved_src}")
     if resolved_src == resolved_dst or resolved_dst.is_relative_to(resolved_src):
         raise ValueError("Target directory must be outside the source dist directory.")
-    if resolved_dst.exists():
-        shutil.rmtree(resolved_dst)
-    shutil.copytree(resolved_src, resolved_dst)
-    assets_dir = resolved_dst / "assets"
-    if assets_dir.exists():
-        shutil.rmtree(assets_dir)
-    for js_file in resolved_dst.glob("*.js"):
-        js_file.unlink()
+    # Never replace an existing directory. Keep styles, fonts and other assets
+    # identical so that JavaScript is the only variable in the comparison.
+    shutil.copytree(resolved_src, resolved_dst, ignore=shutil.ignore_patterns("*.js", "*.mjs"))
     return resolved_dst
 
 
@@ -55,7 +51,11 @@ def main() -> int:
             )
         base_cmd = [sys.executable, "-c", "from compass_factory.cli import app; app()"]
 
-    def invoke_evals(candidate: Path) -> int:
+    expected_ids = ["mobile-login"]
+    if args.title is None or "[eval:session-evidence]" in args.title:
+        expected_ids.append("session-evidence")
+
+    def invoke_evals(candidate: Path, expected: str) -> bool:
         cmd = [
             *base_cmd,
             "evals",
@@ -69,22 +69,38 @@ def main() -> int:
         ]
         if args.title is not None:
             cmd.extend(["--title", args.title])
-        return subprocess.run(cmd, env=env, check=False).returncode
+        result = subprocess.run(cmd, env=env, check=False, stdout=subprocess.PIPE, text=True)
+        print(result.stdout, end="")
+        if result.returncode != (0 if expected == "pass" else 1):
+            return False
+        # Exit 1 only guarantees that at least one check failed in one attempt.
+        try:
+            data = json.loads(result.stdout)
+            receipts = [data] if args.repeat == 1 else data
+            return len(receipts) == args.repeat and all(
+                receipt["status"] == expected
+                and [item["id"] for item in receipt["results"]] == expected_ids
+                and all(
+                    item["status"] == expected
+                    and (
+                        expected == "pass"
+                        or item["reason"] == "Observed stdout did not match the expected output."
+                    )
+                    for item in receipt["results"]
+                )
+                for receipt in receipts
+            )
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return False
 
-    valid_rc = invoke_evals(args.dist.resolve())
+    if not invoke_evals(args.dist.resolve(), "pass"):
+        print("Expected every scenario to pass on the valid build.", file=sys.stderr)
+        return 1
     with TemporaryDirectory() as tmp:
         broken = prepare_missing_js_candidate(args.dist, Path(tmp) / "broken")
-        broken_rc = invoke_evals(broken)
-
-    if valid_rc != 0:
-        print(f"Expected valid build to pass (exit 0), got {valid_rc}", file=sys.stderr)
-        return 1
-    if broken_rc != 1:
-        print(
-            f"Expected missing-JS candidate to fail functionally (exit 1), got {broken_rc}",
-            file=sys.stderr,
-        )
-        return 1
+        if not invoke_evals(broken, "fail"):
+            print("Expected every scenario to detect missing JavaScript.", file=sys.stderr)
+            return 1
     print("PWA positive (exit 0) and missing-JS negative (exit 1) controls verified.")
     return 0
 

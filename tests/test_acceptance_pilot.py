@@ -155,13 +155,15 @@ def test_pwa_pilot_policy_and_missing_js_negative_control(
     (dist_dir / "index.html").write_text("<html><body><div id='root'></div></body></html>")
     (dist_dir / "manifest.webmanifest").write_text('{"short_name":"kband"}')
     (dist_dir / "assets" / "app.js").write_text("console.log('kband');")
+    (dist_dir / "assets" / "app.css").write_text("body {}")
 
     neg_mod = _load_pwa_negative_control()
     broken_dir = neg_mod.prepare_missing_js_candidate(dist_dir, tmp_path / "broken")
     assert (dist_dir / "assets" / "app.js").is_file()
     assert (broken_dir / "index.html").is_file()
     assert (broken_dir / "manifest.webmanifest").is_file()
-    assert not (broken_dir / "assets").exists()
+    assert not (broken_dir / "assets" / "app.js").exists()
+    assert (broken_dir / "assets" / "app.css").read_text() == "body {}"
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -238,3 +240,23 @@ def test_pwa_pilot_policy_and_missing_js_negative_control(
         ],
     )
     assert neg_mod.main() == 0
+
+    # A probe that always says "ready" for the second scenario must not be
+    # masked by a failed login check on the broken build.
+    node_shim.write_text(
+        node_shim.read_text().replace("if not has_js:", "if not has_js and len(sys.argv) == 2:")
+    )
+    assert neg_mod.main() == 1
+
+
+def test_missing_js_control_preserves_existing_destination(tmp_path: Path) -> None:
+    control = _load_pwa_negative_control()
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    destination = tmp_path / "existing"
+    destination.mkdir()
+    witness = destination / "keep.txt"
+    witness.write_text("unchanged")
+    with pytest.raises(FileExistsError):
+        control.prepare_missing_js_candidate(dist, destination)
+    assert witness.read_text() == "unchanged"
