@@ -38,14 +38,26 @@ El botón del ensayo y sus siete criterios eran específicos del laboratorio. El
 
 El 12 de diciembre de 2026, [Actions compiló y publicó cb5dca7](https://github.com/Carloscg02/compass-factory/actions/runs/49012094339). El controlador activó esa revisión en el VPS. Coincidieron GitHub, el clon, el servidor y la revisión pública. Se comprobó el acceso móvil con Chromium sin iniciar sesión. La primera política pasó tres veces en el Docker del VPS. El control de recuperación con JavaScript ausente y HTTP 200 se ejecutó en un entorno local aislado. No se provocó una avería en producción.
 
+## Cobertura explícita en Discovery y calibración `shadow`
+
+Mientras Discovery no resuelva automáticamente el [contexto operativo](brain/modules/operational-context.md), cada brief (`---DISCOVERY_BRIEF---`) que utilice evals de aceptación debe dejar explícita la cobertura criterio por criterio sin atribuir cobertura inexistente:
+
+| Criterio de aceptación | Escenario `[eval:id]` | Evidencia esperada | Cobertura pendiente |
+| --- | --- | --- | --- |
+| El destino sirve salud y revisión candidata (`CA-03`) | `service-healthy`, `expected-revision` | `200 OK` y `release-002` tras copia temporal | Solo WSGI local; TLS y proxy real fuera |
+| Dos entregas conservan testigo y estado (`CA-03`, `CA-04`) | `repeated-delivery` (`[eval:repeated-delivery]`) | `release-003 preserved` en dos despliegues | No cubre migraciones reales de SQLite |
+| La PWA arranca y muestra Evidencias en móvil (`CA-01`, `CA-02`) | `mobile-login`, `session-evidence` (`[eval:session-evidence]`) | `200 login-ready` y `200 evidence-ready`; `200 unavailable` si falta JS | API simulada y SW bloqueado; caché real aparte |
+| Cambio sin escenario determinista | Ninguno (`N/A`) | Checks ordinarios y auditoría independiente | **Sin escenario automático**: revisión explícita |
+
+En calibración `shadow`: ejecuta 3 repeticiones consistentes por candidato válido y defectuoso con `factory evals --repeat 3 --json` (sin escritura en cola ni impacto en producción) y conserva intactas las auditorías independientes (`code_audit` / `review` read-only) para contrastar falsos verdes o falsos bloqueos antes de pasar a `enforce`.
+
 ## Por dónde seguir
 
 | Orden | Próximo paso | Cómo decidir si mejora algo |
 | --- | --- | --- |
-| 1 | Calibrar la [cola](../examples/factory-shadow/README.md) con tareas reales, defectos conocidos y copias correctas. | Registrar falsos pases, falsos bloqueos, intermitencia y tiempo por escenario. Revisar casos manualmente antes de hacerlo obligatorio. |
-| 2 | Añadir un escenario de PWA y otro de despliegue bajo demanda, con datos sintéticos y una instalación desechable. | Exigir que detecten, entre otros, una revisión antigua, un JS ausente y una pérdida de datos. Repetir sobre candidatos válidos. |
-| 3 | Hacer que Discovery proponga criterios y escenarios registrados, con el [contexto operativo](brain/modules/operational-context.md) vigente. | Revisar en SDD y ODD qué requisitos cubre cada prueba y qué queda sin comprobar. Dejar explícita la falta de cobertura. |
-| 4 | Pasar solo escenarios calibrados a uso obligatorio y comparar con la etapa de observación. | Medir intentos, intervenciones, regresiones al entregar y coste por tarea útil. Investigar los desacuerdos con el auditor. |
-| 5 | Recuperar FAILED conservando el trabajo y recalculando evidencia caducada. | Reproducir el incidente de CI/CD en una copia, sin duplicar commits, PR ni despliegues. |
+| 1 | Calibrar la [cola](../examples/factory-shadow/README.md) y los pilotos ampliados de [entrega](../examples/acceptance/README.md) y [PWA](../examples/acceptance-pwa/README.md) con tareas reales (`--repeat 3`, modo `shadow`). | Registrar falsos pases, falsos bloqueos, intermitencia y tiempo por escenario contrastados con auditorías independientes antes de hacerlo obligatorio. |
+| 2 | Automatizar en Discovery la propuesta de criterios y escenarios registrados cuando el [contexto operativo](brain/modules/operational-context.md) esté integrado. | Revisar en SDD y ODD qué requisitos cubre cada prueba y mantener explícita la falta de cobertura cuando no exista escenario. |
+| 3 | Pasar solo escenarios calibrados a uso obligatorio (`enforce`) y comparar con la etapa de observación. | Medir intentos, intervenciones, regresiones al entregar y coste por tarea útil. Investigar los desacuerdos con el auditor. |
+| 4 | Recuperar FAILED conservando el trabajo y recalculando evidencia caducada. | Reproducir el incidente de CI/CD en una copia, sin duplicar commits, PR ni despliegues. |
 
 Para analizar resultados usar `factory evals-report --db "$DB" --repo "$CONTROL" --json`. Los ensayos directos con `factory evals` no abren tareas ni alimentan ese historial. Los porcentajes de pase por sí solos no miden calidad. Consultar [investigación y calibración](../specs/22-deterministic-acceptance/research.md) y el [backlog](brain/backlog.md).

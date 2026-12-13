@@ -9,6 +9,7 @@ from wsgiref.handlers import SimpleHandler
 from wsgiref.util import setup_testing_defaults
 
 WITNESS = b"operator-owned\n\x00"
+RUNTIME_STATE = b"queue-checkpoint-1\n\x00"
 
 
 def request(live_dir: Path, path: str) -> tuple[str, str]:
@@ -39,11 +40,20 @@ def request(live_dir: Path, path: str) -> tuple[str, str]:
     return status, body
 
 
+def _run_candidate(build_dir: Path, live_dir: Path) -> None:
+    subprocess.run(
+        [sys.executable, "candidate.py", str(build_dir), str(live_dir)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+
+
 def main() -> None:
     observation = sys.argv[1]
     with TemporaryDirectory() as root:
-        build_dir = Path(root) / "build"
-        live_dir = Path(root) / "live"
+        root_path = Path(root)
+        build_dir = root_path / "build"
+        live_dir = root_path / "live"
         build_dir.mkdir()
         live_dir.mkdir()
         (build_dir / "revision.txt").write_text("release-002", encoding="utf-8")
@@ -51,11 +61,7 @@ def main() -> None:
         witness = live_dir / "operator.dat"
         witness.write_bytes(WITNESS)
 
-        subprocess.run(
-            [sys.executable, "candidate.py", str(build_dir), str(live_dir)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
+        _run_candidate(build_dir, live_dir)
         if observation == "health":
             status, _ = request(live_dir, "/health")
             print(status)
@@ -65,6 +71,20 @@ def main() -> None:
         elif observation == "witness":
             preserved = witness.is_file() and witness.read_bytes() == WITNESS
             print("preserved" if preserved else "lost or modified")
+        elif observation == "repeated":
+            runtime_state = live_dir / "runtime-state.dat"
+            runtime_state.write_bytes(RUNTIME_STATE)
+            next_build = root_path / "build-next"
+            next_build.mkdir()
+            (next_build / "revision.txt").write_text("release-003", encoding="utf-8")
+            _run_candidate(next_build, live_dir)
+
+            status, body = request(live_dir, "/")
+            witness_ok = witness.is_file() and witness.read_bytes() == WITNESS
+            state_ok = runtime_state.is_file() and runtime_state.read_bytes() == RUNTIME_STATE
+            revision_text = body if status == "200 OK" else status
+            outcome = "preserved" if witness_ok and state_ok else "lost or modified"
+            print(f"{revision_text} {outcome}")
         else:
             raise ValueError(f"Unknown observation: {observation}")
 
