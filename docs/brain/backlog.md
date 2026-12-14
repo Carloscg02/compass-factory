@@ -91,9 +91,9 @@ Implementado en Spec 17 (`BacklogStorePort`, `BacklogService`, `docs/brain/backl
 <!-- key: phase-bloque-2-verificacion-criterio -->
 Completar el cimiento portable de verificación por tarea y autonomía operativa real:
 - **Ya integrado en `compass-harness` (`3abfaa8`) y `compass-factory` (`f9c6602`, `b6cb477`)**: Specs 09–10 de `compass-harness`, **Spec 24** (`contexto-operativo-bajo-demanda`) y **Spec 25** (`contrato-criterios-discovery-planificador`).
-- **Pendiente de lanzar desde la PWA (orden recomendado `1 -> 2`)**:
-  1. `auditoria-tests-y-base-red` (**Spec 26**): contraste de diff de tests en Auditor limpio + *Base-Red* determinista en `shadow` + `EvidenceTab`.
-  2. `retry-tareas-failed-desde-etapa` (**Spec 27**): recuperación atómica `FAILED -> QUEUED` en CLI/API/PWA/Telegram (encadenar tras Spec 26 o con `depends_on_task_id` porque ambas tocan `orchestrator.py` y `web/`).
+- **Pendiente de lanzar desde la PWA (`Paso 1 -> Paso 2`)**:
+  - **Paso 1 (`auditoria-tests-y-base-red`, Spec 26)**: contraste de diff de tests en Auditor limpio + *Base-Red* determinista en `shadow` + `EvidenceTab`.
+  - **Paso 2 (`retry-tareas-failed-desde-etapa`, Spec 27)**: recuperación atómica `FAILED -> QUEUED` en CLI/API/PWA/Telegram (encadenar tras Spec 26 o con `depends_on_task_id` porque ambas tocan `orchestrator.py` y `web/`).
 - **Reglas transversales de Bloque 2**: 0 llamadas LLM adicionales, sin modelo juez permanente ni mutantes sintéticos por tarea, sin ampliar `Spec 22` a features puntuales, 100 % retrocompatibilidad con `factory.db` y recibos históricos, arquitectura hexagonal y `Zero Personal Hardcoding`.
 
 ### [P1] Contrato de criterios y vehículo en Discovery, SDD y ODD [DONE]
