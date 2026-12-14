@@ -182,15 +182,14 @@ async function runSessionEvidence(page, origin) {
   await page.getByLabel("Token de acceso").fill("synthetic-eval-token");
   await page.getByRole("button", { name: "Entrar" }).click();
 
-  const criterionVisible = await page.getByText(SYNTHETIC_CRITERION)
+  const criterionVisible = await page.getByRole("region")
+    .getByRole("listitem").getByText(SYNTHETIC_CRITERION, { exact: true })
     .waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false);
-  const headingVisible = await page.getByRole("heading", { name: "Aceptación funcional" })
-    .isVisible().catch(() => false);
   const noOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth <= window.innerWidth,
   ).catch(() => false);
 
-  return `${status} ${criterionVisible && headingVisible && noOverflow ? "evidence-ready" : "unavailable"}`;
+  return `${status} ${criterionVisible && noOverflow ? "evidence-ready" : "unavailable"}`;
 }
 
 const server = await preview({

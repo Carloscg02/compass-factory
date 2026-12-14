@@ -17,14 +17,15 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   reporter: 'list',
+  globalSetup: './tests/e2e/helpers/agentEyes.ts',
   use: {
     baseURL: 'http://127.0.0.1:4173',
     trace: 'on-first-retry',
   },
   webServer: {
-    command: 'VITE_ENABLE_KITCHEN=1 npm run build && npm run preview',
+    command: 'VITE_ENABLE_KITCHEN=1 npm run build -- --emptyOutDir && npm run preview',
     url: 'http://127.0.0.1:4173',
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
   },
   projects: [
     {

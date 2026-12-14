@@ -79,6 +79,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **21 · CI/CD y 22 · Aceptación funcional** · [Entrega vigente](../../deploy/README.md) y [escenarios para SDD y ODD](modules/deterministic-acceptance.md).
 
+- [x] **23 · [Evidencia visual móvil](../../specs/23-evidencia-visual/spec.md)** · [Selección, vigencia y límites](modules/multimedia-evidence-and-artifact-store.md#4-capturas-móviles-vinculadas-al-recibo--spec-23).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

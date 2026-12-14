@@ -2,6 +2,8 @@ import { useRef, useState, type PointerEvent } from "react";
 import { artifactUrl } from "@/api/endpoints";
 import type { ArtifactItem } from "@/api/types";
 import { Sheet } from "@/ui/Sheet";
+import { MediaCaption } from "./MediaCaption";
+import { MediaPreview } from "./MediaPreview";
 
 const SWIPE_CLOSE_THRESHOLD = 80;
 
@@ -50,6 +52,7 @@ export function ImageViewer({
       open={artifact !== null}
       onClose={onClose}
       title={artifact?.path ?? "Imagen"}
+      description={artifact && <MediaCaption artifact={artifact} />}
     >
       {artifact && (
         <div
@@ -63,11 +66,16 @@ export function ImageViewer({
           style={dragOffsetY > 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined}
           className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-4 transition-transform duration-150 ease-kb lg:p-6"
         >
-          <img
-            src={artifactUrl(taskId, artifact.path)}
-            alt={artifact.path}
-            className="max-h-full max-w-full rounded-control border border-border-strong object-contain"
-          />
+          <MediaPreview>
+            {(onError) => (
+              <img
+                onError={onError}
+                src={artifactUrl(taskId, artifact.path, artifact.sha256)}
+                alt={artifact.path}
+                className="max-h-full max-w-full rounded-control border border-border-strong object-contain"
+              />
+            )}
+          </MediaPreview>
         </div>
       )}
     </Sheet>

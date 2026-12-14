@@ -738,6 +738,7 @@ class WorktreeSnapshot:
     head_sha: str
     tracked_files: dict[str, bytes]
     untracked_files: dict[str, bytes]
+    symlinks: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -803,6 +804,11 @@ class EvidenceArtifact:
     kind: str
     mime_type: str | None = None
     size_bytes: int | None = None
+    sha256: str | None = None
+    stage_id: str | None = None
+    attempt: int | None = None
+    build_digest: str | None = None
+    diagnostic: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -819,6 +825,10 @@ class VerificationEvidence:
     artifacts: tuple[EvidenceArtifact, ...] = ()
     recorded_at: str = ""
     acceptance: AcceptanceReceipt | None = None
+    candidate_digest: str | None = None
+    attempt: int | None = None
+    evidence_stale: bool = False
+    missing_captures: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

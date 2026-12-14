@@ -4,11 +4,12 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
+import { attachConsoleGuard, captureMobileEvidence, DIST_DIR, expectHealthyView } from "./helpers/agentEyes";
 
 const REPO_ROOT = path.resolve(process.cwd(), "..");
-const FACTORY_BIN = path.join(REPO_ROOT, ".venv", "bin", "factory");
-const DIST_DIR = path.resolve(process.cwd(), "dist");
+const VENV_PYTHON = path.join(REPO_ROOT, ".venv", "bin", "python3");
+const PYTHON = fs.existsSync(VENV_PYTHON) ? VENV_PYTHON : "python3";
+const PYTHONPATH = [path.join(REPO_ROOT, "src"), process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
 const SMOKE_TOKEN = "kband-smoke-token-0123456789";
 
 function allocateFreePort(): Promise<number> {
@@ -88,14 +89,6 @@ test.describe("Real factory serve smoke test", () => {
       `Expected built SPA in ${DIST_DIR}`,
     ).toBe(true);
 
-    const hasVenvFactory = fs.existsSync(FACTORY_BIN);
-    const serverCmd = hasVenvFactory ? FACTORY_BIN : "python3";
-    const serverArgsPrefix = hasVenvFactory
-      ? []
-      : ["-c", "from compass_factory.cli import app; app()"];
-    const srcDir = path.join(REPO_ROOT, "src");
-    const pythonPath = [srcDir, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
-
     const port = await allocateFreePort();
     baseUrl = `http://127.0.0.1:${port}`;
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kband-smoke-"));
@@ -135,9 +128,9 @@ test.describe("Real factory serve smoke test", () => {
     fs.writeFileSync(cfgPath, yamlContent, "utf8");
 
     serverProc = spawn(
-      serverCmd,
+      PYTHON,
       [
-        ...serverArgsPrefix,
+        "-c", "from compass_factory.cli import app; app()",
         "serve",
         "--repo",
         repoDir,
@@ -156,7 +149,7 @@ test.describe("Real factory serve smoke test", () => {
         cwd: tmpDir,
         env: {
           ...process.env,
-          ...(hasVenvFactory ? {} : { PYTHONPATH: pythonPath }),
+          PYTHONPATH,
           COMPASS_WEB_TOKEN: SMOKE_TOKEN,
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -211,5 +204,62 @@ test.describe("Real factory serve smoke test", () => {
     const notFoundRes = await page.request.get(`${baseUrl}/api/nonexistent`);
     expect(notFoundRes.status()).toBe(404);
     expect(await notFoundRes.json()).toEqual({ detail: expect.any(String) });
+  });
+
+  test("keeps each task's identity, lifecycle and acceptance result together", async ({ page }) => {
+    execFileSync(PYTHON, [
+      path.resolve("tests/fixtures/seed_receipts.py"),
+      path.join(tmpDir, "state", "factory.db"),
+      path.join(tmpDir, "repo"),
+    ], { cwd: tmpDir, env: { ...process.env, PYTHONPATH } });
+    const login = await page.request.post(`${baseUrl}/api/auth/login`, { data: { token: SMOKE_TOKEN } });
+    expect(login.ok()).toBe(true);
+    const guard = attachConsoleGuard(page);
+    let verifiedScript: string | undefined;
+    for (const task of [
+      {
+        id: "task-demo-import", title: "Importar tareas", status: "FAILED",
+        state: "Fallida", result: "Incumple", criterion: "La importación conserva las fechas.",
+      },
+      {
+        id: "task-demo-export", title: "Exportar tareas", status: "COMPLETED",
+        state: "Completada", result: "Cumple", criterion: "El archivo contiene todas las tareas.",
+      },
+    ]) {
+      const url = `${baseUrl}/tasks/${task.id}/evidence`;
+      const [detail, script, document] = await Promise.all([
+        page.waitForResponse(`${baseUrl}/api/tasks/${task.id}`),
+        page.waitForResponse(`${baseUrl}/assets/*.js`),
+        page.goto(url),
+      ]);
+      const index = fs.readFileSync(path.join(DIST_DIR, "index.html"));
+      expect((await document?.body())?.equals(index), "Unexpected SPA entry point").toBe(true);
+      if (script.status() === 304) {
+        expect(script.url()).toBe(verifiedScript);
+      } else {
+        expect(script.status()).toBe(200);
+        const bundle = path.basename(new URL(script.url()).pathname);
+        const javascript = fs.readFileSync(path.join(DIST_DIR, "assets", bundle));
+        expect((await script.body()).equals(javascript), "Unexpected JavaScript bundle").toBe(true);
+        verifiedScript = script.url();
+      }
+      expect(detail.status()).toBe(200);
+      expect((await detail.json()).task).toMatchObject({ task_id: task.id, status: task.status });
+      await expect(page).toHaveURL(url);
+      await expect(page.getByRole("heading", { level: 1, name: task.title, exact: true })).toBeVisible();
+      await expect(page.getByText(task.state, { exact: true })).toBeVisible();
+      const receipt = page.getByRole("region").filter({
+        has: page.getByText(task.criterion, { exact: true }),
+      });
+      await expect(receipt.locator("header").getByText(task.result, { exact: true })).toBeVisible();
+      const row = receipt.getByRole("listitem");
+      await expect(row).toHaveCount(1);
+      await expect(row.getByText(task.criterion, { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(row.getByText(task.result, { exact: true })).toBeVisible();
+      const opposite = task.result === "Cumple" ? "Incumple" : "Cumple";
+      await expect(receipt.getByText(opposite, { exact: true })).toHaveCount(0);
+      await expectHealthyView(page, task.id, guard);
+    }
+    await captureMobileEvidence(page, "recibo-movil");
   });
 });

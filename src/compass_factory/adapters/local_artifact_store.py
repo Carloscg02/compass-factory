@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -95,6 +96,16 @@ def _iter_safe_files(root_dir: Path) -> list[tuple[str, Path]]:
 
     collected.sort(key=lambda item: item[0])
     return collected
+
+
+def _build_digest(image: Path) -> str | None:
+    """Optional fingerprint reported by the native UI test, never a path to load."""
+    sidecar = image.with_name(image.name + ".sha256")
+    if sidecar.is_symlink() or not sidecar.is_file():
+        return None
+    with sidecar.open("rb") as stream:
+        raw = stream.read(66)
+    return raw[:64].decode("ascii") if re.fullmatch(rb"[0-9a-f]{64}\n?", raw) else None
 
 
 class LocalArtifactStore:
@@ -208,7 +219,13 @@ class LocalArtifactStore:
                 file_path.name, file_path.suffix.lower(), taken_names
             )
             dest_path = task_dir / dest_name
-            shutil.copyfile(file_path, dest_path)
+            # Never follow a pre-existing destination link. Hash exactly the stored bytes.
+            with file_path.open("rb") as source, dest_path.open("xb") as target:
+                shutil.copyfileobj(source, target)
+            with dest_path.open("rb") as saved:
+                sha256 = hashlib.file_digest(saved, "sha256").hexdigest()
+            staged = file_path.is_relative_to(task_dir / _STAGING_DIR_NAME)
+            build_digest = _build_digest(file_path) if staged else None
 
             used_bytes += size_bytes
             media_count += 1
@@ -218,6 +235,9 @@ class LocalArtifactStore:
                     kind=kind,
                     mime_type=mime_type,
                     size_bytes=size_bytes,
+                    sha256=sha256,
+                    build_digest=build_digest,
+                    diagnostic=not staged or not build_digest,
                 )
             )
 

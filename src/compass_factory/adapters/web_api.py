@@ -8,6 +8,7 @@ import hmac
 import json
 import mimetypes
 import secrets
+import tempfile
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -15,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, BinaryIO
 from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
@@ -27,6 +28,7 @@ from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
+from compass_factory.adapters.file_digest import cached_digest
 from compass_factory.adapters.local_live_log import validate_task_id as validate_live_log_task_id
 from compass_factory.adapters.notifiers import JsonlFileNotifier
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
@@ -43,10 +45,12 @@ from compass_factory.core.models import (
     BacklogSplitProposal,
     DiscoverySessionRecord,
     DiscoveryStatus,
+    EvidenceArtifact,
     FactoryConfig,
     RoleRoutingConfig,
     TaskRecord,
     TaskStatus,
+    VerificationEvidence,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import UnknownRoleError, UnknownRunnerError
@@ -70,7 +74,7 @@ from compass_factory.ports.artifact_store import (
 from compass_factory.ports.live_log import LiveLogEntry, LiveLogSecurityError, LiveLogSinkPort
 from compass_factory.ports.pr_delivery import PrDeliveryError
 from compass_factory.ports.workflow_loader import WorkflowLoaderPort, WorkflowLoadError
-from compass_factory.ports.worktree_manager import WorktreeManagerPort
+from compass_factory.ports.worktree_manager import WorktreeError, WorktreeManagerPort
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MIN_AUTH_TOKEN_LENGTH = 16
@@ -529,21 +533,35 @@ def _parse_single_byte_range(range_header: str, total_size: int) -> tuple[int, i
     return start, min(end, total_size - 1)
 
 
-def _iter_file_chunks(
-    file_path: Path,
-    start: int,
-    length: int,
-    chunk_size: int = ARTIFACT_CHUNK_BYTES,
-) -> Iterator[bytes]:
-    """Stream a byte slice from file_path in bounded 64 KiB chunks."""
-    with file_path.open("rb") as handle:
-        handle.seek(start)
-        remaining = length
-        while remaining > 0:
-            chunk = handle.read(min(chunk_size, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
+def _verified_slice(
+    path: Path, start: int, end: int, size: int, expected: str | None,
+) -> tuple[BinaryIO, str]:
+    """Hash the whole file while retaining only the requested bytes, spilling video to disk."""
+    output = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
+    digest = hashlib.sha256()
+    offset = 0
+    try:
+        with path.open("rb") as source:
+            while chunk := source.read(ARTIFACT_CHUNK_BYTES):
+                if offset + len(chunk) > size:
+                    raise HTTPException(409, "Evidence changed during download.")
+                digest.update(chunk)
+                if offset <= end and offset + len(chunk) > start:
+                    output.write(chunk[max(0, start - offset):end + 1 - offset])
+                offset += len(chunk)
+        actual = digest.hexdigest()
+        if offset != size or (expected is not None and actual != expected):
+            raise HTTPException(409, "Evidence does not match the receipt.")
+        output.seek(0)
+        return output, actual
+    except BaseException:
+        output.close()
+        raise
+
+
+def _iter_file_chunks(stream: BinaryIO) -> Iterator[bytes]:
+    with stream:
+        while chunk := stream.read(ARTIFACT_CHUNK_BYTES):
             yield chunk
 
 
@@ -683,19 +701,71 @@ def _map_domain_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
 
 
+def _source_stale(
+    ctx: WebAppContext, task: TaskRecord, receipt: VerificationEvidence
+) -> bool:
+    if receipt.evidence_stale:
+        return True
+    if not receipt.candidate_digest:
+        return False  # Historical receipt.
+    workspace = Path(task.worktree_path) if task.worktree_path else None
+    if workspace is None or not workspace.is_dir():
+        return task.status != TaskStatus.COMPLETED
+    try:
+        return ctx.worktree_manager.candidate_digest(workspace) != receipt.candidate_digest
+    except (OSError, WorktreeError, UnicodeError):
+        return True
+
+
+def _matches_attempt(art: EvidenceArtifact, receipt: VerificationEvidence) -> bool:
+    if receipt.candidate_digest is None:
+        return art.sha256 is None  # Legacy, always shown as historical.
+    return bool(
+        art.sha256 and art.stage_id == receipt.stage_id
+        and art.attempt is not None and art.attempt == receipt.attempt
+    )
+
+
+def _receipt_files(ctx: WebAppContext, task: TaskRecord) -> tuple[list[dict[str, Any]], bool]:
+    receipt = deserialize_verification_evidence(task.verification_evidence_json)
+    stale = bool(receipt and _source_stale(ctx, task, receipt))
+    try:
+        stored = {a.path: a for a in ctx.artifact_store.list_artifacts(task.task_id)}
+    except ArtifactSecurityError:
+        return [], True
+    items = []
+    for art in receipt.artifacts if receipt else ():
+        if art.kind == "diff":
+            continue
+        if art.path not in stored or not _matches_attempt(art, receipt):
+            stale = True
+            break
+        if art.sha256:
+            try:
+                path = ctx.artifact_store.resolve_artifact_path(task.task_id, art.path)
+                if cached_digest(path, path.stat()).hex() != art.sha256:
+                    stale = True
+                    break
+            except (OSError, ArtifactNotFoundError, ArtifactSecurityError):
+                stale = True
+                break
+        items.append(art)
+    if stale:
+        items.clear()
+    if "diff.patch" in stored:
+        items.append(stored["diff.patch"])
+    result = []
+    for item in items:
+        url = f"/api/tasks/{task.task_id}/artifacts/{item.path}"
+        if item.sha256:
+            url += f"?v={item.sha256}"
+        result.append({**_to_jsonable(item), "url": url})
+    return result, stale
+
+
 def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str, Any]:
     step_runs = ctx.store.list_step_runs(task.task_id)
-    try:
-        artifacts = ctx.artifact_store.list_artifacts(task.task_id)
-    except ArtifactSecurityError:
-        artifacts = ()
-    artifact_items = [
-        {
-            **_to_jsonable(art),
-            "url": f"/api/tasks/{task.task_id}/artifacts/{art.path}",
-        }
-        for art in artifacts
-    ]
+    artifact_items, stale = _receipt_files(ctx, task)
     serialized = _serialize_task(task)
     return {
         "task": serialized,
@@ -703,6 +773,7 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         "verification_evidence": serialized["verification_evidence"],
         "pending_decision": serialized["pending_decision"],
         "artifacts": artifact_items,
+        "evidence_stale": stale,
     }
 
 
@@ -1192,21 +1263,9 @@ def create_web_app(
 
     @app.get("/api/tasks/{task_id}/artifacts", dependencies=[Depends(_authenticate)])
     def list_task_artifacts(task_id: str) -> dict[str, Any]:
-        _require_task_and_cfg(task_id)
-        try:
-            artifacts = ctx.artifact_store.list_artifacts(task_id)
-        except Exception as exc:
-            raise _map_domain_error(exc) from exc
-        return {
-            "task_id": task_id,
-            "artifacts": [
-                {
-                    **_to_jsonable(art),
-                    "url": f"/api/tasks/{task_id}/artifacts/{art.path}",
-                }
-                for art in artifacts
-            ],
-        }
+        task, _ = _require_task_and_cfg(task_id)
+        items, stale = _receipt_files(ctx, task)
+        return {"task_id": task_id, "artifacts": items, "evidence_stale": stale}
 
     @app.get(
         "/api/tasks/{task_id}/artifacts/{artifact_path:path}",
@@ -1215,49 +1274,54 @@ def create_web_app(
     def serve_task_artifact(
         task_id: str,
         artifact_path: str,
+        v: str | None = None,
         range_header: str | None = Header(default=None, alias="Range"),
+        if_none_match: str | None = Header(default=None, alias="If-None-Match"),
     ) -> Response:
-        _require_task_and_cfg(task_id)
+        task, _ = _require_task_and_cfg(task_id)
         try:
-            resolved_file = ctx.artifact_store.resolve_artifact_path(task_id, artifact_path)
+            path = ctx.artifact_store.resolve_artifact_path(task_id, artifact_path)
+            size = path.stat().st_size
         except Exception as exc:
             raise _map_domain_error(exc) from exc
 
-        total_size = resolved_file.stat().st_size
-        media_type = _guess_mime_type(resolved_file)
+        expected = None
+        if artifact_path != "diff.patch":
+            receipt = deserialize_verification_evidence(task.verification_evidence_json)
+            if not receipt:
+                raise HTTPException(404, "No evidence receipt.")
+            art = next((a for a in receipt.artifacts if a.path == artifact_path), None)
+            if not art:
+                raise HTTPException(404, "Artifact is not part of this receipt.")
+            if _source_stale(ctx, task, receipt) or not _matches_attempt(art, receipt):
+                raise HTTPException(409, "Stale evidence.")
+            expected = art.sha256
+            if expected and art.size_bytes is not None and art.size_bytes != size:
+                raise HTTPException(409, "Evidence size changed.")
+        if v is not None and v != expected:
+            raise HTTPException(409, "Evidence version changed.")
 
-        if range_header is None:
-            return StreamingResponse(
-                _iter_file_chunks(resolved_file, 0, total_size),
-                status_code=status.HTTP_200_OK,
-                media_type=media_type,
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Content-Length": str(total_size),
-                },
-            )
+        start, end = 0, size - 1
+        headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, no-cache"}
+        if range_header is not None:
+            parsed = _parse_single_byte_range(range_header, size)
+            if parsed is None:
+                headers["Content-Range"] = f"bytes */{size}"
+                return Response(status_code=416, headers=headers)
+            start, end = parsed
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
 
-        parsed_range = _parse_single_byte_range(range_header, total_size)
-        if parsed_range is None:
-            return Response(
-                status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Content-Range": f"bytes */{total_size}",
-                },
-            )
-
-        start, end = parsed_range
-        content_length = end - start + 1
+        stream, digest = _verified_slice(path, start, end, size, expected)
+        headers["ETag"] = f'"{digest}"'
+        if if_none_match == headers["ETag"] and range_header is None:
+            stream.close()
+            return Response(status_code=304, headers=headers)
+        headers["Content-Length"] = str(end - start + 1)
         return StreamingResponse(
-            _iter_file_chunks(resolved_file, start, content_length),
-            status_code=status.HTTP_206_PARTIAL_CONTENT,
-            media_type=media_type,
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Range": f"bytes {start}-{end}/{total_size}",
-                "Content-Length": str(content_length),
-            },
+            _iter_file_chunks(stream),
+            status_code=206 if range_header else 200,
+            media_type=_guess_mime_type(path),
+            headers=headers,
         )
 
     @app.get("/api/discovery/sessions", dependencies=[Depends(_authenticate)])

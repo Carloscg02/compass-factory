@@ -363,10 +363,9 @@ test.describe("Task Detail, NewTaskSheet & DualComposer", () => {
               summary: JSON.stringify({ phase: "verify", ...acceptance }),
             },
           ],
-          verification_evidence: { ...taskCompleted.verification_evidence, acceptance },
+          verification_evidence: { ...taskCompleted.verification_evidence, artifacts: [], acceptance },
         },
       },
-      [`GET /api/tasks/${taskId}/artifacts`]: { body: { task_id: taskId, artifacts: [] } },
     });
 
     const guard = attachConsoleGuard(page);

@@ -143,13 +143,14 @@ export function listTaskArtifacts(taskId: string): Promise<TaskArtifactsResponse
   return request<TaskArtifactsResponse>(`/tasks/${encodeURIComponent(taskId)}/artifacts`);
 }
 
-export function artifactUrl(taskId: string, artifactPath: string): string {
+export function artifactUrl(taskId: string, artifactPath: string, sha256?: string | null): string {
   const encodedPath = artifactPath
     .split("/")
     .filter((segment) => segment.length > 0)
     .map((segment) => encodeURIComponent(segment))
     .join("/");
-  return `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodedPath}`;
+  const path = `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodedPath}`;
+  return sha256 ? `${path}?v=${encodeURIComponent(sha256)}` : path;
 }
 
 export function listDiscoverySessions(filters?: DiscoverySessionFilters): Promise<DiscoverySessionListResponse> {

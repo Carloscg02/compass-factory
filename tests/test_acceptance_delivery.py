@@ -105,6 +105,8 @@ def test_approval_observes_the_synchronized_candidate(
     assert after is not None and after.acceptance is not None
     assert after.acceptance.status == ("fail" if break_after_draft else "pass")
     assert after.acceptance.candidate != before.acceptance.candidate
+    assert after.evidence_stale and not before.evidence_stale
+    assert after.candidate_digest == before.candidate_digest == before.acceptance.candidate
 
 
 def test_high_risk_draft_is_blocked_by_changes_from_pre_push_sync(tmp_path: Path) -> None:
@@ -174,6 +176,8 @@ def test_consolidation_invalidates_a_passing_receipt_before_delivery(tmp_path: P
     assert evidence is not None and evidence.acceptance is not None
     assert evidence.all_checks_passed
     assert evidence.acceptance.status == "fail"
+    assert evidence.evidence_stale
+    assert evidence.candidate_digest != evidence.acceptance.candidate
 
 
 @pytest.mark.parametrize("changed", [True, False])

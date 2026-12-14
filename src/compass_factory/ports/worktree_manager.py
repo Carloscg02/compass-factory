@@ -75,6 +75,10 @@ class WorktreeManagerPort(Protocol):
         """Capture a bounded no-color unified diff (tracked + untracked text) vs base_ref."""
         ...
 
+    def candidate_digest(self, worktree_path: Path) -> str:
+        """Fingerprint the current source files, including untracked additions."""
+        ...
+
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:
         """Capture tracked and untracked worktree files prior to a read-only stage."""
         ...

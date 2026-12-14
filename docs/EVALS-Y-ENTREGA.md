@@ -53,6 +53,12 @@ Mientras Discovery no resuelva automáticamente el [contexto operativo](brain/mo
 
 En calibración `shadow`: ejecuta 3 repeticiones consistentes por candidato válido y defectuoso con `factory evals --repeat 3 --json` (sin escritura en cola ni impacto en producción) y conserva intactas las auditorías independientes (`code_audit` / `review` read-only) para contrastar falsos verdes o falsos bloqueos antes de pasar a `enforce`.
 
+## Ver el resultado en el móvil
+
+La [Spec 23](../specs/23-evidencia-visual/spec.md) añade una galería ligada a la versión que se probó. En kband se puede solicitar la vista del recibo con `[capture:recibo-movil]` en el título. En otras tareas de interfaz, el implementador debe elegir o añadir una prueba que muestre el cambio y declarar su etiqueta. En **Evidencias** se puede ampliar la captura y consultar el intento, las fuentes y el build. El contenido de la imagen permite juzgar el aspecto. Las aserciones del test comprueban el comportamiento. [Uso, diagnóstico y límites](brain/modules/multimedia-evidence-and-artifact-store.md#4-capturas-móviles-vinculadas-al-recibo--spec-23).
+
+El [ensayo](../specs/23-evidencia-visual/tasks.md#ensayo-en-el-vps) empleó dos versiones en una cola desechable. Para las primeras 15–20 tareas reales registrar el ID, si la vista elegida demuestra el cambio, intervención humana y motivo, coste con reintentos, entrega útil y correcciones o reversiones en siete días. Distinguir un bloqueo erróneo de un riesgo aceptado. Los tiempos del ensayo y sus cero llamadas a modelos no constituyen una medición de autonomía.
+
 ## Por dónde seguir
 
 | Orden | Próximo paso | Cómo decidir si mejora algo |

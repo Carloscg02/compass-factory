@@ -8,13 +8,11 @@ import {
   feedbackTask,
   getTask,
   getTaskDiff,
-  listTaskArtifacts,
 } from "@/api/endpoints";
 import { queryKeys } from "@/api/keys";
 import type {
   CreateTaskBody,
   FeedbackBody,
-  TaskArtifactsResponse,
   TaskDetailResponse,
   TaskDiffResponse,
 } from "@/api/types";
@@ -98,14 +96,6 @@ export function useDiff(taskId: string) {
     },
     enabled: Boolean(taskId),
     retry: (count, error) => (error instanceof ApiError && error.status === 404 ? false : count < 2),
-  });
-}
-
-export function useArtifacts(taskId: string) {
-  return useQuery<TaskArtifactsResponse>({
-    queryKey: queryKeys.artifacts(taskId),
-    queryFn: () => listTaskArtifacts(taskId),
-    enabled: Boolean(taskId),
   });
 }
 

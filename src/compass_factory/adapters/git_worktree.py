@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
+from compass_factory.adapters.file_digest import cached_digest
+from compass_factory.core.acceptance_gate import digest_entries
 from compass_factory.core.models import (
     FastForwardSyncResult,
     FastForwardSyncStatus,
@@ -156,13 +161,35 @@ def _list_git_paths(worktree_path: Path, args: list[str]) -> list[str]:
     return [entry for entry in proc.stdout.split("\0") if entry]
 
 
-def _read_worktree_files(worktree_path: Path, rel_paths: list[str]) -> dict[str, bytes]:
-    """Read existing regular files from worktree_path into a rel_path -> bytes mapping."""
-    files: dict[str, bytes] = {}
-    for rel_path in rel_paths:
-        target = worktree_path / rel_path
-        if target.is_file():
-            files[rel_path] = target.read_bytes()
+def _source_files(
+    root: Path, names: list[str]
+) -> Iterator[tuple[str, Path, os.stat_result]]:
+    """Read links as links and never descend through a replaced tracked directory."""
+    checked = {root}
+    for name in sorted(set(names)):
+        path = root / name
+        if path.parent not in checked:
+            if path.parent.resolve() != path.parent:
+                raise WorktreeError(f"Unexpected symlink in parent of {name}")
+            checked.add(path.parent)
+        try:
+            info = path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # Tracked deletion.
+        if stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode):
+            yield name, path, info
+
+
+def _read_worktree_files(
+    root: Path, names: list[str], symlinks: set[str]
+) -> dict[str, bytes]:
+    files = {}
+    for name, path, info in _source_files(root, names):
+        if stat.S_ISLNK(info.st_mode):
+            files[name] = os.fsencode(os.readlink(path))
+            symlinks.add(name)
+        else:
+            files[name] = path.read_bytes()
     return files
 
 
@@ -410,10 +437,12 @@ def capture_worktree_snapshot(worktree_path: Path) -> WorktreeSnapshot:
         resolved_wt,
         ["ls-files", "-z", "--others", "--exclude-standard"],
     )
+    symlinks: set[str] = set()
     return WorktreeSnapshot(
         head_sha=head_proc.stdout.strip(),
-        tracked_files=_read_worktree_files(resolved_wt, tracked_paths),
-        untracked_files=_read_worktree_files(resolved_wt, untracked_paths),
+        tracked_files=_read_worktree_files(resolved_wt, tracked_paths, symlinks),
+        untracked_files=_read_worktree_files(resolved_wt, untracked_paths, symlinks),
+        symlinks=frozenset(symlinks),
     )
 
 
@@ -430,19 +459,29 @@ def restore_worktree_snapshot(
         resolved_wt,
         ["ls-files", "-z", "--others", "--exclude-standard"],
     )
+    symlinks: set[str] = set()
     current_files = _read_worktree_files(
         resolved_wt,
         [*current_tracked_paths, *current_untracked_paths],
+        symlinks,
     )
 
     violations: set[str] = set()
 
     for rel_path, expected_bytes in expected_files.items():
-        if rel_path not in current_files or current_files[rel_path] != expected_bytes:
+        link_changed = (rel_path in symlinks) != (rel_path in snapshot.symlinks)
+        if link_changed or current_files.get(rel_path) != expected_bytes:
             violations.add(rel_path)
             target = resolved_wt / rel_path
+            if target.parent.resolve() != target.parent:
+                raise WorktreeError(f"Unexpected symlink in parent of {rel_path}")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(expected_bytes)
+            if target.is_symlink() or rel_path in snapshot.symlinks:
+                target.unlink(missing_ok=True)
+            if rel_path in snapshot.symlinks:
+                target.symlink_to(os.fsdecode(expected_bytes))
+            else:
+                target.write_bytes(expected_bytes)
 
     tracked_set = set(snapshot.tracked_files)
     current_tracked_set = set(current_tracked_paths)
@@ -732,6 +771,20 @@ class GitWorktreeManager:
     ) -> tuple[FileDiffDetail, ...]:
         """Inspect per-file diff statuses, line counts, and added content lines for test files."""
         return inspect_worktree_diff_details(worktree_path=worktree_path, base_ref=base_ref)
+
+    def candidate_digest(self, worktree_path: Path) -> str:
+        names = _list_git_paths(
+            worktree_path, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+        )
+        entries = []
+        for name, path, info in _source_files(worktree_path.resolve(), names):
+            link = stat.S_ISLNK(info.st_mode)
+            digest = (
+                hashlib.sha256(os.fsencode(os.readlink(path))).digest()
+                if link else cached_digest(path, info)
+            )
+            entries.append((name, digest, link))
+        return digest_entries(entries)
 
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:
         """Capture tracked and untracked file contents prior to a read-only stage."""

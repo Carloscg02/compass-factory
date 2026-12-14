@@ -95,6 +95,9 @@ class _VerifyDockerAwareChecker:
 
 
 class _StubWorktreeManager:
+    def candidate_digest(self, worktree_path: Path) -> str:
+        return "a" * 64
+
     def create_worktree(
         self, repo_path: Path, task_id: str, base_ref: str = "HEAD"
     ) -> WorktreeSnapshot:

@@ -250,15 +250,11 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
         "risk_level": evidence.risk_level.value if evidence.risk_level is not None else None,
         "triggered_risk_rules": list(evidence.triggered_risk_rules),
         "exception_summary": evidence.exception_summary,
-        "artifacts": [
-            {
-                "path": art.path,
-                "kind": art.kind,
-                "mime_type": art.mime_type,
-                "size_bytes": art.size_bytes,
-            }
-            for art in evidence.artifacts
-        ],
+        "artifacts": [asdict(art) for art in evidence.artifacts],
+        "candidate_digest": evidence.candidate_digest,
+        "attempt": evidence.attempt,
+        "evidence_stale": evidence.evidence_stale,
+        "missing_captures": list(evidence.missing_captures),
         "recorded_at": evidence.recorded_at,
     }
     if evidence.acceptance is not None:
@@ -374,6 +370,11 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
             artifacts.append(
                 EvidenceArtifact(
                     path=str(entry.get("path", "")),
+                    sha256=entry.get("sha256"),
+                    stage_id=entry.get("stage_id"),
+                    attempt=entry.get("attempt"),
+                    build_digest=entry.get("build_digest"),
+                    diagnostic=bool(entry.get("diagnostic")),
                     kind=str(entry.get("kind", "")),
                     mime_type=(
                         str(entry["mime_type"]) if entry.get("mime_type") is not None else None
@@ -397,6 +398,10 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         artifacts=tuple(artifacts),
         recorded_at=str(data.get("recorded_at", "")),
         acceptance=_deserialize_acceptance(data.get("acceptance")),
+        candidate_digest=data.get("candidate_digest"),
+        attempt=data.get("attempt"),
+        evidence_stale=bool(data.get("evidence_stale")),
+        missing_captures=_as_str_tuple(data.get("missing_captures")),
     )
 
 
@@ -422,6 +427,10 @@ def format_auditor_verification_context(
     else:
         lines.append("Executed Checks: none recorded yet.")
 
+    if evidence and evidence.evidence_stale:
+        lines.append("Stale receipt. The checked candidate or attempt changed.")
+    if evidence and evidence.missing_captures:
+        lines.append("Missing requested captures: " + ", ".join(evidence.missing_captures))
     if evidence and evidence.acceptance and evidence.acceptance.mode == "enforce":
         lines.append(format_feedback(evidence.acceptance))
 
@@ -458,6 +467,12 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
         f"- **Risk Level**: `{risk_text}`",
         f"- **Anti-Gaming**: {tampering_text}",
     ]
+    if evidence.candidate_digest:
+        lines.append(f"- **Checked sources**: `{evidence.candidate_digest}`")
+    if evidence.evidence_stale:
+        lines.append("- **Stale verification**. Results belong to an earlier candidate or attempt.")
+    if evidence.missing_captures:
+        lines.append("- **Missing captures**: " + ", ".join(evidence.missing_captures))
     if evidence.triggered_risk_rules:
         rules_md = ", ".join(f"`{r}`" for r in evidence.triggered_risk_rules)
         lines.append(f"- **Triggered Risk Rules**: {rules_md}")

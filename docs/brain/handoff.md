@@ -1,5 +1,7 @@
 # Relevo de compass-factory
 
+- 14 de diciembre de 2026 · [Spec 23](../../specs/23-evidencia-visual/spec.md) en `codex/evidencia-visual`, pendiente de auditoría de Neon y de fusión. [Ensayo aislado con dos intentos](../../specs/23-evidencia-visual/tasks.md#ensayo-en-el-vps). Sin cambios en producción durante el ensayo. [Cómo solicitar capturas y reconocer la evidencia anterior](modules/multimedia-evidence-and-artifact-store.md#4-capturas-móviles-vinculadas-al-recibo--spec-23).
+- Siguiente entrega propuesta en Harness tras revisar el PR. Unificar criterio, prueba y evidencia entre SDD y ODD, incluido el parser de tareas completadas. La selección de evals por Discovery sigue pendiente.
 - 12 de diciembre de 2026. Specs 21 y 22 integradas en `master` junto con Discovery de `2256021`. [Situación, límites y siguientes pasos](../EVALS-Y-ENTREGA.md).
 - Primera activación de producción verificada con [Actions sobre cb5dca7](https://github.com/Carloscg02/compass-factory/actions/runs/49012094339). El VPS toma el último master aprobado, con respaldo y rollback. Comparar `/revision.txt` con origin y revisar el diario según el [manual](../../deploy/README.md). El laboratorio temporal se retiró.
 - [Evals SDD y ODD](modules/deterministic-acceptance.md) en observación solo para compass-factory. `queue-dependencies` pasó tres veces en Docker en producción. Aún falta medir tareas reales, calibrar falsos resultados y acordar cuándo exigir cada escenario.

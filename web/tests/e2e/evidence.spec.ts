@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
+import taskFailed from "../fixtures/api/task-failed.json" with { type: "json" };
 import taskCompleted from "../fixtures/api/task-completed.json" with { type: "json" };
 import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
@@ -8,7 +10,16 @@ const ONE_BY_ONE_PNG = Buffer.from(
   "base64",
 );
 
-const DUMMY_MP4_BYTES = Buffer.alloc(128, 0);
+// Single 16×16 VP9 frame. Invalid video bytes would exercise the error state.
+const ONE_FRAME_WEBM = Buffer.from(
+  "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEc7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjEuMS4xMDBXQYxMYXZmNjEuMS4xMDAWVK5rzK4BAAAAAAAAQ9eBAXPFiBqPfmExeCwLnIEAIrWcg3VuZIiBAIaFVl9WUDmDgQEj44OEAmJaAOCUsIEQuoEQmoECVbCIVbeBAlW4gQISVMNn2nNzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjEuMS4xMDBzc7VjwItjxYgaj35hMXgsC2fIpEWjh0VOQ09ERVJEh5dMYXZjNjEuMy4xMDAgbGlidnB4LXZwOR9DtnVAleeBAKNAj4EAAICCSYNCAADwAPYIOCQcGEoAACAgAHuF9///6pgU/h48z+JhkCNR0RTw3QaooZTKXzv9rsatNPbSZh6pUSsf2dZAQYlpkSJ+tJhbf1uKIZevbYPgYWNroiLBQBguBUouoCOB13l8YuDtSb+hMdwOB2jq4f1xrmSplok+SMzlCFJIq7n2JJIeO5pWTJwA",
+  "base64",
+);
+const imageDigest = createHash("sha256").update(ONE_BY_ONE_PNG).digest("hex");
+const videoDigest = createHash("sha256").update(ONE_FRAME_WEBM).digest("hex");
+const mediaPath = "/api/tasks/task-completed-004/artifacts";
+const imageUrl = `${mediaPath}/home-mobile.png?v=${imageDigest}`;
+const videoUrl = `${mediaPath}/demo.webm?v=${videoDigest}`;
 
 test.describe("Evidence subtab", () => {
   for (const theme of ["light", "dark"] as const) {
@@ -17,32 +28,40 @@ test.describe("Evidence subtab", () => {
     }) => {
       await page.addInitScript((t) => localStorage.setItem("kband.theme", t), theme);
 
-      await mockApi(page, {
-        "GET /api/tasks/task-completed-004/artifacts": {
-          status: 200,
+      const api = await mockApi(page, {
+        "GET /api/tasks/task-completed-004": {
           body: {
-            task_id: "task-completed-004",
-            artifacts: [
-              {
-                path: "home-mobile.png",
-                kind: "screenshot",
-                mime_type: "image/png",
-                size_bytes: ONE_BY_ONE_PNG.length,
-              },
-              {
-                path: "demo.mp4",
-                kind: "video",
-                mime_type: "video/mp4",
-                size_bytes: DUMMY_MP4_BYTES.length,
-              },
-            ],
+            ...taskCompleted,
+            artifacts: [{ path: "not-in-receipt.png", kind: "screenshot" }],
+            verification_evidence: {
+              ...taskCompleted.verification_evidence,
+              candidate_digest: "ab".repeat(32),
+              attempt: 2,
+              artifacts: [
+                {
+                  ...taskCompleted.verification_evidence.artifacts[0],
+                  sha256: imageDigest,
+                  build_digest: "de".repeat(32),
+                  size_bytes: ONE_BY_ONE_PNG.length,
+                },
+                {
+                  path: "demo.webm",
+                  kind: "video",
+                  mime_type: "video/webm",
+                  sha256: videoDigest,
+                  size_bytes: ONE_FRAME_WEBM.length,
+                  diagnostic: true,
+                },
+              ],
+            },
           },
         },
       });
 
+      let rangeRequested = false;
       await page.route("**/api/tasks/task-completed-004/artifacts/*", async (route) => {
         const url = new URL(route.request().url());
-        if (url.pathname.endsWith("/home-mobile.png")) {
+        if (url.pathname + url.search === imageUrl) {
           await route.fulfill({
             status: 200,
             headers: { "content-type": "image/png" },
@@ -50,18 +69,19 @@ test.describe("Evidence subtab", () => {
           });
           return;
         }
-        if (url.pathname.endsWith("/demo.mp4")) {
+        if (url.pathname + url.search === videoUrl) {
           const hasRange = Boolean(route.request().headers()["range"]);
+          rangeRequested ||= hasRange;
           await route.fulfill({
             status: hasRange ? 206 : 200,
             headers: {
-              "content-type": "video/mp4",
+              "content-type": "video/webm",
               "accept-ranges": "bytes",
               ...(hasRange
-                ? { "content-range": `bytes 0-${DUMMY_MP4_BYTES.length - 1}/${DUMMY_MP4_BYTES.length}` }
+                ? { "content-range": `bytes 0-${ONE_FRAME_WEBM.length - 1}/${ONE_FRAME_WEBM.length}` }
                 : {}),
             },
-            body: DUMMY_MP4_BYTES,
+            body: ONE_FRAME_WEBM,
           });
           return;
         }
@@ -80,10 +100,18 @@ test.describe("Evidence subtab", () => {
       // Image thumbnail + fullscreen viewer open/close
       const thumbImg = page.locator('img[alt="home-mobile.png"]');
       await expect(thumbImg).toHaveAttribute("loading", "lazy");
+      await expect(thumbImg).toHaveAttribute("src", imageUrl);
+      await expect(page.getByText("Intento 2")).toBeVisible();
+      await expect(page.getByText("Fuentes abababababab")).toBeVisible();
+      await expect(page.getByText("Build dededededede")).toBeVisible();
+      await expect(page.getByText("Diagnóstico")).toBeVisible();
+      await expect(page.getByAltText("not-in-receipt.png")).toHaveCount(0);
       await page.getByRole("button", { name: "Ampliar home-mobile.png" }).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog).toBeVisible();
-      await expect(dialog.locator('img[alt="home-mobile.png"]')).toBeVisible();
+      const full = dialog.getByAltText("home-mobile.png");
+      await expect(full).toHaveAttribute("src", imageUrl);
+      await expect(full).toHaveJSProperty("naturalWidth", 1);
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
 
@@ -91,7 +119,10 @@ test.describe("Evidence subtab", () => {
       const video = page.locator("video");
       await expect(video).toBeVisible();
       await expect(video).toHaveAttribute("playsinline", "");
-      await expect(video).toHaveAttribute("src", "/api/tasks/task-completed-004/artifacts/demo.mp4");
+      await expect(video).toHaveAttribute("src", videoUrl);
+      await expect(video).toHaveJSProperty("videoWidth", 16);
+      expect(rangeRequested).toBe(true);
+      expect(api.requests.some(({ pathname }) => pathname === mediaPath)).toBe(false);
 
       await expectHealthyView(page, `evidence-populated-${theme}`, guard);
     });
@@ -124,7 +155,7 @@ test.describe("Evidence subtab", () => {
           },
         },
       },
-      "GET /api/tasks/task-completed-004/artifacts": {
+      "GET /api/tasks/task-completed-004/artifacts/home-mobile.png": {
         status: 500,
         body: { detail: "No se pudo acceder al almacén de artefactos." },
       },
@@ -144,7 +175,13 @@ test.describe("Evidence subtab", () => {
     await expect(scenario.getByText("El valor observado difiere del esperado.")).toBeVisible();
     await expect(scenario.getByText("1,25 s")).toBeVisible();
     await expect(delivery.getByText("Riesgo bajo")).toBeVisible();
-    await expect(page.getByRole("alert").getByText("No se pudieron cargar los archivos de evidencia")).toBeVisible();
+    await expect(page.getByText("Histórico sin huella")).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText("Archivo no disponible");
+    await page.route("**/artifacts/home-mobile.png", (route) =>
+      route.fulfill({ contentType: "image/png", body: ONE_BY_ONE_PNG }),
+    );
+    await page.getByRole("button", { name: "Reintentar" }).click();
+    await expect(page.getByAltText("home-mobile.png")).toHaveJSProperty("naturalWidth", 1);
 
     const trace = acceptance.getByRole("button", { name: "Huellas de verificación" });
     await expect(trace).toHaveAttribute("aria-expanded", "false");
@@ -155,24 +192,40 @@ test.describe("Evidence subtab", () => {
     expect(snapshot).toContain('list "Escenarios de aceptación"');
   });
 
+  test("hides stale media even if the receipt and task list the file", async ({ page }) => {
+    const api = await mockApi(page, {
+      "GET /api/tasks/task-completed-004": {
+        body: { ...taskCompleted, evidence_stale: true },
+      },
+    });
+    const guard = attachConsoleGuard(page);
+    await page.goto("/tasks/task-completed-004/evidence");
+    await expect(page.getByRole("alert")).toContainText("Evidencia desactualizada");
+    await expect(page.getByText("pytest")).toBeVisible();
+    await expect(page.getByText("Histórico", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Ampliar/ })).toHaveCount(0);
+    expect(api.requests.some(({ pathname }) => pathname.startsWith(mediaPath))).toBe(false);
+    await expectHealthyView(page, "evidence-stale", guard);
+  });
+
   test("handles Loading, Error 500 -> Retry, and Empty state", async ({ page }) => {
-    let failArtifacts = true;
+    let failDetail = true;
     await mockApi(page, {
-      "GET /api/tasks/task-failed-005/artifacts": () => {
-        if (failArtifacts) {
-          return { status: 500, delayMs: 120, body: { detail: "Artifacts unreachable" } };
+      "GET /api/tasks/task-failed-005": () => {
+        if (failDetail) {
+          return { status: 500, delayMs: 120, body: { detail: "Task unreachable" } };
         }
-        return { status: 200, body: { task_id: "task-failed-005", artifacts: [] } };
+        return { body: taskFailed };
       },
     });
 
     const guard = attachConsoleGuard(page, { ignoreResourceStatuses: [500] });
     await page.goto("/tasks/task-failed-005/evidence");
 
-    await expect(page.getByRole("status", { name: /Cargando evidencias/ })).toBeVisible();
-    await expect(page.getByRole("alert").filter({ hasText: "Artifacts unreachable" })).toBeVisible();
+    await expect(page.getByRole("status", { name: /Cargando detalle de tarea/ })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Task unreachable" })).toBeVisible();
 
-    failArtifacts = false;
+    failDetail = false;
     await page.getByRole("button", { name: "Reintentar" }).click();
     await expect(page.getByText("Esta tarea aún no tiene evidencias visuales")).toBeVisible();
     await expectHealthyView(page, "evidence-empty", guard);

@@ -1,13 +1,14 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { artifactUrl } from "@/api/endpoints";
-import type { ArtifactItem } from "@/api/types";
+import type { ArtifactItem, VerificationEvidence } from "@/api/types";
 import { useTaskDetailContext } from "@/features/task/TaskDetailLayout";
-import { useArtifacts } from "@/hooks/useTaskDetail";
 import { MetaSep, Row, RowList, Section } from "@/ui/Layout";
-import { EmptyState, ErrorState, SkeletonRows } from "@/ui/States";
+import { EmptyState } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
 import { AcceptanceReceipt } from "./AcceptanceReceipt";
 import { ImageViewer } from "./ImageViewer";
+import { MediaCaption } from "./MediaCaption";
+import { MediaPreview } from "./MediaPreview";
 import { VideoItem } from "./VideoItem";
 
 const IMAGE_EXT_RE = /\.(png|webp|jpe?g|gif)$/i;
@@ -34,38 +35,48 @@ function isVideoArtifact(item: ArtifactItem): boolean {
 export function EvidenceTab() {
   const { detail } = useTaskDetailContext();
   const taskId = detail.task.task_id;
-  const artifactsQuery = useArtifacts(taskId);
-  const [viewerArtifact, setViewerArtifact] = useState<ArtifactItem | null>(null);
-
-  const verification = detail.verification_evidence ?? detail.task.verification_evidence;
+  const verification = detail.verification_evidence;
+  const stale = detail.evidence_stale || verification?.evidence_stale;
+  const missing = verification?.missing_captures ?? [];
   const checksCount = verification?.checks.length ?? 0;
-  const checkTone = checksCount === 0 ? "idle" : verification?.all_checks_passed ? "pass" : "fail";
-
-  const { images, videos } = useMemo(() => {
-    const items = artifactsQuery.data?.artifacts ?? [];
-    return {
-      images: items.filter(isImageArtifact),
-      videos: items.filter(isVideoArtifact),
-    };
-  }, [artifactsQuery.data]);
+  const checkTone = stale || checksCount === 0 ? "idle" : verification?.all_checks_passed ? "pass" : "fail";
 
   return (
     <div className="min-w-0 flex-1">
+      {stale && (
+        <div role="alert" className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+          <SignalGlyph tone="attention" className="mt-1 shrink-0" />
+          <div>
+            <p className="text-body font-medium lg:text-dense">Evidencia desactualizada</p>
+            <p className="text-meta text-text-secondary">
+              Se han ocultado las capturas y los vídeos hasta que se pueda verificar la versión actual.
+            </p>
+          </div>
+        </div>
+      )}
       {verification && (
         <Section
           id="evidence-receipt"
-          title="Recibo de verificación"
+          title={stale ? "Verificación anterior" : "Recibo de verificación"}
           count={checksCount}
           tone={checkTone}
           action={
             <SignalLabel tone={checkTone}>
-              {checksCount === 0 ? "Sin pruebas técnicas" : verification.all_checks_passed ? "Superadas" : "Fallidas"}
+              {stale ? "Histórico" : checksCount === 0 ? "Sin pruebas técnicas" : verification.all_checks_passed ? "Superadas" : "Fallidas"}
             </SignalLabel>
           }
         >
           <Row
             leading={<SignalGlyph tone={checkTone} />}
             title={`Etapa ${verification.stage_id}`}
+            meta={
+              <span className="num flex flex-wrap gap-x-3 font-mono">
+                {verification.attempt != null && <span>Intento {verification.attempt}</span>}
+                {verification.candidate_digest && (
+                  <span title={verification.candidate_digest}>Fuentes {verification.candidate_digest.slice(0, 12)}</span>
+                )}
+              </span>
+            }
           />
 
           {verification.tampering.flagged && (
@@ -138,46 +149,83 @@ export function EvidenceTab() {
         </Section>
       )}
 
-      {artifactsQuery.isPending && <SkeletonRows count={3} label="Cargando evidencias" />}
-
-      {artifactsQuery.isError && (
-        <ErrorState
-          title="No se pudieron cargar los archivos de evidencia"
-          error={artifactsQuery.error}
-          onRetry={() => void artifactsQuery.refetch()}
+      {!stale && missing.length > 0 && (
+        <div role="status" className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+          <SignalGlyph tone="attention" className="mt-1 shrink-0" />
+          <p className="min-w-0 text-meta wrap-anywhere text-text-secondary">
+            {missing.length === 1 ? "Falta la captura" : "Faltan las capturas"}{" "}
+            <span className="font-mono">{missing.join(", ")}</span>
+          </p>
+        </div>
+      )}
+      {!stale && verification && (
+        <ReceiptMedia
+          key={mediaVersion(taskId, verification)}
+          taskId={taskId}
+          receipt={verification}
         />
       )}
-
-      {artifactsQuery.isSuccess && !verification && images.length === 0 && videos.length === 0 && (
+      {!stale && !verification && (
         <EmptyState
           title="Esta tarea aún no tiene evidencias visuales"
           description="Los recibos de verificación, capturas y vídeos aparecerán aquí."
         />
       )}
+    </div>
+  );
+}
 
+// Remount the viewer and players together when a live update replaces the receipt.
+function mediaVersion(taskId: string, receipt: VerificationEvidence) {
+  return JSON.stringify([
+    taskId,
+    receipt.stage_id,
+    receipt.attempt,
+    receipt.recorded_at,
+    receipt.candidate_digest,
+    receipt.all_checks_passed,
+    receipt.artifacts,
+  ]);
+}
+
+function ReceiptMedia({ taskId, receipt }: { taskId: string; receipt: VerificationEvidence }) {
+  const [viewerArtifact, setViewerArtifact] = useState<ArtifactItem | null>(null);
+  const items = receipt.all_checks_passed
+    ? receipt.artifacts
+    : receipt.artifacts.map((item) => ({ ...item, diagnostic: true }));
+  const images = items.filter(isImageArtifact);
+  const videos = items.filter(isVideoArtifact);
+
+  return (
+    <>
       {images.length > 0 && (
         <Section id="evidence-images" title="Capturas" count={images.length}>
-          <div className="grid grid-cols-2 gap-3 border-b border-border-subtle px-4 py-4 sm:grid-cols-3 lg:px-6">
+          <div className="grid grid-cols-1 gap-3 border-b border-border-subtle px-4 py-4 sm:grid-cols-2 lg:grid-cols-3 lg:px-6">
             {images.map((art) => (
-              <button
-                key={art.path}
-                type="button"
-                aria-label={`Ampliar ${art.path}`}
-                onClick={() => setViewerArtifact(art)}
-                className="group flex min-w-0 flex-col overflow-hidden rounded-control border border-border-strong bg-surface-subtle text-left transition-colors duration-150 ease-kb hover:border-text-muted"
-              >
-                <div className="aspect-video w-full overflow-hidden bg-surface">
-                  <img
-                    src={artifactUrl(taskId, art.path)}
-                    loading="lazy"
-                    alt={art.path}
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-                <span className="truncate border-t border-border-subtle px-2.5 py-1.5 font-mono text-meta text-text-secondary group-hover:text-text-primary">
-                  {art.path}
-                </span>
-              </button>
+              <figure key={art.path} className="min-w-0">
+                <MediaPreview>
+                  {(onError) => (
+                    <button
+                      type="button"
+                      aria-label={`Ampliar ${art.path}`}
+                      onClick={() => setViewerArtifact(art)}
+                      className="block min-h-11 w-full overflow-hidden rounded-control border border-border-strong transition-colors duration-150 ease-kb hover:bg-surface-subtle active:opacity-70"
+                    >
+                      <img
+                        src={artifactUrl(taskId, art.path, art.sha256)}
+                        loading="lazy"
+                        alt={art.path}
+                        onError={onError}
+                        className="max-h-screen w-full object-contain"
+                      />
+                    </button>
+                  )}
+                </MediaPreview>
+                <figcaption className="mt-1 text-meta text-text-secondary">
+                  <p className="truncate font-mono">{art.path}</p>
+                  <MediaCaption artifact={art} />
+                </figcaption>
+              </figure>
             ))}
           </div>
         </Section>
@@ -198,6 +246,6 @@ export function EvidenceTab() {
         artifact={viewerArtifact}
         onClose={() => setViewerArtifact(null)}
       />
-    </div>
+    </>
   );
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -53,6 +54,7 @@ def _init_git_repo(repo_path: Path, *, e2e_cmd: str = "N/A") -> None:
         capture_output=True,
     )
     (repo_path / "README.md").write_text("# Demo\n", encoding="utf-8")
+    (repo_path / ".gitignore").write_text("test-results/\n")
     (repo_path / "factory.yaml").write_text(
         f"""
 commands:
@@ -185,7 +187,14 @@ def test_orchestrator_collects_media_on_fail_and_retry_and_saves_diff_snapshot(
     # Retry cleared fail.png and kept latest pass.png + trace.mp4 + diff.patch
     assert "fail.png" not in paths
     assert "pass.png" in paths
-    assert paths["pass.png"].kind == "screenshot"
+    shot = paths["pass.png"]
+    assert shot.kind == "screenshot"
+    assert shot.sha256 == hashlib.sha256(b"PNG_DATA").hexdigest()
+    assert shot.attempt == evidence.attempt == 2
+    assert shot.stage_id == evidence.stage_id == "check"
+    assert evidence.candidate_digest and len(evidence.candidate_digest) == 64
+    assert not evidence.evidence_stale
+    assert paths["trace.mp4"].diagnostic
     assert "trace.mp4" in paths
     assert paths["trace.mp4"].kind == "video"
     assert "diff.patch" in paths
@@ -265,6 +274,7 @@ def test_orchestrator_preserves_failure_artifacts_and_auto_prunes_media_on_compl
     assert failed_task.status == TaskStatus.FAILED
     fail_ev = deserialize_verification_evidence(failed_task.verification_evidence_json)
     assert fail_ev is not None
+    assert all(a.diagnostic for a in fail_ev.artifacts)
     assert {a.path for a in fail_ev.artifacts} == {"fail.png", "trace.mp4"}
 
     # 2. auto_prune_on_complete=True deletes screenshots/videos on COMPLETED but keeps diff.patch
@@ -505,3 +515,102 @@ artifacts:
     prune_payload = json.loads(prune_json.stdout)
     assert prune_payload["artifacts_pruned"] == 1
     assert prune_payload["artifacts_bytes_freed"] > 0
+
+
+def test_worker_binds_only_selected_captures_and_invalidates_on_feedback(tmp_path: Path) -> None:
+    from compass_factory.core.models import PipelineStageConfig, StageKind
+    from compass_factory.core.worker import FactoryWorker
+
+    repo = tmp_path / "demo"
+    _init_git_repo(repo)
+    cfg = FactoryConfig(
+        db_path=tmp_path / "factory.db",
+        worktree_base_dir=tmp_path / "trees",
+        brain_path=None,
+        commands=VerificationCommands(e2e_cmd=(
+            'cd "$COMPASS_ARTIFACTS_DIR" && '
+            'printf %s "$COMPASS_EVIDENCE_LABELS" > one.png && '
+            'printf %064d 1 > one.png.sha256'
+        )),
+        stages=(
+            PipelineStageConfig("verify", StageKind.COMMAND, commands=("e2e_cmd",),
+                                require_approval=True),
+            PipelineStageConfig("risk_gate", StageKind.GATE),
+        ),
+        artifacts=ArtifactsConfig(root_dir=tmp_path / "artifacts"),
+    )
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    files = LocalArtifactStore(cfg.artifacts)
+
+    class InterruptedChecker:
+        def run_commands(self, **kwargs):
+            raise RuntimeError("interrupted")
+
+    def pipeline(checker):
+        return SddPipelineOrchestrator(
+            store=store, worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
+            runner_registry=RunnerRegistry(), checker=checker, artifact_store=files,
+        )
+
+    orchestrator = pipeline(SubprocessChecker())
+    worker = FactoryWorker(store, orchestrator, lambda repo: cfg)
+    tid = orchestrator.enqueue_task(
+        repo, "[capture:one] [capture:one] [capture:../x] [capture:two] [capture:three]", cfg,
+    ).task_id
+    (files.prepare_staging_dir(tid) / "aborted.png").write_bytes(b"old")
+    first = worker.run_once()
+    assert first.status == TaskStatus.AWAITING_APPROVAL
+    receipt = deserialize_verification_evidence(first.verification_evidence_json)
+    shot, = receipt.artifacts
+    assert receipt.missing_captures == ("two",)
+    assert shot.build_digest == "0" * 63 + "1" and not shot.diagnostic
+    assert files.resolve_artifact_path(tid, shot.path).read_text() == "one,two"
+
+    def retry():
+        return orchestrator.feedback_task(tid, "Retry", target_stage="verify", config=cfg)
+
+    retry()
+    (Path(first.worktree_path) / "app.py").write_text("v2")
+    second = worker.run_once()
+    updated = deserialize_verification_evidence(second.verification_evidence_json)
+    assert updated.attempt == updated.artifacts[0].attempt == 2
+    assert updated.candidate_digest != receipt.candidate_digest
+    assert not updated.evidence_stale
+
+    queued = retry()
+    assert deserialize_verification_evidence(queued.verification_evidence_json).evidence_stale
+    interrupted = FactoryWorker(store, pipeline(InterruptedChecker()), lambda repo: cfg).run_once()
+    assert interrupted.status == TaskStatus.FAILED and "interrupted" in interrupted.error
+    old = deserialize_verification_evidence(interrupted.verification_evidence_json)
+    assert old.evidence_stale and old.attempt == 2
+
+
+def test_worker_marks_source_mutation_during_checks_even_after_prune(tmp_path: Path) -> None:
+    from compass_factory.core.models import GitSyncConfig, PipelineStageConfig, StageKind
+    from compass_factory.core.worker import FactoryWorker
+
+    repo = tmp_path / "demo"
+    _init_git_repo(repo)
+    cfg = FactoryConfig(
+        db_path=tmp_path / "factory.db",
+        worktree_base_dir=tmp_path / "trees",
+        brain_path=None,
+        commands=VerificationCommands(e2e_cmd="echo changed > source.py"),
+        stages=(PipelineStageConfig("verify", StageKind.COMMAND, commands=("e2e_cmd",)),),
+        git_sync=GitSyncConfig(auto_prune_after_complete=True),
+    )
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    manager = GitWorktreeManager(cfg.worktree_base_dir)
+    orch = SddPipelineOrchestrator(
+        store=store, worktree_manager=manager,
+        runner_registry=RunnerRegistry(), checker=SubprocessChecker(),
+    )
+    orch.enqueue_task(repo, "Detect source drift", cfg)
+    done = FactoryWorker(store, orch, lambda repo: cfg).run_once()
+    assert done.status == TaskStatus.COMPLETED
+    assert not Path(done.worktree_path).exists()
+    evidence = deserialize_verification_evidence(done.verification_evidence_json)
+    assert evidence.evidence_stale and evidence.all_checks_passed
+    assert evidence.candidate_digest == manager.candidate_digest(repo)

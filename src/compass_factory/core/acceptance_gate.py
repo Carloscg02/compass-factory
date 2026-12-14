@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -75,10 +75,21 @@ def needs_operator(
 
 def candidate_digest(snapshot: WorktreeSnapshot) -> str:
     """Hash tracked and new file contents independently of absolute workspace paths."""
+    files = snapshot.tracked_files | snapshot.untracked_files
+    return digest_entries(
+        (path, hashlib.sha256(files[path]).digest(), path in snapshot.symlinks)
+        for path in sorted(files)
+    )
+
+
+def digest_entries(entries: Iterable[tuple[str, bytes, bool]]) -> str:
+    """Combine file digests in relative path order, independent of Git staging state."""
     digest = hashlib.sha256()
-    for path, data in sorted((snapshot.tracked_files | snapshot.untracked_files).items()):
+    for path, file_digest, symlink in entries:
+        if symlink:
+            path += "/"  # A regular file path never ends in a slash.
         digest.update(path.encode("utf-8", "surrogateescape") + b"\0")
-        digest.update(hashlib.sha256(data).digest())
+        digest.update(file_digest)
     return digest.hexdigest()
 
 

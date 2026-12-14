@@ -1,4 +1,6 @@
-# Evaluar la PWA de kband con Chromium
+# Arranque del paquete estático de kband con Chromium sin backend
+
+La API de este piloto es sintética. Para comprobar los recibos de SQLite y las capturas del worker, consultar la [Spec 23](../../specs/23-evidencia-visual/spec.md).
 
 La raíz de cada candidato es el contenido de un build de Vite. El evaluador arranca un servidor de previsualización local, abre Chromium móvil bloqueando conexiones externas y ofrece dos escenarios:
 

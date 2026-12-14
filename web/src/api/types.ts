@@ -135,6 +135,11 @@ export interface TamperingReport {
 }
 
 export interface ArtifactItem {
+  sha256?: string | null;
+  attempt?: number | null;
+  stage_id?: string | null;
+  build_digest?: string | null;
+  diagnostic?: boolean;
   path: string;
   kind: string;
   mime_type: string | null;
@@ -159,6 +164,10 @@ export interface AcceptanceEvidence {
 }
 
 export interface VerificationEvidence {
+  missing_captures?: string[];
+  candidate_digest?: string | null;
+  attempt?: number | null;
+  evidence_stale?: boolean;
   stage_id: string;
   checks: CheckEvidenceItem[];
   all_checks_passed: boolean;
@@ -224,6 +233,7 @@ export interface StepRunRecord {
 }
 
 export interface TaskDetailResponse {
+  evidence_stale?: boolean;
   task: TaskRecord;
   step_runs: StepRunRecord[];
   verification_evidence: VerificationEvidence | null;

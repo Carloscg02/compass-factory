@@ -520,6 +520,13 @@ def test_web_api_artifacts_range_206_416_and_anti_traversal(tmp_path: Path) -> N
     (staging / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\nTESTPNG")
     artifact_store.collect_media_artifacts(task.task_id, [staging])
     artifact_store.cleanup_staging_dir(task.task_id)
+    # A legacy receipt can still stream its own media without hashes.
+    from compass_factory.core.verification import serialize_verification_evidence
+
+    receipt = VerificationEvidence(
+        stage_id="check", artifacts=artifact_store.list_artifacts(task.task_id)
+    )
+    store.save_verification_evidence(task.task_id, serialize_verification_evidence(receipt))
 
     app = create_web_app(ctx)
     client = TestClient(app)
@@ -750,3 +757,68 @@ def test_example_codex_models_are_selectable_and_persisted_by_role(
     assert roles["builder"]["runner"] == "codex"
     assert roles["builder"]["model"] == model
     assert roles["auditor"]["runner"] == "opencode"
+
+
+def test_receipt_binds_exact_bytes_version_attempt_and_live_candidate(tmp_path: Path) -> None:
+    from hashlib import sha256
+
+    from compass_factory.core.verification import serialize_verification_evidence
+
+    ctx, store, orch, files, repo = _build_test_context(tmp_path)
+    tid = orch.enqueue_task(repo, "Two attempts", ctx.config).task_id
+    store.transition_task(tid, TaskStatus.RUNNING)
+    store.update_task_progress(tid, worktree_path=str(repo))
+    staging = files.prepare_staging_dir(tid)
+    (staging / "same.png").write_bytes(b"second")
+    media, = files.collect_media_artifacts(tid, [staging])
+    receipt = VerificationEvidence(
+        stage_id="verify", attempt=2, candidate_digest=ctx.worktree_manager.candidate_digest(repo),
+        artifacts=(replace(media, stage_id="verify", attempt=2),),
+    )
+    store.save_verification_evidence(tid, serialize_verification_evidence(receipt))
+    path = files.resolve_artifact_path(tid, "same.png")
+    path.with_name("loose.png").write_bytes(b"orphan")
+    api = TestClient(create_web_app(ctx), headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+    detail = f"/api/tasks/{tid}"
+    url = f"{detail}/artifacts/same.png"
+    digest = sha256(b"second").hexdigest()
+    version = f"{url}?v={digest}"
+    assert api.get(detail).json()["evidence_stale"] is False
+    assert [a["url"] for a in api.get(f"{detail}/artifacts").json()["artifacts"]] == [version]
+    assert api.get(f"{detail}/artifacts/loose.png").status_code == 404
+    assert api.get(f"{url}?v={sha256(b'first!').hexdigest()}").status_code == 409
+    response = api.get(version)
+    assert response.content == b"second"
+    assert response.headers["etag"] == f'"{digest}"'
+    assert response.headers["cache-control"] == "private, no-cache"
+    headers = {"If-None-Match": response.headers["etag"]}
+    assert api.get(version, headers=headers).status_code == 304
+    partial = api.get(version, headers={"Range": "bytes=1-3"})
+    assert partial.status_code == 206 and partial.content == b"eco"
+    assert partial.headers["etag"] == response.headers["etag"]
+
+    path.write_bytes(b"first!")
+    for request_headers in ({}, headers, {"Range": "bytes=0-1"}):
+        assert api.get(version, headers=request_headers).status_code == 409
+    assert api.get(url).status_code == 409
+    assert api.get(detail).json()["evidence_stale"] is True
+    path.write_bytes(b"second")
+    assert api.get(detail).json()["evidence_stale"] is False
+    (repo / "untracked.txt").write_text("New source")
+    assert api.get(detail).json()["evidence_stale"] is True
+    assert api.get(version).status_code == 409
+    (repo / "untracked.txt").unlink()
+    store.save_verification_evidence(tid, serialize_verification_evidence(
+        replace(receipt, attempt=3)
+    ))
+    assert api.get(version).status_code == 409
+
+    # A completed task keeps its checked identity after the terminal worktree is pruned.
+    store.save_verification_evidence(tid, serialize_verification_evidence(receipt))
+    store.update_task_progress(tid, worktree_path=str(tmp_path / "pruned"))
+    assert api.get(version).status_code == 409
+    store.transition_task(tid, TaskStatus.COMPLETED)
+    assert api.get(version).content == b"second"
+    assert api.get(detail).json()["verification_evidence"]["candidate_digest"] == (
+        receipt.candidate_digest
+    )

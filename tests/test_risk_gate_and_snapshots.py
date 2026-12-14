@@ -188,3 +188,26 @@ def test_commit_changes_creates_commit_on_factory_branch_and_returns_none_when_c
     ).stdout.strip()
     assert branch_head == sha
     assert not (repo / "feature.py").exists()
+
+
+def test_digest_matches_acceptance_for_links_without_reading_targets(tmp_path: Path) -> None:
+    from compass_factory.core.acceptance_gate import candidate_digest
+
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    manager = GitWorktreeManager(tmp_path / "trees")
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"external")
+    link = repo / "linked"
+    link.symlink_to(outside)
+    (repo / "skills").symlink_to("../")
+    before = manager.capture_snapshot(repo)
+    assert manager.candidate_digest(repo) == candidate_digest(before)
+    outside.write_bytes(b"changed")
+    assert before == manager.capture_snapshot(repo)
+    link.unlink()
+    link.write_text(str(outside))
+    assert manager.candidate_digest(repo) != candidate_digest(before)
+    assert manager.restore_snapshot(repo, before) == ("linked",)
+    assert link.is_symlink() and link.readlink() == outside
+    assert outside.read_bytes() == b"changed"

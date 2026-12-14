@@ -531,7 +531,8 @@ class SddPipelineOrchestrator:
             evidence = replace(evidence, exception_summary=error)
             self._save_task_evidence(task_id, evidence)
         attempts = sum(
-            1 for step in self._store.list_step_runs(task_id) if step.stage_id == current_stage
+            1 for step in self._store.list_step_runs(task_id)
+            if step.stage_id == current_stage and step.runner != "human_governance"
         )
         exc_report = format_exception_report(
             task_id=task_id,
@@ -835,6 +836,7 @@ class SddPipelineOrchestrator:
                 summary=cleaned_feedback,
             ),
         )
+        self._invalidate_evidence(task)
         updated = self._store.transition_task(
             task_id,
             TaskStatus.QUEUED,
@@ -1012,7 +1014,9 @@ class SddPipelineOrchestrator:
             )
 
         prior_steps = self._store.list_step_runs(task.task_id)
-        attempt_counts: Counter[str] = Counter(step.stage_id for step in prior_steps)
+        attempt_counts: Counter[str] = Counter(
+            step.stage_id for step in prior_steps if step.runner != "human_governance"
+        )
         last_feedback_idx = max(
             (
                 idx
@@ -1369,6 +1373,15 @@ class SddPipelineOrchestrator:
             verification_context=verification_context,
         )
         prompt += public_criteria(config.acceptance, auditor=audit_mode)
+        if stage.role == "builder" and not stage.read_only:
+            self._invalidate_evidence(task)
+            if (worktree_path / "web/tests/e2e/helpers/agentEyes.ts").is_file():
+                prompt += (
+                    "\nFor UI changes, use captureMobileEvidence(page, 'label') in a relevant "
+                    "mobile test after assertions on synthetic data. Start your final summary "
+                    "with [capture:label] for each requested view (1-2 lowercase slugs). "
+                    "Never capture credentials or real user data."
+                )
         streamed_lines = 0
 
         def _on_agent_line(stream: str, line: str) -> None:
@@ -1554,6 +1567,22 @@ class SddPipelineOrchestrator:
             phase,
         )
 
+    def _invalidate_evidence(
+        self, task: TaskRecord, workspace: Path | None = None
+    ) -> VerificationEvidence | None:
+        """Invalidate before a retry, or when sources diverge from the checked tree."""
+        evidence = self._load_task_evidence(self._store.get_task(task.task_id))
+        if not evidence or evidence.evidence_stale:
+            return evidence
+        if workspace is not None and (
+            not evidence.candidate_digest
+            or evidence.candidate_digest == self._worktree_manager.candidate_digest(workspace)
+        ):
+            return evidence
+        stale = replace(evidence, evidence_stale=True)
+        self._save_task_evidence(task.task_id, stale)
+        return stale
+
     def _delivery_evidence(
         self,
         task: TaskRecord,
@@ -1563,7 +1592,7 @@ class SddPipelineOrchestrator:
         pushing: bool,
     ) -> VerificationEvidence | None:
         """Re-observe final state after consolidation, manual pauses and any Git sync."""
-        evidence = self._load_task_evidence(self._store.get_task(task.task_id))
+        evidence = self._invalidate_evidence(task, workspace)
         if config is None or config.acceptance.mode != "enforce":
             return evidence
         if workspace is None or not evidence or not evidence.all_checks_passed:
@@ -1584,6 +1613,14 @@ class SddPipelineOrchestrator:
             raise PrDeliveryError("Cannot publish uncommitted acceptance candidate.")
         return refreshed
 
+    def _capture_labels(self, task: TaskRecord) -> tuple[str, ...]:
+        """Resolve explicit mobile selections, with task requests taking priority."""
+        steps = reversed(self._store.list_step_runs(task.task_id))
+        builder = next((s for s in steps if s.role == "builder" and s.status == "success"), None)
+        selection = task.title + " " + ((builder.summary or "") if builder else "")
+        labels = re.findall(r"\[capture:([a-z0-9][a-z0-9-]{0,63})\]", selection)
+        return tuple(dict.fromkeys(labels))[:2]
+
     def _run_command_stage(
         self,
         *,
@@ -1594,11 +1631,19 @@ class SddPipelineOrchestrator:
         config: FactoryConfig,
         base_ref: str = "HEAD",
     ) -> tuple[StageOutcome, str | None]:
+        # A crash during this attempt must not leave the previous receipt current.
+        self._invalidate_evidence(task)
+        source_digest = self._worktree_manager.candidate_digest(worktree_path)
+        labels = self._capture_labels(task)
         staging_dir: Path | None = None
         extra_env: dict[str, str] | None = None
         if self._artifact_store is not None:
+            self._artifact_store.cleanup_staging_dir(task.task_id)
             staging_dir = self._artifact_store.prepare_staging_dir(task.task_id)
-            extra_env = {"COMPASS_ARTIFACTS_DIR": str(staging_dir)}
+            extra_env = {
+                "COMPASS_ARTIFACTS_DIR": str(staging_dir),
+                "COMPASS_EVIDENCE_LABELS": ",".join(labels),
+            }
 
         collected_media: tuple[EvidenceArtifact, ...] = ()
         try:
@@ -1655,6 +1700,15 @@ class SddPipelineOrchestrator:
         fresh_task = self._store.get_task(task.task_id) or task
         prior_evidence = self._load_task_evidence(fresh_task)
         prior_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
+        selected = {f"{label}.png" for label in labels}
+        captured = {a.path for a in collected_media if a.build_digest and not a.diagnostic}
+        collected_media = tuple(
+            replace(
+                media, stage_id=stage.id, attempt=attempt,
+                diagnostic=media.diagnostic or not report.passed or media.path not in selected,
+            )
+            for media in collected_media
+        )
         merged_artifacts = (
             merge_evidence_artifacts(
                 prior_artifacts,
@@ -1678,6 +1732,13 @@ class SddPipelineOrchestrator:
             tampering=tampering,
             exception_summary=failure,
             artifacts=merged_artifacts,
+        )
+        evidence = replace(
+            evidence,
+            candidate_digest=source_digest,
+            missing_captures=tuple(label for label in labels if f"{label}.png" not in captured),
+            attempt=attempt,
+            evidence_stale=source_digest != self._worktree_manager.candidate_digest(worktree_path),
         )
         self._save_task_evidence(task.task_id, evidence)
         self._store.record_step_run(
@@ -1724,8 +1785,7 @@ class SddPipelineOrchestrator:
             policy=config.risk_policy,
             tampering=tampering,
         )
-        fresh_task = self._store.get_task(task.task_id) or task
-        prior_evidence = self._load_task_evidence(fresh_task)
+        prior_evidence = self._invalidate_evidence(task, worktree_path)
         merged_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
         if self._artifact_store is not None:
             capture_fn = getattr(self._worktree_manager, "capture_unified_diff", None)

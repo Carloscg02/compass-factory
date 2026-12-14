@@ -43,3 +43,30 @@ Cierre de la capa de persistencia de evidencias visuales multimedia y snapshots 
 - `tests/test_artifact_store_and_config.py` (defaults/cascada `ArtifactsConfig`, recolección multimedia segura, colisiones, cuotas, `diff.patch`, anti-traversal y borrado selectivo).
 - `tests/test_diff_and_checker_artifacts.py` (`COMPASS_ARTIFACTS_DIR` en `SubprocessChecker`, `GitWorktreeManager.capture_unified_diff` en Git real y `merge_evidence_artifacts`).
 - `tests/test_orchestrator_hygiene_and_cli_artifacts.py` (orquestador en PASS/FAIL/re-intento + `diff.patch` post-prune + `auto_prune_on_complete`, `WorktreeHygieneService.prune`, y CLI `factory artifacts`/`status`/`prune`).
+
+## 4. Capturas móviles vinculadas al recibo · [Spec 23](../../../specs/23-evidencia-visual/spec.md)
+
+En una tarea de kband que cambia la interfaz, el builder debe ejercitar la vista relevante con datos sintéticos, afirmar el comportamiento y comprobar DOM, ancho y consola antes de llamar a `await captureMobileEvidence(page, "nombre-de-vista")`. Elegir una o dos vistas. Evitar credenciales, correos reales, datos de producción y capturas previas al inicio de sesión. El helper no anonimiza imágenes.
+
+**Selección**. El builder anuncia `[capture:nombre-de-vista]` al comienzo de su resumen final. El título también admite esas etiquetas y tiene prioridad. El worker conserva las dos primeras distintas, de hasta 64 letras minúsculas ASCII, dígitos o guiones, empezando por letra o dígito. Las pasa en `COMPASS_EVIDENCE_LABELS` junto a `COMPASS_ARTIFACTS_DIR`. El resumen del builder está limitado a 400 caracteres. El usuario puede pedir una vista en lenguaje natural. La selección depende de que el implementador instrumente y etiquete la prueba. Una selección ausente queda en `missing_captures` si se pidió una etiqueta y el PNG con su huella de build no llegó. No se fotografía todo el proyecto ni se añaden llamadas a modelos.
+
+**Procedencia**. `VerificationEvidence` conserva la etapa, el intento y la huella de los archivos fuente versionados y nuevos no ignorados. Los enlaces se identifican por su destino textual. El verificador observa las fuentes antes y después de los comandos. Se limpia el staging al empezar y al terminar. El helper de Playwright comprueba que el build limpio de pruebas permanece estable y escribe junto al PNG un fichero temporal `.png.sha256` con la huella del build. El almacén calcula por separado el SHA-256 de los bytes de la imagen. El build de pruebas habilita Kitchen y puede diferir del paquete de producción. La huella que aporta el test presupone una prueba honesta. El auditor debe comprobar que las aserciones y la vista corresponden a lo pedido.
+
+**Lectura**. El detalle de la tarea contiene el recibo y `evidence_stale`. Las descargas de medios requieren pertenencia a ese recibo. La URL lleva `?v=<sha256>`. Cada GET valida el archivo completo, también para rangos y respuestas 304, y sirve una copia de los bytes leídos. Se usa `Cache-Control: private, no-cache` y ETag. Los rangos de vídeos grandes cuestan una lectura completa por petición. En las consultas de vigencia se reutilizan las huellas de archivos cuya identidad y metadatos siguen intactos. Se enumeran las rutas del árbol mientras existe. Tras la poda normal del directorio de una tarea completada queda el recibo final. La retención multimedia sigue siendo independiente.
+
+**Límites**. Los medios encontrados por el escáner, sin vínculo de build o procedentes de comprobaciones fallidas se identifican como diagnóstico. Los recibos antiguos solo pueden mostrar sus propios medios como históricos. Una sustitución, una devolución para correcciones o un cambio posterior del candidato, incluso solo en documentación durante `consolidate`, pueden dejar la galería oculta hasta volver a verificar. La aceptación obligatoria vuelve a evaluar su propio contrato al entregar. Ese paso no renueva las fotografías. La vigencia visual no modifica el permiso de entrega.
+
+### Reproducción local
+
+Desde la raíz, con las dependencias de desarrollo instaladas, reservar el puerto de preview y ejecutar
+
+```bash
+export COMPASS_ARTIFACTS_DIR="$(mktemp -d)"
+export COMPASS_EVIDENCE_LABELS=recibo-movil
+npm --prefix web run test:e2e -- smoke-real.spec.ts
+ls "$COMPASS_ARTIFACTS_DIR"
+sha256sum "$COMPASS_ARTIFACTS_DIR/recibo-movil.png"
+unset COMPASS_ARTIFACTS_DIR COMPASS_EVIDENCE_LABELS
+```
+
+El caso `recibo-movil` contrasta dos tareas de ejemplo con servidor y SQLite reales. Demuestra la vista del recibo. Cada nueva funcionalidad visual necesita su propia selección. Para comprobar los reintentos y las descargas, ejecutar también las [pruebas de worker](../../../tests/test_orchestrator_hygiene_and_cli_artifacts.py) y [de API](../../../tests/test_web_api_auth_and_rest.py). El [piloto del paquete](../../../examples/acceptance-pwa/README.md) solo comprueba el arranque y el criterio de ejemplo con una API sintética.
