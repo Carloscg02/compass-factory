@@ -25,6 +25,7 @@
 - **[`backlog.md`](backlog.md)** - Backlog operativo canónico compatible con `factory backlog import`/`export` y la vista **Backlog** de la PWA `kband`.
 - **[`deferred.md`](deferred.md)** - Ideas pospuestas/diferidas sin compromiso (p. ej. *Holdout Scenarios*, `high_risk_checks`). Consultar **solo bajo demanda** cuando el usuario pida retomarlas.
 - **`../PRIVATE_LOCAL.md`** *(opcional, solo local en `.gitignore`)* - Datos privados de infraestructura personal (acceso SSH/IP de la VPS, topología real desplegada en `systemd`/Caddy/Cloudflare/firewall para tareas de CI/CD, servicios coexistentes y repos personales) e índice de guías locales en `guides/`.
+- **`oss-funding.private.md`** *(opcional, solo local en `.gitignore`)* - Estrategia diferida de lanzamiento OSS, captación de usuarios y financiación/becas (`OpenAI`/`Anthropic`/créditos). Consultar **solo bajo demanda** cuando el usuario pida retomar financiación o lanzamiento público.
 
 ---
 
