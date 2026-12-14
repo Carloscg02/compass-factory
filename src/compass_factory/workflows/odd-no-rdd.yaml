@@ -16,6 +16,9 @@ stages:
       and potential ADR/architecture risks before any edits.
       Apply the resume test (Small vs Large) and include an explicit `## Allowed edit surfaces` section
       listing the exact files/directories the implementer may edit.
+      Bind each observable criterion to one closed verification vehicle (existing-test,
+      new-seam-test, invariant:<id>, visual-check, or manual-only) and record gaps under
+      `Registro de Cobertura Pendiente`.
   - id: implement
     kind: agent
     enabled: true

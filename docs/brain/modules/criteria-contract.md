@@ -1,0 +1,31 @@
+# Contrato de criterios observables (`Spec 25`)
+
+Implementado en la **Spec 25 (`25-contrato-criterios-discovery-planificador`)** integrando el vocabulario cerrado de verificación de `compass-harness` (`specs/09-task-verification-and-criteria/spec.md`) en Discovery, planificadores SDD/ODD, `RiskGate` y `VerificationEvidence` con **0 llamadas LLM adicionales** y **100 % retrocompatibilidad** con `factory.db`.
+
+## Vocabulario Cerrado de Vehículos
+
+Definido en `VerificationVehicleKind` ([`core/models.py`](../../../src/compass_factory/core/models.py)):
+
+1. `existing-test`: criterio ya cubierto por tests nativos existentes del producto.
+2. `new-seam-test`: criterio que `build`/`implement` debe demostrar con un test nativo nuevo en costuras públicas.
+3. `invariant:<id>`: escenario externo registrado en `config.acceptance.scenarios` cuando `acceptance.mode != "off"`.
+4. `visual-check`: verificación visual o captura móvil asociada al candidato (`Spec 23` / Playwright / Agent Eyes).
+5. `manual-only`: requisito sin prueba automática viable; exige nota en `Registro de Cobertura Pendiente` y **veta `auto_merge`** si `essential=True`.
+
+## Arquitectura y Costuras Públicas
+
+- **Dominio puro ([`core/criteria.py`](../../../src/compass_factory/core/criteria.py) + [`core/models.py`](../../../src/compass_factory/core/models.py))**:
+  - `parse_verification_vehicle` / `active_acceptance_scenarios`: validan el vocabulario cerrado e impiden inventar `invariant:<id>` no registrados (tratando `mode == "off"` como cero invariantes activos).
+  - `parse_criteria_markdown` / `extract_criteria_from_context_brief`: extraen criterios en formato Discovery (`---DISCOVERY_BRIEF---`), encabezados (`### CA-x: ...`), listas en negrita (`- **CA-x · ...**`), líneas inline (`|`) y tablas Markdown junto con `Registro de Cobertura Pendiente` (incluidos encabezados numerados y marcadores vacíos `Ninguna...`/`Ningún...`), deduplican por ID y aíslan `Latest Structured Brief:` para que turnos antiguos de conversación no pisen criterios ya refinados.
+  - `merge_criteria_contracts` / `extract_criteria_from_worktree`: fusionan Discovery -> Planificador (`spec`/`explore`) por `id` limpiando cobertura pendiente obsoleta de criterios ya automatizados, y leen solo archivos `specs/**/spec.md` del worktree presentes en `changed_files` con bloqueo anti-*traversal*.
+  - `format_discovery_invariants_context` / `format_criteria_prompt_context`: inyectan el catálogo de invariantes reales y el contrato activo sin llamadas LLM extra.
+- **Discovery y Orquestación ([`core/discovery.py`](../../../src/compass_factory/core/discovery.py), [`core/orchestrator.py`](../../../src/compass_factory/core/orchestrator.py), [`workflows/*.yaml`](../../../src/compass_factory/workflows/sdd.yaml))**:
+  - **Discovery**: `start_session` y `_execute_reply` inyectan los invariantes registrados en `build_discovery_prompt`.
+  - **SDD y ODD**: `spec` y `explore` reciben invariantes + contrato inicial y persisten el contrato refinado desde stdout y/o `spec.md`; `build`/`implement` y el Auditor limpio (`code_audit`/`review`, incluso tras `REQUEST_CHANGES` sin fugar revisiones previas) reciben el contrato; `consolidate` queda excluido. `_NON_AGENT_STEP_RUNNERS` excluye `criteria_contract`, `operational_context` y `human_governance` de `attempt_counts`, `_latest_handoff_summary` (preservando intacto `Explore Stage Handoff:` en ODD) y `_capture_labels`.
+- **Gate y Evidencia ([`core/risk_gate.py`](../../../src/compass_factory/core/risk_gate.py), [`core/verification.py`](../../../src/compass_factory/core/verification.py))**:
+  - `evaluate_risk(..., criteria=...)` impide `auto_merge` (`auto_merge_allowed=False`, `requires_human_approval=True`) con `"criteria:essential-manual-only"` o `"criteria:validation-issues"` manteniendo `LOW_RISK` salvo otros disparadores; un `manual-only` con `essential=False` no bloquea `auto_merge`.
+  - `VerificationEvidence.criteria` serializa/deserializa con tolerancia a recibos históricos sin `criteria` y valores JSON `null`, reflejándose en `format_pr_evidence_markdown` y `format_evidence_compact_summary`.
+
+## Pruebas TDD
+
+- [`tests/test_criteria_core.py`](../../../tests/test_criteria_core.py), [`tests/test_criteria_risk_and_verification.py`](../../../tests/test_criteria_risk_and_verification.py) y [`tests/test_criteria_integration.py`](../../../tests/test_criteria_integration.py) (verificación cruzada con `sdd`, `odd`, `compass-odd` y `odd-no-rdd`).

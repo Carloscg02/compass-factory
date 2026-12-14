@@ -13,16 +13,19 @@ from typing import Any
 
 from compass_factory.core.acceptance import format_feedback
 from compass_factory.core.models import (
+    AcceptanceCriterion,
     AcceptanceReceipt,
     AcceptanceResult,
     CheckEvidenceItem,
     CommandCheckResult,
+    CriteriaContract,
     EvidenceArtifact,
     FileDiffDetail,
     OperationalContextReceipt,
     RiskLevel,
     TamperingReport,
     VerificationEvidence,
+    VerificationVehicleKind,
 )
 
 _TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test", "__tests__", "e2e"})
@@ -190,6 +193,7 @@ def build_verification_evidence(
     recorded_at: str | None = None,
     acceptance: AcceptanceReceipt | None = None,
     operational_context: OperationalContextReceipt | None = None,
+    criteria: CriteriaContract | None = None,
 ) -> VerificationEvidence:
     """Construct a VerificationEvidence record from check outcomes and tampering analysis."""
     normalized_checks: list[CheckEvidenceItem] = []
@@ -220,6 +224,7 @@ def build_verification_evidence(
         recorded_at=recorded_at or datetime.now(UTC).isoformat(),
         acceptance=acceptance,
         operational_context=operational_context,
+        criteria=criteria,
     )
 
 
@@ -277,6 +282,28 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
             "fingerprint": ops.fingerprint,
             "resolved_at": ops.resolved_at,
         }
+    if evidence.criteria is not None:
+        contract = evidence.criteria
+        result["criteria"] = {
+            "criteria": [
+                {
+                    "id": item.id,
+                    "criterion": item.criterion,
+                    "vehicle_kind": item.vehicle_kind.value,
+                    "vehicle_raw": item.vehicle_raw,
+                    "invariant_id": item.invariant_id,
+                    "target": item.target,
+                    "essential": item.essential,
+                    "pending_coverage": item.pending_coverage,
+                    "source_stage": item.source_stage,
+                }
+                for item in contract.criteria
+            ],
+            "pending_coverage": list(contract.pending_coverage),
+            "validation_issues": list(contract.validation_issues),
+            "source_stage": contract.source_stage,
+            "has_essential_manual_only": contract.has_essential_manual_only,
+        }
     return result
 
 
@@ -288,7 +315,11 @@ def serialize_verification_evidence(evidence: VerificationEvidence) -> str:
 def _as_str_tuple(raw: Any) -> tuple[str, ...]:
     if not isinstance(raw, list):
         return ()
-    return tuple(str(item) for item in raw)
+    return tuple(str(item) for item in raw if item is not None)
+
+
+def _safe_str(value: Any) -> str:
+    return "" if value is None else str(value)
 
 
 def _deserialize_acceptance(raw: Any) -> AcceptanceReceipt | None:
@@ -346,6 +377,48 @@ def _deserialize_operational_context(raw: Any) -> OperationalContextReceipt | No
         redactions_applied=redactions,
         fingerprint=str(raw.get("fingerprint", "")),
         resolved_at=str(raw.get("resolved_at", "")),
+    )
+
+
+def _deserialize_criteria_contract(raw: Any) -> CriteriaContract | None:
+    if not isinstance(raw, dict):
+        return None
+    items: list[AcceptanceCriterion] = []
+    raw_criteria = raw.get("criteria")
+    if isinstance(raw_criteria, list):
+        for entry in raw_criteria:
+            if not isinstance(entry, dict):
+                continue
+            raw_kind = entry.get("vehicle_kind")
+            try:
+                kind = VerificationVehicleKind(str(raw_kind))
+            except ValueError:
+                continue
+            crit_id = _safe_str(entry.get("id")).strip()
+            if not crit_id:
+                continue
+            vehicle_raw = _safe_str(entry.get("vehicle_raw")).strip() or kind.value
+            raw_inv = entry.get("invariant_id")
+            inv_id = str(raw_inv) if isinstance(raw_inv, str) and raw_inv.strip() else None
+            raw_essential = entry.get("essential")
+            items.append(
+                AcceptanceCriterion(
+                    id=crit_id,
+                    criterion=_safe_str(entry.get("criterion")),
+                    vehicle_kind=kind,
+                    vehicle_raw=vehicle_raw,
+                    invariant_id=inv_id,
+                    target=_safe_str(entry.get("target")),
+                    essential=True if raw_essential is None else bool(raw_essential),
+                    pending_coverage=_safe_str(entry.get("pending_coverage")),
+                    source_stage=_safe_str(entry.get("source_stage")),
+                )
+            )
+    return CriteriaContract(
+        criteria=tuple(items),
+        pending_coverage=_as_str_tuple(raw.get("pending_coverage")),
+        validation_issues=_as_str_tuple(raw.get("validation_issues")),
+        source_stage=_safe_str(raw.get("source_stage")),
     )
 
 
@@ -443,6 +516,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         evidence_stale=bool(data.get("evidence_stale")),
         missing_captures=_as_str_tuple(data.get("missing_captures")),
         operational_context=_deserialize_operational_context(data.get("operational_context")),
+        criteria=_deserialize_criteria_contract(data.get("criteria")),
     )
 
 
@@ -567,6 +641,21 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
             ]
         )
 
+    if evidence.criteria is not None and evidence.criteria.has_content:
+        contract = evidence.criteria
+        lines.extend(["", "### Criteria Coverage", ""])
+        for item in contract.criteria:
+            ess_tag = "essential" if item.essential else "optional"
+            target_suffix = f" (`{item.target}`)" if item.target else ""
+            safe_criterion = item.criterion.replace("\n", " ").strip()
+            lines.append(
+                f"- `{item.id}` (`{item.vehicle_raw}`{target_suffix}, {ess_tag}): {safe_criterion}"
+            )
+        if contract.pending_coverage:
+            lines.append("- **Pending Coverage**: " + "; ".join(contract.pending_coverage))
+        if contract.auto_merge_veto_reason:
+            lines.append(f"- **Auto-Merge Veto**: `{contract.auto_merge_veto_reason}`")
+
     return "\n".join(lines)
 
 
@@ -610,6 +699,19 @@ def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> st
         parts.append(f"risk={evidence.risk_level.value}")
     if evidence.artifacts:
         parts.append(f"artifacts={len(evidence.artifacts)}")
+    if evidence.criteria is not None and evidence.criteria.has_content:
+        contract = evidence.criteria
+        crit_part = f"criteria={len(contract.criteria)}"
+        manual_veto_count = sum(
+            1
+            for item in contract.criteria
+            if item.essential and item.vehicle_kind is VerificationVehicleKind.MANUAL_ONLY
+        )
+        if manual_veto_count:
+            crit_part += f" (manual_veto={manual_veto_count})"
+        elif contract.validation_issues:
+            crit_part += f" (issues={len(contract.validation_issues)})"
+        parts.append(crit_part)
     return " | ".join(parts)
 
 

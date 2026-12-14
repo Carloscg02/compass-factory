@@ -22,6 +22,7 @@
 - **[`handoff.md`](handoff.md)** - Estado del turno actual y siguiente paso inmediato (maximo 30 lineas).
 - **[`decisions/index.md`](decisions/index.md)** - Sub-indice de decisiones tecnicas irreversibles (ADRs). Consultar solo ante decisiones arquitectonicas.
 - [Contexto operativo bajo demanda](modules/operational-context.md) — Spec 24: resolución selectiva por proyecto, entorno y etapa, barrera global/repo en `CascadeConfigLoader`, sondas saneadas `SubprocessOperationalProbe` e inyección en Discovery, SDD y ODD (0 LLM extra).
+- [Contrato de criterios observables](modules/criteria-contract.md) — Spec 25: vocabulario cerrado de 5 vehículos (`existing-test`, `new-seam-test`, `invariant:<id>`, `visual-check`, `manual-only`), inyección sin LLM extra en Discovery/SDD/ODD, veto `auto_merge` en `RiskGate` por `manual-only` esencial y `VerificationEvidence.criteria`.
 - **[`backlog.md`](backlog.md)** - Backlog operativo canónico compatible con `factory backlog import`/`export` y la vista **Backlog** de la PWA `kband`.
 - **[`deferred.md`](deferred.md)** - Ideas pospuestas/diferidas sin compromiso (p. ej. *Holdout Scenarios*, `high_risk_checks`). Consultar **solo bajo demanda** cuando el usuario pida retomarlas.
 - **`../PRIVATE_LOCAL.md`** *(opcional, solo local en `.gitignore`)* - Datos privados de infraestructura personal (acceso SSH/IP de la VPS, topología real desplegada en `systemd`/Caddy/Cloudflare/firewall para tareas de CI/CD, servicios coexistentes y repos personales) e índice de guías locales en `guides/`.
@@ -83,6 +84,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 - [x] **23 · [Evidencia visual móvil](../../specs/23-evidencia-visual/spec.md)** · [Selección, vigencia y límites](modules/multimedia-evidence-and-artifact-store.md#4-capturas-móviles-vinculadas-al-recibo--spec-23).
 
 - [x] **24 · [Contexto operativo bajo demanda](../../specs/24-contexto-operativo-bajo-demanda/spec.md)** · Resolución selectiva por proyecto/entorno/etapa, frontera global/repo, sondas saneadas, redacción anti-fugas, trazabilidad en Discovery/SDD/ODD y `VerificationEvidence.operational_context` ([ficha](modules/operational-context.md)).
+
+- [x] **25 · [Contrato de criterios observables](../../specs/25-contrato-criterios-discovery-planificador/spec.md)** · Vocabulario cerrado de 5 vehículos (`existing-test`, `new-seam-test`, `invariant:<id>`, `visual-check`, `manual-only`), inyección y extracción en Discovery/SDD/ODD con 0 LLM extra, veto `auto_merge` en `RiskGate` por `manual-only` esencial y `VerificationEvidence.criteria` ([ficha](modules/criteria-contract.md)).
 
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 

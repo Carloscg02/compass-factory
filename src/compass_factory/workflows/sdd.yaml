@@ -13,6 +13,9 @@ stages:
     max_retries: 2
     prompt_instructions: >-
       Instructions: Analyze the repository and task goal. Outline the design/spec briefly.
+      Bind each observable criterion to one closed verification vehicle (existing-test,
+      new-seam-test, invariant:<id>, visual-check, or manual-only) with essential flag and
+      record uncovered gaps under `Registro de Cobertura Pendiente`.
       Do NOT modify production code or mark tasks as [x] without observed test output.
   - id: build
     kind: agent

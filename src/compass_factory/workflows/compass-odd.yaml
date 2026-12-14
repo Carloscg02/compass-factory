@@ -20,6 +20,9 @@ stages:
       Include your concise exploration map and an explicit `## Allowed edit surfaces` section listing
       the exact files/directories the implementer may edit. Do NOT impose formal SDD ceremony unless
       real business/ADR uncertainty requires a human decision.
+      Bind each observable criterion to one closed verification vehicle (existing-test,
+      new-seam-test, invariant:<id>, visual-check, or manual-only) and record gaps under
+      `Registro de Cobertura Pendiente`.
   - id: implement
     kind: agent
     enabled: true

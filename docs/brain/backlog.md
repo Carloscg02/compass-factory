@@ -68,14 +68,9 @@ Implementado en Spec 17 (`BacklogStorePort`, `BacklogService`, `docs/brain/backl
 <!-- key: phase-bloque-2-verificacion-criterio -->
 Completar el cimiento portable de verificación por tarea junto con `contexto-operativo-bajo-demanda`, `retry-tareas-failed-desde-etapa` y el trabajo hermano en `compass-harness` (fix del parser `### [x]` en `compass check`, contrato compartido de criterios y `docs/brain/operational-context.md`).
 
-### [P1] Contrato de criterios y vehículo en Discovery, SDD y ODD [OPEN]
+### [P1] Contrato de criterios y vehículo en Discovery, SDD y ODD [DONE]
 <!-- key: contrato-criterios-discovery-planificador -->
-Consumir el formato único de criterios observables y vehículo de verificación definido en `compass-harness` (`existing-test`, `new-seam-test`, `invariant:<id>`, `visual-check`, `manual-only`) desde `DiscoveryService`, `spec` (SDD) y `explore` (ODD), manteniendo cero llamadas LLM adicionales.
-
-Criterios de aceptación propuestos:
-1. Discovery propone 2–4 criterios binarios observables con su vehículo explícito en `---DISCOVERY_BRIEF---`; `spec` y `explore` los completan y validan también en tareas lanzadas sin Discovery.
-2. Reutilizar tests existentes cuando ya demuestren el criterio y exigir tests nativos en costuras públicas (`pytest`, `Vitest`, `Playwright`) cuando falten, reservando `Spec 22` para invariantes duraderos.
-3. Registrar de forma explícita cualquier requisito esencial sin prueba automática (`manual-only`) para impedir `auto_merge`, sin bloquear toda la tarea por preferencias estéticas menores.
+Implementado en Spec 25 (`25-contrato-criterios-discovery-planificador`, auditada `APPROVED` en Neon): vocabulario cerrado (`existing-test`, `new-seam-test`, `invariant:<id>`, `visual-check`, `manual-only`) e inyección determinista en `DiscoveryService`, `spec` (`sdd`) y `explore` (`odd`, `compass-odd`, `odd-no-rdd`) con 0 llamadas LLM extra, propagación a `build`/`implement` y Auditor limpio, preservación del handoff ODD, veto `auto_merge` en `RiskGate` por `manual-only` esencial o incidencias de validación, y persistencia retrocompatible en `VerificationEvidence.criteria`. Ver [ficha](modules/criteria-contract.md).
 
 ### [P1] Auditoría del diff de tests y comprobación Base-Red en shadow [OPEN]
 <!-- key: auditoria-tests-y-base-red -->

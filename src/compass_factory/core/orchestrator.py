@@ -14,6 +14,15 @@ from typing import Any
 
 from compass_factory.core.acceptance import fingerprint, format_feedback, select_scenarios
 from compass_factory.core.acceptance_gate import AcceptanceGate, needs_operator, public_criteria
+from compass_factory.core.criteria import (
+    active_acceptance_scenarios,
+    extract_criteria_from_context_brief,
+    extract_criteria_from_worktree,
+    format_criteria_prompt_context,
+    format_discovery_invariants_context,
+    merge_criteria_contracts,
+    parse_criteria_markdown,
+)
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     extract_decision_context_from_texts,
@@ -32,6 +41,7 @@ from compass_factory.core.fsm import (
 )
 from compass_factory.core.models import (
     AcceptanceReceipt,
+    CriteriaContract,
     EvidenceArtifact,
     FactoryConfig,
     HumanDecisionPrompt,
@@ -139,13 +149,20 @@ def _load_worktree_decision_context(worktree_path: Path) -> str | None:
     return extract_decision_context_from_texts(decisions_md, architecture_md, max_chars=2000)
 
 
+_NON_AGENT_STEP_RUNNERS: frozenset[str] = frozenset(
+    {"human_governance", "operational_context", "criteria_contract"}
+)
+
+
 def _latest_handoff_summary(
     steps: Sequence[StepRunRecord],
     stage_map: Mapping[str, PipelineStageConfig],
 ) -> str | None:
-    """Return the latest successful handoff summary emitted by a handoff_output stage."""
+    """Return the latest successful handoff summary emitted by a handoff_output agent stage."""
     latest: str | None = None
     for step in steps:
+        if step.runner in _NON_AGENT_STEP_RUNNERS:
+            continue
         stage_cfg = stage_map.get(step.stage_id)
         if (
             stage_cfg is not None
@@ -170,6 +187,11 @@ def _resolve_stage_operational_role(stage: PipelineStageConfig) -> str | None:
     return None
 
 
+def _resolve_stage_criteria_role(stage: PipelineStageConfig) -> str | None:
+    """Map a pipeline stage to its criteria contract injection role or None."""
+    return _resolve_stage_operational_role(stage)
+
+
 def build_stage_prompt(
     stage: PipelineStageConfig,
     task: TaskRecord,
@@ -179,6 +201,7 @@ def build_stage_prompt(
     rdd_review_plan: RddReviewPlan | None = None,
     verification_context: str | None = None,
     operational_context: str | None = None,
+    criteria_context: str | None = None,
 ) -> str:
     """Construct a contextual prompt for an AGENT pipeline stage."""
     decision_gate = is_decision_gate_stage(stage)
@@ -250,6 +273,8 @@ def build_stage_prompt(
         lines.extend(["", f"Decision & Architecture Context:\n{decision_context.strip()}"])
     if operational_context and operational_context.strip():
         lines.extend(["", operational_context.strip()])
+    if criteria_context and criteria_context.strip():
+        lines.extend(["", criteria_context.strip()])
     if task.context_brief and task.context_brief.strip() and should_inject_context_brief(stage):
         lines.extend(["", f"Agreed Pre-Spec Discovery Brief:\n{task.context_brief.strip()}"])
     if handoff_context and handoff_context.strip() and not stage.handoff_output:
@@ -558,7 +583,7 @@ class SddPipelineOrchestrator:
         attempts = sum(
             1 for step in self._store.list_step_runs(task_id)
             if step.stage_id == current_stage
-            and step.runner not in {"human_governance", "operational_context"}
+            and step.runner not in _NON_AGENT_STEP_RUNNERS
         )
         exc_report = format_exception_report(
             task_id=task_id,
@@ -1043,7 +1068,7 @@ class SddPipelineOrchestrator:
         attempt_counts: Counter[str] = Counter(
             step.stage_id
             for step in prior_steps
-            if step.runner not in {"human_governance", "operational_context"}
+            if step.runner not in _NON_AGENT_STEP_RUNNERS
         )
         last_feedback_idx = max(
             (
@@ -1353,6 +1378,70 @@ class SddPipelineOrchestrator:
                 ),
             )
 
+    def _resolve_existing_criteria_contract(
+        self,
+        task: TaskRecord,
+        available_invariants: tuple[str, ...],
+    ) -> CriteriaContract | None:
+        fresh = self._store.get_task(task.task_id) or task
+        existing = self._load_task_evidence(fresh)
+        if existing is not None and existing.criteria is not None and existing.criteria.has_content:
+            return existing.criteria
+        if fresh.context_brief and fresh.context_brief.strip():
+            parsed = extract_criteria_from_context_brief(
+                fresh.context_brief,
+                available_invariants=available_invariants,
+            )
+            if parsed.has_content:
+                return parsed
+        return None
+
+    def _record_criteria_contract_evidence(
+        self,
+        task: TaskRecord,
+        stage_id: str,
+        criteria_role: str,
+        contract: CriteriaContract,
+    ) -> None:
+        """Persist VerificationEvidence.criteria and a non-LLM criteria_contract step trace."""
+        fresh = self._store.get_task(task.task_id) or task
+        existing = self._load_task_evidence(fresh)
+        updated = (
+            build_verification_evidence(
+                stage_id=stage_id,
+                criteria=contract,
+            )
+            if existing is None
+            else replace(existing, criteria=contract)
+        )
+        self._save_task_evidence(task.task_id, updated)
+
+        prior_steps = [
+            s
+            for s in self._store.list_step_runs(task.task_id)
+            if s.runner == "criteria_contract"
+        ]
+        summary = (
+            f"criteria={len(contract.criteria)} "
+            f"essential_manual_only={int(contract.has_essential_manual_only)} "
+            f"pending={len(contract.pending_coverage)} "
+            f"issues={len(contract.validation_issues)}"
+        )
+        if not prior_steps or (prior_steps[-1].summary or "") != summary:
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id=stage_id,
+                    role=criteria_role,
+                    runner="criteria_contract",
+                    model=None,
+                    attempt=len(prior_steps) + 1,
+                    exit_code=0,
+                    status="success",
+                    summary=summary,
+                ),
+            )
+
     def _run_agent_stage(
         self,
         *,
@@ -1465,6 +1554,37 @@ class SddPipelineOrchestrator:
             latest_evidence = self._load_task_evidence(fresh_task)
             verification_context = format_auditor_verification_context(latest_evidence, tampering)
 
+        active_scenarios = active_acceptance_scenarios(config.acceptance)
+        available_invariant_ids = tuple(s.id for s in active_scenarios)
+        criteria_role = _resolve_stage_criteria_role(stage)
+        existing_criteria = (
+            self._resolve_existing_criteria_contract(task, available_invariant_ids)
+            if criteria_role is not None
+            else None
+        )
+        criteria_parts: list[str] = []
+        if criteria_role == "planner":
+            criteria_parts.append(format_discovery_invariants_context(active_scenarios))
+            if existing_criteria is not None and existing_criteria.has_content:
+                criteria_parts.append(
+                    format_criteria_prompt_context(
+                        existing_criteria, auditor=False, stage_role="planner"
+                    )
+                )
+        elif (
+            criteria_role in {"builder", "auditor"}
+            and existing_criteria is not None
+            and existing_criteria.has_content
+        ):
+            criteria_parts.append(
+                format_criteria_prompt_context(
+                    existing_criteria,
+                    auditor=(criteria_role == "auditor"),
+                    stage_role=criteria_role,
+                )
+            )
+        criteria_context = "\n\n".join(criteria_parts) if criteria_parts else None
+
         prompt = build_stage_prompt(
             stage,
             task,
@@ -1474,6 +1594,7 @@ class SddPipelineOrchestrator:
             rdd_review_plan=rdd_plan,
             verification_context=verification_context,
             operational_context=operational_context_text,
+            criteria_context=criteria_context,
         )
         prompt += public_criteria(config.acceptance, auditor=audit_mode)
         if stage.role == "builder" and not stage.read_only:
@@ -1615,6 +1736,33 @@ class SddPipelineOrchestrator:
                     awaiting, "task_awaiting_approval", reason, evidence=latest_evidence
                 )
                 return outcome, None, awaiting, None
+        if outcome == StageOutcome.SUCCESS and criteria_role == "planner":
+            output_contract = parse_criteria_markdown(
+                result.output,
+                source_stage=stage.id,
+                available_invariants=available_invariant_ids,
+            )
+            worktree_contract: CriteriaContract | None = None
+            if not stage.read_only:
+                try:
+                    changed_files, _add, _del = self._worktree_manager.inspect_diff(
+                        worktree_path, base_ref=base_ref
+                    )
+                except WorktreeError:
+                    changed_files = []
+                worktree_contract = extract_criteria_from_worktree(
+                    worktree_path,
+                    changed_files,
+                    stage_id=stage.id,
+                    available_invariants=available_invariant_ids,
+                )
+            planner_contract = merge_criteria_contracts(output_contract, worktree_contract)
+            merged_contract = merge_criteria_contracts(existing_criteria, planner_contract)
+            if merged_contract.has_content:
+                self._record_criteria_contract_evidence(
+                    task, stage.id, criteria_role, merged_contract
+                )
+
         pending_decision: HumanDecisionPrompt | None = None
         if outcome == StageOutcome.SUCCESS and is_decision_gate_stage(stage):
             decision_outcome, parsed_decision = parse_spec_decision(result.output)
@@ -1719,7 +1867,16 @@ class SddPipelineOrchestrator:
     def _capture_labels(self, task: TaskRecord) -> tuple[str, ...]:
         """Resolve explicit mobile selections, with task requests taking priority."""
         steps = reversed(self._store.list_step_runs(task.task_id))
-        builder = next((s for s in steps if s.role == "builder" and s.status == "success"), None)
+        builder = next(
+            (
+                s
+                for s in steps
+                if s.role == "builder"
+                and s.status == "success"
+                and s.runner not in _NON_AGENT_STEP_RUNNERS
+            ),
+            None,
+        )
         selection = task.title + " " + ((builder.summary or "") if builder else "")
         labels = re.findall(r"\[capture:([a-z0-9][a-z0-9-]{0,63})\]", selection)
         return tuple(dict.fromkeys(labels))[:2]
@@ -1828,6 +1985,12 @@ class SddPipelineOrchestrator:
             receipt = self._observe_acceptance(task, config, worktree_path, stage.id)
             if config.acceptance.mode == "enforce" and receipt.status != "pass":
                 passed, exit_code, failure = False, 1, format_feedback(receipt)
+        active_invariant_ids = tuple(s.id for s in active_acceptance_scenarios(config.acceptance))
+        command_criteria = (
+            prior_evidence.criteria
+            if prior_evidence is not None and prior_evidence.criteria is not None
+            else self._resolve_existing_criteria_contract(fresh_task, active_invariant_ids)
+        )
         evidence = build_verification_evidence(
             stage_id=stage.id,
             checks=report.results,
@@ -1838,6 +2001,7 @@ class SddPipelineOrchestrator:
             operational_context=(
                 prior_evidence.operational_context if prior_evidence is not None else None
             ),
+            criteria=command_criteria,
         )
         evidence = replace(
             evidence,
@@ -1884,14 +2048,21 @@ class SddPipelineOrchestrator:
             worktree_path, base_ref=base_ref
         )
         tampering = self._inspect_tampering(worktree_path, base_ref)
+        prior_evidence = self._invalidate_evidence(task, worktree_path)
+        active_invariant_ids = tuple(s.id for s in active_acceptance_scenarios(config.acceptance))
+        active_criteria = (
+            prior_evidence.criteria
+            if prior_evidence is not None and prior_evidence.criteria is not None
+            else self._resolve_existing_criteria_contract(task, active_invariant_ids)
+        )
         evaluation = evaluate_risk(
             changed_files=changed_files,
             added_lines=added_lines,
             deleted_lines=deleted_lines,
             policy=config.risk_policy,
             tampering=tampering,
+            criteria=active_criteria,
         )
-        prior_evidence = self._invalidate_evidence(task, worktree_path)
         merged_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
         if self._artifact_store is not None:
             capture_fn = getattr(self._worktree_manager, "capture_unified_diff", None)
@@ -1916,6 +2087,7 @@ class SddPipelineOrchestrator:
                 risk_level=evaluation.level,
                 triggered_risk_rules=evaluation.triggered_rules,
                 artifacts=merged_artifacts,
+                criteria=active_criteria,
             )
         else:
             evidence = build_verification_evidence(
@@ -1925,6 +2097,7 @@ class SddPipelineOrchestrator:
                 risk_level=evaluation.level,
                 triggered_risk_rules=evaluation.triggered_rules,
                 artifacts=merged_artifacts,
+                criteria=active_criteria,
             )
         self._save_task_evidence(task.task_id, evidence)
 

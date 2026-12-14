@@ -636,6 +636,63 @@ class OperationalContextBundle:
         return bool(self.selected_sheets or self.facts or self.issues or self.discovery_deltas)
 
 
+class VerificationVehicleKind(StrEnum):
+    """Closed verification vehicle taxonomy shared across Discovery, SDD, and ODD."""
+
+    EXISTING_TEST = "existing-test"
+    NEW_SEAM_TEST = "new-seam-test"
+    INVARIANT = "invariant"
+    VISUAL_CHECK = "visual-check"
+    MANUAL_ONLY = "manual-only"
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptanceCriterion:
+    """Single observable acceptance criterion bound to a closed verification vehicle."""
+
+    id: str
+    criterion: str
+    vehicle_kind: VerificationVehicleKind
+    vehicle_raw: str
+    invariant_id: str | None = None
+    target: str = ""
+    essential: bool = True
+    pending_coverage: str = ""
+    source_stage: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CriteriaContract:
+    """Structured contract of observable criteria and pending coverage gaps."""
+
+    criteria: tuple[AcceptanceCriterion, ...] = ()
+    pending_coverage: tuple[str, ...] = ()
+    validation_issues: tuple[str, ...] = ()
+    source_stage: str = ""
+
+    @property
+    def has_content(self) -> bool:
+        """Return True when any criteria, pending coverage notes, or issues exist."""
+        return bool(self.criteria or self.pending_coverage or self.validation_issues)
+
+    @property
+    def has_essential_manual_only(self) -> bool:
+        """Return True if any essential criterion relies on manual-only verification."""
+        return any(
+            item.essential and item.vehicle_kind is VerificationVehicleKind.MANUAL_ONLY
+            for item in self.criteria
+        )
+
+    @property
+    def auto_merge_veto_reason(self) -> str | None:
+        """Return deterministic risk rule name when criteria forbid auto_merge."""
+        if self.has_essential_manual_only:
+            return "criteria:essential-manual-only"
+        if self.validation_issues:
+            return "criteria:validation-issues"
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class FactoryConfig:
     """Effective resolved configuration for a target repository."""
@@ -1004,6 +1061,7 @@ class VerificationEvidence:
     evidence_stale: bool = False
     missing_captures: tuple[str, ...] = ()
     operational_context: OperationalContextReceipt | None = None
+    criteria: CriteriaContract | None = None
 
 
 @dataclass(frozen=True, slots=True)

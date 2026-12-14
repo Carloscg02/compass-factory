@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import PurePosixPath
 
 from compass_factory.core.models import (
+    CriteriaContract,
     RddReviewPlan,
     RddReviewTier,
     RiskEvaluation,
@@ -48,6 +49,7 @@ def evaluate_risk(
     deleted_lines: int,
     policy: RiskPolicyConfig,
     tampering: TamperingReport | None = None,
+    criteria: CriteriaContract | None = None,
 ) -> RiskEvaluation:
     """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""
     normalized_files = tuple(
@@ -57,23 +59,31 @@ def evaluate_risk(
     safe_deleted = max(0, deleted_lines)
     total_diff_lines = safe_added + safe_deleted
 
-    triggered: list[str] = []
+    risk_triggered: list[str] = []
     for file_path in normalized_files:
         for pattern in policy.protected_paths:
             if _matches_protected_path(file_path, pattern):
-                triggered.append(f"protected_path:{pattern}:{file_path}")
+                risk_triggered.append(f"protected_path:{pattern}:{file_path}")
 
     if total_diff_lines > policy.max_diff_lines:
-        triggered.append(f"max_diff_lines:{total_diff_lines}>{policy.max_diff_lines}")
+        risk_triggered.append(f"max_diff_lines:{total_diff_lines}>{policy.max_diff_lines}")
 
     if tampering is not None and tampering.flagged:
         if tampering.reasons:
             for reason in tampering.reasons:
-                triggered.append(f"test_tampering:{reason}")
+                risk_triggered.append(f"test_tampering:{reason}")
         else:
-            triggered.append("test_tampering:flagged")
+            risk_triggered.append("test_tampering:flagged")
 
-    if triggered:
+    criteria_rules: list[str] = []
+    if criteria is not None:
+        if criteria.has_essential_manual_only:
+            criteria_rules.append("criteria:essential-manual-only")
+        if criteria.validation_issues:
+            criteria_rules.append("criteria:validation-issues")
+    all_triggered = [*risk_triggered, *criteria_rules]
+
+    if risk_triggered:
         return RiskEvaluation(
             level=RiskLevel.HIGH_RISK,
             requires_human_approval=True,
@@ -82,7 +92,19 @@ def evaluate_risk(
             added_lines=safe_added,
             deleted_lines=safe_deleted,
             total_diff_lines=total_diff_lines,
-            triggered_rules=tuple(triggered),
+            triggered_rules=tuple(all_triggered),
+        )
+
+    if criteria_rules:
+        return RiskEvaluation(
+            level=RiskLevel.LOW_RISK,
+            requires_human_approval=True,
+            auto_merge_allowed=False,
+            changed_files=normalized_files,
+            added_lines=safe_added,
+            deleted_lines=safe_deleted,
+            total_diff_lines=total_diff_lines,
+            triggered_rules=tuple(criteria_rules),
         )
 
     return RiskEvaluation(

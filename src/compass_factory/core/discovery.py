@@ -14,6 +14,10 @@ from typing import Any
 
 import yaml
 
+from compass_factory.core.criteria import (
+    active_acceptance_scenarios,
+    format_discovery_invariants_context,
+)
 from compass_factory.core.decision_gate import sanitize_mobile_links
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import (
@@ -87,6 +91,7 @@ def build_discovery_prompt(
     *,
     extra_prompt_instructions: str | None = None,
     operational_context: str | None = None,
+    available_invariants: str | None = None,
 ) -> str:
     """Build a read-only conversational discovery prompt tailored for mobile review."""
     lines = [
@@ -133,6 +138,8 @@ def build_discovery_prompt(
     ]
     if extra_prompt_instructions and extra_prompt_instructions.strip():
         lines.extend(["", f"Additional Context Instructions:\n{extra_prompt_instructions.strip()}"])
+    if available_invariants and available_invariants.strip():
+        lines.extend(["", available_invariants.strip()])
     if operational_context and operational_context.strip():
         lines.extend(["", operational_context.strip()])
     lines.extend(["", f"Initial Idea:\n{initial_idea.strip()}"])
@@ -609,6 +616,9 @@ class DiscoveryService:
             config=config,
             allow_probes=True,
         )
+        invariants_prompt = format_discovery_invariants_context(
+            active_acceptance_scenarios(config.acceptance)
+        )
         prompt = build_discovery_prompt(
             repo_path=resolved_repo,
             initial_idea=cleaned_idea,
@@ -616,6 +626,7 @@ class DiscoveryService:
             user_message=cleaned_idea,
             extra_prompt_instructions=extra_prompt_instructions,
             operational_context=ops_prompt,
+            available_invariants=invariants_prompt,
         )
         try:
             result = self._run_read_only_turn(
@@ -718,6 +729,9 @@ class DiscoveryService:
             config=config,
             allow_probes=True,
         )
+        invariants_prompt = format_discovery_invariants_context(
+            active_acceptance_scenarios(config.acceptance)
+        )
         prompt = build_discovery_prompt(
             repo_path=repo_path,
             initial_idea=session.initial_idea,
@@ -725,6 +739,7 @@ class DiscoveryService:
             user_message=cleaned_msg,
             extra_prompt_instructions=self._resolve_session_extra_instructions(session),
             operational_context=ops_prompt,
+            available_invariants=invariants_prompt,
         )
         try:
             result = self._run_read_only_turn(
