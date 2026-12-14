@@ -56,3 +56,7 @@ Antes de marcar cualquier tarea de UI como `[x]` en `tasks.md`, el subagente con
 1. **Semantic Accessibility Tree (`ariaSnapshot` / DOM Roles)**: Capturar el arbol semantico (`await page.locator('body').ariaSnapshot()` o equivalente en `egolite`/MCP) confirmando que existen los headings en jerarquia (`h1 -> h2`), botones/inputs con etiqueta accesible y los estados requeridos.
 2. **Responsive Viewport & Overflow Check (`375x812` Mobile y `1280x800` Desktop)**: Evaluar en ambos tamanos de ventana que `document.documentElement.scrollWidth <= document.documentElement.clientWidth` (cero desbordamiento horizontal roto ni solapamientos).
 3. **Zero Runtime / Console Errors**: Confirmar 0 errores en `page.on('pageerror')` y `console.error` al renderizar la vista.
+
+### 5.3 Capturas Selectivas para `visual-check` (`COMPASS_ARTIFACTS_DIR`)
+- Cuando un criterio de aceptacion declare el vehiculo `visual-check` y la variable de entorno `COMPASS_ARTIFACTS_DIR` este definida, guardar 1 o 2 capturas selectivas del estado solicitado dentro de ese directorio, evitando capturar datos privados, tokens o credenciales.
+- Cuando `COMPASS_ARTIFACTS_DIR` no exista, omitir el guardado de capturas y continuar el flujo normal de inspeccion DOM sin error ni creacion de directorios residuales.

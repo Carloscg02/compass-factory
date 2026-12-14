@@ -10,8 +10,8 @@
   - Crear `src/compass_factory/ports/artifact_store.py` (`ArtifactStorePort`, `ArtifactStoreError`, `ArtifactSecurityError`, `ArtifactNotFoundError`) e implementar `src/compass_factory/adapters/local_artifact_store.py` (`LocalArtifactStore` con anti-traversal, cuotas, recolección segura de PNG/WebP/JPG/MP4/WebM, staging, `diff.patch` truncado y borrado selectivo de media).
   - Crear suite TDD `tests/test_artifact_store_and_config.py`.
 
+  - **Prueba Observada**:
   ```text
-  Prueba Observada:
   $ .venv/bin/pytest tests/test_artifact_store_and_config.py tests/test_config_loader.py && .venv/bin/ruff check src/compass_factory/core/models.py src/compass_factory/adapters/config_loader.py src/compass_factory/ports/artifact_store.py src/compass_factory/adapters/local_artifact_store.py tests/test_artifact_store_and_config.py
   tests/test_artifact_store_and_config.py ..................               [ 75%]
   tests/test_config_loader.py ......                                       [100%]
@@ -25,8 +25,8 @@
   - Añadir `merge_evidence_artifacts` (y formateo limpio de artefactos) en `src/compass_factory/core/verification.py`.
   - Crear suite TDD `tests/test_diff_and_checker_artifacts.py`.
 
+  - **Prueba Observada**:
   ```text
-  Prueba Observada:
   $ .venv/bin/pytest tests/test_diff_and_checker_artifacts.py tests/test_subprocess_checker.py tests/test_git_worktree.py tests/test_verification_core.py tests/test_verification_adapters.py && .venv/bin/ruff check src/compass_factory/ports/deterministic_checker.py src/compass_factory/adapters/subprocess_checker.py src/compass_factory/ports/worktree_manager.py src/compass_factory/adapters/git_worktree.py src/compass_factory/core/verification.py tests/test_diff_and_checker_artifacts.py
   tests/test_diff_and_checker_artifacts.py ...                             [ 11%]
   tests/test_subprocess_checker.py ..                                      [ 19%]
@@ -43,8 +43,8 @@
   - Cablear `LocalArtifactStore` en `src/compass_factory/cli.py`, añadir subcomando *thin client* `factory artifacts <task-id> [--json]`, enriquecer `factory status <task-id> [--json]` y reportar artefactos podados en `factory prune`.
   - Crear suite TDD `tests/test_orchestrator_hygiene_and_cli_artifacts.py`.
 
+  - **Prueba Observada**:
   ```text
-  Prueba Observada:
   $ .venv/bin/pytest tests/test_orchestrator_hygiene_and_cli_artifacts.py tests/test_worktree_hygiene_and_prune.py tests/test_orchestrator_verification_evidence.py tests/test_cli_commands.py tests/test_cli_orchestrator.py && .venv/bin/ruff check src/compass_factory/core/orchestrator.py src/compass_factory/core/hygiene.py src/compass_factory/cli.py tests/test_orchestrator_hygiene_and_cli_artifacts.py
   tests/test_orchestrator_hygiene_and_cli_artifacts.py .....               [ 31%]
   tests/test_worktree_hygiene_and_prune.py ..                              [ 43%]
@@ -58,8 +58,8 @@
 - [x] **T4 — Verificación Global y Barrera de Calidad (`pytest`, `ruff check`, `compass check`)**
   - Ejecutar la suite completa `pytest`, `ruff check src tests` y `compass check`, confirmando `0` errores y cero regresiones en Specs 01–12.
 
+  - **Prueba Observada**:
   ```text
-  Prueba Observada:
   $ .venv/bin/pytest && .venv/bin/ruff check src tests && PATH="$HOME/.local/bin:$PATH" compass check
   ============================= 330 passed in 21.50s =============================
   All checks passed!

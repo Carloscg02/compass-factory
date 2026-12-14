@@ -27,3 +27,5 @@ Guia al agente en la negociacion arquitectonica y estructuracion inicial para `c
 - **Consolidacion de Contratos UI y Archivos Legacy en Brownfield**:
   - Si existe un `DESIGN.md` en la raiz del proyecto, sintetiza sus tokens, tipografia y reglas en `docs/brain/design.md` (`<= 80` lineas) durante el onboarding para que el contrato UI quede activo en el Cerebro.
   - Si existen archivos de arneses antiguos (`agents.md` en minusculas, `SDD-WoW.md`, `.agent/`), advierte al usuario y consolida su conocimiento util en el nuevo Cerebro para no dejar dos routers contradictorios (`AGENTS.md` vs `agents.md`).
+- **Contexto Operativo Bajo Demanda (`docs/brain/operations/index.md`)**:
+  - Solo si el proyecto tiene requisitos reales de despliegue, servicios o topologia por entorno, enlaza en una sola linea desde `docs/brain/index.md` hacia `docs/brain/operations/index.md` (aislamiento O(1)) y documenta fichas por entorno/capacidad sin credenciales ni rutas privadas locales.
