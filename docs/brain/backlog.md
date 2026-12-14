@@ -45,15 +45,9 @@ Criterios de aceptación propuestos
 4. Ante datos necesarios ausentes, contradictorios o caducados, verificar con una fuente autorizada o pedir aclaración antes de fijar la spec. Un ejemplo de documentación nunca debe convertirse por defecto en un hecho de producción.
 5. Probar con dos proyectos y entornos simulados, un endpoint documentado distinto del observado, un dato obsoleto y una tarea UI sin necesidad de infraestructura. Verificar selección, aislamiento, trazabilidad y límites de contexto en SDD y ODD. Consultar docs/brain/modules/operational-context.md.
 
-### [P1] Captura automática de evidencias visuales (COMPASS_ARTIFACTS_DIR) en tareas UI [OPEN]
+### [P1] Captura automática de evidencias visuales (COMPASS_ARTIFACTS_DIR) en tareas UI [DONE]
 <!-- key: captura-automatica-evidencias-visuales-ui -->
-Problema observado (`task-41bae11485`): aunque la tarea modificó `TaskHeader.tsx` y pasó `test:e2e`, en `artifacts` solo se guardó `diff.patch` sin ninguna imagen por dos causas:
-1. `ArtifactsConfig.scan_dirs` solo escanea en raíz (`test-results`, `playwright-report`, `artifacts`), pero el frontend en `web/` escribe en `web/test-results/`.
-2. El prompt del `builder` no le indica usar `COMPASS_ARTIFACTS_DIR` para generar capturas de los cambios visuales nuevos.
-
-Objetivo:
-- Incluir `web/test-results` en `scan_dirs` (o vía `factory.yaml` del repo) y hacer que `agentEyes.ts` / Playwright exporte capturas a `process.env.COMPASS_ARTIFACTS_DIR` cuando esté definido.
-- Instruir en el prompt de `implement`/`build` (cuando `e2e_cmd` esté activo y se toque UI) a añadir/actualizar un test E2E que guarde capturas de las vistas modificadas en `$COMPASS_ARTIFACTS_DIR` para verlas automáticamente en la pestaña **Evidencias** de la PWA.
+Implementado en Spec 23 ([PR #4](https://github.com/Carloscg02/compass-factory/pull/4), `c4ffe93`): `smoke-real.spec.ts` sobre build limpio y servidor real, `captureMobileEvidence` acotado a etiquetas explícitas en `COMPASS_ARTIFACTS_DIR`, vinculación por SHA-256/`candidate_digest`/`build_digest` en recibo y API (`200`/`206`/`304`/`409`), e invalidación de evidencia desactualizada en `EvidenceTab`.
 
 ### [P2] Revisión legible en la PWA (ThreadTab) [OPEN]
 <!-- key: revision-legible-pwa-threadtab -->
@@ -76,3 +70,69 @@ Implementado en Spec 16 (`DockerChecker`, `VerifyDockerConfig`, `docker/Dockerfi
 ### [P0] Backlog integrado, Fases/Specs y puerta a Discovery/Fábrica [DONE]
 <!-- key: spec-17-backlog-management -->
 Implementado en Spec 17 (`BacklogStorePort`, `BacklogService`, `docs/brain/backlog.md` import/export, CLI `factory backlog`, REST `/api/backlog/*`, 4.º espacio `Backlog` en PWA `kband` e integración bidireccional con `Discovery` y desglose `---BACKLOG_SPLIT---`).
+
+## Phase: [P1] Bloque 2 · Verificación por criterio, contraste de tests y Base-Red [OPEN]
+<!-- key: phase-bloque-2-verificacion-criterio -->
+Completar el cimiento portable de verificación por tarea junto con `contexto-operativo-bajo-demanda`, `retry-tareas-failed-desde-etapa` y el trabajo hermano en `compass-harness` (fix del parser `### [x]` en `compass check`, contrato compartido de criterios y `docs/brain/operational-context.md`).
+
+### [P1] Contrato de criterios y vehículo en Discovery, SDD y ODD [OPEN]
+<!-- key: contrato-criterios-discovery-planificador -->
+Consumir el formato único de criterios observables y vehículo de verificación definido en `compass-harness` (`existing-test`, `new-seam-test`, `invariant:<id>`, `visual-check`, `manual-only`) desde `DiscoveryService`, `spec` (SDD) y `explore` (ODD), manteniendo cero llamadas LLM adicionales.
+
+Criterios de aceptación propuestos:
+1. Discovery propone 2–4 criterios binarios observables con su vehículo explícito en `---DISCOVERY_BRIEF---`; `spec` y `explore` los completan y validan también en tareas lanzadas sin Discovery.
+2. Reutilizar tests existentes cuando ya demuestren el criterio y exigir tests nativos en costuras públicas (`pytest`, `Vitest`, `Playwright`) cuando falten, reservando `Spec 22` para invariantes duraderos.
+3. Registrar de forma explícita cualquier requisito esencial sin prueba automática (`manual-only`) para impedir `auto_merge`, sin bloquear toda la tarea por preferencias estéticas menores.
+
+### [P1] Auditoría del diff de tests y comprobación Base-Red en shadow [OPEN]
+<!-- key: auditoria-tests-y-base-red -->
+Verificar que los tests añadidos por el implementador demuestran realmente el requisito pedido sin añadir un modelo juez permanente ni mutantes sintéticos por tarea.
+
+Criterios de aceptación propuestos:
+1. Inyectar en el Auditor limpio existente el contrato de criterios junto al diff de tests para contrastar si las aserciones cubren el requisito en costuras públicas sin tautologías ni sobreespecificación (0 llamadas LLM extra).
+2. Añadir comprobación determinista *Base-Red* en modo `shadow`: aplicar solo los tests nuevos sobre un checkout aislado de `base_ref` en regresiones reproducibles y registrar fallo previo seguido de pase, clasificando errores de entorno como inconclusos y admitiendo pase-pase en refactors puros.
+3. Persistir el resultado en `VerificationEvidence` y mostrarlo separado de los checks ordinarios en PR y `kband`.
+
+## Phase: [P1] Bloque 3 · Motor de Auto-Merge graduado y Evals en producción [OPEN]
+<!-- key: phase-bloque-3-automerge-y-evals-prod -->
+Evolucionar `RiskGate` hacia el enrutamiento por carriles inspirado en Claude Code con calibración en modo sombra (`WOULD_AUTO_MERGE`) y telemetría real de escapes, reversiones y falsos bloqueos para subir el porcentaje de merge sin revisión humana con datos.
+
+### [P1] Modo Sombra de Auto-Merge (WOULD_AUTO_MERGE) por cobertura y riesgo [OPEN]
+<!-- key: automerge-graduado-modo-sombra -->
+Ampliar `RiskGate` y la política declarativa por repo en `factory.yaml` para decidir carriles de entrega (`AUTO_MERGE`, `REVISIÓN_MÓVIL`, `BLOQUEO_HUMANO`) y calibrarlos primero en modo sombra sin riesgo.
+
+Criterios de aceptación propuestos:
+1. Exigir simultáneamente para `AUTO_MERGE`: carril de riesgo permitido por el repo (sin rutas protegidas ni `Anti-Gaming`), 100 % de criterios esenciales cubiertos por prueba real, checks y evidencia vigentes (`evidence_stale: false`) y Auditor independiente `APPROVED`.
+2. Soportar modo sombra registrando en `factory.db` la decisión simulada (`WOULD_AUTO_MERGE` vs `NEEDS_HUMAN`) y sus motivos mientras el operador sigue aprobando manualmente.
+3. Impedir siempre el `auto_merge` sobre reglas de gobernanza de la propia fábrica (`RiskGate`, `Anti-Gaming`, `compass check`, workflows de seguridad) y mantener compatibilidad con repos sin configuración extra.
+
+### [P1] Telemetría de fábrica y etiquetado de fricción en 1 toque en kband [OPEN]
+<!-- key: telemetria-fabrica-y-etiquetado-movil -->
+Separar las métricas de mejora de la fábrica de las decisiones de cada PR y capturar la causa raíz real de las intervenciones humanas con coste 0 tokens.
+
+Criterios de aceptación propuestos:
+1. Añadir en la PWA `kband` (y API/CLI) un etiquetado opcional en 1 toque al aprobar tras rechazo, dar feedback, cancelar o marcar una reversión: `Faltó contexto`, `Test flojo`, `Auditor quisquilloso`, `Spec ambigua`, `Bug real` o `Riesgo aceptado`.
+2. Exponer en `factory evals-report` y la vista **Fábrica** métricas por repo, workflow y preset de modelos: tasa de escape en `WOULD_AUTO_MERGE`, reversiones/parches a 7 días, falsos bloqueos y coste/tokens totales por tarea útil fusionada.
+3. Distinguir tareas de intentos y conservar compatibilidad con tareas históricas en `factory.db`.
+
+## Phase: [P2] Bloque 4 · Banco offline de tareas reales y automejora del Harness [OPEN]
+<!-- key: phase-bloque-4-bench-y-automejora -->
+Adaptar la recursión a nivel de arnés de Harness² (`arXiv:2610.14224`) de forma offline, determinista y compatible con presupuesto `10–20 €/mes`, sin recursión online por tarea ni auto-modificación sin aprobación humana.
+
+### [P2] Banco congelado de tareas reales y comando factory bench [OPEN]
+<!-- key: factory-bench-tareas-reales -->
+Medir de forma reproducible si los cambios en prompts, skills, modelos o metodologías (`SDD` vs `ODD`) mejoran realmente la fábrica antes de desplegarlos.
+
+Criterios de aceptación propuestos:
+1. Definir un formato ligero en `evals/factory-bench/` para congelar 5–10 tareas reales históricas (de `compass-factory` y al menos un proyecto externo) como `(commit_base, brief, verificador_de_resultado)`.
+2. Implementar `factory bench` offline en entornos desechables comparando dos configuraciones (p. ej. `SDD` vs `ODD`, modelo A vs modelo B o arnés viejo vs nuevo) sobre las mismas tareas.
+3. Reportar tasa de resolución real (`pass^k`), coste y tokens por tarea resuelta, reintentos y rechazos del Auditor, sin tocar colas de producción ni credenciales reales.
+
+### [P2] Ciclo offline de mejora recursiva del Harness (Propose-Probe-Compose) [OPEN]
+<!-- key: mejora-recursiva-offline-harness -->
+Cerrar el bucle de automejora a partir de fallos repetidos en `factory.db`, validando cada cambio con `factory bench` y propagando aprendizajes generales a cualquier producto vía `compass-harness`.
+
+Criterios de aceptación propuestos:
+1. Ante patrones repetidos en la telemetría de `factory.db`, generar un informe de diagnóstico con trazas anonimizadas y proponer una PR acotada sobre `compass-harness` (skills, plantillas, `compass check`) o `compass-factory` (prompts, workflows).
+2. Ejecutar automáticamente `factory bench` contrastando arnés anterior vs candidato para demostrar mejora en resolución, autonomía o coste sin regresiones.
+3. Exigir aprobación humana explícita para fusionar cualquier mejora sobre la propia fábrica o el arnés, permitiendo después propagar los cambios de `compass-harness` a otros repos mediante `compass update`.
