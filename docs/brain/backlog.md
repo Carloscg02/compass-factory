@@ -34,16 +34,9 @@ Criterios de aceptación propuestos
 5. Validar disponibilidad y correspondencia del worktree, revisión base y workflow. Si faltan o han divergido, explicar opciones sin sobrescribir cambios. Proteger el trabajo recuperable frente a la poda ordinaria. Invalidar evidencias afectadas por cambios y conservar los controles posteriores, sin duplicar commits, PR o entregas.
 6. Probar SDD y ODD con fixtures de rechazo de auditoría, entrega interrumpida, worktree ausente, doble reintento y archivos nuevos. Usar el incidente de CI/CD como referencia sin modificar ni relanzar la tarea real.
 
-### [P1] Resolver contexto operativo bajo demanda por proyecto y entorno [OPEN]
+### [P1] Resolver contexto operativo bajo demanda por proyecto y entorno [DONE]
 <!-- key: contexto-operativo-bajo-demanda -->
-Consumir el contrato de contexto operativo de compass-harness desde la fábrica. En CI/CD el planificador asumió la URL de salud de la guía genérica. El servicio real escuchaba en otra interfaz. El worktree no incluía la información privada local. Hoy el contexto de decisión automático extrae hasta 2000 caracteres de arquitectura e índice de ADR.
-
-Criterios de aceptación propuestos
-1. Resolver por repositorio, entorno, tarea y etapa solo las fichas pertinentes desde el índice del cerebro. Alinear el formato con docs/brain/operational-context.md de compass-harness. Mantener compatibilidad con repos sin fichas.
-2. Incorporar contexto en Discovery y antes de planificar en SDD (spec) u ODD (explore). Transmitir hechos relevantes al constructor y a cada auditoría limpia, sin informes previos ni contexto global permanente.
-3. Combinar referencias versionadas, configuración operativa autorizada por instalación y observaciones de solo lectura permitidas. Registrar fuente, entorno, fecha y vigencia. No copiar PRIVATE_LOCAL.md, credenciales ni datos de otros proyectos a prompts, logs o Git. Limitar tamaño y explicar qué se omitió.
-4. Ante datos necesarios ausentes, contradictorios o caducados, verificar con una fuente autorizada o pedir aclaración antes de fijar la spec. Un ejemplo de documentación nunca debe convertirse por defecto en un hecho de producción.
-5. Probar con dos proyectos y entornos simulados, un endpoint documentado distinto del observado, un dato obsoleto y una tarea UI sin necesidad de infraestructura. Verificar selección, aislamiento, trazabilidad y límites de contexto en SDD y ODD. Consultar docs/brain/modules/operational-context.md.
+Implementado en Spec 24 (`24-contexto-operativo-bajo-demanda`, auditada `APPROVED`): motor puro `core/operational_context.py` alineado con `compass-harness` (Spec 10), guarda UI anti-falsos-positivos, frontera global vs repo en `CascadeConfigLoader`, sondas saneadas `SubprocessOperationalProbe` con `cwd`/`HOME` neutros y timeout `<= 10 s` en Discovery, redacción anti-fugas y bloqueo `PRIVATE_LOCAL.md`, e integración en Discovery, SDD, ODD (`default-PROCEED`), Auditor limpio y `VerificationEvidence.operational_context`. Ver [ficha](modules/operational-context.md).
 
 ### [P1] Captura automática de evidencias visuales (COMPASS_ARTIFACTS_DIR) en tareas UI [DONE]
 <!-- key: captura-automatica-evidencias-visuales-ui -->

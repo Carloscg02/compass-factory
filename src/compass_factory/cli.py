@@ -31,6 +31,7 @@ from compass_factory.adapters.notifiers import (
     NullNotifier,
     TelegramNotifier,
 )
+from compass_factory.adapters.operational_probe import SubprocessOperationalProbe
 from compass_factory.adapters.runner_factory import build_default_runner_registry
 from compass_factory.adapters.sqlite_store import (
     BacklogItemNotFoundError,
@@ -671,6 +672,7 @@ def _build_orchestrator(
         global_workflows_dir=(global_config.parent / "workflows" if global_config else None),
         artifact_store=_build_artifact_store(cfg),
         live_log_sink=resolved_live_sink,
+        operational_probe=SubprocessOperationalProbe(),
     )
     return store, orchestrator
 
@@ -1343,6 +1345,7 @@ def telegram_command(
         orchestrator=orchestrator,
         runner_registry=build_default_runner_registry(docker_config=cfg.docker),
         worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
+        operational_probe=SubprocessOperationalProbe(),
     )
     loader = CascadeConfigLoader()
 
@@ -2379,6 +2382,7 @@ def serve_command(
         runner_registry=runner_registry,
         worktree_manager=worktree_mgr,
         notifier=notifier,
+        operational_probe=SubprocessOperationalProbe(),
     )
     backlog_service = BacklogService(
         store=store,

@@ -21,7 +21,7 @@
 - **[`design.md`](design.md)** - Contrato visual `kband` (UI Design Gate): `precision-light` + modo oscuro, tokens claro/oscuro, tipografia `tabular-nums` y reglas Anti-Slop / Anti-Carditis. Obligatorio antes de tocar `web/`.
 - **[`handoff.md`](handoff.md)** - Estado del turno actual y siguiente paso inmediato (maximo 30 lineas).
 - **[`decisions/index.md`](decisions/index.md)** - Sub-indice de decisiones tecnicas irreversibles (ADRs). Consultar solo ante decisiones arquitectonicas.
-- [Contexto operativo bajo demanda](modules/operational-context.md) — Propuesta compartida con Compass Harness y caso de CI/CD. Consultar al planificar esta mejora o estudiar el fallo original.
+- [Contexto operativo bajo demanda](modules/operational-context.md) — Spec 24: resolución selectiva por proyecto, entorno y etapa, barrera global/repo en `CascadeConfigLoader`, sondas saneadas `SubprocessOperationalProbe` e inyección en Discovery, SDD y ODD (0 LLM extra).
 - **[`backlog.md`](backlog.md)** - Backlog operativo canónico compatible con `factory backlog import`/`export` y la vista **Backlog** de la PWA `kband`.
 - **[`deferred.md`](deferred.md)** - Ideas pospuestas/diferidas sin compromiso (p. ej. *Holdout Scenarios*, `high_risk_checks`). Consultar **solo bajo demanda** cuando el usuario pida retomarlas.
 - **`../PRIVATE_LOCAL.md`** *(opcional, solo local en `.gitignore`)* - Datos privados de infraestructura personal (acceso SSH/IP de la VPS, topología real desplegada en `systemd`/Caddy/Cloudflare/firewall para tareas de CI/CD, servicios coexistentes y repos personales) e índice de guías locales en `guides/`.
@@ -81,6 +81,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 - [x] **21 · CI/CD y 22 · Aceptación funcional** · [Entrega vigente](../../deploy/README.md) y [escenarios para SDD y ODD](modules/deterministic-acceptance.md).
 
 - [x] **23 · [Evidencia visual móvil](../../specs/23-evidencia-visual/spec.md)** · [Selección, vigencia y límites](modules/multimedia-evidence-and-artifact-store.md#4-capturas-móviles-vinculadas-al-recibo--spec-23).
+
+- [x] **24 · [Contexto operativo bajo demanda](../../specs/24-contexto-operativo-bajo-demanda/spec.md)** · Resolución selectiva por proyecto/entorno/etapa, frontera global/repo, sondas saneadas, redacción anti-fugas, trazabilidad en Discovery/SDD/ODD y `VerificationEvidence.operational_context` ([ficha](modules/operational-context.md)).
 
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 

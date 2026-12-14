@@ -37,6 +37,7 @@ from compass_factory.core.models import (
     HumanDecisionPrompt,
     MergeSyncStatus,
     NotificationEvent,
+    OperationalContextBundle,
     PipelineStageConfig,
     RddReviewPlan,
     RiskLevel,
@@ -55,6 +56,11 @@ from compass_factory.core.models import (
     TaskStatus,
     VerificationEvidence,
     WorktreeSnapshot,
+)
+from compass_factory.core.operational_context import (
+    format_operational_context_for_stage,
+    parse_operational_trace_block,
+    resolve_operational_context,
 )
 from compass_factory.core.registry import RunnerRegistry
 from compass_factory.core.risk_gate import evaluate_rdd_review_plan, evaluate_risk
@@ -82,6 +88,7 @@ from compass_factory.ports.artifact_store import ArtifactStorePort
 from compass_factory.ports.deterministic_checker import DeterministicCheckerPort
 from compass_factory.ports.live_log import LiveLogSinkPort
 from compass_factory.ports.notifier import NotifierPort
+from compass_factory.ports.operational_context import OperationalProbePort
 from compass_factory.ports.pr_delivery import PrDeliveryError, PrDeliveryPort
 from compass_factory.ports.task_store import TaskStorePort
 from compass_factory.ports.workflow_loader import WorkflowLoaderPort
@@ -150,6 +157,19 @@ def _latest_handoff_summary(
     return latest
 
 
+def _resolve_stage_operational_role(stage: PipelineStageConfig) -> str | None:
+    """Map a pipeline stage to its operational context injection role or None."""
+    if is_decision_gate_stage(stage):
+        return "planner"
+    if expects_audit_verdict(stage):
+        return "auditor"
+    if stage.id == "consolidate":
+        return None
+    if not stage.read_only:
+        return "builder"
+    return None
+
+
 def build_stage_prompt(
     stage: PipelineStageConfig,
     task: TaskRecord,
@@ -158,6 +178,7 @@ def build_stage_prompt(
     handoff_context: str | None = None,
     rdd_review_plan: RddReviewPlan | None = None,
     verification_context: str | None = None,
+    operational_context: str | None = None,
 ) -> str:
     """Construct a contextual prompt for an AGENT pipeline stage."""
     decision_gate = is_decision_gate_stage(stage)
@@ -227,6 +248,8 @@ def build_stage_prompt(
 
     if decision_context and decision_context.strip() and decision_gate:
         lines.extend(["", f"Decision & Architecture Context:\n{decision_context.strip()}"])
+    if operational_context and operational_context.strip():
+        lines.extend(["", operational_context.strip()])
     if task.context_brief and task.context_brief.strip() and should_inject_context_brief(stage):
         lines.extend(["", f"Agreed Pre-Spec Discovery Brief:\n{task.context_brief.strip()}"])
     if handoff_context and handoff_context.strip() and not stage.handoff_output:
@@ -316,6 +339,7 @@ class SddPipelineOrchestrator:
         global_workflows_dir: Path | None = None,
         artifact_store: ArtifactStorePort | None = None,
         live_log_sink: LiveLogSinkPort | None = None,
+        operational_probe: OperationalProbePort | None = None,
     ) -> None:
         self._store = store
         self._worktree_manager = worktree_manager
@@ -328,6 +352,7 @@ class SddPipelineOrchestrator:
         self._global_workflows_dir = global_workflows_dir
         self._artifact_store = artifact_store
         self._live_log_sink = live_log_sink
+        self._operational_probe = operational_probe
 
     def list_registered_runners(self) -> tuple[str, ...]:
         """Return sorted tuple of registered runner names."""
@@ -532,7 +557,8 @@ class SddPipelineOrchestrator:
             self._save_task_evidence(task_id, evidence)
         attempts = sum(
             1 for step in self._store.list_step_runs(task_id)
-            if step.stage_id == current_stage and step.runner != "human_governance"
+            if step.stage_id == current_stage
+            and step.runner not in {"human_governance", "operational_context"}
         )
         exc_report = format_exception_report(
             task_id=task_id,
@@ -1015,7 +1041,9 @@ class SddPipelineOrchestrator:
 
         prior_steps = self._store.list_step_runs(task.task_id)
         attempt_counts: Counter[str] = Counter(
-            step.stage_id for step in prior_steps if step.runner != "human_governance"
+            step.stage_id
+            for step in prior_steps
+            if step.runner not in {"human_governance", "operational_context"}
         )
         last_feedback_idx = max(
             (
@@ -1280,6 +1308,51 @@ class SddPipelineOrchestrator:
             ),
         )
 
+    def _record_operational_context_evidence(
+        self,
+        task: TaskRecord,
+        stage_id: str,
+        ops_role: str,
+        bundle: OperationalContextBundle,
+    ) -> None:
+        """Persist secret-free OperationalContextReceipt and non-LLM step run trace."""
+        fresh = self._store.get_task(task.task_id) or task
+        existing = self._load_task_evidence(fresh)
+        updated = (
+            build_verification_evidence(
+                stage_id=stage_id,
+                operational_context=bundle.receipt,
+            )
+            if existing is None
+            else replace(existing, operational_context=bundle.receipt)
+        )
+        self._save_task_evidence(task.task_id, updated)
+
+        prior_ops_steps = [
+            s
+            for s in self._store.list_step_runs(task.task_id)
+            if s.runner == "operational_context"
+        ]
+        fp_tag = f"fp={bundle.receipt.fingerprint}"
+        if not prior_ops_steps or fp_tag not in (prior_ops_steps[-1].summary or ""):
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id=stage_id,
+                    role=ops_role,
+                    runner="operational_context",
+                    model=None,
+                    attempt=len(prior_ops_steps) + 1,
+                    exit_code=0,
+                    status="success",
+                    summary=(
+                        f"env={bundle.receipt.environment or 'unspecified'} "
+                        f"sheets={','.join(bundle.receipt.selected_sheets) or 'none'} "
+                        f"issues={len(bundle.receipt.issues)} {fp_tag}"
+                    ),
+                ),
+            )
+
     def _run_agent_stage(
         self,
         *,
@@ -1356,6 +1429,35 @@ class SddPipelineOrchestrator:
             if is_decision_gate_stage(stage)
             else None
         )
+        ops_role = _resolve_stage_operational_role(stage)
+        operational_context_text: str | None = None
+        if ops_role is not None and config.operational_context.enabled:
+            discovery_trace = (
+                parse_operational_trace_block(task.context_brief)
+                if ops_role == "planner"
+                else None
+            )
+            task_text = f"{task.title}\n{task.context_brief or ''}"
+            ops_bundle = resolve_operational_context(
+                workspace_dir=worktree_path,
+                repo_path=Path(task.repo_path) if task.repo_path else worktree_path,
+                task_text=task_text,
+                config=config.operational_context,
+                stage_role=ops_role,
+                probe_runner=self._operational_probe,
+                discovery_trace=discovery_trace,
+            )
+            if ops_bundle.has_content:
+                budget = (
+                    config.operational_context.max_chars
+                    if ops_role == "planner"
+                    else config.operational_context.compact_max_chars
+                )
+                operational_context_text = format_operational_context_for_stage(
+                    ops_bundle, ops_role, budget
+                )
+                self._record_operational_context_evidence(task, stage.id, ops_role, ops_bundle)
+
         verification_context: str | None = None
         latest_evidence = None
         if audit_mode:
@@ -1371,6 +1473,7 @@ class SddPipelineOrchestrator:
             handoff_context=handoff_context if not stage.handoff_output else None,
             rdd_review_plan=rdd_plan,
             verification_context=verification_context,
+            operational_context=operational_context_text,
         )
         prompt += public_criteria(config.acceptance, auditor=audit_mode)
         if stage.role == "builder" and not stage.read_only:
@@ -1732,6 +1835,9 @@ class SddPipelineOrchestrator:
             tampering=tampering,
             exception_summary=failure,
             artifacts=merged_artifacts,
+            operational_context=(
+                prior_evidence.operational_context if prior_evidence is not None else None
+            ),
         )
         evidence = replace(
             evidence,

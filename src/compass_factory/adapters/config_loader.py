@@ -15,6 +15,7 @@ from compass_factory.adapters.docker_runner import (
     is_forbidden_mount_path,
     is_valid_seccomp_profile,
 )
+from compass_factory.adapters.operational_probe import is_shell_wrapper_command
 from compass_factory.adapters.workflow_loader import (
     FileWorkflowLoader,
     parse_stage_mapping,
@@ -31,9 +32,14 @@ from compass_factory.core.models import (
     DockerRunnerConfig,
     FactoryConfig,
     GitSyncConfig,
+    InstallationOperationalFact,
     IssueTriggerConfig,
     ModelPresetConfig,
+    OperationalContextConfig,
+    OperationalFactLevel,
+    OperationalProbeConfig,
     PipelineStageConfig,
+    ProjectOperationalConfig,
     RiskPolicyConfig,
     RoleRoutingConfig,
     StageKind,
@@ -43,6 +49,7 @@ from compass_factory.core.models import (
     VerifyDockerConfig,
     WebConfig,
 )
+from compass_factory.core.operational_context import parse_ttl_duration
 from compass_factory.ports.workflow_loader import WorkflowLoadError
 
 _VALID_MERGE_METHODS = frozenset({"squash", "merge", "rebase"})
@@ -1172,6 +1179,304 @@ def _parse_web(
     return web_cfg
 
 
+_PRIVILEGED_OPS_KEYS: frozenset[str] = frozenset(
+    {"projects", "facts", "probes", "sources", "discovery_probe_timeout_sec"}
+)
+_REPO_ALLOWED_OPS_KEYS: frozenset[str] = frozenset(
+    {"enabled", "default_environment", "max_chars", "compact_max_chars"}
+)
+_GLOBAL_ALLOWED_OPS_KEYS: frozenset[str] = frozenset(
+    {*_REPO_ALLOWED_OPS_KEYS, "discovery_probe_timeout_sec", "projects"}
+)
+_FACT_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {"key", "value", "topic", "environment", "level", "source", "observed_at", "ttl"}
+)
+_PROBE_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "id",
+        "command",
+        "environment",
+        "topic",
+        "fact_key",
+        "ttl",
+        "timeout_sec",
+        "max_output_bytes",
+        "verify_on_resolve",
+    }
+)
+
+
+def _require_non_empty_str(raw_value: Any, field_name: str) -> str:
+    if isinstance(raw_value, bool) or not isinstance(raw_value, str) or not raw_value.strip():
+        raise ConfigLoadError(f"'{field_name}' must be a non-empty string.")
+    return raw_value.strip()
+
+
+def _parse_operational_fact(raw: Any, path: str) -> InstallationOperationalFact:
+    if not isinstance(raw, dict):
+        raise ConfigLoadError(f"'{path}' must be a mapping.")
+    unknown = set(raw.keys()) - _FACT_ALLOWED_KEYS
+    if unknown:
+        raise ConfigLoadError(f"Unknown keys in '{path}': {', '.join(sorted(unknown))}.")
+    key = _require_non_empty_str(raw.get("key"), f"{path}.key")
+    value = _require_non_empty_str(raw.get("value"), f"{path}.value")
+    topic = _require_non_empty_str(raw.get("topic"), f"{path}.topic")
+    environment = _require_non_empty_str(raw.get("environment"), f"{path}.environment")
+    raw_level = raw.get("level", OperationalFactLevel.OBSERVED.value)
+    try:
+        level = OperationalFactLevel(_require_non_empty_str(raw_level, f"{path}.level").lower())
+    except ValueError as exc:
+        raise ConfigLoadError(f"'{path}.level' must be example, declared, or observed.") from exc
+    source = (
+        _require_non_empty_str(raw["source"], f"{path}.source")
+        if "source" in raw and raw["source"] is not None
+        else "install:config"
+    )
+    observed_at = (
+        _parse_optional_non_empty_str(raw["observed_at"], f"{path}.observed_at")
+        if "observed_at" in raw
+        else None
+    )
+    ttl = _parse_optional_non_empty_str(raw["ttl"], f"{path}.ttl") if "ttl" in raw else None
+    if ttl is not None and parse_ttl_duration(ttl) is None:
+        raise ConfigLoadError(f"'{path}.ttl' must be a valid duration such as 24h or 7d.")
+    return InstallationOperationalFact(
+        key=key,
+        value=value,
+        topic=topic,
+        environment=environment,
+        level=level,
+        source=source,
+        observed_at=observed_at,
+        ttl=ttl,
+    )
+
+
+def _parse_operational_probe(raw: Any, path: str) -> OperationalProbeConfig:
+    if not isinstance(raw, dict):
+        raise ConfigLoadError(f"'{path}' must be a mapping.")
+    unknown = set(raw.keys()) - _PROBE_ALLOWED_KEYS
+    if unknown:
+        raise ConfigLoadError(f"Unknown keys in '{path}': {', '.join(sorted(unknown))}.")
+    probe_id = _require_non_empty_str(raw.get("id"), f"{path}.id")
+    raw_cmd = raw.get("command")
+    if not isinstance(raw_cmd, list) or not raw_cmd:
+        raise ConfigLoadError(f"'{path}.command' must be a non-empty list of strings.")
+    cmd: list[str] = []
+    for idx, token in enumerate(raw_cmd):
+        if isinstance(token, bool) or not isinstance(token, str) or not token or "\x00" in token:
+            raise ConfigLoadError(f"'{path}.command[{idx}]' must be a valid non-empty string.")
+        cmd.append(token)
+    if is_shell_wrapper_command(cmd):
+        raise ConfigLoadError(f"'{path}.command' must not invoke a shell wrapper.")
+
+    environment = (
+        _require_non_empty_str(raw["environment"], f"{path}.environment")
+        if "environment" in raw and raw["environment"] is not None
+        else "all"
+    )
+    topic = (
+        _parse_optional_non_empty_str(raw["topic"], f"{path}.topic") if "topic" in raw else None
+    )
+    fact_key = (
+        _require_non_empty_str(raw["fact_key"], f"{path}.fact_key")
+        if "fact_key" in raw and raw["fact_key"] is not None
+        else "observed"
+    )
+    ttl = (
+        _require_non_empty_str(raw["ttl"], f"{path}.ttl")
+        if "ttl" in raw and raw["ttl"] is not None
+        else "24h"
+    )
+    if parse_ttl_duration(ttl) is None:
+        raise ConfigLoadError(f"'{path}.ttl' must be a valid duration such as 24h or 7d.")
+    timeout_sec = (
+        _parse_strict_int(raw["timeout_sec"], f"{path}.timeout_sec")
+        if "timeout_sec" in raw
+        else 10
+    )
+    if timeout_sec <= 0:
+        raise ConfigLoadError(f"'{path}.timeout_sec' must be > 0.")
+    max_output_bytes = (
+        _parse_strict_int(raw["max_output_bytes"], f"{path}.max_output_bytes")
+        if "max_output_bytes" in raw
+        else 4096
+    )
+    if max_output_bytes < 64:
+        raise ConfigLoadError(f"'{path}.max_output_bytes' must be >= 64.")
+    verify_on_resolve = raw.get("verify_on_resolve", False)
+    if not isinstance(verify_on_resolve, bool):
+        raise ConfigLoadError(f"'{path}.verify_on_resolve' must be a boolean.")
+    return OperationalProbeConfig(
+        id=probe_id,
+        command=tuple(cmd),
+        environment=environment,
+        topic=topic,
+        fact_key=fact_key,
+        ttl=ttl,
+        timeout_sec=timeout_sec,
+        max_output_bytes=max_output_bytes,
+        verify_on_resolve=verify_on_resolve,
+    )
+
+
+def _parse_operational_context(
+    prev: OperationalContextConfig,
+    raw: Any,
+    *,
+    yaml_dir: Path | None,
+    global_layer: bool,
+) -> OperationalContextConfig:
+    """Merge and validate operational_context enforcing global vs repository trust boundary."""
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'operational_context' must be a mapping.")
+
+    if not global_layer:
+        privileged = sorted(set(raw.keys()) & _PRIVILEGED_OPS_KEYS)
+        if privileged:
+            raise ConfigLoadError(
+                "Repository factory.yaml cannot configure global operational_context "
+                f"fields: {', '.join(privileged)}."
+            )
+        unknown = set(raw.keys()) - _REPO_ALLOWED_OPS_KEYS
+        if unknown:
+            raise ConfigLoadError(
+                f"Unknown keys in repository 'operational_context': {', '.join(sorted(unknown))}."
+            )
+    else:
+        unknown = set(raw.keys()) - _GLOBAL_ALLOWED_OPS_KEYS
+        if unknown:
+            raise ConfigLoadError(
+                f"Unknown keys in 'operational_context': {', '.join(sorted(unknown))}."
+            )
+
+    if "enabled" in raw:
+        raw_enabled = raw["enabled"]
+        if not isinstance(raw_enabled, bool):
+            raise ConfigLoadError("'operational_context.enabled' must be a boolean.")
+        if not global_layer and not prev.enabled and raw_enabled:
+            raise ConfigLoadError(
+                "Repository factory.yaml cannot re-enable operational_context disabled globally."
+            )
+        enabled = raw_enabled
+    else:
+        enabled = prev.enabled
+
+    default_environment = (
+        _parse_optional_non_empty_str(
+            raw["default_environment"], "operational_context.default_environment"
+        )
+        if "default_environment" in raw
+        else prev.default_environment
+    )
+
+    max_chars = (
+        _parse_strict_int(raw["max_chars"], "operational_context.max_chars")
+        if "max_chars" in raw
+        else prev.max_chars
+    )
+    if max_chars <= 0:
+        raise ConfigLoadError("'operational_context.max_chars' must be > 0.")
+    if not global_layer and max_chars > prev.max_chars:
+        raise ConfigLoadError(
+            "Repository 'operational_context.max_chars' cannot exceed global max_chars."
+        )
+
+    compact_max_chars = (
+        _parse_strict_int(raw["compact_max_chars"], "operational_context.compact_max_chars")
+        if "compact_max_chars" in raw
+        else prev.compact_max_chars
+    )
+    if compact_max_chars <= 0:
+        raise ConfigLoadError("'operational_context.compact_max_chars' must be > 0.")
+    if not global_layer and compact_max_chars > prev.compact_max_chars:
+        raise ConfigLoadError(
+            "Repository 'operational_context.compact_max_chars' cannot exceed global limit."
+        )
+
+    discovery_probe_timeout_sec = (
+        _parse_strict_int(
+            raw["discovery_probe_timeout_sec"],
+            "operational_context.discovery_probe_timeout_sec",
+        )
+        if "discovery_probe_timeout_sec" in raw
+        else prev.discovery_probe_timeout_sec
+    )
+    if discovery_probe_timeout_sec < 1 or discovery_probe_timeout_sec > 10:
+        raise ConfigLoadError(
+            "'operational_context.discovery_probe_timeout_sec' must be between 1 and 10."
+        )
+
+    projects = dict(prev.projects)
+    if "projects" in raw and raw["projects"] is not None:
+        raw_projects = raw["projects"]
+        if not isinstance(raw_projects, dict):
+            raise ConfigLoadError("'operational_context.projects' must be a mapping.")
+        for project_key, raw_proj in raw_projects.items():
+            clean_key = _require_non_empty_str(project_key, "operational_context.projects key")
+            if not isinstance(raw_proj, dict):
+                raise ConfigLoadError(
+                    f"'operational_context.projects.{clean_key}' must be a mapping."
+                )
+            unknown_proj = set(raw_proj.keys()) - {"repo_path", "facts", "probes"}
+            if unknown_proj:
+                raise ConfigLoadError(
+                    f"Unknown keys in 'operational_context.projects.{clean_key}': "
+                    f"{', '.join(sorted(unknown_proj))}."
+                )
+            resolved_repo_path: str | None = None
+            if "repo_path" in raw_proj and raw_proj["repo_path"] is not None:
+                raw_rp = _require_non_empty_str(
+                    raw_proj["repo_path"], f"operational_context.projects.{clean_key}.repo_path"
+                )
+                rp_candidate = Path(raw_rp)
+                if not rp_candidate.is_absolute() and yaml_dir is not None:
+                    rp_candidate = yaml_dir / rp_candidate
+                resolved_repo_path = str(rp_candidate.resolve())
+
+            parsed_facts: list[InstallationOperationalFact] = []
+            if "facts" in raw_proj and raw_proj["facts"] is not None:
+                if not isinstance(raw_proj["facts"], list):
+                    raise ConfigLoadError(
+                        f"'operational_context.projects.{clean_key}.facts' must be a list."
+                    )
+                for idx, entry in enumerate(raw_proj["facts"]):
+                    parsed_facts.append(
+                        _parse_operational_fact(
+                            entry, f"operational_context.projects.{clean_key}.facts[{idx}]"
+                        )
+                    )
+
+            parsed_probes: list[OperationalProbeConfig] = []
+            if "probes" in raw_proj and raw_proj["probes"] is not None:
+                if not isinstance(raw_proj["probes"], list):
+                    raise ConfigLoadError(
+                        f"'operational_context.projects.{clean_key}.probes' must be a list."
+                    )
+                for idx, entry in enumerate(raw_proj["probes"]):
+                    parsed_probes.append(
+                        _parse_operational_probe(
+                            entry, f"operational_context.projects.{clean_key}.probes[{idx}]"
+                        )
+                    )
+
+            projects[clean_key] = ProjectOperationalConfig(
+                project_key=clean_key,
+                repo_path=resolved_repo_path,
+                facts=tuple(parsed_facts),
+                probes=tuple(parsed_probes),
+            )
+
+    return OperationalContextConfig(
+        enabled=enabled,
+        default_environment=default_environment,
+        max_chars=max_chars,
+        compact_max_chars=compact_max_chars,
+        discovery_probe_timeout_sec=discovery_probe_timeout_sec,
+        projects=projects,
+    )
+
+
 def _apply_yaml_layer(
     config: FactoryConfig,
     data: dict[str, Any],
@@ -1347,6 +1652,16 @@ def _apply_yaml_layer(
         if "acceptance" in data
         else config.acceptance
     )
+    operational_context = (
+        _parse_operational_context(
+            config.operational_context,
+            data["operational_context"],
+            yaml_dir=yaml_dir,
+            global_layer=global_layer,
+        )
+        if "operational_context" in data and data["operational_context"] is not None
+        else config.operational_context
+    )
     updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -1370,6 +1685,7 @@ def _apply_yaml_layer(
         presets=presets,
         model_catalog=model_catalog,
         acceptance=acceptance,
+        operational_context=operational_context,
     )
     if defer_stages:
         return updated_config, explicit_stages, override_patches

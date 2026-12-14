@@ -25,6 +25,7 @@ from compass_factory.core.models import (
     DiscoveryTurn,
     FactoryConfig,
     NotificationEvent,
+    OperationalContextBundle,
     RoleRoutingConfig,
     RunRequest,
     RunResult,
@@ -36,12 +37,18 @@ from compass_factory.core.models import (
     VerificationEvidence,
     WorktreeSnapshot,
 )
+from compass_factory.core.operational_context import (
+    format_operational_context_for_stage,
+    format_operational_trace_block,
+    resolve_operational_context,
+)
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import RunnerRegistry, UnknownRoleError
 from compass_factory.core.verification import format_evidence_compact_summary
 from compass_factory.ports.agent_runner import AgentRunnerPort
 from compass_factory.ports.discovery_store import DiscoveryStorePort
 from compass_factory.ports.notifier import NotifierPort
+from compass_factory.ports.operational_context import OperationalProbePort
 from compass_factory.ports.worktree_manager import WorktreeManagerPort, WorktreeSyncError
 
 _logger = logging.getLogger(__name__)
@@ -79,6 +86,7 @@ def build_discovery_prompt(
     user_message: str,
     *,
     extra_prompt_instructions: str | None = None,
+    operational_context: str | None = None,
 ) -> str:
     """Build a read-only conversational discovery prompt tailored for mobile review."""
     lines = [
@@ -125,6 +133,8 @@ def build_discovery_prompt(
     ]
     if extra_prompt_instructions and extra_prompt_instructions.strip():
         lines.extend(["", f"Additional Context Instructions:\n{extra_prompt_instructions.strip()}"])
+    if operational_context and operational_context.strip():
+        lines.extend(["", operational_context.strip()])
     lines.extend(["", f"Initial Idea:\n{initial_idea.strip()}"])
     if turns:
         lines.extend(["", "Conversation History:"])
@@ -237,7 +247,11 @@ def _synthesize_title(initial_idea: str, latest_brief: str | None = None) -> str
     return extract_title_from_brief(initial_idea, latest_brief)
 
 
-def _synthesize_context_brief(session: DiscoverySessionRecord) -> str:
+def _synthesize_context_brief(
+    session: DiscoverySessionRecord,
+    *,
+    ops_bundle: OperationalContextBundle | None = None,
+) -> str:
     """Combine initial idea, latest structured brief, and Q&A history into a task brief."""
     sections = [f"Initial Idea:\n{session.initial_idea.strip()}"]
     if session.latest_brief and session.latest_brief.strip():
@@ -245,6 +259,10 @@ def _synthesize_context_brief(session: DiscoverySessionRecord) -> str:
     if session.turns:
         dialog_lines = [f"[{turn.role}]: {turn.content.strip()}" for turn in session.turns]
         sections.append("Discovery Conversation:\n" + "\n".join(dialog_lines))
+    if ops_bundle is not None:
+        trace_block = format_operational_trace_block(ops_bundle)
+        if trace_block:
+            sections.append(trace_block)
     return "\n\n".join(sections)
 
 
@@ -361,6 +379,7 @@ class DiscoveryService:
         worktree_manager: WorktreeManagerPort | None = None,
         retention_days: int = 30,
         notifier: NotifierPort | None = None,
+        operational_probe: OperationalProbePort | None = None,
     ) -> None:
         self._store = store
         self._orchestrator = orchestrator
@@ -368,7 +387,48 @@ class DiscoveryService:
         self._worktree_manager = worktree_manager
         self._retention_days = retention_days
         self._notifier = notifier
+        self._operational_probe = operational_probe
         self._path_locks = _PathLockRegistry()
+        self._session_ops_bundles: dict[str, OperationalContextBundle] = {}
+
+    def _resolve_discovery_operational_context(
+        self,
+        *,
+        repo_path: Path,
+        repo_alias: str,
+        task_text: str,
+        config: FactoryConfig,
+        allow_probes: bool,
+    ) -> tuple[OperationalContextBundle | None, str | None]:
+        if not config.operational_context.enabled:
+            return None, None
+        bundle = resolve_operational_context(
+            workspace_dir=repo_path,
+            repo_path=repo_path,
+            task_text=task_text,
+            config=config.operational_context,
+            stage_role="discovery",
+            repo_alias=repo_alias,
+            probe_runner=self._operational_probe if allow_probes else None,
+            max_probe_timeout_sec=config.operational_context.discovery_probe_timeout_sec,
+        )
+        if not bundle.has_content:
+            return bundle, None
+        formatted = format_operational_context_for_stage(
+            bundle, "discovery", config.operational_context.max_chars
+        )
+        return bundle, formatted
+
+    def _cache_session_ops_bundle(
+        self, session_id: str, bundle: OperationalContextBundle | None
+    ) -> None:
+        if bundle is None or not bundle.has_content:
+            self._session_ops_bundles.pop(session_id, None)
+            return
+        if len(self._session_ops_bundles) >= 256:
+            oldest = next(iter(self._session_ops_bundles))
+            self._session_ops_bundles.pop(oldest, None)
+        self._session_ops_bundles[session_id] = bundle
 
     def _emit_discovery_event(
         self,
@@ -542,12 +602,20 @@ class DiscoveryService:
             message="Starting discovery turn 1.",
             status=TaskStatus.RUNNING,
         )
+        ops_bundle, ops_prompt = self._resolve_discovery_operational_context(
+            repo_path=resolved_repo,
+            repo_alias=repo_alias,
+            task_text=cleaned_idea,
+            config=config,
+            allow_probes=True,
+        )
         prompt = build_discovery_prompt(
             repo_path=resolved_repo,
             initial_idea=cleaned_idea,
             turns=(),
             user_message=cleaned_idea,
             extra_prompt_instructions=extra_prompt_instructions,
+            operational_context=ops_prompt,
         )
         try:
             result = self._run_read_only_turn(
@@ -588,6 +656,7 @@ class DiscoveryService:
             cached_tokens=result.cached_tokens,
             cost_usd=result.cost_usd,
         )
+        self._cache_session_ops_bundle(session_id, ops_bundle)
         self._emit_discovery_event(
             event_type="discovery_turn_completed",
             session_id=session_id,
@@ -635,12 +704,27 @@ class DiscoveryService:
             status=TaskStatus.RUNNING,
             cost_usd=session.total_cost_usd,
         )
+        task_text = "\n".join(
+            [
+                session.initial_idea,
+                *(turn.content for turn in session.turns if turn.role == "user"),
+                cleaned_msg,
+            ]
+        )
+        ops_bundle, ops_prompt = self._resolve_discovery_operational_context(
+            repo_path=repo_path,
+            repo_alias=session.repo_alias,
+            task_text=task_text,
+            config=config,
+            allow_probes=True,
+        )
         prompt = build_discovery_prompt(
             repo_path=repo_path,
             initial_idea=session.initial_idea,
             turns=session.turns,
             user_message=cleaned_msg,
             extra_prompt_instructions=self._resolve_session_extra_instructions(session),
+            operational_context=ops_prompt,
         )
         try:
             result = self._run_read_only_turn(
@@ -674,6 +758,7 @@ class DiscoveryService:
             cached_tokens=result.cached_tokens,
             cost_usd=result.cost_usd,
         )
+        self._cache_session_ops_bundle(session.session_id, ops_bundle)
         self._emit_discovery_event(
             event_type="discovery_turn_completed",
             session_id=session.session_id,
@@ -740,7 +825,22 @@ class DiscoveryService:
             )
 
         title = _synthesize_title(session.initial_idea, session.latest_brief)
-        context_brief = _synthesize_context_brief(session)
+        ops_bundle = self._session_ops_bundles.pop(session_id, None)
+        if ops_bundle is None:
+            task_text = "\n".join(
+                [
+                    session.initial_idea,
+                    *(turn.content for turn in session.turns if turn.role == "user"),
+                ]
+            )
+            ops_bundle, _ = self._resolve_discovery_operational_context(
+                repo_path=Path(session.repo_path),
+                repo_alias=session.repo_alias,
+                task_text=task_text,
+                config=config,
+                allow_probes=False,
+            )
+        context_brief = _synthesize_context_brief(session, ops_bundle=ops_bundle)
         task = self._orchestrator.enqueue_task(
             repo_path=Path(session.repo_path),
             title=title,
@@ -763,6 +863,7 @@ class DiscoveryService:
         session = self._store.get_discovery_session(session_id)
         if session is None:
             raise LookupError(f"Discovery session '{session_id}' not found.")
+        self._session_ops_bundles.pop(session_id, None)
         return self._store.complete_discovery_session(session_id, DiscoveryStatus.DISCARDED)
 
     def _ensure_task_safe_for_qa(self, task_id: str) -> None:

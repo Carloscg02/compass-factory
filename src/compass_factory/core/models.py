@@ -463,6 +463,179 @@ class AcceptanceReceipt:
     candidate: str = ""
 
 
+class OperationalFactLevel(StrEnum):
+    """Epistemic level of an operational claim."""
+
+    EXAMPLE = "example"
+    DECLARED = "declared"
+    OBSERVED = "observed"
+
+
+class OperationalFreshness(StrEnum):
+    """Temporal validity state of an operational fact."""
+
+    VALID = "valid"
+    EXPIRED = "expired"
+    MISSING = "missing"
+    UNVERIFIED = "unverified"
+
+
+class OperationalIssueKind(StrEnum):
+    """Structured operational context warning/error classification."""
+
+    MISSING = "missing"
+    EXPIRED = "expired"
+    CONTRADICTORY = "contradictory"
+    EXAMPLE_MISMATCH = "example_mismatch"
+    PATH_BLOCKED = "path_blocked"
+    PROBE_FAILED = "probe_failed"
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalProbeConfig:
+    """Authorized installation-level read-only probe specification."""
+
+    id: str
+    command: tuple[str, ...]
+    environment: str = "all"
+    topic: str | None = None
+    fact_key: str = "observed"
+    ttl: str = "24h"
+    timeout_sec: int = 10
+    max_output_bytes: int = 4096
+    verify_on_resolve: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class InstallationOperationalFact:
+    """Authorized operational fact declared in global installation config."""
+
+    key: str
+    value: str
+    topic: str
+    environment: str
+    level: OperationalFactLevel = OperationalFactLevel.OBSERVED
+    source: str = "install:config"
+    observed_at: str | None = None
+    ttl: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectOperationalConfig:
+    """Isolated per-project operational facts and read-only probes."""
+
+    project_key: str
+    repo_path: str | None = None
+    facts: tuple[InstallationOperationalFact, ...] = ()
+    probes: tuple[OperationalProbeConfig, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalContextConfig:
+    """Cascaded configuration governing on-demand operational context resolution."""
+
+    enabled: bool = True
+    default_environment: str | None = None
+    max_chars: int = 2400
+    compact_max_chars: int = 1400
+    discovery_probe_timeout_sec: int = 10
+    projects: dict[str, ProjectOperationalConfig] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalSheetRef:
+    """Single row parsed from docs/brain/operations/index.md."""
+
+    topic: str
+    applicable_tasks: tuple[str, ...]
+    environment: str
+    relative_path: str
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalFact:
+    """Resolved operational claim annotated with source, freshness, and level."""
+
+    topic: str
+    key: str
+    value: str
+    level: OperationalFactLevel
+    source: str
+    environment: str
+    observed_at: str | None = None
+    ttl: str | None = None
+    valid_until: str | None = None
+    freshness: OperationalFreshness = OperationalFreshness.UNVERIFIED
+    verification_method: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalIssue:
+    """Detected omission, expiry, contradiction, or security boundary violation."""
+
+    kind: OperationalIssueKind
+    topic: str
+    environment: str
+    key: str | None = None
+    message: str = ""
+    sources: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalOmission:
+    """Explicit trace explaining why a sheet or detail was omitted."""
+
+    item: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalProbeResult:
+    """Normalized outcome emitted by OperationalProbePort."""
+
+    probe_id: str
+    ok: bool
+    value: str | None = None
+    error: str | None = None
+    observed_at: str = ""
+    duration_sec: float = 0.0
+    redactions_applied: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalContextReceipt:
+    """Secret-free persistence receipt stored inside VerificationEvidence."""
+
+    environment: str | None = None
+    selected_sheets: tuple[str, ...] = ()
+    sources: tuple[str, ...] = ()
+    facts_count: int = 0
+    issues: tuple[str, ...] = ()
+    omissions: tuple[str, ...] = ()
+    redactions_applied: int = 0
+    fingerprint: str = ""
+    resolved_at: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class OperationalContextBundle:
+    """Complete resolved operational context bundle for a single stage or turn."""
+
+    environment: str | None
+    selected_sheets: tuple[str, ...]
+    facts: tuple[OperationalFact, ...]
+    issues: tuple[OperationalIssue, ...]
+    omissions: tuple[OperationalOmission, ...]
+    redactions_applied: int
+    receipt: OperationalContextReceipt
+    discovery_deltas: tuple[str, ...] = ()
+
+    @property
+    def has_content(self) -> bool:
+        """Return True when relevant sheets, facts, issues, or discovery deltas exist."""
+        return bool(self.selected_sheets or self.facts or self.issues or self.discovery_deltas)
+
+
 @dataclass(frozen=True, slots=True)
 class FactoryConfig:
     """Effective resolved configuration for a target repository."""
@@ -489,6 +662,7 @@ class FactoryConfig:
     presets: dict[str, ModelPresetConfig] = field(default_factory=dict)
     model_catalog: dict[str, tuple[str, ...]] = field(default_factory=dict)
     acceptance: AcceptanceConfig = field(default_factory=AcceptanceConfig)
+    operational_context: OperationalContextConfig = field(default_factory=OperationalContextConfig)
 
 
 @dataclass(frozen=True, slots=True)
@@ -829,6 +1003,7 @@ class VerificationEvidence:
     attempt: int | None = None
     evidence_stale: bool = False
     missing_captures: tuple[str, ...] = ()
+    operational_context: OperationalContextReceipt | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,6 +19,7 @@ from compass_factory.core.models import (
     CommandCheckResult,
     EvidenceArtifact,
     FileDiffDetail,
+    OperationalContextReceipt,
     RiskLevel,
     TamperingReport,
     VerificationEvidence,
@@ -188,6 +189,7 @@ def build_verification_evidence(
     artifacts: Sequence[EvidenceArtifact] = (),
     recorded_at: str | None = None,
     acceptance: AcceptanceReceipt | None = None,
+    operational_context: OperationalContextReceipt | None = None,
 ) -> VerificationEvidence:
     """Construct a VerificationEvidence record from check outcomes and tampering analysis."""
     normalized_checks: list[CheckEvidenceItem] = []
@@ -217,6 +219,7 @@ def build_verification_evidence(
         artifacts=tuple(artifacts),
         recorded_at=recorded_at or datetime.now(UTC).isoformat(),
         acceptance=acceptance,
+        operational_context=operational_context,
     )
 
 
@@ -261,6 +264,19 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
         acceptance = asdict(evidence.acceptance)
         acceptance["results"] = list(acceptance["results"])
         result["acceptance"] = acceptance
+    if evidence.operational_context is not None:
+        ops = evidence.operational_context
+        result["operational_context"] = {
+            "environment": ops.environment,
+            "selected_sheets": list(ops.selected_sheets),
+            "sources": list(ops.sources),
+            "facts_count": ops.facts_count,
+            "issues": list(ops.issues),
+            "omissions": list(ops.omissions),
+            "redactions_applied": ops.redactions_applied,
+            "fingerprint": ops.fingerprint,
+            "resolved_at": ops.resolved_at,
+        }
     return result
 
 
@@ -307,6 +323,30 @@ def _deserialize_acceptance(raw: Any) -> AcceptanceReceipt | None:
             return None
         entries.append(AcceptanceResult(scenario_id, criterion, state, duration, reason))
     return AcceptanceReceipt(mode, status, fingerprint, tuple(entries), candidate)
+
+
+def _deserialize_operational_context(raw: Any) -> OperationalContextReceipt | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_env = raw.get("environment")
+    environment = str(raw_env) if isinstance(raw_env, str) and raw_env.strip() else None
+    facts_count = raw.get("facts_count", 0)
+    redactions = raw.get("redactions_applied", 0)
+    if type(facts_count) is not int or facts_count < 0:
+        facts_count = 0
+    if type(redactions) is not int or redactions < 0:
+        redactions = 0
+    return OperationalContextReceipt(
+        environment=environment,
+        selected_sheets=_as_str_tuple(raw.get("selected_sheets")),
+        sources=_as_str_tuple(raw.get("sources")),
+        facts_count=facts_count,
+        issues=_as_str_tuple(raw.get("issues")),
+        omissions=_as_str_tuple(raw.get("omissions")),
+        redactions_applied=redactions,
+        fingerprint=str(raw.get("fingerprint", "")),
+        resolved_at=str(raw.get("resolved_at", "")),
+    )
 
 
 def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvidence | None:
@@ -402,6 +442,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         attempt=data.get("attempt"),
         evidence_stale=bool(data.get("evidence_stale")),
         missing_captures=_as_str_tuple(data.get("missing_captures")),
+        operational_context=_deserialize_operational_context(data.get("operational_context")),
     )
 
 
@@ -509,6 +550,22 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
             formatted_items.append(f"`{art.path}` ({', '.join(meta_parts)})")
         artifacts_summary = ", ".join(formatted_items)
         lines.extend(["", f"- **Artifacts ({len(evidence.artifacts)})**: {artifacts_summary}"])
+
+    if evidence.operational_context is not None:
+        ops = evidence.operational_context
+        sheets_str = ", ".join(f"`{s}`" for s in ops.selected_sheets) or "none"
+        sources_str = ", ".join(f"`{s}`" for s in ops.sources) or "none"
+        lines.extend(
+            [
+                "",
+                (
+                    f"- **Operational Context**: env=`{ops.environment or 'unspecified'}`, "
+                    f"sheets={sheets_str}, sources={sources_str}, "
+                    f"facts={ops.facts_count}, issues={len(ops.issues)}, "
+                    f"omitted={len(ops.omissions)}"
+                ),
+            ]
+        )
 
     return "\n".join(lines)
 
