@@ -54,6 +54,7 @@ from compass_factory.core.models import (
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import UnknownRoleError, UnknownRunnerError
+from compass_factory.core.retry import RetryIntegrityError
 from compass_factory.core.verification import (
     deserialize_verification_evidence,
     verification_evidence_to_dict,
@@ -170,6 +171,19 @@ class _FeedbackBody(BaseModel):
 
 class _CancelBody(BaseModel):
     reason: str | None = None
+
+
+class _RetryBody(BaseModel):
+    target_stage: str | None = None
+    note: str | None = None
+    role_overrides: dict[str, _RoleOverrideBody] | None = None
+    requested_by: str | None = None
+    worktree_recovery: str | None = None
+
+
+class _ParkBody(BaseModel):
+    reason: str | None = None
+    requested_by: str | None = None
 
 
 class _AskBody(BaseModel):
@@ -693,7 +707,7 @@ def _map_domain_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     if isinstance(exc, (ArtifactNotFoundError, LookupError, FileNotFoundError)):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    if isinstance(exc, InvalidStateTransitionError):
+    if isinstance(exc, (InvalidStateTransitionError, RetryIntegrityError)):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, PrDeliveryError):
         return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
@@ -768,6 +782,15 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
     step_runs = ctx.store.list_step_runs(task.task_id)
     artifact_items, stale = _receipt_files(ctx, task)
     serialized = _serialize_task(task)
+    retry_diagnostics = None
+    if task.status == TaskStatus.FAILED:
+        try:
+            repo_cfg = _resolve_repo_config(ctx, Path(task.repo_path) if task.repo_path else None)
+            retry_diagnostics = _to_jsonable(
+                ctx.orchestrator.diagnose_retry(task.task_id, config=repo_cfg)
+            )
+        except Exception:
+            retry_diagnostics = None
     return {
         "task": serialized,
         "step_runs": [_to_jsonable(s) for s in step_runs],
@@ -775,6 +798,7 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         "pending_decision": serialized["pending_decision"],
         "artifacts": artifact_items,
         "evidence_stale": stale,
+        "retry_diagnostics": retry_diagnostics,
     }
 
 
@@ -795,6 +819,7 @@ def _build_backlog_detail_payload(
     item: BacklogItemRecord,
     *,
     backlog_service: BacklogService,
+    ctx: WebAppContext | None = None,
 ) -> dict[str, Any]:
     serialized = _serialize_backlog_item(item, backlog_service=backlog_service)
     children: list[dict[str, Any]] = []
@@ -807,9 +832,23 @@ def _build_backlog_detail_payload(
             _serialize_backlog_item(child, backlog_service=backlog_service)
             for child in child_records
         ]
+    linked_task_diagnostics = None
+    if item.task_id and serialized.get("task_status") == TaskStatus.FAILED.value:
+        try:
+            repo_cfg = (
+                _resolve_repo_config(ctx, Path(item.repo_path))
+                if ctx is not None and item.repo_path
+                else None
+            )
+            diag = backlog_service.get_linked_task_diagnostics(item.item_id, config=repo_cfg)
+            if diag is not None:
+                linked_task_diagnostics = _to_jsonable(diag)
+        except Exception:
+            linked_task_diagnostics = None
     return {
         "item": serialized,
         "children": children,
+        "linked_task_diagnostics": linked_task_diagnostics,
     }
 
 
@@ -1238,6 +1277,54 @@ def create_web_app(
                 raise _map_domain_error(exc) from exc
             return _build_task_detail_payload(ctx, updated)
 
+    @app.get("/api/tasks/{task_id}/retry-plan", dependencies=[Depends(_authenticate)])
+    def get_task_retry_plan(task_id: str) -> dict[str, Any]:
+        _, repo_cfg = _require_task_and_cfg(task_id)
+        try:
+            diag = ctx.orchestrator.diagnose_retry(task_id, config=repo_cfg)
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return _to_jsonable(diag)
+
+    @app.post("/api/tasks/{task_id}/retry", dependencies=[Depends(_authenticate)])
+    def retry_task(task_id: str, body: _RetryBody | None = None) -> dict[str, Any]:
+        payload = body or _RetryBody()
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            _, repo_cfg = _require_task_and_cfg(task_id)
+            try:
+                overrides = _convert_role_overrides(payload.role_overrides)
+                updated = ctx.orchestrator.retry_task(
+                    task_id,
+                    target_stage=payload.target_stage,
+                    note=payload.note,
+                    requested_by=payload.requested_by or "web",
+                    role_overrides=overrides,
+                    worktree_recovery=payload.worktree_recovery,
+                    config=repo_cfg,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return _build_task_detail_payload(ctx, updated)
+
+    @app.post("/api/tasks/{task_id}/park", dependencies=[Depends(_authenticate)])
+    def park_task(task_id: str, body: _ParkBody | None = None) -> dict[str, Any]:
+        payload = body or _ParkBody()
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            _require_task_and_cfg(task_id)
+            try:
+                updated = ctx.orchestrator.park_task(
+                    task_id,
+                    reason=payload.reason,
+                    requested_by=payload.requested_by or "web",
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            return _build_task_detail_payload(ctx, updated)
+
     @app.post("/api/tasks/{task_id}/ask", dependencies=[Depends(_authenticate)])
     def ask_task(task_id: str, body: _AskBody) -> dict[str, Any]:
         with task_guard.acquire_or_conflict(
@@ -1622,7 +1709,7 @@ def create_web_app(
             item = backlog_service.get_item(item_id)
         except Exception as exc:
             raise _map_domain_error(exc) from exc
-        return _build_backlog_detail_payload(item, backlog_service=backlog_service)
+        return _build_backlog_detail_payload(item, backlog_service=backlog_service, ctx=ctx)
 
     @app.patch("/api/backlog/{item_id}", dependencies=[Depends(_authenticate)])
     def update_backlog_item(item_id: str, body: _UpdateBacklogItemBody) -> dict[str, Any]:

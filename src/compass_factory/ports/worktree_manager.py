@@ -12,6 +12,7 @@ from compass_factory.core.models import (
     GitSyncResult,
     MergeSyncResult,
     WorktreeInfo,
+    WorktreeInspection,
     WorktreeSnapshot,
 )
 
@@ -175,4 +176,24 @@ class WorktreeManagerPort(Protocol):
 
     def prune_metadata(self, repo_path: Path) -> None:
         """Prune stale Git worktree administrative metadata (`git worktree prune`)."""
+        ...
+
+    def inspect_worktree_state(
+        self,
+        repo_path: Path,
+        worktree_path: Path | None,
+        branch_name: str | None,
+        base_ref: str | None = None,
+    ) -> WorktreeInspection:
+        """Inspect worktree availability, branch/repo correspondence, base ref, and changes."""
+        ...
+
+    def reattach_worktree(
+        self,
+        repo_path: Path,
+        task_id: str,
+        branch_name: str,
+        worktree_path: Path | None = None,
+    ) -> WorktreeInfo:
+        """Attach a worktree to an existing task branch without overwriting prior commits."""
         ...

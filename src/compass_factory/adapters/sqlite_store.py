@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from compass_factory.core.fsm import (
+    DependencyNotMetError,
     DuplicateIssueTaskError,
     InvalidDependencyError,
     InvalidStateTransitionError,
@@ -72,7 +73,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     role_overrides_json TEXT,
     verification_evidence_json TEXT,
     source_issue_number INTEGER,
-    source_issue_url TEXT
+    source_issue_url TEXT,
+    base_ref TEXT,
+    parked_at TEXT,
+    parked_reason TEXT,
+    retry_state_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -239,6 +244,26 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         source_issue_url=(
             str(row["source_issue_url"])
             if "source_issue_url" in row.keys() and row["source_issue_url"] is not None
+            else None
+        ),
+        base_ref=(
+            str(row["base_ref"])
+            if "base_ref" in row.keys() and row["base_ref"] is not None
+            else None
+        ),
+        parked_at=(
+            str(row["parked_at"])
+            if "parked_at" in row.keys() and row["parked_at"] is not None
+            else None
+        ),
+        parked_reason=(
+            str(row["parked_reason"])
+            if "parked_reason" in row.keys() and row["parked_reason"] is not None
+            else None
+        ),
+        retry_state_json=(
+            str(row["retry_state_json"])
+            if "retry_state_json" in row.keys() and row["retry_state_json"] is not None
             else None
         ),
     )
@@ -457,6 +482,14 @@ class SqliteTaskStore:
                 conn.execute("ALTER TABLE tasks ADD COLUMN source_issue_number INTEGER;")
             if "source_issue_url" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN source_issue_url TEXT;")
+            if "base_ref" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN base_ref TEXT;")
+            if "parked_at" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN parked_at TEXT;")
+            if "parked_reason" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN parked_reason TEXT;")
+            if "retry_state_json" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN retry_state_json TEXT;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_depends_on ON tasks (depends_on_task_id);"
             )
@@ -989,6 +1022,7 @@ class SqliteTaskStore:
         worktree_path: str | None = None,
         branch_name: str | None = None,
         pr_url: str | None = None,
+        base_ref: str | None = None,
     ) -> TaskRecord:
         """Update active stage or worktree metadata on a RUNNING task."""
         now = _utc_now_iso()
@@ -1005,11 +1039,191 @@ class SqliteTaskStore:
                     worktree_path = COALESCE(?, worktree_path),
                     branch_name = COALESCE(?, branch_name),
                     pr_url = COALESCE(?, pr_url),
+                    base_ref = COALESCE(?, base_ref),
                     updated_at = ?
                 WHERE task_id = ?;
                 """,
-                (current_stage, worktree_path, branch_name, pr_url, now, task_id),
+                (current_stage, worktree_path, branch_name, pr_url, base_ref, now, task_id),
             )
+            return _row_to_task(self._require_task_row(conn, task_id))
+
+    def retry_task(
+        self,
+        task_id: str,
+        *,
+        target_stage: str,
+        step_input: StepRunInput,
+        role_overrides_json: str | None | _UnsetType = UNSET,
+        verification_evidence_json: str | None | _UnsetType = UNSET,
+        retry_state_json: str | None = None,
+        worktree_path: str | None | _UnsetType = UNSET,
+        branch_name: str | None | _UnsetType = UNSET,
+        base_ref: str | None | _UnsetType = UNSET,
+        clear_error: bool = True,
+    ) -> TaskRecord:
+        """Atomically transition a FAILED task to QUEUED and record its retry step_run."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing = _row_to_task(self._require_task_row(conn, task_id))
+            if existing.status != TaskStatus.FAILED:
+                raise InvalidStateTransitionError(
+                    f"Cannot retry task '{task_id}' from status {existing.status.value}."
+                )
+            validate_status_transition(existing.status, TaskStatus.QUEUED)
+            if existing.depends_on_task_id is not None:
+                dep_row = conn.execute(
+                    "SELECT status FROM tasks WHERE task_id = ?;",
+                    (existing.depends_on_task_id,),
+                ).fetchone()
+                dep_status = str(dep_row["status"]) if dep_row is not None else "MISSING"
+                if dep_status != TaskStatus.COMPLETED.value:
+                    raise DependencyNotMetError(
+                        f"Task '{task_id}' depends on '{existing.depends_on_task_id}' "
+                        f"(status: {dep_status})."
+                    )
+
+            next_overrides = (
+                existing.role_overrides_json
+                if isinstance(role_overrides_json, _UnsetType)
+                else role_overrides_json
+            )
+            next_evidence = (
+                existing.verification_evidence_json
+                if isinstance(verification_evidence_json, _UnsetType)
+                else verification_evidence_json
+            )
+            next_retry_state = (
+                retry_state_json if retry_state_json is not None else existing.retry_state_json
+            )
+            next_worktree_path = (
+                existing.worktree_path
+                if isinstance(worktree_path, _UnsetType)
+                else worktree_path
+            )
+            next_branch_name = (
+                existing.branch_name if isinstance(branch_name, _UnsetType) else branch_name
+            )
+            next_base_ref = (
+                existing.base_ref if isinstance(base_ref, _UnsetType) else base_ref
+            )
+            next_error = None if clear_error else existing.error
+
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = ?,
+                    current_stage = ?,
+                    paused_from_stage = NULL,
+                    retry_after = NULL,
+                    pending_decision_json = NULL,
+                    parked_at = NULL,
+                    parked_reason = NULL,
+                    error = ?,
+                    worktree_path = ?,
+                    branch_name = ?,
+                    base_ref = ?,
+                    role_overrides_json = ?,
+                    verification_evidence_json = ?,
+                    retry_state_json = ?,
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (
+                    TaskStatus.QUEUED.value,
+                    target_stage,
+                    next_error,
+                    next_worktree_path,
+                    next_branch_name,
+                    next_base_ref,
+                    next_overrides,
+                    next_evidence,
+                    next_retry_state,
+                    now,
+                    task_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO step_runs (
+                    task_id, stage_id, role, runner, model, attempt, exit_code,
+                    status, duration_sec, input_tokens, output_tokens, cached_tokens,
+                    cost_usd, summary, error, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    task_id,
+                    step_input.stage_id,
+                    step_input.role,
+                    step_input.runner,
+                    step_input.model,
+                    step_input.attempt,
+                    step_input.exit_code,
+                    step_input.status,
+                    step_input.duration_sec,
+                    step_input.input_tokens,
+                    step_input.output_tokens,
+                    step_input.cached_tokens,
+                    step_input.cost_usd,
+                    step_input.summary,
+                    step_input.error,
+                    now,
+                ),
+            )
+            return _row_to_task(self._require_task_row(conn, task_id))
+
+    def park_task(
+        self,
+        task_id: str,
+        *,
+        reason: str | None = None,
+        step_input: StepRunInput | None = None,
+    ) -> TaskRecord:
+        """Mark a FAILED task as parked/postponed without losing work."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing = _row_to_task(self._require_task_row(conn, task_id))
+            if existing.status != TaskStatus.FAILED:
+                raise InvalidStateTransitionError(
+                    f"Cannot park task '{task_id}' from status {existing.status.value}."
+                )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET parked_at = ?,
+                    parked_reason = ?,
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (now, reason, now, task_id),
+            )
+            if step_input is not None:
+                conn.execute(
+                    """
+                    INSERT INTO step_runs (
+                        task_id, stage_id, role, runner, model, attempt, exit_code,
+                        status, duration_sec, input_tokens, output_tokens, cached_tokens,
+                        cost_usd, summary, error, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        task_id,
+                        step_input.stage_id,
+                        step_input.role,
+                        step_input.runner,
+                        step_input.model,
+                        step_input.attempt,
+                        step_input.exit_code,
+                        step_input.status,
+                        step_input.duration_sec,
+                        step_input.input_tokens,
+                        step_input.output_tokens,
+                        step_input.cached_tokens,
+                        step_input.cost_usd,
+                        step_input.summary,
+                        step_input.error,
+                        now,
+                    ),
+                )
             return _row_to_task(self._require_task_row(conn, task_id))
 
     def save_verification_evidence(
@@ -1538,7 +1752,7 @@ class SqliteTaskStore:
             params.append(parent_id)
         if not isinstance(kind, _UnsetType):
             updates.append("kind = ?")
-            params.append(kind.value)
+            params.append(BacklogItemKind(kind).value)
         if not isinstance(title, _UnsetType):
             updates.append("title = ?")
             params.append(title)
@@ -1550,10 +1764,10 @@ class SqliteTaskStore:
             params.append(details_md)
         if not isinstance(priority, _UnsetType):
             updates.append("priority = ?")
-            params.append(priority.value)
+            params.append(BacklogPriority(priority).value)
         if not isinstance(status, _UnsetType):
             updates.append("status = ?")
-            params.append(status.value)
+            params.append(BacklogItemStatus(status).value)
         if not isinstance(position, _UnsetType):
             updates.append("position = ?")
             params.append(position)

@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import Protocol
 
 from compass_factory.core.models import (
+    UNSET,
     StepRunInput,
     StepRunRecord,
     TaskRecord,
     TaskStatus,
     WorkflowMetricsSummary,
+    _UnsetType,
 )
 
 
@@ -114,8 +116,36 @@ class TaskStorePort(Protocol):
         worktree_path: str | None = None,
         branch_name: str | None = None,
         pr_url: str | None = None,
+        base_ref: str | None = None,
     ) -> TaskRecord:
         """Update active stage or worktree metadata on a RUNNING task."""
+        ...
+
+    def retry_task(
+        self,
+        task_id: str,
+        *,
+        target_stage: str,
+        step_input: StepRunInput,
+        role_overrides_json: str | None | _UnsetType = UNSET,
+        verification_evidence_json: str | None | _UnsetType = UNSET,
+        retry_state_json: str | None = None,
+        worktree_path: str | None | _UnsetType = UNSET,
+        branch_name: str | None | _UnsetType = UNSET,
+        base_ref: str | None | _UnsetType = UNSET,
+        clear_error: bool = True,
+    ) -> TaskRecord:
+        """Atomically transition a FAILED task to QUEUED and record its retry step_run."""
+        ...
+
+    def park_task(
+        self,
+        task_id: str,
+        *,
+        reason: str | None = None,
+        step_input: StepRunInput | None = None,
+    ) -> TaskRecord:
+        """Mark a FAILED task as parked/postponed without losing work."""
         ...
 
     def save_verification_evidence(

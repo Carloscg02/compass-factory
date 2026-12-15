@@ -1,5 +1,6 @@
 import { Fragment } from "react";
 import type { BacklogItem } from "@/api/types";
+import { labelForStatus } from "@/domain/status";
 import { MetaSep, RowLink, RowList, Section } from "@/ui/Layout";
 import { SignalGlyph } from "@/ui/Status";
 import { cn } from "@/ui/cn";
@@ -63,6 +64,14 @@ function BacklogItemRow({
             <span>{item.repo_alias}</span>
             <MetaSep />
             <span className="font-mono uppercase">{backlogStatusLabel(item.status)}</span>
+            {item.task_status === "FAILED" && (
+              <>
+                <MetaSep />
+                <span className="font-mono uppercase text-signal-fail">
+                  Tarea: {labelForStatus(item.task_status)}
+                </span>
+              </>
+            )}
           </>
         }
         trailing={trailing}

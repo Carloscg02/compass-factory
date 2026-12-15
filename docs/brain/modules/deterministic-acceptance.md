@@ -68,7 +68,7 @@ Cada auditoría empieza limpia y recibe la evidencia actual. Las mejoras no bloq
 
 Un segundo rechazo de esa etapa, un rechazo sin fundamento estructurado, un veredicto ambiguo o una aprobación con `BLOCKER:` dejan la tarea en `AWAITING_APPROVAL`. El worktree se conserva. En Hilo puedes aprobar para pasar a la siguiente etapa o dar feedback para otro ciclo. `ESCALATE_SPEC`, la revisión proporcional de ODD y el control de riesgo siguen su flujo habitual.
 
-En modo obligatorio se repite la aceptación después de consolidar y sincronizar, antes de completar localmente, abrir un borrador, publicar o promover una PR. Cambiar el contenido desde la verificación retira el permiso de fusión automática aunque la suite vuelva a pasar. Los checks ordinarios y la auditoría tienen su propia vigencia. La repetición de aceptación solo prueba los escenarios seleccionados. Un fallo en la entrega final bloquea la publicación y puede dejar la tarea en FAILED. La recuperación de ese estado sigue en el backlog.
+En modo obligatorio se repite la aceptación después de consolidar y sincronizar, antes de completar localmente, abrir un borrador, publicar o promover una PR. Cambiar el contenido desde la verificación retira el permiso de fusión automática aunque la suite vuelva a pasar. Los checks ordinarios y la auditoría tienen su propia vigencia. La repetición de aceptación solo prueba los escenarios seleccionados. Un fallo en la entrega final bloquea la publicación y puede dejar la tarea en FAILED. Consulta el [diagnóstico de recuperación](task-retry.md) para elegir la etapa de reintento según la causa.
 
 ## Medición y uso con Harness
 

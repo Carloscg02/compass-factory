@@ -7,13 +7,18 @@ from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.models import (
     AcceptanceReceipt,
     AcceptanceResult,
+    BacklogItemKind,
+    BacklogItemStatus,
+    BacklogPriority,
     BaseRedReceipt,
     BaseRedStatus,
     CheckEvidenceItem,
+    StepRunInput,
     TaskStatus,
     VerificationEvidence,
 )
 from compass_factory.core.verification import serialize_verification_evidence
+from compass_factory.ports.backlog_store import BacklogItemNotFoundError
 
 
 def seed(db: Path, repo: str) -> None:
@@ -29,6 +34,8 @@ def seed(db: Path, repo: str) -> None:
             "El archivo contiene todas las tareas.", "pass", TaskStatus.COMPLETED,
         ),
     ):
+        if store.get_task(task_id) is not None:
+            continue
         store.create_task(task_id, repo, title)
         store.transition_task(task_id, TaskStatus.RUNNING, current_stage="verify")
         base_red = (
@@ -60,6 +67,71 @@ def seed(db: Path, repo: str) -> None:
         )
         store.save_verification_evidence(task_id, serialize_verification_evidence(evidence))
         store.transition_task(task_id, status)
+
+    # Seed a FAILED task with step runs and a linked QUEUED backlog item for retry E2E
+    retry_task_id = "task-demo-retry"
+    if store.get_task(retry_task_id) is None:
+        store.create_task(retry_task_id, repo, "Recuperar flujo fallido")
+        store.transition_task(
+            retry_task_id,
+            TaskStatus.RUNNING,
+            current_stage="code_audit",
+            branch_name=f"factory/{retry_task_id}",
+        )
+        store.record_step_run(
+            retry_task_id,
+            StepRunInput(
+                stage_id="build",
+                role="builder",
+                runner="agy",
+                model="fast",
+                attempt=1,
+                exit_code=0,
+                status="success",
+                duration_sec=1.2,
+                input_tokens=400,
+                output_tokens=150,
+                cost_usd=0.02,
+                summary="Built initial candidate",
+            ),
+        )
+        store.record_step_run(
+            retry_task_id,
+            StepRunInput(
+                stage_id="code_audit",
+                role="auditor",
+                runner="opencode",
+                model="fast",
+                attempt=1,
+                exit_code=0,
+                status="failure",
+                duration_sec=0.8,
+                input_tokens=300,
+                output_tokens=100,
+                cost_usd=0.01,
+                summary="VERDICT: REQUEST_CHANGES\nMissing regression test.",
+            ),
+        )
+        store.transition_task(
+            retry_task_id,
+            TaskStatus.FAILED,
+            current_stage="code_audit",
+            error="VERDICT: REQUEST_CHANGES\nMissing regression test.",
+        )
+    try:
+        store.get_backlog_item("bl-demo-retry")
+    except BacklogItemNotFoundError:
+        store.create_backlog_item(
+            item_id="bl-demo-retry",
+            repo_alias="demo",
+            repo_path=repo,
+            title="Recuperar flujo fallido",
+            kind=BacklogItemKind.FEATURE,
+            summary="Spec fallida en auditoría lista para reintentar",
+            priority=BacklogPriority.P1,
+            status=BacklogItemStatus.QUEUED,
+            task_id=retry_task_id,
+        )
 
 
 if __name__ == "__main__":

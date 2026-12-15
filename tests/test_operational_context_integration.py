@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from compass_factory.adapters.config_loader import load_factory_config
@@ -61,7 +62,7 @@ class _RecordingProbe:
             probe_id=probe.id,
             ok=True,
             value=self.value,
-            observed_at="2026-12-14T12:00:00Z",
+            observed_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
 
 
@@ -345,9 +346,10 @@ def test_sdd_e2e_injects_clean_context_preserves_clean_auditor_and_receipt(
 ) -> None:
     repo = tmp_path / "repo-sdd"
     _init_git_repo(repo)
+    fresh_ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     _add_ops_docs(
         repo,
-        health_sheet="""# Ficha Operativa: `ci-cd-deploy`
+        health_sheet=f"""# Ficha Operativa: `ci-cd-deploy`
 
 - **Tema**: `ci-cd-deploy`
 - **Entorno**: `production`
@@ -358,7 +360,7 @@ def test_sdd_e2e_injects_clean_context_preserves_clean_auditor_and_receipt(
 
 ### Hecho observado
 - `health_url`: `http://10.20.30.40:8787/api/health`
-- **Fecha**: `2026-12-14T10:00:00Z`
+- **Fecha**: `{fresh_ts}`
 - **Vigencia**: `48h`
 """,
     )
@@ -464,9 +466,10 @@ def test_odd_e2e_preserves_handoff_and_backwards_compat_without_ops_sheets(
 ) -> None:
     repo = tmp_path / "repo-odd"
     _init_git_repo(repo)
+    fresh_ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     _add_ops_docs(
         repo,
-        health_sheet="""# Ficha Operativa: `ci-cd-deploy`
+        health_sheet=f"""# Ficha Operativa: `ci-cd-deploy`
 
 - **Tema**: `ci-cd-deploy`
 - **Entorno**: `production`
@@ -474,7 +477,7 @@ def test_odd_e2e_preserves_handoff_and_backwards_compat_without_ops_sheets(
 
 ### Hecho observado
 - `health_url`: `http://10.20.30.40:8787/api/health`
-- **Fecha**: `2026-12-14T10:00:00Z`
+- **Fecha**: `{fresh_ts}`
 - **Vigencia**: `48h`
 """,
     )

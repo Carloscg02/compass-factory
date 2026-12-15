@@ -1,0 +1,168 @@
+import { useState } from "react";
+import type { MetaResponse, TaskRecord, TaskRetryDiagnostics } from "@/api/types";
+import { formatCostUsd } from "@/features/attention/time";
+import { useParkTask, useTaskRetryPlan } from "@/hooks/useTaskDetail";
+import { Button } from "@/ui/Button";
+import { MetaSep, Section } from "@/ui/Layout";
+import { errorMessage } from "@/ui/States";
+import { SignalGlyph, SignalLabel } from "@/ui/Status";
+import { RetryTaskSheet } from "./RetryTaskSheet";
+
+function formatAttempts(attempts: Record<string, number>): string {
+  const entries = Object.entries(attempts);
+  if (entries.length === 0) return "0";
+  return entries.map(([stage, count]) => `${stage}: ${count}`).join(" · ");
+}
+
+export function TaskRecoverySection({
+  task,
+  initialDiagnostics,
+  meta,
+}: {
+  task: TaskRecord;
+  initialDiagnostics?: TaskRetryDiagnostics | null;
+  meta?: MetaResponse;
+}) {
+  const [retryOpen, setRetryOpen] = useState(false);
+  const [parkError, setParkError] = useState<string | null>(null);
+  const planQuery = useTaskRetryPlan(task.task_id, task.status === "FAILED");
+  const parkMutation = useParkTask(task.task_id);
+
+  if (task.status !== "FAILED") {
+    return null;
+  }
+
+  const diagnostics = planQuery.data ?? initialDiagnostics ?? null;
+  if (!diagnostics) {
+    return null;
+  }
+
+  const { recoverable_changes: changes, integrity } = diagnostics;
+  const totalFiles = changes.changed_files.length;
+  const untrackedCount = changes.untracked_files.length;
+
+  async function handlePark() {
+    setParkError(null);
+    try {
+      await parkMutation.mutateAsync({
+        reason: "Pospuesta desde kband",
+        requested_by: "kband",
+      });
+    } catch (err) {
+      setParkError(errorMessage(err));
+    }
+  }
+
+  return (
+    <Section
+      id="thread-recovery"
+      title="Recuperación"
+      tone={diagnostics.parked ? "attention" : "fail"}
+    >
+      <div className="flex flex-col gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <SignalLabel tone={diagnostics.parked ? "attention" : "fail"}>
+              {diagnostics.parked ? "Pospuesta · Recuperable" : `Fallo en ${diagnostics.failed_stage}`}
+            </SignalLabel>
+            <MetaSep />
+            <span className="font-mono text-meta text-text-muted">
+              causa: {diagnostics.failure_cause}
+            </span>
+          </div>
+          <span className="num font-mono text-meta text-text-secondary">
+            {diagnostics.total_attempts} intentos · {formatCostUsd(diagnostics.total_cost_usd)}
+          </span>
+        </div>
+
+        <p className="text-dense text-text-secondary">{diagnostics.failure_reason}</p>
+
+        <dl className="grid grid-cols-1 gap-y-1.5 text-meta text-text-secondary sm:grid-cols-2 sm:gap-x-6">
+          <div>
+            <dt className="inline font-mono text-text-muted">Intentos previos: </dt>
+            <dd className="num inline font-mono text-text-primary">
+              {formatAttempts(diagnostics.previous_attempts)}
+            </dd>
+          </div>
+          <div>
+            <dt className="inline font-mono text-text-muted">Evidencias: </dt>
+            <dd className="inline text-text-primary">
+              {diagnostics.evidence_summary}
+              {diagnostics.evidence_stale ? " (obsoleta)" : ""}
+            </dd>
+          </div>
+          <div>
+            <dt className="inline font-mono text-text-muted">Rama / Worktree: </dt>
+            <dd className="inline font-mono text-text-primary">
+              {changes.branch_name ?? "sin rama"} · {integrity.worktree_exists ? "disponible" : "ausente"}
+            </dd>
+          </div>
+          <div>
+            <dt className="inline font-mono text-text-muted">Cambios recuperables: </dt>
+            <dd className="num inline font-mono text-text-primary">
+              {totalFiles} archivo(s) ({untrackedCount} sin seguimiento)
+              {changes.spec_files.length > 0 ? ` · ${changes.spec_files.length} spec/plan` : ""}
+            </dd>
+          </div>
+        </dl>
+
+        {diagnostics.parked_reason && (
+          <p className="text-meta text-signal-attention">
+            Aparcamento: {diagnostics.parked_reason}
+          </p>
+        )}
+
+        {integrity.issues.length > 0 && (
+          <div className="flex items-start gap-2 text-meta text-signal-attention">
+            <SignalGlyph tone="attention" className="mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              {integrity.issues.map((issue) => (
+                <p key={issue}>{issue}</p>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {diagnostics.dependency_error && (
+          <p role="alert" className="text-meta text-signal-fail">
+            {diagnostics.dependency_error}
+          </p>
+        )}
+
+        {parkError && (
+          <p role="alert" className="text-meta text-signal-fail">
+            {parkError}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => setRetryOpen(true)}
+          >
+            Reintentar tarea
+          </Button>
+          {!diagnostics.parked && (
+            <Button
+              variant="secondary"
+              size="sm"
+              busy={parkMutation.isPending}
+              onClick={() => void handlePark()}
+            >
+              Aparcar trabajo
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <RetryTaskSheet
+        open={retryOpen}
+        onClose={() => setRetryOpen(false)}
+        taskId={task.task_id}
+        diagnostics={diagnostics}
+        meta={meta}
+      />
+    </Section>
+  );
+}

@@ -156,6 +156,11 @@ class TelegramBotService:
                 "/approve_merge <task_id> [note] - Approve awaiting task and merge PR",
                 "/decide <task_id> <option_num> - Select pending decision option",
                 "/feedback <task_id> <message> - Request changes on awaiting task",
+                (
+                    "/retry <task_id> [--stage <stage>] [--model <role=runner:model>] [note] "
+                    "- Retry FAILED task"
+                ),
+                "/park <task_id> [reason] - Postpone FAILED task without losing work",
                 "/cancel <task_id> [reason] - Cancel a task",
                 "/abort - Cancel pending interactive feedback",
                 f"Repo aliases: {aliases}",
@@ -715,6 +720,64 @@ class TelegramBotService:
         cancelled = self._orchestrator.cancel_task(task_id, reason=reason)
         return f"🛑 Task {cancelled.task_id} -> {cancelled.status.value} ({cancelled.error or ''})"
 
+    def _cmd_retry(self, chat_id: int, arg: str) -> str:
+        tokens = arg.strip().split()
+        if not tokens:
+            raise ValueError(
+                "Usage: /retry <task_id> [--stage <stage_id>] [--model <role=runner:model>] [note]"
+            )
+        task_id = tokens[0]
+        target_stage: str | None = None
+        role_overrides: dict[str, RoleRoutingConfig] = {}
+        note_parts: list[str] = []
+        idx = 1
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok == "--stage" and idx + 1 < len(tokens):
+                target_stage = tokens[idx + 1].strip()
+                idx += 2
+                continue
+            if tok.startswith("--stage="):
+                target_stage = tok.split("=", 1)[1].strip()
+                idx += 1
+                continue
+            if tok == "--model" and idx + 1 < len(tokens):
+                role_name, routing = parse_role_override_spec(tokens[idx + 1])
+                role_overrides[role_name] = routing
+                idx += 2
+                continue
+            if tok.startswith("--model="):
+                role_name, routing = parse_role_override_spec(tok.split("=", 1)[1])
+                role_overrides[role_name] = routing
+                idx += 1
+                continue
+            note_parts.append(tok)
+            idx += 1
+        cfg = self._resolve_task_config(task_id)
+        updated = self._orchestrator.retry_task(
+            task_id,
+            target_stage=target_stage,
+            note=" ".join(note_parts) if note_parts else None,
+            requested_by=f"telegram:{chat_id}",
+            role_overrides=role_overrides or None,
+            config=cfg,
+        )
+        return (
+            f"🔄 Task {updated.task_id} -> {updated.status.value} "
+            f"(stage: {updated.current_stage})."
+        )
+
+    def _cmd_park(self, chat_id: int, arg: str) -> str:
+        parts = arg.strip().split(None, 1)
+        if not parts:
+            raise ValueError("Usage: /park <task_id> [reason]")
+        task_id = parts[0]
+        reason = parts[1].strip() if len(parts) > 1 else None
+        parked = self._orchestrator.park_task(
+            task_id, reason=reason, requested_by=f"telegram:{chat_id}"
+        )
+        return f"⏸️ Task {parked.task_id} parked ({parked.parked_reason or ''})."
+
     def _dispatch_command(
         self,
         chat_id: int,
@@ -754,6 +817,10 @@ class TelegramBotService:
             return self._cmd_decide(arg), _NO_KEYBOARD
         if cmd == "/feedback":
             return self._cmd_feedback(arg), _NO_KEYBOARD
+        if cmd == "/retry":
+            return self._cmd_retry(chat_id, arg), _NO_KEYBOARD
+        if cmd == "/park":
+            return self._cmd_park(chat_id, arg), _NO_KEYBOARD
         if cmd == "/cancel":
             return self._cmd_cancel(arg), _NO_KEYBOARD
         if cmd == "/abort":
@@ -846,7 +913,91 @@ class TelegramBotService:
             )
             return
 
+        if action == "retry_stage":
+            subparts = item_id.split(":", 1)
+            if len(subparts) != 2 or not subparts[0].strip() or not subparts[1].strip():
+                raise ValueError(f"Invalid retry_stage callback payload '{raw_data}'.")
+            stage_id, target_task_id = subparts[0].strip(), subparts[1].strip()
+            cfg = self._resolve_task_config(target_task_id)
+            updated = self._orchestrator.retry_task(
+                target_task_id,
+                target_stage=stage_id,
+                requested_by=f"telegram:{update.chat_id}",
+                config=cfg,
+            )
+            self._safe_answer_callback(callback_id, f"Retrying {target_task_id} ({stage_id})")
+            self._client.send_message(
+                update.chat_id,
+                f"🔄 Task {updated.task_id} -> {updated.status.value} (stage: {stage_id}).",
+            )
+            return
+
+        if action == "retry_options":
+            cfg = self._resolve_task_config(item_id)
+            diag = self._orchestrator.diagnose_retry(item_id, config=cfg)
+            lines = [
+                (
+                    f"🔎 Diagnóstico {diag.task_id}: "
+                    f"causa={diag.failure_cause.value}, etapa={diag.failed_stage}"
+                ),
+                f"Motivo: {diag.failure_reason}",
+                (
+                    f"Intentos: {diag.total_attempts} | "
+                    f"Rama: {diag.recoverable_changes.branch_name or '-'}"
+                ),
+                f"Recomendada: {diag.recommended_stage or '-'}",
+            ]
+            if diag.integrity.issues:
+                lines.append(f"⚠️ Integridad: {'; '.join(diag.integrity.issues)}")
+            stage_buttons = tuple(
+                TelegramInlineButton(
+                    text=("⭐ " if opt.recommended else "") + opt.stage_id,
+                    callback_data=f"retry_stage:{opt.stage_id}:{diag.task_id}",
+                )
+                for opt in diag.target_options[:4]
+            )
+            rows: list[tuple[TelegramInlineButton, ...]] = []
+            if stage_buttons:
+                rows.append(stage_buttons[:2])
+                if len(stage_buttons) > 2:
+                    rows.append(stage_buttons[2:4])
+            rows.append(
+                (TelegramInlineButton(text="⏸️ Aparcar", callback_data=f"park:{diag.task_id}"),)
+            )
+            self._safe_answer_callback(callback_id, f"Opciones para {diag.task_id}")
+            self._client.send_message(
+                update.chat_id,
+                "\n".join(lines),
+                inline_keyboard=tuple(rows),
+            )
+            return
+
         task_id = item_id
+        if action == "retry":
+            cfg = self._resolve_task_config(task_id)
+            updated = self._orchestrator.retry_task(
+                task_id,
+                requested_by=f"telegram:{update.chat_id}",
+                config=cfg,
+            )
+            self._safe_answer_callback(callback_id, f"Retrying {task_id}")
+            self._client.send_message(
+                update.chat_id,
+                f"🔄 Task {updated.task_id} -> {updated.status.value} "
+                f"(stage: {updated.current_stage}).",
+            )
+            return
+
+        if action == "park":
+            parked = self._orchestrator.park_task(
+                task_id, requested_by=f"telegram:{update.chat_id}"
+            )
+            self._safe_answer_callback(callback_id, f"Parked {task_id}")
+            self._client.send_message(
+                update.chat_id,
+                f"⏸️ Task {parked.task_id} aparcada sin perder cambios.",
+            )
+            return
         if action in {"approve", "approve_merge", "approve_only"}:
             merge_flag = (
                 True if action == "approve_merge" else False if action == "approve_only" else None
