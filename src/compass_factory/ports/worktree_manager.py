@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -73,6 +74,32 @@ class WorktreeManagerPort(Protocol):
         max_bytes: int = 512_000,
     ) -> str:
         """Capture a bounded no-color unified diff (tracked + untracked text) vs base_ref."""
+        ...
+
+    def capture_test_diff(
+        self,
+        worktree_path: Path,
+        base_ref: str = "HEAD",
+        max_bytes: int = 32_768,
+    ) -> str:
+        """Capture a bounded unified diff restricted to test files vs base_ref."""
+        ...
+
+    def prepare_base_red_checkout(
+        self,
+        worktree_path: Path,
+        base_ref: str,
+        test_files: Sequence[str],
+    ) -> Path:
+        """Create an isolated detached checkout of base_ref with only candidate test_files."""
+        ...
+
+    def cleanup_base_red_checkout(
+        self,
+        worktree_path: Path,
+        checkout_path: Path,
+    ) -> None:
+        """Remove an ephemeral Base-Red checkout and prune Git worktree metadata."""
         ...
 
     def candidate_digest(self, worktree_path: Path) -> str:

@@ -6,6 +6,7 @@ import { MetaSep, Row, RowList, Section } from "@/ui/Layout";
 import { EmptyState } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
 import { AcceptanceReceipt } from "./AcceptanceReceipt";
+import { BaseRedReceipt } from "./BaseRedReceipt";
 import { ImageViewer } from "./ImageViewer";
 import { MediaCaption } from "./MediaCaption";
 import { MediaPreview } from "./MediaPreview";
@@ -128,6 +129,8 @@ export function EvidenceTab() {
       )}
 
       {verification?.acceptance && <AcceptanceReceipt acceptance={verification.acceptance} />}
+
+      {verification?.base_red && <BaseRedReceipt baseRed={verification.base_red} />}
 
       {verification?.risk_level && (
         <Section id="evidence-delivery-risk" title="Riesgo de entrega">

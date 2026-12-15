@@ -258,8 +258,18 @@ test.describe("Real factory serve smoke test", () => {
       await expect(row.getByText(task.result, { exact: true })).toBeVisible();
       const opposite = task.result === "Cumple" ? "Incumple" : "Cumple";
       await expect(receipt.getByText(opposite, { exact: true })).toHaveCount(0);
+      if (task.id === "task-demo-export") {
+        const baseRed = page.getByRole("region", { name: "Base-Red" });
+        await expect(baseRed).toBeVisible();
+        await expect(baseRed.getByText("Falla en base · pasa en candidato", { exact: true })).toBeVisible();
+        await expect(baseRed.getByText("tests/test_export.py", { exact: true })).toBeVisible();
+      } else {
+        await expect(page.getByRole("region", { name: "Base-Red" })).toHaveCount(0);
+      }
       await expectHealthyView(page, task.id, guard);
     }
     await captureMobileEvidence(page, "recibo-movil");
+    await page.getByRole("region", { name: "Base-Red" }).scrollIntoViewIfNeeded();
+    await captureMobileEvidence(page, "base-red-movil");
   });
 });

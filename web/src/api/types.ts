@@ -163,6 +163,21 @@ export interface AcceptanceEvidence {
   }[];
 }
 
+export type BaseRedStatus = "fail_then_pass" | "pass_then_pass" | "inconclusive" | "skipped";
+
+export interface BaseRedEvidence {
+  mode: string;
+  status: BaseRedStatus;
+  base_ref: string;
+  test_files: string[];
+  command: string;
+  base_exit_code: number | null;
+  candidate_passed: boolean | null;
+  duration_sec: number;
+  reason: string;
+  error_excerpt: string | null;
+}
+
 export interface VerificationEvidence {
   missing_captures?: string[];
   candidate_digest?: string | null;
@@ -178,6 +193,7 @@ export interface VerificationEvidence {
   artifacts: ArtifactItem[];
   recorded_at: string;
   acceptance?: AcceptanceEvidence | null;
+  base_red?: BaseRedEvidence | null;
 }
 
 export interface TaskRecord {

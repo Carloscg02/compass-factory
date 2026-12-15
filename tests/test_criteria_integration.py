@@ -777,3 +777,92 @@ def test_discovery_multi_turn_refinement_compass_odd_and_no_planner_command_stag
     )
     assert ev_nr is not None and ev_nr.criteria is not None
     assert [c.id for c in ev_nr.criteria.criteria] == ["CA-1"]
+
+
+def test_clean_auditor_receives_criteria_and_test_diff_without_extra_llm_or_consolidate_leak(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo_audit_diff"
+    _init_git_repo(repo)
+    config = _make_config(
+        tmp_path / "audit_diff_cfg",
+        repo,
+        workflow="compass-odd",
+    )
+    # Force review stage to run (not skipped_passive) by setting max_diff_lines=1
+    config = replace(
+        config,
+        risk_policy=RiskPolicyConfig(auto_merge_low_risk=False, max_diff_lines=1),
+    )
+    store = SqliteTaskStore(config.db_path)
+    store.initialize()
+
+    stage_prompts: dict[str, list[str]] = {}
+
+    def _handler(req: RunRequest, _idx: int) -> RunResult:
+        for stage_name in ("explore", "implement", "review", "consolidate"):
+            if f"Stage: {stage_name}\n" in req.prompt:
+                stage_prompts.setdefault(stage_name, []).append(req.prompt)
+                break
+        if "Stage: explore\n" in req.prompt:
+            return RunResult(
+                status=RunStatus.SUCCESS,
+                exit_code=0,
+                output=(
+                    "SPEC_DECISION: PROCEED\n"
+                    "## Allowed edit surfaces\n- app.py\n- test_app.py\n"
+                    "- [CA-1] ok() returns True on public seam "
+                    "| vehículo: new-seam-test (test_app.py) | esencial: sí\n"
+                ),
+            )
+        if "Stage: implement\n" in req.prompt:
+            (req.workspace_dir / "app.py").write_text(
+                "def ok() -> bool:\n    return True\n\ndef greet() -> str:\n    return 'hi'\n",
+                encoding="utf-8",
+            )
+            (req.workspace_dir / "test_app.py").write_text(
+                "from app import greet, ok\n\n"
+                "def test_ok() -> None:\n    assert ok() is True\n    assert greet() == 'hi'\n",
+                encoding="utf-8",
+            )
+            return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Implemented greet.")
+        if "Stage: review\n" in req.prompt:
+            if len(stage_prompts.get("review", [])) == 1:
+                return RunResult(
+                    status=RunStatus.SUCCESS,
+                    exit_code=0,
+                    output="PRIOR_AUDIT_SECRET_NOTE\nVERDICT: REQUEST_CHANGES",
+                )
+            return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED")
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Consolidated.")
+
+    runner = _ScriptedRunner("stub", _handler)
+    registry = RunnerRegistry()
+    registry.register("stub", runner)
+    orch = SddPipelineOrchestrator(
+        store=store,
+        worktree_manager=GitWorktreeManager(config.worktree_base_dir),
+        runner_registry=registry,
+        checker=SubprocessChecker(),
+        workflow_loader=FileWorkflowLoader(),
+    )
+    task = orch.enqueue_task(
+        repo, "Test auditor test-diff contrast", config, workflow_name="compass-odd"
+    )
+    final_task = orch.run_task(task.task_id, repo, config)
+    assert final_task.status is TaskStatus.AWAITING_APPROVAL
+
+    # Zero extra LLM calls per stage: explore(1) + implement(2) + review(2) + consolidate(1) = 6
+    assert len(runner.requests) == 6
+    assert len(stage_prompts.get("review", [])) == 2
+    second_review_prompt = stage_prompts["review"][1]
+    assert "Criteria Verification Contract" in second_review_prompt
+    assert "Candidate Test Diff & Criteria Contrast" in second_review_prompt
+    assert "assert greet() == 'hi'" in second_review_prompt
+    assert "tautolog" in second_review_prompt.lower()
+    # Prior review output must NOT leak into the clean Auditor prompt
+    assert "PRIOR_AUDIT_SECRET_NOTE" not in second_review_prompt
+
+    # Consolidate stage must remain untouched (no test-diff contrast injected)
+    assert len(stage_prompts.get("consolidate", [])) == 1
+    assert "Candidate Test Diff & Criteria Contrast" not in stage_prompts["consolidate"][0]

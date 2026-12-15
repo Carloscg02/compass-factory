@@ -42,3 +42,24 @@ Capa transversal ligera y sin fricción de *Verification Engineering* integrada 
 - `tests/test_verification_core.py` (11 casos: Anti-Gaming positivo/negativo sin falsos positivos como `sys.exit`/`pyproject.toml`, escalado `RiskGate`/RDD 4R, serialización y formateadores).
 - `tests/test_verification_adapters.py` (3 casos: `e2e_cmd` en los 4 workflows con `N/A` y activo, `GitWorktreeManager.inspect_diff_details` en Git real, y migración SQLite pre-Spec-11 + `save_verification_evidence`).
 - `tests/test_orchestrator_verification_evidence.py` (3 casos end-to-end: tampering -> Auditor grounding + `HIGH_RISK` + Draft PR + `events.jsonl` + Telegram + CLI `--json`; fallo con *Exception Report*; adición TDD limpia con auto-merge + PR evidence + reanudación tras `COOLDOWN`).
+
+## 4. Auditoría de tests y Base-Red
+
+La [Spec 27](../../../odd/tasks/task-d2625d329a.md) amplía la verificación en SDD y ODD. En las etapas con `expects_audit_verdict`, el Auditor limpio recibe el [contrato de criterios](criteria-contract.md), el diff de tests y la señal Base-Red disponible. Debe comprobar que las aserciones observan el comportamiento solicitado en interfaces públicas. El orquestador limita la captura a 32 KiB y el fragmento de diff del prompt a 8 000 caracteres. Reutiliza la llamada al Auditor y deja `consolidate` fuera de esta inyección.
+
+### Ejecución en modo shadow
+
+Cuando una etapa con `test_cmd` supera sus comprobaciones, [el orquestador](../../../src/compass_factory/core/orchestrator.py) selecciona los tests cambiados que siguen presentes. [GitWorktreeManager](../../../src/compass_factory/adapters/git_worktree.py) crea un worktree temporal en `base_ref` con HEAD separado, copia solo esos archivos del candidato y gestiona la limpieza al terminar. Se reutiliza el verificador local o Docker. Para pytest se añaden las rutas Python salvo `conftest.py` y `__init__.py`. Los demás comandos se conservan tal cual.
+
+[La clasificación](../../../src/compass_factory/core/base_red.py) combina el resultado en la base con el éxito de las comprobaciones ordinarias del candidato. La señal es informativa y no modifica `all_checks_passed` ni bloquea la entrega.
+
+| Estado | Interpretación |
+| --- | --- |
+| `fail_then_pass` | La ejecución en la base falló con código 1 sin indicios reconocidos de problemas de entorno. |
+| `pass_then_pass` | Las pruebas también pasaron en la base. Puede tratarse de una refactorización o de cobertura adicional. |
+| `inconclusive` | Un problema de preparación, dependencias, colección, tiempo de ejecución u otro resultado ambiguo impide concluir. |
+| `skipped` | Falta un comando utilizable o no hay archivos aptos para el comando configurado. |
+
+Sin tests cambiados elegibles o si fallan las comprobaciones ordinarias, el orquestador omite el recibo. `VerificationEvidence.base_red` es opcional en el JSON existente de SQLite y en la API. Los recibos históricos siguen siendo válidos. La PR y la pestaña **Evidencias** de [kband](../../../web/src/features/evidence/BaseRedReceipt.tsx) muestran Base-Red en una sección independiente cuando existe.
+
+Las pruebas de referencia son `test_base_red_audit.py`, `test_criteria_integration.py`, `test_verification_core.py` y `test_web_api.py`, junto con Vitest para `BaseRedReceipt` y `EvidenceTab` y la captura móvil `base-red-movil` en `smoke-real.spec.ts`.

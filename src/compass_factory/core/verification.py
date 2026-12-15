@@ -16,6 +16,8 @@ from compass_factory.core.models import (
     AcceptanceCriterion,
     AcceptanceReceipt,
     AcceptanceResult,
+    BaseRedReceipt,
+    BaseRedStatus,
     CheckEvidenceItem,
     CommandCheckResult,
     CriteriaContract,
@@ -194,6 +196,7 @@ def build_verification_evidence(
     acceptance: AcceptanceReceipt | None = None,
     operational_context: OperationalContextReceipt | None = None,
     criteria: CriteriaContract | None = None,
+    base_red: BaseRedReceipt | None = None,
 ) -> VerificationEvidence:
     """Construct a VerificationEvidence record from check outcomes and tampering analysis."""
     normalized_checks: list[CheckEvidenceItem] = []
@@ -225,6 +228,7 @@ def build_verification_evidence(
         acceptance=acceptance,
         operational_context=operational_context,
         criteria=criteria,
+        base_red=base_red,
     )
 
 
@@ -303,6 +307,20 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
             "validation_issues": list(contract.validation_issues),
             "source_stage": contract.source_stage,
             "has_essential_manual_only": contract.has_essential_manual_only,
+        }
+    if evidence.base_red is not None:
+        br = evidence.base_red
+        result["base_red"] = {
+            "mode": br.mode,
+            "status": br.status.value,
+            "base_ref": br.base_ref,
+            "test_files": list(br.test_files),
+            "command": br.command,
+            "base_exit_code": br.base_exit_code,
+            "candidate_passed": br.candidate_passed,
+            "duration_sec": br.duration_sec,
+            "reason": br.reason,
+            "error_excerpt": br.error_excerpt,
         }
     return result
 
@@ -422,6 +440,41 @@ def _deserialize_criteria_contract(raw: Any) -> CriteriaContract | None:
     )
 
 
+def _deserialize_base_red(raw: Any) -> BaseRedReceipt | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_status = raw.get("status")
+    try:
+        status = BaseRedStatus(str(raw_status))
+    except ValueError:
+        return None
+    mode = _safe_str(raw.get("mode", "shadow")).strip() or "shadow"
+    raw_exit = raw.get("base_exit_code")
+    base_exit_code = raw_exit if type(raw_exit) is int else None
+    raw_cand = raw.get("candidate_passed")
+    candidate_passed = raw_cand if type(raw_cand) is bool else None
+    raw_dur = raw.get("duration_sec", 0.0)
+    duration_sec = (
+        float(raw_dur)
+        if type(raw_dur) in (int, float) and math.isfinite(raw_dur) and raw_dur >= 0
+        else 0.0
+    )
+    raw_excerpt = raw.get("error_excerpt")
+    error_excerpt = str(raw_excerpt) if isinstance(raw_excerpt, str) and raw_excerpt else None
+    return BaseRedReceipt(
+        mode=mode,
+        status=status,
+        base_ref=_safe_str(raw.get("base_ref")),
+        test_files=_as_str_tuple(raw.get("test_files")),
+        command=_safe_str(raw.get("command")),
+        base_exit_code=base_exit_code,
+        candidate_passed=candidate_passed,
+        duration_sec=duration_sec,
+        reason=_safe_str(raw.get("reason")),
+        error_excerpt=error_excerpt,
+    )
+
+
 def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvidence | None:
     """Deserialize VerificationEvidence from JSON, returning None on missing or corrupt input."""
     if raw_json is None or not raw_json.strip():
@@ -517,6 +570,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         missing_captures=_as_str_tuple(data.get("missing_captures")),
         operational_context=_deserialize_operational_context(data.get("operational_context")),
         criteria=_deserialize_criteria_contract(data.get("criteria")),
+        base_red=_deserialize_base_red(data.get("base_red")),
     )
 
 
@@ -548,6 +602,12 @@ def format_auditor_verification_context(
         lines.append("Missing requested captures: " + ", ".join(evidence.missing_captures))
     if evidence and evidence.acceptance and evidence.acceptance.mode == "enforce":
         lines.append(format_feedback(evidence.acceptance))
+    if evidence and evidence.base_red is not None:
+        br = evidence.base_red
+        lines.append(
+            f"Base-Red ({br.mode}): status={br.status.value}, base_ref={br.base_ref or 'HEAD'}, "
+            f"test_files={len(br.test_files)}, reason={br.reason or 'n/a'}"
+        )
 
     if effective_tampering.flagged:
         lines.append("Anti-Gaming Diff Inspection: FLAGGED")
@@ -614,6 +674,28 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
         lines.append(f"- **Suite fingerprint**: `{receipt.fingerprint}`")
         if receipt.candidate:
             lines.append(f"- **Evaluated candidate**: `{receipt.candidate}`")
+
+    if evidence.base_red is not None:
+        br = evidence.base_red
+        files_md = ", ".join(f"`{path}`" for path in br.test_files) or "none"
+        lines.extend(
+            [
+                "",
+                f"### Base-Red ({br.mode})",
+                "",
+                f"- **Status**: `{br.status.value}`",
+                f"- **Base Ref**: `{br.base_ref or 'HEAD'}`",
+                f"- **Test Files**: {files_md}",
+            ]
+        )
+        if br.command:
+            lines.append(f"- **Command**: `{br.command}`")
+        if br.base_exit_code is not None:
+            lines.append(
+                f"- **Base Exit Code**: `{br.base_exit_code}` (duration={br.duration_sec:.2f}s)"
+            )
+        if br.reason:
+            lines.append(f"- **Reason**: {br.reason}")
 
     if evidence.artifacts:
         formatted_items: list[str] = []
@@ -712,6 +794,8 @@ def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> st
         elif contract.validation_issues:
             crit_part += f" (issues={len(contract.validation_issues)})"
         parts.append(crit_part)
+    if evidence.base_red is not None:
+        parts.append(f"base_red={evidence.base_red.status.value}")
     return " | ".join(parts)
 
 

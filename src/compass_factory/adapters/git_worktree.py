@@ -9,7 +9,8 @@ import shutil
 import signal
 import stat
 import subprocess
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from compass_factory.adapters.file_digest import cached_digest
@@ -403,6 +404,81 @@ def capture_worktree_unified_diff(
 
     untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
     for rel_path in sorted(untracked):
+        target = resolved_wt / rel_path
+        if target.is_symlink() or not target.is_file():
+            continue
+        raw_bytes = target.read_bytes()
+        if b"\x00" in raw_bytes:
+            continue
+        sections.append(_format_untracked_unified_diff(rel_path, raw_bytes))
+
+    combined = ("\n".join(sections) + "\n") if sections else ""
+    encoded = combined.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return combined
+
+    marker_bytes = _DIFF_TRUNCATED_MARKER.encode("utf-8")
+    if max_bytes <= len(marker_bytes):
+        return marker_bytes[:max_bytes].decode("utf-8", errors="ignore")
+    budget = max_bytes - len(marker_bytes)
+    prefix = encoded[:budget].decode("utf-8", errors="ignore")
+    return f"{prefix}{_DIFF_TRUNCATED_MARKER}"
+
+
+def capture_worktree_test_diff(
+    worktree_path: Path,
+    base_ref: str = "HEAD",
+    max_bytes: int = 32_768,
+) -> str:
+    """Capture a bounded no-color unified diff restricted to test files vs base_ref."""
+    resolved_wt = _ensure_git_repo(worktree_path)
+    clean_base_ref = _validate_git_ref_token(base_ref, "base_ref")
+    if max_bytes <= 0:
+        raise WorktreeError("'max_bytes' must be > 0.")
+
+    name_proc = _run_git(
+        resolved_wt,
+        ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", clean_base_ref],
+    )
+    if name_proc.returncode != 0:
+        detail = name_proc.stderr.strip() or name_proc.stdout.strip()
+        raise WorktreeError(f"Failed to list changed files against {clean_base_ref}: {detail}")
+
+    tracked_test_paths = sorted(
+        {
+            line.strip()
+            for line in name_proc.stdout.splitlines()
+            if line.strip() and is_test_path(line.strip())
+        }
+    )
+
+    sections: list[str] = []
+    if tracked_test_paths:
+        diff_proc = _run_git(
+            resolved_wt,
+            [
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                clean_base_ref,
+                "--",
+                *tracked_test_paths,
+            ],
+        )
+        if diff_proc.returncode != 0:
+            detail = diff_proc.stderr.strip() or diff_proc.stdout.strip()
+            raise WorktreeError(
+                f"Failed to capture test unified diff against {clean_base_ref}: {detail}"
+            )
+        if diff_proc.stdout:
+            sections.append(diff_proc.stdout.rstrip("\n"))
+
+    untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
+    for rel_path in sorted(untracked):
+        if not is_test_path(rel_path):
+            continue
         target = resolved_wt / rel_path
         if target.is_symlink() or not target.is_file():
             continue
@@ -1122,3 +1198,94 @@ class GitWorktreeManager:
             base_ref=base_ref,
             max_bytes=max_bytes,
         )
+
+    def capture_test_diff(
+        self,
+        worktree_path: Path,
+        base_ref: str = "HEAD",
+        max_bytes: int = 32_768,
+    ) -> str:
+        """Capture a bounded no-color unified diff restricted to test files vs base_ref."""
+        return capture_worktree_test_diff(
+            worktree_path=worktree_path,
+            base_ref=base_ref,
+            max_bytes=max_bytes,
+        )
+
+    def prepare_base_red_checkout(
+        self,
+        worktree_path: Path,
+        base_ref: str,
+        test_files: Sequence[str],
+    ) -> Path:
+        """Create an isolated detached checkout of base_ref and overlay only test_files."""
+        resolved_wt = _ensure_git_repo(worktree_path)
+        clean_base_ref = _validate_git_ref_token(base_ref, "base_ref")
+        resolved_sha = _resolve_commit_sha(resolved_wt, clean_base_ref)
+
+        base_dir = self._worktree_base_dir.resolve()
+        base_dir.mkdir(parents=True, exist_ok=True)
+        temp_parent = Path(tempfile.mkdtemp(prefix=".basered-", dir=base_dir))
+        checkout_path = temp_parent / "checkout"
+
+        add_proc = _run_git(
+            resolved_wt,
+            ["worktree", "add", "--detach", str(checkout_path), resolved_sha],
+        )
+        if add_proc.returncode != 0:
+            shutil.rmtree(temp_parent, ignore_errors=True)
+            detail = add_proc.stderr.strip() or add_proc.stdout.strip()
+            raise WorktreeError(f"Failed to create Base-Red detached checkout: {detail}")
+
+        try:
+            for bootstrap_link in (".venv", "node_modules"):
+                src_link = resolved_wt / bootstrap_link
+                dst_link = checkout_path / bootstrap_link
+                if src_link.exists() and not dst_link.exists():
+                    target_path = src_link.resolve()
+                    dst_link.symlink_to(target_path)
+
+            resolved_checkout = checkout_path.resolve()
+            for raw_rel in test_files:
+                rel_path = raw_rel.strip().replace("\\", "/")
+                if not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
+                    continue
+                if not is_test_path(rel_path):
+                    continue
+                src_file = (resolved_wt / rel_path).resolve()
+                try:
+                    src_file.relative_to(resolved_wt)
+                except ValueError:
+                    continue
+                if src_file.is_symlink() or not src_file.is_file():
+                    continue
+                dst_file = (resolved_checkout / rel_path).resolve()
+                try:
+                    dst_file.relative_to(resolved_checkout)
+                except ValueError:
+                    continue
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dst_file)
+        except Exception:
+            self.cleanup_base_red_checkout(resolved_wt, checkout_path)
+            raise
+
+        return checkout_path
+
+    def cleanup_base_red_checkout(
+        self,
+        worktree_path: Path,
+        checkout_path: Path,
+    ) -> None:
+        """Remove an ephemeral Base-Red detached checkout and prune Git metadata."""
+        resolved_wt = worktree_path.resolve()
+        resolved_checkout = checkout_path.resolve()
+        if resolved_wt.is_dir():
+            _run_git(resolved_wt, ["worktree", "remove", "--force", str(resolved_checkout)])
+        if resolved_checkout.exists():
+            shutil.rmtree(resolved_checkout, ignore_errors=True)
+        parent = resolved_checkout.parent
+        if parent.name.startswith(".basered-") and parent.exists():
+            shutil.rmtree(parent, ignore_errors=True)
+        if resolved_wt.is_dir():
+            _run_git(resolved_wt, ["worktree", "prune"])

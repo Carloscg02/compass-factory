@@ -14,6 +14,12 @@ from typing import Any
 
 from compass_factory.core.acceptance import fingerprint, format_feedback, select_scenarios
 from compass_factory.core.acceptance_gate import AcceptanceGate, needs_operator, public_criteria
+from compass_factory.core.base_red import (
+    build_base_red_test_command,
+    classify_base_red_result,
+    format_auditor_test_diff_context,
+    select_candidate_test_files,
+)
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
     extract_criteria_from_context_brief,
@@ -41,6 +47,8 @@ from compass_factory.core.fsm import (
 )
 from compass_factory.core.models import (
     AcceptanceReceipt,
+    BaseRedReceipt,
+    BaseRedStatus,
     CriteriaContract,
     EvidenceArtifact,
     FactoryConfig,
@@ -467,6 +475,116 @@ class SddPipelineOrchestrator:
             return TamperingReport(flagged=False)
         diff_details = inspect_fn(worktree_path, base_ref=base_ref)
         return analyze_test_tampering(diff_details)
+
+    def _build_auditor_test_diff_context(
+        self,
+        *,
+        worktree_path: Path,
+        base_ref: str,
+        base_red: BaseRedReceipt | None,
+    ) -> str:
+        """Capture bounded candidate test diff for the clean Auditor (0 extra LLM calls)."""
+        capture_test_diff_fn = getattr(self._worktree_manager, "capture_test_diff", None)
+        if not callable(capture_test_diff_fn):
+            return ""
+        try:
+            test_diff = capture_test_diff_fn(worktree_path, base_ref=base_ref, max_bytes=32_768)
+        except Exception:
+            return ""
+        test_files: tuple[str, ...] = ()
+        if base_red is not None and base_red.test_files:
+            test_files = base_red.test_files
+        else:
+            inspect_fn = getattr(self._worktree_manager, "inspect_diff_details", None)
+            if callable(inspect_fn):
+                try:
+                    test_files = select_candidate_test_files(
+                        inspect_fn(worktree_path, base_ref=base_ref)
+                    )
+                except Exception:
+                    test_files = ()
+        if not test_diff and not test_files and base_red is None:
+            return ""
+        return format_auditor_test_diff_context(
+            test_diff,
+            test_files=test_files,
+            base_red=base_red,
+        )
+
+    def _observe_base_red(
+        self,
+        *,
+        worktree_path: Path,
+        base_ref: str,
+        config: FactoryConfig,
+        candidate_passed: bool,
+    ) -> BaseRedReceipt | None:
+        """Run candidate test files on an isolated base_ref checkout in shadow mode."""
+        inspect_fn = getattr(self._worktree_manager, "inspect_diff_details", None)
+        prepare_fn = getattr(self._worktree_manager, "prepare_base_red_checkout", None)
+        cleanup_fn = getattr(self._worktree_manager, "cleanup_base_red_checkout", None)
+        if not (callable(inspect_fn) and callable(prepare_fn) and callable(cleanup_fn)):
+            return None
+        try:
+            diff_details = inspect_fn(worktree_path, base_ref=base_ref)
+            test_files = select_candidate_test_files(diff_details)
+        except Exception as exc:
+            return classify_base_red_result(
+                base_ref=base_ref,
+                test_files=(),
+                command="",
+                base_result=None,
+                candidate_passed=candidate_passed,
+                setup_error=str(exc),
+            )
+        if not test_files:
+            return None
+
+        targeted_cmd = build_base_red_test_command(config.commands.test_cmd, test_files)
+        if not targeted_cmd:
+            return BaseRedReceipt(
+                mode="shadow",
+                status=BaseRedStatus.SKIPPED,
+                base_ref=base_ref,
+                test_files=test_files,
+                command="",
+                base_exit_code=None,
+                candidate_passed=candidate_passed,
+                duration_sec=0.0,
+                reason="No targetable test command configured for Base-Red.",
+            )
+
+        checkout_path: Path | None = None
+        try:
+            checkout_path = prepare_fn(worktree_path, base_ref=base_ref, test_files=test_files)
+            report = self._run_checker_commands(
+                worktree_path=checkout_path,
+                commands=(targeted_cmd,),
+                config=config,
+            )
+            single_result = report.results[0] if report.results else None
+            return classify_base_red_result(
+                base_ref=base_ref,
+                test_files=test_files,
+                command=targeted_cmd,
+                base_result=single_result,
+                candidate_passed=candidate_passed,
+            )
+        except Exception as exc:
+            return classify_base_red_result(
+                base_ref=base_ref,
+                test_files=test_files,
+                command=targeted_cmd,
+                base_result=None,
+                candidate_passed=candidate_passed,
+                setup_error=str(exc),
+            )
+        finally:
+            if checkout_path is not None:
+                try:
+                    cleanup_fn(worktree_path, checkout_path)
+                except Exception:
+                    pass
 
     @staticmethod
     def _load_task_evidence(task: TaskRecord | None) -> VerificationEvidence | None:
@@ -1561,7 +1679,17 @@ class SddPipelineOrchestrator:
         if audit_mode:
             fresh_task = self._store.get_task(task.task_id) or task
             latest_evidence = self._load_task_evidence(fresh_task)
-            verification_context = format_auditor_verification_context(latest_evidence, tampering)
+            base_verification_ctx = format_auditor_verification_context(latest_evidence, tampering)
+            test_diff_ctx = self._build_auditor_test_diff_context(
+                worktree_path=worktree_path,
+                base_ref=base_ref,
+                base_red=latest_evidence.base_red if latest_evidence is not None else None,
+            )
+            verification_context = (
+                f"{base_verification_ctx}\n\n{test_diff_ctx}"
+                if test_diff_ctx
+                else base_verification_ctx
+            )
 
         active_scenarios = active_acceptance_scenarios(config.acceptance)
         available_invariant_ids = tuple(s.id for s in active_scenarios)
@@ -1990,6 +2118,14 @@ class SddPipelineOrchestrator:
         receipt = None
         failure = report.failure_summary
         passed = report.passed
+        base_red_receipt: BaseRedReceipt | None = None
+        if passed and "test_cmd" in stage.commands:
+            base_red_receipt = self._observe_base_red(
+                worktree_path=worktree_path,
+                base_ref=base_ref,
+                config=config,
+                candidate_passed=passed,
+            )
         if passed and config.acceptance.mode != "off":
             receipt = self._observe_acceptance(task, config, worktree_path, stage.id)
             if config.acceptance.mode == "enforce" and receipt.status != "pass":
@@ -2011,6 +2147,7 @@ class SddPipelineOrchestrator:
                 prior_evidence.operational_context if prior_evidence is not None else None
             ),
             criteria=command_criteria,
+            base_red=base_red_receipt,
         )
         evidence = replace(
             evidence,
