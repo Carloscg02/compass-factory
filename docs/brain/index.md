@@ -89,6 +89,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **26 · [Merge automático al aprobar PR](../../specs/26-merge-automatico-aprobar-pr-pwa/spec.md)** · Merge en GitHub al aprobar explícitamente en `risk_gate`/PR final desde PWA `kband` (`Aprobar y mergear` / `Solo aprobar`), Telegram (`approve_merge:` / `/approve_merge`), CLI (`--merge/--no-merge`) y REST API (`merge`), con `DeliveryConfig.merge_on_human_approval`, fallback acotado a `--auto` ante checks requeridos pendientes y sincronización inmediata del backlog a `DONE` (`BacklogService.sync_task_status`).
 
+- [x] **27 · [Auditoría del diff de tests y Base-Red en shadow](../../odd/tasks/task-d2625d329a.md)** · El Auditor contrasta las aserciones con los criterios sin llamadas LLM adicionales. [Base-Red](modules/verification-harness-and-evidence-loop.md#4-auditoría-de-tests-y-base-red) ejecuta los tests del candidato sobre una base aislada y registra el resultado opcional en `VerificationEvidence.base_red` y en Evidencias de `kband`.
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

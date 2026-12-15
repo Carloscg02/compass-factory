@@ -129,3 +129,35 @@ it("surfaces an unobserved capture without claiming a failed technical check", (
   expect(screen.getByText(/Falta la captura/)).toHaveTextContent("filtro-movil");
   expect(screen.getByText("Superadas")).toBeVisible();
 });
+
+it("renders Base-Red in a separate section from ordinary verification checks", () => {
+  render(
+    tab({
+      ...receipt,
+      base_red: {
+        mode: "shadow",
+        status: "inconclusive",
+        base_ref: "main",
+        test_files: ["tests/test_shadow.py"],
+        command: "pytest -q tests/test_shadow.py",
+        base_exit_code: 124,
+        candidate_passed: true,
+        duration_sec: 5.0,
+        reason: "Base-Red execution timed out.",
+        error_excerpt: null,
+      },
+    }),
+  );
+  const ordinary = within(screen.getByRole("region", { name: "Recibo de verificación" }));
+  expect(ordinary.getByText("Superadas")).toBeVisible();
+  expect(ordinary.queryByText("No concluyente")).toBeNull();
+
+  const baseRed = within(screen.getByRole("region", { name: "Base-Red" }));
+  expect(baseRed.getByText("No concluyente")).toBeVisible();
+  expect(baseRed.getByText("tests/test_shadow.py")).toBeVisible();
+});
+
+it("omits Base-Red section for historical receipts without base_red", () => {
+  render(tab(receipt));
+  expect(screen.queryByRole("region", { name: "Base-Red" })).toBeNull();
+});

@@ -285,3 +285,94 @@ def test_verification_evidence_serialization_and_formatters() -> None:
     assert "task-123" in exc_report
     assert "playwright test" in exc_report
     assert "AssertionError" in exc_report
+
+
+def test_verification_evidence_base_red_roundtrip_and_historical_compat() -> None:
+    import json
+
+    from compass_factory.core.models import BaseRedReceipt, BaseRedStatus
+
+    base_red = BaseRedReceipt(
+        mode="shadow",
+        status=BaseRedStatus.FAIL_THEN_PASS,
+        base_ref="abc1234",
+        test_files=("tests/test_feature.py",),
+        command="pytest -q tests/test_feature.py",
+        base_exit_code=1,
+        candidate_passed=True,
+        duration_sec=0.42,
+        reason="Candidate tests failed on base_ref and passed on candidate.",
+        error_excerpt="AssertionError: expected 2 == 1",
+    )
+    evidence = build_verification_evidence(
+        stage_id="verify",
+        checks=(
+            CommandCheckResult(
+                command="pytest -q",
+                exit_code=0,
+                stdout="10 passed",
+                stderr="",
+                duration_sec=1.1,
+                passed=True,
+            ),
+        ),
+        base_red=base_red,
+        recorded_at="2026-12-15T08:00:00+00:00",
+    )
+
+    assert evidence.all_checks_passed is True
+    assert evidence.base_red == base_red
+
+    raw = serialize_verification_evidence(evidence)
+    payload = json.loads(raw)
+    assert payload["base_red"]["status"] == "fail_then_pass"
+    assert payload["base_red"]["mode"] == "shadow"
+    assert payload["base_red"]["test_files"] == ["tests/test_feature.py"]
+
+    restored = deserialize_verification_evidence(raw)
+    assert restored == evidence
+
+    # Historical receipt without `base_red` key must still deserialize cleanly
+    payload.pop("base_red")
+    historical = deserialize_verification_evidence(json.dumps(payload))
+    assert historical is not None
+    assert historical.base_red is None
+    assert historical.all_checks_passed is True
+
+    # Markdown renders Base-Red in a separate section from ordinary checks
+    pr_md = format_pr_evidence_markdown(evidence)
+    assert "### Base-Red (shadow)" in pr_md
+    assert "fail_then_pass" in pr_md
+    assert "tests/test_feature.py" in pr_md
+    assert pr_md.index("| `pytest -q` |") < pr_md.index("### Base-Red (shadow)")
+
+    # Compact summary includes base_red status
+    compact = format_evidence_compact_summary(evidence)
+    assert "base_red=fail_then_pass" in compact
+
+    # Inconclusive Base-Red does not affect all_checks_passed
+    inconclusive = build_verification_evidence(
+        stage_id="verify",
+        checks=(
+            CommandCheckResult(
+                command="pytest -q",
+                exit_code=0,
+                stdout="10 passed",
+                stderr="",
+                duration_sec=1.0,
+                passed=True,
+            ),
+        ),
+        base_red=BaseRedReceipt(
+            mode="shadow",
+            status=BaseRedStatus.INCONCLUSIVE,
+            base_ref="abc1234",
+            test_files=("tests/test_feature.py",),
+            command="pytest -q tests/test_feature.py",
+            base_exit_code=124,
+            candidate_passed=True,
+            duration_sec=5.0,
+            reason="Base-Red execution timed out.",
+        ),
+    )
+    assert inconclusive.all_checks_passed is True

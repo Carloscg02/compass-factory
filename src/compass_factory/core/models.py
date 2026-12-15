@@ -1043,6 +1043,31 @@ class EvidenceArtifact:
     diagnostic: bool = False
 
 
+class BaseRedStatus(StrEnum):
+    """Deterministic Base-Red shadow verification outcome."""
+
+    FAIL_THEN_PASS = "fail_then_pass"
+    PASS_THEN_PASS = "pass_then_pass"
+    INCONCLUSIVE = "inconclusive"
+    SKIPPED = "skipped"
+
+
+@dataclass(frozen=True, slots=True)
+class BaseRedReceipt:
+    """Shadow Base-Red verification receipt persisted inside VerificationEvidence."""
+
+    mode: str = "shadow"
+    status: BaseRedStatus = BaseRedStatus.SKIPPED
+    base_ref: str = ""
+    test_files: tuple[str, ...] = ()
+    command: str = ""
+    base_exit_code: int | None = None
+    candidate_passed: bool | None = None
+    duration_sec: float = 0.0
+    reason: str = ""
+    error_excerpt: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class VerificationEvidence:
     """Structured verification and anti-gaming receipt for a pipeline task."""
@@ -1063,6 +1088,7 @@ class VerificationEvidence:
     missing_captures: tuple[str, ...] = ()
     operational_context: OperationalContextReceipt | None = None
     criteria: CriteriaContract | None = None
+    base_red: BaseRedReceipt | None = None
 
 
 @dataclass(frozen=True, slots=True)
