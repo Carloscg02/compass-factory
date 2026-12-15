@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 from compass_factory.adapters.git_worktree import GitWorktreeManager
@@ -299,7 +301,7 @@ def test_orchestrator_runs_base_red_shadow_for_regression_refactor_and_inconclus
             stages=stages,
             commands=VerificationCommands(
                 worktree_setup_cmd="N/A",
-                test_cmd="python3 -m pytest -q",
+                test_cmd=f"{shlex.quote(sys.executable)} -m pytest -q",
                 lint_cmd="N/A",
                 e2e_cmd="N/A",
             ),

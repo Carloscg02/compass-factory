@@ -28,6 +28,7 @@ from compass_factory.core.models import (
     TamperingReport,
     VerificationEvidence,
     VerificationVehicleKind,
+    WorktreeSnapshot,
 )
 
 _TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test", "__tests__", "e2e"})
@@ -825,3 +826,43 @@ def format_exception_report(
             for reason in evidence.tampering.reasons:
                 lines.append(f"- Anti-Gaming alert: {reason}")
     return "\n".join(lines)
+
+
+def diff_snapshot_changed_paths(
+    before: WorktreeSnapshot,
+    after: WorktreeSnapshot,
+) -> tuple[str, ...] | None:
+    """Return sorted changed paths between snapshots, or None on drift/symlinks/deletions."""
+    if before.head_sha != after.head_sha or before.symlinks != after.symlinks:
+        return None
+    before_files: dict[str, bytes] = {**before.tracked_files, **before.untracked_files}
+    after_files: dict[str, bytes] = {**after.tracked_files, **after.untracked_files}
+    changed = [
+        path
+        for path in sorted(set(before_files) | set(after_files))
+        if before_files.get(path) != after_files.get(path)
+    ]
+    if any(
+        path in before.symlinks or path in after.symlinks or path not in after_files
+        for path in changed
+    ):
+        return None
+    return tuple(changed)
+
+
+def is_docs_only_consolidation_paths(paths: Sequence[str] | None) -> bool:
+    """Return True iff every changed path is a safe markdown doc under docs/brain/ or odd/."""
+    if not paths:
+        return False
+    for raw_path in paths:
+        norm = raw_path.replace("\\", "/").strip()
+        if not norm or norm.startswith("/"):
+            return False
+        if norm == "docs/brain/architecture.md" or norm.startswith("docs/brain/decisions/"):
+            return False
+        posix = PurePosixPath(norm)
+        if ".." in posix.parts or posix.suffix.lower() != ".md":
+            return False
+        if not (norm.startswith("docs/brain/") or norm.startswith("odd/")):
+            return False
+    return True

@@ -102,10 +102,12 @@ from compass_factory.core.verification import (
     analyze_test_tampering,
     build_verification_evidence,
     deserialize_verification_evidence,
+    diff_snapshot_changed_paths,
     format_auditor_verification_context,
     format_evidence_compact_summary,
     format_exception_report,
     format_pr_evidence_markdown,
+    is_docs_only_consolidation_paths,
     merge_evidence_artifacts,
     serialize_verification_evidence,
 )
@@ -2041,6 +2043,46 @@ class SddPipelineOrchestrator:
                 ),
             )
 
+    def _capture_consolidate_guard(
+        self,
+        task_id: str,
+        worktree_path: Path,
+        stage: PipelineStageConfig,
+    ) -> tuple[VerificationEvidence, WorktreeSnapshot] | None:
+        """Capture prior fresh passing evidence + snapshot before non-read-only consolidate."""
+        if stage.id != "consolidate" or stage.read_only:
+            return None
+        prior_ev = self._load_task_evidence(self._store.get_task(task_id))
+        if (
+            prior_ev is None
+            or prior_ev.evidence_stale
+            or not prior_ev.all_checks_passed
+            or not prior_ev.checks
+            or not prior_ev.candidate_digest
+        ):
+            return None
+        if prior_ev.candidate_digest != self._worktree_manager.candidate_digest(worktree_path):
+            return None
+        return prior_ev, self._worktree_manager.capture_snapshot(worktree_path)
+
+    def _preserve_docs_only_consolidate_evidence(
+        self,
+        task_id: str,
+        worktree_path: Path,
+        guard: tuple[VerificationEvidence, WorktreeSnapshot] | None,
+    ) -> None:
+        """Keep passing verification receipts valid when consolidate edits brain/odd docs only."""
+        if guard is None:
+            return
+        prior_ev, before_snap = guard
+        after_snap = self._worktree_manager.capture_snapshot(worktree_path)
+        changed = diff_snapshot_changed_paths(before_snap, after_snap)
+        if not is_docs_only_consolidation_paths(changed):
+            return
+        fresh_digest = self._worktree_manager.candidate_digest(worktree_path)
+        updated = replace(prior_ev, candidate_digest=fresh_digest, evidence_stale=False)
+        self._save_task_evidence(task_id, updated)
+
     def _run_agent_stage(
         self,
         *,
@@ -2222,6 +2264,7 @@ class SddPipelineOrchestrator:
             streamed_lines += 1
             self._append_live_log(task.task_id, stage_id=stage.id, stream=stream, text=line)
 
+        consolidate_guard = self._capture_consolidate_guard(task.task_id, worktree_path, stage)
         result: RunResult = runner.run(
             RunRequest(
                 workspace_dir=worktree_path,
@@ -2314,6 +2357,10 @@ class SddPipelineOrchestrator:
             status=step_status,
             summary=_summarize_text(result.output, limit=summary_limit),
         )
+        if outcome == StageOutcome.SUCCESS:
+            self._preserve_docs_only_consolidate_evidence(
+                task.task_id, worktree_path, consolidate_guard
+            )
         if (
             audit_mode
             and config.acceptance.mode == "enforce"
