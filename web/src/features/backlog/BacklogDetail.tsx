@@ -2,7 +2,9 @@ import { useState } from "react";
 import Markdown from "react-markdown";
 import { useNavigate } from "react-router";
 import type { BacklogItem, MetaResponse } from "@/api/types";
-import { formatRelativeTime, useNowMs } from "@/features/attention/time";
+import { labelForStatus, toneForStatus } from "@/domain/status";
+import { formatCostUsd, formatRelativeTime, useNowMs } from "@/features/attention/time";
+import { RetryTaskSheet } from "@/features/task/RetryTaskSheet";
 import {
   useBacklogItem,
   useDeleteBacklogItem,
@@ -41,6 +43,7 @@ export function BacklogDetail({
   const [editOpen, setEditOpen] = useState(false);
   const [addChildOpen, setAddChildOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
+  const [retryOpen, setRetryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -81,10 +84,12 @@ export function BacklogDetail({
       errorTitle="No se pudo cargar el ítem"
     >
       {(data) => {
-        const { item, children } = data;
+        const { item, children, linked_task_diagnostics: linkedDiagnostics } = data;
         const canLaunch =
           item.kind === "feature" &&
+          !item.task_id &&
           (item.status === "OPEN" || item.status === "IN_DISCOVERY");
+        const hasFailedTask = Boolean(item.task_id && item.task_status === "FAILED");
         const siblings = item.parent_id
           ? allItems.filter((other) => other.parent_id === item.parent_id)
           : [];
@@ -94,7 +99,7 @@ export function BacklogDetail({
         const doneChildren = children.filter((c) => c.status === "DONE").length;
 
         return (
-          <div className="flex min-w-0 flex-col">
+          <article aria-label={item.title} className="flex min-w-0 flex-col">
             {/* Item header */}
             <div className="flex flex-col gap-2 border-b border-border-subtle px-4 py-4 lg:px-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -105,6 +110,11 @@ export function BacklogDetail({
                   >
                     {backlogStatusLabel(item.status)}
                   </SignalLabel>
+                  {item.task_status && (
+                    <SignalLabel tone={toneForStatus(item.task_status)}>
+                      Tarea: {labelForStatus(item.task_status)}
+                    </SignalLabel>
+                  )}
                   <span className={cn("font-mono text-meta", priorityClass(item.priority))}>
                     {item.priority}
                   </span>
@@ -181,14 +191,24 @@ export function BacklogDetail({
               <div className="flex flex-wrap items-center gap-2 pt-2">
                 {item.kind === "feature" ? (
                   <>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      disabled={!canLaunch}
-                      onClick={() => setLaunchOpen(true)}
-                    >
-                      Lanzar a fábrica
-                    </Button>
+                    {hasFailedTask && linkedDiagnostics ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => setRetryOpen(true)}
+                      >
+                        Reintentar tarea
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={!canLaunch}
+                        onClick={() => setLaunchOpen(true)}
+                      >
+                        Lanzar a fábrica
+                      </Button>
+                    )}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -238,6 +258,45 @@ export function BacklogDetail({
                 </p>
               )}
             </div>
+
+            {hasFailedTask && linkedDiagnostics && (
+              <div className="flex flex-col gap-2 border-b border-border-subtle px-4 py-4 lg:px-6">
+                <p className="font-mono text-meta font-medium uppercase tracking-wide text-signal-fail">
+                  // Diagnóstico recuperable de la tarea ({linkedDiagnostics.task_id})
+                </p>
+                <p className="text-dense text-text-secondary">
+                  {linkedDiagnostics.failure_reason}
+                </p>
+                <dl className="grid grid-cols-1 gap-y-1 text-meta text-text-secondary sm:grid-cols-2 sm:gap-x-6">
+                  <div>
+                    <dt className="inline font-mono text-text-muted">Etapa fallida: </dt>
+                    <dd className="inline font-mono text-text-primary">
+                      {linkedDiagnostics.failed_stage} ({linkedDiagnostics.failure_cause})
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="inline font-mono text-text-muted">Intentos / coste: </dt>
+                    <dd className="num inline font-mono text-text-primary">
+                      {linkedDiagnostics.total_attempts} · {formatCostUsd(linkedDiagnostics.total_cost_usd)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="inline font-mono text-text-muted">Evidencias: </dt>
+                    <dd className="inline text-text-primary">
+                      {linkedDiagnostics.evidence_summary}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="inline font-mono text-text-muted">Cambios recuperables: </dt>
+                    <dd className="num inline font-mono text-text-primary">
+                      {linkedDiagnostics.recoverable_changes.branch_name ?? "sin rama"} ·{" "}
+                      {linkedDiagnostics.recoverable_changes.changed_files.length} archivo(s) (
+                      {linkedDiagnostics.recoverable_changes.untracked_files.length} sin seguimiento)
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            )}
 
             {/* Markdown details */}
             <div className="border-b border-border-subtle px-4 py-4 lg:px-6">
@@ -346,6 +405,16 @@ export function BacklogDetail({
               meta={meta}
             />
 
+            {item.task_id && linkedDiagnostics && (
+              <RetryTaskSheet
+                open={retryOpen}
+                onClose={() => setRetryOpen(false)}
+                taskId={item.task_id}
+                diagnostics={linkedDiagnostics}
+                meta={meta}
+              />
+            )}
+
             <Sheet
               open={deleteOpen}
               onClose={() => setDeleteOpen(false)}
@@ -386,7 +455,7 @@ export function BacklogDetail({
                 )}
               </div>
             </Sheet>
-          </div>
+          </article>
         );
       }}
     </QueryState>

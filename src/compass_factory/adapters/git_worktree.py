@@ -23,6 +23,7 @@ from compass_factory.core.models import (
     MergeSyncResult,
     MergeSyncStatus,
     WorktreeInfo,
+    WorktreeInspection,
     WorktreeSnapshot,
 )
 from compass_factory.core.verification import is_test_path
@@ -1289,3 +1290,262 @@ class GitWorktreeManager:
             shutil.rmtree(parent, ignore_errors=True)
         if resolved_wt.is_dir():
             _run_git(resolved_wt, ["worktree", "prune"])
+
+    def inspect_worktree_state(
+        self,
+        repo_path: Path,
+        worktree_path: Path | None,
+        branch_name: str | None,
+        base_ref: str | None = None,
+    ) -> WorktreeInspection:
+        """Inspect worktree availability, branch/repo correspondence, base ref, and changes."""
+        issues: list[str] = []
+        try:
+            resolved_repo = _ensure_git_repo(repo_path)
+        except WorktreeError as exc:
+            return WorktreeInspection(
+                worktree_exists=False,
+                branch_exists=False,
+                branch_matches=False,
+                repo_matches=False,
+                has_merge_conflict=False,
+                base_ref_resolvable=False,
+                issues=(str(exc),),
+            )
+
+        clean_branch = branch_name.strip() if branch_name and branch_name.strip() else None
+        branch_exists = False
+        has_remote_branch = False
+        if clean_branch:
+            ref_proc = _run_git(
+                resolved_repo,
+                ["show-ref", "--verify", "--quiet", f"refs/heads/{clean_branch}"],
+            )
+            branch_exists = ref_proc.returncode == 0
+            rem_proc = _run_git(
+                resolved_repo,
+                ["show-ref", "--verify", "--quiet", f"refs/remotes/origin/{clean_branch}"],
+            )
+            has_remote_branch = rem_proc.returncode == 0
+
+        resolved_base_ref: str | None = None
+        base_ref_resolvable = True
+        if base_ref and base_ref.strip():
+            clean_base = base_ref.strip()
+            base_proc = _run_git(
+                resolved_repo, ["rev-parse", "--verify", f"{clean_base}^{{commit}}"]
+            )
+            if base_proc.returncode == 0:
+                resolved_base_ref = base_proc.stdout.strip()
+            else:
+                base_ref_resolvable = False
+                issues.append(f"La revisión base '{clean_base}' no se resuelve en el repositorio.")
+
+        wt_exists = False
+        if worktree_path is not None and worktree_path.is_dir():
+            wt_check = _run_git(worktree_path, ["rev-parse", "--is-inside-work-tree"])
+            wt_exists = wt_check.returncode == 0 and wt_check.stdout.strip().lower() == "true"
+
+        if not wt_exists:
+            changed_files: tuple[str, ...] = ()
+            spec_files: tuple[str, ...] = ()
+            has_commit_ahead = False
+            if branch_exists and clean_branch:
+                diff_base = resolved_base_ref or "HEAD"
+                ahead_proc = _run_git(
+                    resolved_repo, ["rev-list", "--count", f"{diff_base}..{clean_branch}"]
+                )
+                if ahead_proc.returncode == 0 and ahead_proc.stdout.strip().isdigit():
+                    has_commit_ahead = int(ahead_proc.stdout.strip()) > 0
+                names_proc = _run_git(
+                    resolved_repo,
+                    [
+                        "-c",
+                        "core.quotePath=false",
+                        "diff",
+                        "--name-only",
+                        f"{diff_base}..{clean_branch}",
+                    ],
+                )
+                if names_proc.returncode == 0:
+                    changed_files = tuple(
+                        sorted(
+                            line.strip()
+                            for line in names_proc.stdout.splitlines()
+                            if line.strip()
+                        )
+                    )
+            issues.append(
+                f"Worktree ausente en disco ({worktree_path or 'sin ruta'})."
+                + (
+                    f" La rama '{clean_branch}' sigue disponible para reacoplar sin perder commits."
+                    if branch_exists
+                    else (
+                        " Tampoco existe la rama local; solo puede recrearse un worktree "
+                        "nuevo si se confirma explícitamente."
+                    )
+                )
+            )
+            return WorktreeInspection(
+                worktree_exists=False,
+                branch_exists=branch_exists,
+                branch_matches=False,
+                repo_matches=True,
+                has_merge_conflict=False,
+                base_ref_resolvable=base_ref_resolvable,
+                current_branch=None,
+                resolved_base_ref=resolved_base_ref,
+                has_commit_ahead=has_commit_ahead,
+                has_remote_branch=has_remote_branch,
+                changed_files=changed_files,
+                untracked_files=(),
+                added_lines=0,
+                deleted_lines=0,
+                spec_files=spec_files,
+                issues=tuple(issues),
+            )
+
+        assert worktree_path is not None
+        resolved_wt = worktree_path.resolve()
+        branch_proc = _run_git(resolved_wt, ["rev-parse", "--abbrev-ref", "HEAD"])
+        current_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else None
+        branch_matches = clean_branch is None or current_branch == clean_branch
+        if not branch_matches:
+            issues.append(
+                f"El worktree apunta a la rama '{current_branch or 'desconocida'}' "
+                f"en lugar de '{clean_branch}'."
+            )
+
+        repo_common = _run_git(resolved_repo, ["rev-parse", "--git-common-dir"])
+        wt_common = _run_git(resolved_wt, ["rev-parse", "--git-common-dir"])
+        repo_matches = True
+        if repo_common.returncode == 0 and wt_common.returncode == 0:
+            repo_git_dir = (resolved_repo / repo_common.stdout.strip()).resolve()
+            wt_git_dir = (resolved_wt / wt_common.stdout.strip()).resolve()
+            repo_matches = repo_git_dir == wt_git_dir
+            if not repo_matches:
+                issues.append("El worktree no pertenece al repositorio registrado en la tarea.")
+
+        merge_head = _run_git(resolved_wt, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])
+        unmerged = _run_git(resolved_wt, ["diff", "--name-only", "--diff-filter=U"])
+        has_merge_conflict = merge_head.returncode == 0 or bool(unmerged.stdout.strip())
+        if has_merge_conflict:
+            issues.append("El worktree tiene un merge conflictivo sin resolver ni abortar.")
+
+        diff_base = resolved_base_ref
+        if diff_base is None:
+            for candidate in ("main", "master"):
+                mb = _run_git(resolved_wt, ["merge-base", "HEAD", candidate])
+                if mb.returncode == 0 and mb.stdout.strip():
+                    diff_base = mb.stdout.strip()
+                    break
+        diff_base = diff_base or "HEAD"
+
+        has_commit_ahead = False
+        ahead_proc = _run_git(resolved_wt, ["rev-list", "--count", f"{diff_base}..HEAD"])
+        if ahead_proc.returncode == 0 and ahead_proc.stdout.strip().isdigit():
+            has_commit_ahead = int(ahead_proc.stdout.strip()) > 0
+
+        try:
+            changed_files, added_lines, deleted_lines = inspect_worktree_diff(
+                resolved_wt, base_ref=diff_base
+            )
+        except WorktreeError:
+            changed_files, added_lines, deleted_lines = (), 0, 0
+
+        try:
+            untracked_files = tuple(
+                sorted(
+                    _list_git_paths(
+                        resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"]
+                    )
+                )
+            )
+        except WorktreeError:
+            untracked_files = ()
+
+        tracked_specs = _list_git_paths(
+            resolved_wt,
+            ["ls-files", "-z", "--", "specs/", "odd/tasks/"],
+        )
+        spec_files = tuple(
+            sorted(
+                {
+                    p
+                    for p in (*changed_files, *untracked_files, *tracked_specs)
+                    if p.startswith("specs/")
+                    or p.startswith("odd/tasks/")
+                    or p.rsplit("/", 1)[-1].lower() in {"spec.md", "plan.md", "tasks.md"}
+                }
+            )
+        )
+
+        return WorktreeInspection(
+            worktree_exists=True,
+            branch_exists=branch_exists or bool(current_branch),
+            branch_matches=branch_matches,
+            repo_matches=repo_matches,
+            has_merge_conflict=has_merge_conflict,
+            base_ref_resolvable=base_ref_resolvable,
+            current_branch=current_branch,
+            resolved_base_ref=resolved_base_ref,
+            has_commit_ahead=has_commit_ahead,
+            has_remote_branch=has_remote_branch,
+            changed_files=changed_files,
+            untracked_files=untracked_files,
+            added_lines=added_lines,
+            deleted_lines=deleted_lines,
+            spec_files=spec_files,
+            issues=tuple(issues),
+        )
+
+    def reattach_worktree(
+        self,
+        repo_path: Path,
+        task_id: str,
+        branch_name: str,
+        worktree_path: Path | None = None,
+    ) -> WorktreeInfo:
+        """Attach a worktree to an existing task branch without overwriting prior commits."""
+        resolved_repo = _ensure_git_repo(repo_path)
+        safe_task_id = _sanitize_task_id(task_id)
+        clean_branch = _validate_git_ref_token(branch_name, "branch_name")
+
+        ref_proc = _run_git(
+            resolved_repo,
+            ["show-ref", "--verify", "--quiet", f"refs/heads/{clean_branch}"],
+        )
+        if ref_proc.returncode != 0:
+            raise WorktreeError(
+                f"Cannot reattach worktree: branch '{clean_branch}' does not exist."
+            )
+
+        _run_git(resolved_repo, ["worktree", "prune"])
+        base_dir = self._worktree_base_dir.resolve()
+        base_dir.mkdir(parents=True, exist_ok=True)
+        target_path = (
+            worktree_path.resolve()
+            if worktree_path is not None
+            else (base_dir / safe_task_id).resolve()
+        )
+        if target_path.exists():
+            raise WorktreeError(f"Target worktree path already exists: {target_path}")
+
+        add_proc = _run_git(
+            resolved_repo,
+            ["worktree", "add", str(target_path), clean_branch],
+        )
+        if add_proc.returncode != 0:
+            detail = add_proc.stderr.strip() or add_proc.stdout.strip()
+            raise WorktreeError(f"Failed to reattach git worktree: {detail}")
+
+        sha_proc = _run_git(target_path, ["rev-parse", "HEAD"])
+        head_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else "HEAD"
+        return WorktreeInfo(
+            task_id=safe_task_id,
+            repo_path=resolved_repo,
+            worktree_path=target_path,
+            branch_name=clean_branch,
+            base_ref=head_sha,
+            setup_executed=False,
+        )

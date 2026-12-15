@@ -75,6 +75,7 @@ from compass_factory.core.models import (
     WorkflowProfile,
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.core.retry import RetryIntegrityError
 from compass_factory.core.telegram_bot import TelegramBotService
 from compass_factory.core.verification import (
     deserialize_verification_evidence,
@@ -1177,6 +1178,132 @@ def cancel_command(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     _emit_task_output(cancelled, store.list_step_runs(cancelled.task_id), json_output=json_output)
+
+
+@app.command("retry")
+def retry_command(
+    task_id: Annotated[str, typer.Argument(help="FAILED task ID to recover or inspect.")],
+    stage: Annotated[
+        str | None,
+        typer.Option("--stage", "-s", help="Target stage ID (or 'delivery') to resume from."),
+    ] = None,
+    model: Annotated[
+        list[str] | None,
+        typer.Option("--model", help="Per-task role override as role=runner:model (repeatable)."),
+    ] = None,
+    note: Annotated[
+        str | None,
+        typer.Option("--note", help="Optional retry note or park reason."),
+    ] = None,
+    requested_by: Annotated[
+        str,
+        typer.Option("--requested-by", help="Operator identifier recorded in audit trail."),
+    ] = "cli",
+    diagnose: Annotated[
+        bool,
+        typer.Option("--diagnose", help="Inspect recoverable state and options without mutating."),
+    ] = False,
+    park: Annotated[
+        bool,
+        typer.Option("--park", help="Postpone/park FAILED worktree without losing changes."),
+    ] = False,
+    worktree_recovery: Annotated[
+        str | None,
+        typer.Option(
+            "--worktree-recovery",
+            help="Explicit recovery when worktree is missing: reattach or recreate.",
+        ),
+    ] = None,
+    repo: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Optional target repository directory."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit diagnostics or updated task state as JSON."),
+    ] = False,
+) -> None:
+    """Inspect, park, or retry a FAILED task from the appropriate pipeline stage."""
+    cfg = _resolve_governance_config(task_id, repo, global_config, db)
+    store, orchestrator = _build_orchestrator(
+        cfg, events_file=events_file, global_config=global_config
+    )
+    try:
+        if diagnose:
+            diag = orchestrator.diagnose_retry(task_id, config=cfg)
+            if json_output:
+                typer.echo(json.dumps(_to_jsonable(diag), indent=2, ensure_ascii=False))
+                return
+            table = Table(title=f"Retry Diagnostics: {diag.task_id}")
+            table.add_column("Field", style="cyan")
+            table.add_column("Value")
+            table.add_row("status", diag.task_status.value)
+            table.add_row("failed_stage", diag.failed_stage)
+            table.add_row("failure_cause", diag.failure_cause.value)
+            table.add_row("failure_reason", diag.failure_reason)
+            table.add_row("recommended_stage", diag.recommended_stage or "-")
+            table.add_row("branch", diag.recoverable_changes.branch_name or "-")
+            table.add_row("worktree", diag.recoverable_changes.worktree_path or "-")
+            table.add_row(
+                "untracked_files",
+                ", ".join(diag.recoverable_changes.untracked_files) or "-",
+            )
+            table.add_row("evidence", diag.evidence_summary)
+            table.add_row(
+                "integrity_issues",
+                "; ".join(diag.integrity.issues) if diag.integrity.issues else "ok",
+            )
+            console.print(table)
+            return
+
+        if park:
+            parked = orchestrator.park_task(task_id, reason=note, requested_by=requested_by)
+            steps = store.list_step_runs(parked.task_id)
+            if json_output:
+                payload = {**_task_to_jsonable(parked), "steps": _to_jsonable(steps)}
+                typer.echo(json.dumps(payload, indent=2))
+            else:
+                _render_task_detail(parked, steps)
+            return
+
+        overrides: dict[str, RoleRoutingConfig] = {}
+        for item in model or []:
+            role_name, routing = parse_role_override_spec(item)
+            overrides[role_name] = routing
+
+        updated = orchestrator.retry_task(
+            task_id,
+            target_stage=stage,
+            note=note,
+            requested_by=requested_by,
+            role_overrides=overrides or None,
+            worktree_recovery=worktree_recovery,
+            config=cfg,
+        )
+    except (
+        ValueError,
+        LookupError,
+        TaskNotFoundError,
+        DependencyNotMetError,
+        InvalidStateTransitionError,
+        InvalidPipelineConfigError,
+        RetryIntegrityError,
+    ) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    _emit_task_output(updated, store.list_step_runs(updated.task_id), json_output=json_output)
 
 
 @app.command("worker")

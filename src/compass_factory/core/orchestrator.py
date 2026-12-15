@@ -37,6 +37,7 @@ from compass_factory.core.decision_gate import (
     serialize_human_decision,
 )
 from compass_factory.core.fsm import (
+    DEFAULT_PIPELINE_STAGES,
     DependencyNotMetError,
     InvalidPipelineConfigError,
     InvalidStateTransitionError,
@@ -46,10 +47,12 @@ from compass_factory.core.fsm import (
     validate_status_transition,
 )
 from compass_factory.core.models import (
+    UNSET,
     AcceptanceReceipt,
     BaseRedReceipt,
     BaseRedStatus,
     CriteriaContract,
+    DeliveryEffectsSummary,
     EvidenceArtifact,
     FactoryConfig,
     HumanDecisionPrompt,
@@ -71,9 +74,14 @@ from compass_factory.core.models import (
     StepRunRecord,
     TamperingReport,
     TaskRecord,
+    TaskRetryDiagnostics,
     TaskStatus,
     VerificationEvidence,
+    WorktreeInfo,
+    WorktreeInspection,
+    WorktreeIntegrityStatus,
     WorktreeSnapshot,
+    _UnsetType,
 )
 from compass_factory.core.operational_context import (
     format_operational_context_for_stage,
@@ -81,6 +89,14 @@ from compass_factory.core.operational_context import (
     resolve_operational_context,
 )
 from compass_factory.core.registry import RunnerRegistry
+from compass_factory.core.retry import (
+    RetryIntegrityError,
+    build_retry_diagnostics,
+    deserialize_retry_state,
+    merge_role_overrides,
+    serialize_retry_state,
+    validate_retry_target,
+)
 from compass_factory.core.risk_gate import evaluate_rdd_review_plan, evaluate_risk
 from compass_factory.core.verification import (
     analyze_test_tampering,
@@ -158,7 +174,13 @@ def _load_worktree_decision_context(worktree_path: Path) -> str | None:
 
 
 _NON_AGENT_STEP_RUNNERS: frozenset[str] = frozenset(
-    {"human_governance", "operational_context", "criteria_contract"}
+    {
+        "human_governance",
+        "operational_context",
+        "criteria_contract",
+        "dependency_gate",
+        "worker_recovery",
+    }
 )
 
 
@@ -795,6 +817,7 @@ class SddPipelineOrchestrator:
                 task_id,
                 worktree_path=str(worktree_path),
                 branch_name=branch_name,
+                base_ref=effective_base_ref if task.base_ref is None else None,
             )
             return self._execute_stage_loop(
                 task=task,
@@ -1094,6 +1117,399 @@ class SddPipelineOrchestrator:
         self._cascade_dependency_failure(task_id, resolved_reason)
         return cancelled
 
+    def _inspect_task_worktree(
+        self,
+        task: TaskRecord,
+        repo_path: Path | None,
+    ) -> WorktreeInspection:
+        if repo_path is None or not repo_path.is_dir():
+            wt_exists = bool(task.worktree_path and Path(task.worktree_path).is_dir())
+            return WorktreeInspection(
+                worktree_exists=wt_exists,
+                branch_exists=bool(task.branch_name),
+                branch_matches=wt_exists,
+                repo_matches=False,
+                has_merge_conflict=False,
+                base_ref_resolvable=True,
+                issues=("Repositorio de la tarea no disponible en disco.",),
+            )
+        inspect_fn = getattr(self._worktree_manager, "inspect_worktree_state", None)
+        wt_path = Path(task.worktree_path) if task.worktree_path else None
+        if callable(inspect_fn):
+            return inspect_fn(repo_path, wt_path, task.branch_name, base_ref=task.base_ref)
+        wt_exists = bool(wt_path is not None and wt_path.is_dir())
+        changed: tuple[str, ...] = ()
+        added = 0
+        deleted = 0
+        if wt_exists and wt_path is not None:
+            try:
+                changed, added, deleted = self._worktree_manager.inspect_diff(
+                    wt_path, base_ref=task.base_ref or "HEAD"
+                )
+            except Exception:
+                changed, added, deleted = (), 0, 0
+        return WorktreeInspection(
+            worktree_exists=wt_exists,
+            branch_exists=bool(task.branch_name),
+            branch_matches=wt_exists,
+            repo_matches=True,
+            has_merge_conflict=False,
+            base_ref_resolvable=True,
+            resolved_base_ref=task.base_ref,
+            changed_files=changed,
+            added_lines=added,
+            deleted_lines=deleted,
+        )
+
+    def _resolve_stages_for_diagnostics(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig | None,
+    ) -> tuple[tuple[PipelineStageConfig, ...], bool]:
+        if config is not None:
+            try:
+                eff = self._resolve_task_config(
+                    base_config=config,
+                    task_title=task.title,
+                    repo_path=Path(task.repo_path) if task.repo_path else None,
+                    workflow_name=task.workflow_name,
+                    model_preset=task.model_preset,
+                    role_overrides=task.role_overrides_json,
+                    validate_runners=False,
+                )
+                return validate_pipeline_stages(eff.stages), True
+            except Exception:
+                return DEFAULT_PIPELINE_STAGES, False
+        if self._workflow_loader is not None:
+            try:
+                profile = self._workflow_loader.load(
+                    task.workflow_name,
+                    repo_path=Path(task.repo_path) if task.repo_path else None,
+                    global_workflows_dir=self._global_workflows_dir,
+                )
+                return validate_pipeline_stages(profile.stages), True
+            except Exception:
+                return DEFAULT_PIPELINE_STAGES, False
+        return DEFAULT_PIPELINE_STAGES, True
+
+    def diagnose_retry(
+        self,
+        task_id: str,
+        *,
+        config: FactoryConfig | None = None,
+    ) -> TaskRetryDiagnostics:
+        """Compute deterministic recovery diagnostics and recommended stage for a task."""
+        task = self._store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+
+        step_runs = self._store.list_step_runs(task_id)
+        stages, workflow_available = self._resolve_stages_for_diagnostics(task, config)
+        repo_path = Path(task.repo_path) if task.repo_path else None
+        insp = self._inspect_task_worktree(task, repo_path)
+
+        dep_met = True
+        dep_error: str | None = None
+        if task.depends_on_task_id is not None:
+            parent = self._store.get_task(task.depends_on_task_id)
+            if parent is None or parent.status != TaskStatus.COMPLETED:
+                dep_met = False
+                parent_state = parent.status.value if parent is not None else "MISSING"
+                dep_error = (
+                    f"La tarea depende de '{task.depends_on_task_id}' "
+                    f"(estado actual: {parent_state})."
+                )
+
+        issues = list(insp.issues)
+        recovery_options: list[str] = []
+        if not insp.worktree_exists:
+            if insp.branch_exists:
+                recovery_options.append("reattach")
+            else:
+                recovery_options.append("recreate")
+        if not workflow_available:
+            issues.append(f"El workflow '{task.workflow_name}' no está disponible o es inválido.")
+
+        pr_steps = [s for s in step_runs if s.runner == "pr_delivery"]
+        last_pr_ok = next((s for s in reversed(pr_steps) if s.status == "success"), None)
+        already_merged = bool(
+            last_pr_ok
+            and last_pr_ok.summary
+            and ("pr_merged" in last_pr_ok.summary or "already_merged" in last_pr_ok.summary)
+        )
+        pr_state = (
+            "merged"
+            if already_merged
+            else ("open" if (task.pr_url or last_pr_ok) else "none")
+        )
+
+        integrity_status = WorktreeIntegrityStatus(
+            worktree_exists=insp.worktree_exists,
+            branch_exists=insp.branch_exists,
+            branch_matches=insp.branch_matches,
+            repo_matches=insp.repo_matches,
+            has_merge_conflict=insp.has_merge_conflict,
+            base_ref_resolvable=insp.base_ref_resolvable,
+            workflow_available=workflow_available,
+            issues=tuple(issues),
+            recovery_options=tuple(recovery_options),
+            current_branch=insp.current_branch,
+            base_ref=insp.resolved_base_ref or task.base_ref,
+        )
+        delivery_effects = DeliveryEffectsSummary(
+            has_commit=insp.has_commit_ahead,
+            has_remote_branch=insp.has_remote_branch,
+            pr_url=task.pr_url,
+            pr_state=pr_state,
+            pending_delivery=(not already_merged),
+        )
+        return build_retry_diagnostics(
+            task=task,
+            step_runs=step_runs,
+            stages=stages,
+            integrity=integrity_status,
+            changed_files=insp.changed_files,
+            untracked_files=insp.untracked_files,
+            added_lines=insp.added_lines,
+            deleted_lines=insp.deleted_lines,
+            spec_files=insp.spec_files,
+            delivery_effects=delivery_effects,
+            dependency_met=dep_met,
+            dependency_error=dep_error,
+        )
+
+    def retry_task(
+        self,
+        task_id: str,
+        *,
+        target_stage: str | None = None,
+        note: str | None = None,
+        requested_by: str = "operator",
+        role_overrides: Mapping[str, RoleRoutingConfig] | None = None,
+        worktree_recovery: str | None = None,
+        config: FactoryConfig | None = None,
+    ) -> TaskRecord:
+        """Atomically recover a FAILED task back to QUEUED preserving prior work and history."""
+        task = self._store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        if task.status != TaskStatus.FAILED:
+            raise InvalidStateTransitionError(
+                f"Task '{task_id}' cannot be retried from status {task.status.value}."
+            )
+
+        diag = self.diagnose_retry(task_id, config=config)
+        if not diag.dependency_met:
+            raise DependencyNotMetError(
+                diag.dependency_error or "Task dependency is not COMPLETED."
+            )
+        if not diag.integrity.workflow_available:
+            raise RetryIntegrityError(
+                f"Workflow '{task.workflow_name}' is unavailable or invalid for task '{task_id}'."
+            )
+
+        stages, _ = self._resolve_stages_for_diagnostics(task, config)
+        stage_map = {s.id: s for s in stages}
+        chosen_target = (
+            target_stage.strip()
+            if target_stage and target_stage.strip()
+            else diag.recommended_stage
+        )
+        resolved_target, delivery_only = validate_retry_target(
+            target_stage=chosen_target,
+            cause=diag.failure_cause,
+            stages=stages,
+        )
+
+        merged_overrides = merge_role_overrides(task.role_overrides_json, role_overrides)
+        registered = self.list_registered_runners()
+        if registered and role_overrides:
+            for role_name, routing in role_overrides.items():
+                if routing.runner not in registered:
+                    raise ValueError(
+                        f"Unknown runner '{routing.runner}' for role '{role_name}'."
+                    )
+        serialized_overrides = serialize_role_overrides(merged_overrides)
+
+        if diag.integrity.has_merge_conflict:
+            raise RetryIntegrityError(
+                "El worktree tiene un conflicto de merge activo. "
+                "Resuélvelo o abórtalo antes de reintentar."
+            )
+        if not diag.integrity.base_ref_resolvable:
+            raise RetryIntegrityError(
+                f"La revisión base '{task.base_ref}' ya no existe en Git; "
+                "revisa el repositorio antes de reintentar."
+            )
+
+        repo_path = Path(task.repo_path) if task.repo_path else None
+        recovered_wt: WorktreeInfo | None = None
+        if not diag.integrity.worktree_exists:
+            has_prior_work = bool(task.worktree_path or task.branch_name or diag.total_attempts > 0)
+            if has_prior_work:
+                if worktree_recovery is None:
+                    opts = ", ".join(diag.integrity.recovery_options) or "reattach/recreate"
+                    raise RetryIntegrityError(
+                        f"Worktree ausente para '{task_id}'. "
+                        f"Opciones disponibles sin sobrescribir cambios: {opts}."
+                    )
+                if worktree_recovery == "reattach":
+                    if (
+                        not diag.integrity.branch_exists
+                        or not task.branch_name
+                        or repo_path is None
+                    ):
+                        raise RetryIntegrityError(
+                            f"No se puede reacoplar el worktree de '{task_id}': "
+                            f"la rama '{task.branch_name}' no existe."
+                        )
+                    reattach_fn = getattr(self._worktree_manager, "reattach_worktree", None)
+                    if not callable(reattach_fn):
+                        raise RetryIntegrityError(
+                            "WorktreeManager no soporta reacoplamiento de rama."
+                        )
+                    target_wt = Path(task.worktree_path) if task.worktree_path else None
+                    recovered_wt = reattach_fn(
+                        repo_path, task.task_id, task.branch_name, worktree_path=target_wt
+                    )
+                elif worktree_recovery == "recreate":
+                    if diag.integrity.branch_exists:
+                        raise RetryIntegrityError(
+                            f"La rama '{task.branch_name}' existe con trabajo previo; "
+                            "usa worktree_recovery='reattach' para no perder commits."
+                        )
+                    if repo_path is None:
+                        raise RetryIntegrityError("Repositorio ausente para recrear el worktree.")
+                    recovered_wt = self._worktree_manager.create_worktree(
+                        repo_path=repo_path,
+                        task_id=task.task_id,
+                        base_ref=task.base_ref or "HEAD",
+                    )
+                else:
+                    raise ValueError(f"Invalid worktree_recovery option '{worktree_recovery}'.")
+        else:
+            if not diag.integrity.branch_matches or not diag.integrity.repo_matches:
+                raise RetryIntegrityError(
+                    " ".join(diag.integrity.issues)
+                    or "Inconsistencia de rama o repositorio en el worktree."
+                )
+
+        # Selective evidence invalidation
+        evidence_json_update: str | None | _UnsetType = UNSET
+        existing_ev = self._load_task_evidence(task)
+        if existing_ev is not None and not existing_ev.evidence_stale:
+            should_invalidate = False
+            if delivery_only:
+                if (
+                    task.worktree_path
+                    and Path(task.worktree_path).is_dir()
+                    and existing_ev.candidate_digest
+                ):
+                    should_invalidate = (
+                        existing_ev.candidate_digest
+                        != self._worktree_manager.candidate_digest(Path(task.worktree_path))
+                    )
+            else:
+                target_cfg = stage_map.get(resolved_target)
+                if target_cfg is not None and expects_audit_verdict(target_cfg):
+                    if (
+                        task.worktree_path
+                        and Path(task.worktree_path).is_dir()
+                        and existing_ev.candidate_digest
+                    ):
+                        should_invalidate = (
+                            existing_ev.candidate_digest
+                            != self._worktree_manager.candidate_digest(Path(task.worktree_path))
+                        )
+                else:
+                    should_invalidate = True
+            if should_invalidate:
+                evidence_json_update = serialize_verification_evidence(
+                    replace(existing_ev, evidence_stale=True)
+                )
+
+        db_target_stage = task.current_stage if delivery_only else resolved_target
+        prior_state = deserialize_retry_state(task.retry_state_json) or {}
+        next_retry_count = int(prior_state.get("retry_count", 0)) + 1
+        cleaned_note = note.strip() if note and note.strip() else None
+        cleaned_req = requested_by.strip() if requested_by and requested_by.strip() else "operator"
+        next_retry_state = serialize_retry_state(
+            requested_by=cleaned_req,
+            from_stage=task.current_stage,
+            to_stage=resolved_target,
+            delivery_only=delivery_only,
+            retry_count=next_retry_count,
+            previous_error=task.error,
+            note=cleaned_note,
+            overrides=role_overrides,
+            existing_json=task.retry_state_json,
+        )
+
+        summary_parts = [
+            f"Retry #{next_retry_count} by {cleaned_req}: {task.current_stage} -> {resolved_target}"
+        ]
+        if role_overrides:
+            ov_text = ", ".join(
+                f"{r}={cfg.runner}:{cfg.model}" for r, cfg in sorted(role_overrides.items())
+            )
+            summary_parts.append(f"overrides=[{ov_text}]")
+        if cleaned_note:
+            summary_parts.append(f"note={cleaned_note}")
+        step_input = StepRunInput(
+            stage_id=resolved_target,
+            runner="human_governance",
+            status="retry",
+            summary=" | ".join(summary_parts),
+        )
+
+        updated = self._store.retry_task(
+            task_id,
+            target_stage=db_target_stage,
+            step_input=step_input,
+            role_overrides_json=serialized_overrides if role_overrides else UNSET,
+            verification_evidence_json=evidence_json_update,
+            retry_state_json=next_retry_state,
+            worktree_path=(
+                str(recovered_wt.worktree_path) if recovered_wt is not None else UNSET
+            ),
+            branch_name=recovered_wt.branch_name if recovered_wt is not None else UNSET,
+            base_ref=(
+                (task.base_ref or recovered_wt.base_ref) if recovered_wt is not None else UNSET
+            ),
+            clear_error=True,
+        )
+        self._emit_notification(updated, "task_retried", " | ".join(summary_parts))
+        return updated
+
+    def park_task(
+        self,
+        task_id: str,
+        *,
+        reason: str | None = None,
+        requested_by: str = "operator",
+    ) -> TaskRecord:
+        """Postpone/park a FAILED task while protecting its worktree and state."""
+        task = self._store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        if task.status != TaskStatus.FAILED:
+            raise InvalidStateTransitionError(
+                f"Task '{task_id}' cannot be parked from status {task.status.value}."
+            )
+        cleaned_reason = (
+            reason.strip() if reason and reason.strip() else "Pospuesta para revisión posterior"
+        )
+        cleaned_req = requested_by.strip() if requested_by and requested_by.strip() else "operator"
+        step_input = StepRunInput(
+            stage_id=task.current_stage,
+            runner="human_governance",
+            status="parked",
+            summary=f"Parked by {cleaned_req}: {cleaned_reason}",
+        )
+        parked = self._store.park_task(task_id, reason=cleaned_reason, step_input=step_input)
+        self._emit_notification(parked, "task_parked", cleaned_reason)
+        return parked
+
     def _cleanup_task_worktree(self, repo_path: Path, task: TaskRecord) -> None:
         if not repo_path.is_dir():
             return
@@ -1146,7 +1562,7 @@ class SddPipelineOrchestrator:
         *,
         base_ref: str | None,
     ) -> tuple[Path, str, str]:
-        fallback_base = base_ref if base_ref is not None else "HEAD"
+        fallback_base = base_ref if base_ref is not None else (task.base_ref or "HEAD")
         if task.worktree_path:
             existing_path = Path(task.worktree_path)
             if existing_path.is_dir():
@@ -1155,6 +1571,17 @@ class SddPipelineOrchestrator:
         for existing_wt in self._worktree_manager.list_worktrees(repo_path):
             if existing_wt.task_id == task.task_id and existing_wt.worktree_path.is_dir():
                 return existing_wt.worktree_path, existing_wt.branch_name, fallback_base
+
+        if (
+            task.worktree_path is not None
+            or task.branch_name is not None
+            or task.retry_state_json is not None
+        ):
+            raise RetryIntegrityError(
+                f"Worktree ausente para la tarea '{task.task_id}' "
+                f"({task.worktree_path or task.branch_name}); usa retry con recuperación "
+                "explícita ('reattach' o 'recreate') para evitar sobrescrituras."
+            )
 
         effective_default_branch = config.git_sync.default_branch or config.delivery.base_branch
         sync = self._worktree_manager.resolve_base_ref(
@@ -1197,20 +1624,47 @@ class SddPipelineOrchestrator:
             for step in prior_steps
             if step.runner not in _NON_AGENT_STEP_RUNNERS
         )
-        last_feedback_idx = max(
+        last_reset_idx = max(
             (
                 idx
                 for idx, step in enumerate(prior_steps)
-                if step.runner == "human_governance" and step.status == "feedback"
+                if step.runner == "human_governance" and step.status in {"feedback", "retry"}
             ),
             default=-1,
         )
-        steps_since_feedback = (
-            prior_steps[last_feedback_idx + 1 :] if last_feedback_idx >= 0 else prior_steps
+        steps_since_reset = (
+            prior_steps[last_reset_idx + 1 :] if last_reset_idx >= 0 else prior_steps
         )
         failure_counts: Counter[str] = Counter(
-            step.stage_id for step in steps_since_feedback if step.status in {"failure", "escalate"}
+            step.stage_id for step in steps_since_reset if step.status in {"failure", "escalate"}
         )
+
+        # Delivery-only retry resumes directly at pending delivery without repeating earlier stages
+        retry_state = deserialize_retry_state(task.retry_state_json)
+        if (
+            last_reset_idx >= 0
+            and prior_steps[last_reset_idx].status == "retry"
+            and len(steps_since_reset) == 0
+            and retry_state is not None
+            and retry_state.get("delivery_only") is True
+        ):
+            ev = self._load_task_evidence(task)
+            auto_merge = bool(
+                ev is not None
+                and ev.risk_level == RiskLevel.LOW_RISK
+                and config.risk_policy.auto_merge_low_risk
+                and not ev.tampering.flagged
+                and not (ev.criteria is not None and ev.criteria.auto_merge_veto_reason)
+            )
+            return self._finalize_completed(
+                task.task_id,
+                task.title,
+                worktree_path,
+                auto_commit,
+                final_stage=task.current_stage,
+                config=config,
+                auto_merge=auto_merge,
+            )
 
         current_stage = stage_map[task.current_stage]
         if not current_stage.enabled:
@@ -1225,13 +1679,31 @@ class SddPipelineOrchestrator:
                 )
             current_stage = next_enabled
 
-        feedback: str | None = (
-            prior_steps[-1].summary
-            if prior_steps
-            and prior_steps[-1].runner == "human_governance"
-            and prior_steps[-1].status == "feedback"
-            else None
-        )
+        feedback: str | None = None
+        if prior_steps and prior_steps[-1].runner == "human_governance":
+            if prior_steps[-1].status == "feedback":
+                feedback = prior_steps[-1].summary
+            elif prior_steps[-1].status == "retry" and not expects_audit_verdict(current_stage):
+                prior_before_retry = prior_steps[:last_reset_idx]
+                last_fail_step = next(
+                    (
+                        s
+                        for s in reversed(prior_before_retry)
+                        if s.status in {"failure", "escalate"}
+                        and s.runner not in _NON_AGENT_STEP_RUNNERS
+                    ),
+                    None,
+                )
+                parts: list[str] = []
+                if last_fail_step is not None:
+                    report_text = last_fail_step.summary or last_fail_step.error
+                    if report_text:
+                        parts.append(f"Prior {last_fail_step.stage_id} report:\n{report_text}")
+                if not parts and retry_state and retry_state.get("previous_error"):
+                    parts.append(f"Prior failure:\n{retry_state['previous_error']}")
+                if retry_state and retry_state.get("note"):
+                    parts.append(f"Operator retry note:\n{retry_state['note']}")
+                feedback = "\n\n".join(parts) if parts else None
         handoff_context = _latest_handoff_summary(prior_steps, stage_map)
         while True:
             auto_merge_allowed = False

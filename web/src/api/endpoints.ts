@@ -28,7 +28,9 @@ import type {
   MetaResponse,
   MetricsFilters,
   MetricsResponse,
+  ParkTaskBody,
   PatchModelSettingsBody,
+  RetryTaskBody,
   SaveDiscoveryToBacklogBody,
   SaveDiscoveryToBacklogResponse,
   TaskArtifactsResponse,
@@ -37,6 +39,7 @@ import type {
   TaskListFilters,
   TaskListResponse,
   TaskQuestionAnswer,
+  TaskRetryDiagnostics,
   UpdateBacklogItemBody,
 } from "./types";
 
@@ -136,6 +139,24 @@ export function cancelTask(taskId: string, reason?: string): Promise<TaskDetailR
   return request<TaskDetailResponse>(
     `/tasks/${encodeURIComponent(taskId)}/cancel`,
     jsonInit("POST", reason ? { reason } : {}),
+  );
+}
+
+export function getTaskRetryPlan(taskId: string): Promise<TaskRetryDiagnostics> {
+  return request<TaskRetryDiagnostics>(`/tasks/${encodeURIComponent(taskId)}/retry-plan`);
+}
+
+export function retryTask(taskId: string, body: RetryTaskBody): Promise<TaskDetailResponse> {
+  return request<TaskDetailResponse>(
+    `/tasks/${encodeURIComponent(taskId)}/retry`,
+    jsonInit("POST", body),
+  );
+}
+
+export function parkTask(taskId: string, body?: ParkTaskBody): Promise<TaskDetailResponse> {
+  return request<TaskDetailResponse>(
+    `/tasks/${encodeURIComponent(taskId)}/park`,
+    jsonInit("POST", body ?? {}),
   );
 }
 

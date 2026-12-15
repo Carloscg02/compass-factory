@@ -272,4 +272,37 @@ test.describe("Real factory serve smoke test", () => {
     await page.getByRole("region", { name: "Base-Red" }).scrollIntoViewIfNeeded();
     await captureMobileEvidence(page, "base-red-movil");
   });
+
+  test("renders FAILED recovery diagnostics, distinguishes backlog vs task status, and captures mobile retry view", async ({
+    page,
+  }) => {
+    execFileSync(PYTHON, [
+      path.resolve("tests/fixtures/seed_receipts.py"),
+      path.join(tmpDir, "state", "factory.db"),
+      path.join(tmpDir, "repo"),
+    ], { cwd: tmpDir, env: { ...process.env, PYTHONPATH } });
+    const login = await page.request.post(`${baseUrl}/api/auth/login`, { data: { token: SMOKE_TOKEN } });
+    expect(login.ok()).toBe(true);
+    const guard = attachConsoleGuard(page);
+
+    await page.goto(`${baseUrl}/backlog/bl-demo-retry`);
+    const detail = page.getByRole("article", { name: "Recuperar flujo fallido" });
+    await expect(detail.getByText("En cola", { exact: true })).toBeVisible();
+    await expect(detail.getByText("Tarea: Fallida", { exact: true })).toBeVisible();
+    await expectHealthyView(page, "retry-backlog-detail", guard);
+
+    await page.goto(`${baseUrl}/tasks/task-demo-retry/thread`);
+    const recovery = page.getByRole("region", { name: "Recuperación" });
+    await expect(recovery).toBeVisible();
+    await expect(recovery.getByText("Fallo en code_audit", { exact: true })).toBeVisible();
+    await expectHealthyView(page, "retry-thread-detail", guard);
+
+    await recovery.getByRole("button", { name: "Reintentar tarea" }).click();
+    const dialog = page.getByRole("dialog", { name: /Recuperar y reintentar tarea/i });
+    await expect(dialog).toBeVisible();
+    await captureMobileEvidence(page, "retry-movil");
+    await dialog.getByRole("button", { name: "Confirmar reintento" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText("En cola", { exact: true })).toBeVisible();
+  });
 });

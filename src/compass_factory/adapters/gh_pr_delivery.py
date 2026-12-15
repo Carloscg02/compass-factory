@@ -88,10 +88,10 @@ class GhPrDelivery:
         self._run_checked(cmd)
 
     def _view_existing_pr(
-        self, worktree_path: Path, branch_name: str
-    ) -> tuple[str, bool] | None:
+        self, worktree_path: Path, ref_or_url: str
+    ) -> tuple[str, bool, str] | None:
         proc = self._run_cmd(
-            ["gh", "pr", "view", branch_name, "--json", "url,isDraft"],
+            ["gh", "pr", "view", ref_or_url, "--json", "url,isDraft,state"],
             cwd=worktree_path,
         )
         if proc.returncode != 0:
@@ -102,7 +102,8 @@ class GhPrDelivery:
             raise PrDeliveryError(f"Invalid JSON from `gh pr view`: {exc}") from exc
         if not isinstance(payload, dict) or not payload.get("url"):
             return None
-        return str(payload["url"]), bool(payload.get("isDraft", False))
+        state = str(payload.get("state", "OPEN") or "OPEN").upper()
+        return str(payload["url"]), bool(payload.get("isDraft", False)), state
 
     def _create_pr(
         self,
@@ -175,6 +176,8 @@ class GhPrDelivery:
             return True, "pr_merged"
         except PrDeliveryError as exc:
             msg_lower = str(exc).lower()
+            if "already merged" in msg_lower or "is already merged" in msg_lower:
+                return True, "already_merged"
             if "conflict" in msg_lower or not any(
                 pattern in msg_lower for pattern in _AUTO_MERGE_FALLBACK_PATTERNS
             ):
@@ -201,13 +204,23 @@ class GhPrDelivery:
 
         pr_url = existing_pr_url
         is_draft = False
+        pr_state = "OPEN"
         existed = existing_pr_url is not None
 
         if pr_url is None:
             viewed = self._view_existing_pr(worktree_path, branch_name)
             if viewed is not None:
-                pr_url, is_draft = viewed
+                pr_url, is_draft, pr_state = viewed
                 existed = True
+
+        if existed and pr_url is not None and pr_state == "MERGED":
+            return PrDeliveryResult(
+                branch_name=branch_name,
+                pr_url=pr_url,
+                draft=False,
+                merged=True,
+                action="already_merged",
+            )
 
         if not existed or pr_url is None:
             pr_url = self._create_pr(

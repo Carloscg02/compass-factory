@@ -1,0 +1,328 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { describe, expect, it, vi } from "vitest";
+import { createAppQueryClient } from "@/api/queryClient";
+import type {
+  BacklogItem,
+  MetaResponse,
+  RetryTaskBody,
+  TaskDetailResponse,
+  TaskRecord,
+  TaskRetryDiagnostics,
+} from "@/api/types";
+import { BacklogView } from "@/features/backlog/BacklogView";
+import { TaskDetailLayout } from "@/features/task/TaskDetailLayout";
+import { ThreadTab } from "@/features/task/ThreadTab";
+import metaFixture from "../fixtures/api/meta.json";
+import { server } from "./msw/server";
+
+const META = metaFixture as unknown as MetaResponse;
+
+function makeFailedTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
+  return {
+    task_id: "task-retry-ui-1",
+    repo_path: "/tmp/repo-alpha",
+    title: "Recuperar flujo fallido",
+    status: "FAILED",
+    current_stage: "code_audit",
+    paused_from_stage: null,
+    retry_after: null,
+    worktree_path: "/tmp/wt/task-retry-ui-1",
+    branch_name: "factory/task-retry-ui-1",
+    error: "VERDICT: REQUEST_CHANGES\nFalta test de borde",
+    total_input_tokens: 1500,
+    total_output_tokens: 450,
+    total_cached_tokens: 200,
+    total_cost_usd: 0.04,
+    created_at: "2026-12-15T10:00:00Z",
+    updated_at: "2026-12-15T10:05:00Z",
+    pr_url: null,
+    context_brief: null,
+    pause_after_spec: false,
+    pending_decision_json: null,
+    depends_on_task_id: null,
+    workflow_name: "sdd",
+    model_preset: null,
+    role_overrides_json: null,
+    verification_evidence_json: null,
+    source_issue_number: null,
+    source_issue_url: null,
+    base_ref: "abc1234",
+    parked_at: null,
+    parked_reason: null,
+    retry_state_json: null,
+    verification_evidence: null,
+    pending_decision: null,
+    ...overrides,
+  };
+}
+
+function makeDiagnostics(overrides: Partial<TaskRetryDiagnostics> = {}): TaskRetryDiagnostics {
+  return {
+    task_id: "task-retry-ui-1",
+    task_status: "FAILED",
+    failed_stage: "code_audit",
+    failure_reason: "VERDICT: REQUEST_CHANGES\nFalta test de borde",
+    failure_cause: "audit",
+    previous_attempts: { spec: 1, build: 1, check: 1, code_audit: 1 },
+    total_attempts: 4,
+    total_cost_usd: 0.04,
+    total_tokens: 1950,
+    evidence_summary: "checks=1/1 PASS",
+    evidence_stale: false,
+    checks_passed: true,
+    artifact_paths: [],
+    recoverable_changes: {
+      worktree_path: "/tmp/wt/task-retry-ui-1",
+      branch_name: "factory/task-retry-ui-1",
+      changed_files: ["src/app.py", "draft_notes.py"],
+      untracked_files: ["draft_notes.py"],
+      added_lines: 25,
+      deleted_lines: 3,
+      has_uncommitted_changes: true,
+      spec_files: ["specs/28/spec.md"],
+      has_spec_artifacts: true,
+      pr_url: null,
+    },
+    delivery_effects: {
+      has_commit: false,
+      has_remote_branch: false,
+      pr_url: null,
+      pr_state: "none",
+      pending_delivery: true,
+    },
+    integrity: {
+      worktree_exists: true,
+      branch_exists: true,
+      branch_matches: true,
+      repo_matches: true,
+      has_merge_conflict: false,
+      base_ref_resolvable: true,
+      workflow_available: true,
+      issues: [],
+      recovery_options: [],
+      current_branch: "factory/task-retry-ui-1",
+      base_ref: "abc1234",
+    },
+    recommended_stage: "build",
+    recommended_reason: "La auditoría rechazó el candidato; conviene volver al constructor con el informe.",
+    target_options: [
+      {
+        stage_id: "build",
+        label: "Volver a build con el informe",
+        description: "Reanuda el constructor con el informe de auditoría.",
+        recommended: true,
+        delivery_only: false,
+        clean_audit: false,
+      },
+      {
+        stage_id: "code_audit",
+        label: "Nueva auditoría independiente (code_audit)",
+        description: "Auditor limpio sin informes previos.",
+        recommended: false,
+        delivery_only: false,
+        clean_audit: true,
+      },
+      {
+        stage_id: "spec",
+        label: "Revisar spec",
+        description: "Replantear especificación.",
+        recommended: false,
+        delivery_only: false,
+        clean_audit: false,
+      },
+    ],
+    dependency_met: true,
+    dependency_error: null,
+    can_retry: true,
+    parked: false,
+    parked_at: null,
+    parked_reason: null,
+    current_role_overrides: {},
+    retry_history: [],
+    ...overrides,
+  };
+}
+
+function renderTaskThread(taskId = "task-retry-ui-1") {
+  const queryClient = createAppQueryClient({ onUnauthorized: vi.fn() });
+  queryClient.setDefaultOptions({
+    queries: { retry: false },
+    mutations: { retry: false },
+  });
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/tasks/:taskId",
+        element: <TaskDetailLayout />,
+        children: [{ path: "thread", element: <ThreadTab /> }],
+      },
+    ],
+    { initialEntries: [`/tasks/${taskId}/thread`] },
+  );
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return { router, queryClient };
+}
+
+describe("Task retry & backlog decoupling UI", () => {
+  it("renders recovery diagnostics, supports parking and atomic retry with stage and role overrides", async () => {
+    let currentTask = makeFailedTask();
+    let currentDiag = makeDiagnostics();
+    let retryBody: RetryTaskBody | null = null;
+
+    const buildDetail = (): TaskDetailResponse => ({
+      task: currentTask,
+      step_runs: [],
+      verification_evidence: null,
+      pending_decision: null,
+      artifacts: [],
+      retry_diagnostics: currentTask.status === "FAILED" ? currentDiag : null,
+    });
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () => HttpResponse.json(buildDetail())),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(currentDiag)),
+      http.post("/api/tasks/task-retry-ui-1/park", async () => {
+        currentTask = makeFailedTask({
+          parked_at: "2026-12-15T10:10:00Z",
+          parked_reason: "Pospuesta desde kband",
+        });
+        currentDiag = makeDiagnostics({
+          parked: true,
+          parked_at: "2026-12-15T10:10:00Z",
+          parked_reason: "Pospuesta desde kband",
+        });
+        return HttpResponse.json(buildDetail());
+      }),
+      http.post("/api/tasks/task-retry-ui-1/retry", async ({ request }) => {
+        retryBody = (await request.json()) as RetryTaskBody;
+        currentTask = makeFailedTask({
+          status: "QUEUED",
+          current_stage: retryBody.target_stage ?? "build",
+          error: null,
+          parked_at: null,
+          parked_reason: null,
+        });
+        return HttpResponse.json(buildDetail());
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderTaskThread();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Fallo en code_audit/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/1 sin seguimiento/i)).toBeInTheDocument();
+    expect(screen.getByText(/factory\/task-retry-ui-1/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Aparcar trabajo" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Pospuesta · Recuperable/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Reintentar tarea" }));
+    const dialog = screen.getByRole("dialog", { name: /Recuperar y reintentar tarea/i });
+    await user.click(within(dialog).getByRole("radio", { name: /Nueva auditoría independiente/i }));
+    await user.type(within(dialog).getByLabelText(/Nota para el reintento/i), "Segunda opinión");
+    await user.click(within(dialog).getByRole("button", { name: "Confirmar reintento" }));
+
+    await waitFor(() => {
+      expect(retryBody).toMatchObject({
+        target_stage: "code_audit",
+        note: "Segunda opinión",
+        requested_by: "kband",
+      });
+    });
+  });
+
+  it("distinguishes QUEUED backlog item vs FAILED linked task and retries without duplicate task", async () => {
+    const failedItem: BacklogItem = {
+      item_id: "bl-fail-1",
+      repo_alias: "alpha",
+      repo_path: "/tmp/repo-alpha",
+      parent_id: null,
+      kind: "feature",
+      title: "Spec recuperable",
+      summary: "Resumen",
+      details_md: "Detalles",
+      priority: "P1",
+      status: "QUEUED",
+      position: 0,
+      discovery_session_id: null,
+      task_id: "task-retry-ui-1",
+      source_key: null,
+      created_at: "2026-12-15T10:00:00Z",
+      updated_at: "2026-12-15T10:05:00Z",
+      task_status: "FAILED",
+      discovery_status: null,
+    };
+
+    const diag = makeDiagnostics();
+    let retriedSameId = false;
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/backlog", () => HttpResponse.json({ items: [failedItem] })),
+      http.get("/api/backlog/bl-fail-1", () =>
+        HttpResponse.json({
+          item: {
+            ...failedItem,
+            task_status: retriedSameId ? "QUEUED" : "FAILED",
+          },
+          children: [],
+          linked_task_diagnostics: retriedSameId ? null : diag,
+        }),
+      ),
+      http.post("/api/tasks/task-retry-ui-1/retry", () => {
+        retriedSameId = true;
+        return HttpResponse.json({
+          task: makeFailedTask({ status: "QUEUED", current_stage: "build", error: null }),
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: null,
+        });
+      }),
+    );
+
+    const queryClient = createAppQueryClient({ onUnauthorized: vi.fn() });
+    queryClient.setDefaultOptions({ queries: { retry: false }, mutations: { retry: false } });
+    const router = createMemoryRouter(
+      [
+        { path: "/backlog", element: <BacklogView /> },
+        { path: "/backlog/:itemId", element: <BacklogView /> },
+      ],
+      { initialEntries: ["/backlog/bl-fail-1"] },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    const detail = await screen.findByRole("article", { name: "Spec recuperable" });
+    expect(within(detail).getByText(/Tarea: Fallida/i)).toBeInTheDocument();
+    expect(within(detail).getByText(/En cola/i)).toBeInTheDocument();
+    expect(within(detail).queryByRole("button", { name: "Lanzar a fábrica" })).not.toBeInTheDocument();
+
+    await user.click(within(detail).getByRole("button", { name: "Reintentar tarea" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Confirmar reintento" }));
+
+    await waitFor(() => {
+      expect(retriedSameId).toBe(true);
+    });
+  });
+});

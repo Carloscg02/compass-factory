@@ -29,6 +29,7 @@ from compass_factory.core.models import (
     NotificationEvent,
     RoleRoutingConfig,
     TaskRecord,
+    TaskRetryDiagnostics,
     TaskStatus,
     _UnsetType,
 )
@@ -122,12 +123,36 @@ class BacklogService:
             return get_task_fn(task_id)
         return None
 
-    def get_linked_task_status(self, task_id: str | None) -> TaskStatus | None:
-        """Return the current TaskStatus for a linked task_id, if present."""
+    def get_linked_task(self, task_id: str | None) -> TaskRecord | None:
+        """Return the TaskRecord linked to task_id, if present."""
         if not task_id:
             return None
-        task = self._get_linked_task(task_id)
+        return self._get_linked_task(task_id)
+
+    def get_linked_task_status(self, task_id: str | None) -> TaskStatus | None:
+        """Return the current TaskStatus for a linked task_id, if present."""
+        task = self.get_linked_task(task_id)
         return task.status if task is not None else None
+
+    def get_linked_task_diagnostics(
+        self,
+        item_id: str,
+        *,
+        config: FactoryConfig | None = None,
+    ) -> TaskRetryDiagnostics | None:
+        """Return retry/recovery diagnostics when the backlog item links to a FAILED task."""
+        if self._orchestrator is None:
+            return None
+        item = self.get_item(item_id)
+        if not item.task_id:
+            return None
+        task = self._get_linked_task(item.task_id)
+        if task is None or task.status != TaskStatus.FAILED:
+            return None
+        try:
+            return self._orchestrator.diagnose_retry(item.task_id, config=config)
+        except Exception:
+            return None
 
     def sync_task_status(self, task_id: str) -> BacklogItemRecord | None:
         """Synchronize the backlog item linked to task_id with the latest task state."""
@@ -406,6 +431,14 @@ class BacklogService:
                 f"Cannot launch backlog item '{item.item_id}' in status {item.status.value}; "
                 "expected OPEN or IN_DISCOVERY."
             )
+        if item.task_id:
+            existing_task = self._get_linked_task(item.task_id)
+            if existing_task is not None and existing_task.status != TaskStatus.CANCELLED:
+                raise InvalidStateTransitionError(
+                    f"Backlog item '{item.item_id}' is already linked to task "
+                    f"'{existing_task.task_id}' ({existing_task.status.value}); "
+                    "retry the existing task instead of creating a duplicate."
+                )
 
         parent: BacklogItemRecord | None = None
         if item.parent_id:

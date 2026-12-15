@@ -31,6 +31,8 @@ _EVENT_ICONS: dict[str, str] = {
     "task_cancelled": "🛑",
     "task_paused_cooldown": "⏳",
     "task_feedback": "💬",
+    "task_retried": "🔄",
+    "task_parked": "⏸️",
 }
 _DECISION_OPTION_LABELS: tuple[str, ...] = ("1️⃣ Opción 1", "2️⃣ Opción 2", "3️⃣ Opción 3")
 
@@ -105,6 +107,8 @@ class TelegramNotifier:
             "task_cancelled": "🛑 Cancelada",
             "task_paused_cooldown": "⏳ Pausada (cooldown)",
             "task_feedback": "💬 Feedback enviado",
+            "task_retried": "🔄 Reintentada",
+            "task_parked": "⏸️ Aparcada",
         }
         prefix = labels.get(event.event_type)
         if prefix is not None:
@@ -183,5 +187,19 @@ class TelegramNotifier:
                     keyboard = (row0, row1)
                 else:
                     keyboard = (row0,)
+        elif event.event_type == "task_failed":
+            keyboard = (
+                (
+                    TelegramInlineButton(
+                        text="🔄 Reintentar", callback_data=f"retry:{event.task_id}"
+                    ),
+                    TelegramInlineButton(
+                        text="🔎 Opciones", callback_data=f"retry_options:{event.task_id}"
+                    ),
+                    TelegramInlineButton(
+                        text="⏸️ Aparcar", callback_data=f"park:{event.task_id}"
+                    ),
+                ),
+            )
         for chat_id in self._chat_ids:
             self._client.send_message(chat_id, text, inline_keyboard=keyboard)

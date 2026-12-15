@@ -8,13 +8,19 @@ import {
   feedbackTask,
   getTask,
   getTaskDiff,
+  getTaskRetryPlan,
+  parkTask,
+  retryTask,
 } from "@/api/endpoints";
 import { queryKeys } from "@/api/keys";
 import type {
   CreateTaskBody,
   FeedbackBody,
+  ParkTaskBody,
+  RetryTaskBody,
   TaskDetailResponse,
   TaskDiffResponse,
+  TaskRetryDiagnostics,
 } from "@/api/types";
 
 export interface AskExchange {
@@ -131,6 +137,43 @@ export function useFeedbackTask(taskId: string) {
       queryClient.setQueryData(queryKeys.task(taskId), updated);
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
       void queryClient.invalidateQueries({ queryKey: queryKeys.task(taskId) });
+    },
+  });
+}
+
+export function useTaskRetryPlan(taskId: string, enabled: boolean) {
+  return useQuery<TaskRetryDiagnostics>({
+    queryKey: queryKeys.retryPlan(taskId),
+    queryFn: () => getTaskRetryPlan(taskId),
+    enabled: Boolean(taskId) && enabled,
+  });
+}
+
+export function useRetryTask(taskId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: RetryTaskBody) => retryTask(taskId, body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.task(taskId), updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.task(taskId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.retryPlan(taskId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metricsRoot });
+    },
+  });
+}
+
+export function useParkTask(taskId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body?: ParkTaskBody) => parkTask(taskId, body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.task(taskId), updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.task(taskId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.retryPlan(taskId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
     },
   });
 }

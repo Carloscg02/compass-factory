@@ -754,6 +754,111 @@ class TaskRecord:
     verification_evidence_json: str | None = None
     source_issue_number: int | None = None
     source_issue_url: str | None = None
+    base_ref: str | None = None
+    parked_at: str | None = None
+    parked_reason: str | None = None
+    retry_state_json: str | None = None
+
+
+class FailureCause(StrEnum):
+    """Deterministic classification of why a FAILED task stopped."""
+
+    DELIVERY = "delivery"
+    GIT_SYNC = "git_sync"
+    AUDIT = "audit"
+    CHECK = "check"
+    AGENT = "agent"
+    DEPENDENCY = "dependency"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class RetryStageOption:
+    """Candidate target stage offered when recovering a FAILED task."""
+
+    stage_id: str
+    label: str
+    description: str
+    recommended: bool = False
+    delivery_only: bool = False
+    clean_audit: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryEffectsSummary:
+    """Observed commit/branch/PR effects from an interrupted or partial delivery."""
+
+    has_commit: bool = False
+    has_remote_branch: bool = False
+    pr_url: str | None = None
+    pr_state: str | None = None
+    pending_delivery: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class WorktreeIntegrityStatus:
+    """Non-destructive integrity check result for a recoverable task worktree."""
+
+    worktree_exists: bool
+    branch_exists: bool
+    branch_matches: bool
+    repo_matches: bool
+    has_merge_conflict: bool
+    base_ref_resolvable: bool
+    workflow_available: bool
+    issues: tuple[str, ...] = ()
+    recovery_options: tuple[str, ...] = ()
+    current_branch: str | None = None
+    base_ref: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RecoverableChangesSummary:
+    """Summary of recoverable branch, files, and spec/plan/tasks artifacts."""
+
+    worktree_path: str | None
+    branch_name: str | None
+    changed_files: tuple[str, ...] = ()
+    untracked_files: tuple[str, ...] = ()
+    added_lines: int = 0
+    deleted_lines: int = 0
+    has_uncommitted_changes: bool = False
+    spec_files: tuple[str, ...] = ()
+    has_spec_artifacts: bool = False
+    pr_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskRetryDiagnostics:
+    """Complete deterministic diagnostics and recovery options for a task."""
+
+    task_id: str
+    task_status: TaskStatus
+    failed_stage: str
+    failure_reason: str
+    failure_cause: FailureCause
+    previous_attempts: dict[str, int]
+    total_attempts: int
+    total_cost_usd: float
+    total_tokens: int
+    evidence_summary: str
+    evidence_stale: bool
+    checks_passed: bool | None
+    artifact_paths: tuple[str, ...]
+    recoverable_changes: RecoverableChangesSummary
+    delivery_effects: DeliveryEffectsSummary
+    integrity: WorktreeIntegrityStatus
+    recommended_stage: str | None
+    recommended_reason: str
+    target_options: tuple[RetryStageOption, ...]
+    dependency_met: bool
+    dependency_error: str | None
+    can_retry: bool
+    parked: bool = False
+    parked_at: str | None = None
+    parked_reason: str | None = None
+    current_role_overrides: dict[str, RoleRoutingConfig] = field(default_factory=dict)
+    retry_history: tuple[dict[str, object], ...] = ()
 
 
 class _UnsetType:
@@ -931,6 +1036,28 @@ class WorktreeInfo:
     branch_name: str
     base_ref: str
     setup_executed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class WorktreeInspection:
+    """Read-only inspection of a task's worktree, branch, base revision, and changes."""
+
+    worktree_exists: bool
+    branch_exists: bool
+    branch_matches: bool
+    repo_matches: bool
+    has_merge_conflict: bool
+    base_ref_resolvable: bool
+    current_branch: str | None = None
+    resolved_base_ref: str | None = None
+    has_commit_ahead: bool = False
+    has_remote_branch: bool = False
+    changed_files: tuple[str, ...] = ()
+    untracked_files: tuple[str, ...] = ()
+    added_lines: int = 0
+    deleted_lines: int = 0
+    spec_files: tuple[str, ...] = ()
+    issues: tuple[str, ...] = ()
 
 
 class RunStatus(StrEnum):

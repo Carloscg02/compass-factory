@@ -72,8 +72,13 @@ class WorktreeHygieneService:
         if retention_days > 0 and _parse_iso_utc(task.updated_at) >= cutoff:
             return False, "within_retention"
 
+        if task.status == TaskStatus.FAILED and not force_dirty:
+            if task.parked_at:
+                return False, "parked_task"
+            return False, "recoverable_failed"
+
         if (
-            task.status in {TaskStatus.COMPLETED, TaskStatus.FAILED}
+            task.status == TaskStatus.COMPLETED
             and not force_dirty
             and self._worktree_manager.is_worktree_dirty(wt.worktree_path)
         ):
@@ -221,6 +226,16 @@ class WorktreeHygieneService:
             for art_task_id in self._artifact_store.list_task_ids():
                 task = tasks_by_id.get(art_task_id)
                 if task is not None and task.status in _ACTIVE_STATUSES:
+                    continue
+                if (
+                    task is not None
+                    and task.status == TaskStatus.FAILED
+                    and not force_dirty
+                    and (
+                        task.parked_at is not None
+                        or (task.worktree_path is not None and Path(task.worktree_path).exists())
+                    )
+                ):
                     continue
                 if task is None:
                     if not include_orphans:

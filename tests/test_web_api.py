@@ -25,6 +25,7 @@ from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES
 from compass_factory.core.models import (
     ArtifactsConfig,
+    BacklogItemStatus,
     BaseRedReceipt,
     BaseRedStatus,
     CheckEvidenceItem,
@@ -233,3 +234,97 @@ def test_task_detail_exposes_base_red_separately_and_preserves_historical_receip
     hist_ev = hist_resp.json()["verification_evidence"]
     assert hist_ev["all_checks_passed"] is True
     assert "base_red" not in hist_ev
+
+
+def test_web_api_retry_diagnostics_atomic_transition_park_and_backlog_decoupling(
+    tmp_path: Path,
+) -> None:
+    from compass_factory.core.backlog import BacklogService
+
+    ctx, store, repo_path = _build_web_context(tmp_path)
+    app = create_web_app(ctx)
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+
+    wt = ctx.worktree_manager.create_worktree(repo_path, "task-api-retry")
+    (wt.worktree_path / "untracked_api.py").write_text("x = 1\n", encoding="utf-8")
+
+    backlog = BacklogService(store=store, orchestrator=ctx.orchestrator)
+    bl_item = backlog.create_item(
+        repo_alias="alpha",
+        repo_path=repo_path,
+        title="Recoverable API Task",
+    )
+    task = store.create_task(
+        "task-api-retry",
+        str(repo_path),
+        "Recoverable API Task",
+        initial_stage="code_audit",
+    )
+    store.update_backlog_item(
+        bl_item.item_id,
+        status=BacklogItemStatus.QUEUED,
+        task_id=task.task_id,
+    )
+    store.transition_task(
+        task.task_id,
+        TaskStatus.RUNNING,
+        current_stage="code_audit",
+        worktree_path=str(wt.worktree_path),
+        branch_name=wt.branch_name,
+    )
+    store.transition_task(
+        task.task_id,
+        TaskStatus.FAILED,
+        current_stage="code_audit",
+        error="VERDICT: REQUEST_CHANGES",
+    )
+
+    plan_resp = client.get(f"/api/tasks/{task.task_id}/retry-plan", headers=headers)
+    assert plan_resp.status_code == 200
+    plan = plan_resp.json()
+    assert plan["failure_cause"] == "audit"
+    assert plan["recommended_stage"] == "build"
+    assert "untracked_api.py" in plan["recoverable_changes"]["untracked_files"]
+
+    bl_resp = client.get(f"/api/backlog/{bl_item.item_id}", headers=headers)
+    assert bl_resp.status_code == 200
+    bl_payload = bl_resp.json()
+    assert bl_payload["item"]["status"] == "QUEUED"
+    assert bl_payload["item"]["task_status"] == "FAILED"
+    assert bl_payload["linked_task_diagnostics"]["failure_cause"] == "audit"
+
+    bad_resp = client.post(
+        f"/api/tasks/{task.task_id}/retry",
+        headers=headers,
+        json={"target_stage": "nonexistent"},
+    )
+    assert bad_resp.status_code == 400
+
+    park_resp = client.post(
+        f"/api/tasks/{task.task_id}/park",
+        headers=headers,
+        json={"reason": "Aparcada desde API"},
+    )
+    assert park_resp.status_code == 200
+    assert park_resp.json()["task"]["parked_reason"] == "Aparcada desde API"
+
+    ok_resp = client.post(
+        f"/api/tasks/{task.task_id}/retry",
+        headers=headers,
+        json={
+            "target_stage": "build",
+            "note": "Fix audit finding",
+            "role_overrides": {"builder": {"runner": "agy", "model": "fast"}},
+        },
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["task"]["status"] == "QUEUED"
+    assert ok_resp.json()["task"]["current_stage"] == "build"
+
+    dup_resp = client.post(
+        f"/api/tasks/{task.task_id}/retry",
+        headers=headers,
+        json={"target_stage": "build"},
+    )
+    assert dup_resp.status_code == 409

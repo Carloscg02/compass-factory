@@ -224,8 +224,108 @@ export interface TaskRecord {
   verification_evidence_json: string | null;
   source_issue_number: number | null;
   source_issue_url: string | null;
+  base_ref?: string | null;
+  parked_at?: string | null;
+  parked_reason?: string | null;
+  retry_state_json?: string | null;
   verification_evidence: VerificationEvidence | null;
   pending_decision: PendingDecision | null;
+}
+
+export type FailureCause =
+  | "delivery"
+  | "git_sync"
+  | "audit"
+  | "check"
+  | "agent"
+  | "dependency"
+  | "unknown";
+
+export interface RetryStageOption {
+  stage_id: string;
+  label: string;
+  description: string;
+  recommended: boolean;
+  delivery_only: boolean;
+  clean_audit: boolean;
+}
+
+export interface DeliveryEffectsSummary {
+  has_commit: boolean;
+  has_remote_branch: boolean;
+  pr_url: string | null;
+  pr_state: string | null;
+  pending_delivery: boolean;
+}
+
+export interface WorktreeIntegrityStatus {
+  worktree_exists: boolean;
+  branch_exists: boolean;
+  branch_matches: boolean;
+  repo_matches: boolean;
+  has_merge_conflict: boolean;
+  base_ref_resolvable: boolean;
+  workflow_available: boolean;
+  issues: string[];
+  recovery_options: string[];
+  current_branch: string | null;
+  base_ref: string | null;
+}
+
+export interface RecoverableChangesSummary {
+  worktree_path: string | null;
+  branch_name: string | null;
+  changed_files: string[];
+  untracked_files: string[];
+  added_lines: number;
+  deleted_lines: number;
+  has_uncommitted_changes: boolean;
+  spec_files: string[];
+  has_spec_artifacts: boolean;
+  pr_url: string | null;
+}
+
+export interface TaskRetryDiagnostics {
+  task_id: string;
+  task_status: TaskStatus;
+  failed_stage: string;
+  failure_reason: string;
+  failure_cause: FailureCause;
+  previous_attempts: Record<string, number>;
+  total_attempts: number;
+  total_cost_usd: number;
+  total_tokens: number;
+  evidence_summary: string;
+  evidence_stale: boolean;
+  checks_passed: boolean | null;
+  artifact_paths: string[];
+  recoverable_changes: RecoverableChangesSummary;
+  delivery_effects: DeliveryEffectsSummary;
+  integrity: WorktreeIntegrityStatus;
+  recommended_stage: string | null;
+  recommended_reason: string;
+  target_options: RetryStageOption[];
+  dependency_met: boolean;
+  dependency_error: string | null;
+  can_retry: boolean;
+  parked: boolean;
+  parked_at: string | null;
+  parked_reason: string | null;
+  current_role_overrides: Record<string, RoleRouting>;
+  retry_history: Record<string, unknown>[];
+}
+
+export interface RetryTaskBody {
+  target_stage?: string | null;
+  note?: string | null;
+  role_overrides?: Record<string, RoleRouting> | null;
+  requested_by?: string | null;
+  worktree_recovery?: string | null;
+}
+
+export interface ParkTaskBody {
+  reason?: string | null;
+  requested_by?: string | null;
 }
 
 export interface StepRunRecord {
@@ -255,6 +355,7 @@ export interface TaskDetailResponse {
   verification_evidence: VerificationEvidence | null;
   pending_decision: PendingDecision | null;
   artifacts: ArtifactItem[];
+  retry_diagnostics?: TaskRetryDiagnostics | null;
 }
 
 export interface TaskListResponse {
@@ -417,6 +518,7 @@ export interface BacklogListResponse {
 export interface BacklogDetailResponse {
   item: BacklogItem;
   children: BacklogItem[];
+  linked_task_diagnostics?: TaskRetryDiagnostics | null;
 }
 
 export interface CreateBacklogItemBody {

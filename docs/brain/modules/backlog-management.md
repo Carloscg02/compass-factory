@@ -17,6 +17,7 @@ Gestión estructurada e híbrida de Backlog multi-repositorio integrada entre SQ
    - **Discovery → Backlog**: `save_discovery_to_backlog` guarda el brief refinado de vuelta al ítem vinculado (o crea un ítem nuevo desde una sesión libre) para retomarlo en el futuro.
    - **Desglose asistido**: `parse_discovery_response_full` extrae `---BACKLOG_SPLIT---` con degradación segura ante YAML inválido y `apply_discovery_split` materializa las specs hijas ordenadas bajo la fase padre en 1 toque.
 3. **Lanzamiento Directo a la Fábrica (`launch_item`)**:
+   - Si ya existe una tarea vinculada y no está cancelada, se bloquea el lanzamiento duplicado. El estado del ítem se distingue del de la tarea. Si esta figura en `FAILED`, usa la [recuperación por etapa](task-retry.md) con el mismo identificador.
    - Compone `context_brief` (fase padre + ítem) y encola vía `SddPipelineOrchestrator.enqueue_task` con selección de workflow (`sdd`/`odd`/etc.), preset de modelo, overrides por rol, `pause_after_spec` y `depends_on_task_id` (con auto-sugerencia de la tarea hermana previa en la PWA).
 4. **Híbrido con `docs/brain/backlog.md` y CLI *Thin Client***:
    - Parser/render puro `core/backlog_markdown.py` con round-trip determinista e importación read-only idempotente (*anti-path-traversal*, sin escribir nunca en worktrees Git desde `factory serve`).
