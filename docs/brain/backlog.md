@@ -14,22 +14,18 @@ Primera entrega verificada en [cb5dca7](https://github.com/Carloscg02/compass-fa
 <!-- key: sync-automatica-discovery-origin -->
 Ejecutar `git fetch` + `ff-only` de forma segura (cuando el árbol local esté limpio) antes de responder en `DiscoveryService`, igual que ya hace `GitWorktreeManager` en tareas (integrado desde `origin/factory/task-99ef092bd1` / PR #2).
 
-### [P1] Merge automático en GitHub al aprobar PR desde PWA/Telegram [OPEN]
+### [P1] Merge automático en GitHub al aprobar PR desde PWA/Telegram [DONE]
 <!-- key: merge-automatico-aprobar-pr-pwa -->
-Problema observado en `task-99ef092bd1` (PR #2): al aprobar una tarea en `AWAITING_APPROVAL` dentro de `risk_gate` desde la PWA (o Telegram), `GhPrDelivery` solo pasa el Draft PR a `pr_ready` (Ready for review) y marca la tarea como `COMPLETED`, pero no realiza el merge en GitHub ni siquiera cuando el operador humano acaba de aprobar explícitamente.
-
-Objetivo:
-1. Revisar el flujo `human_governance -> pr_delivery` en `SddPipelineOrchestrator` y `GhPrDelivery` para que la aprobación humana explícita en `risk_gate` pueda ejecutar el merge de la PR en GitHub (p. ej. flag/configuración `merge_on_human_approval` o acción explícita "Aprobar y mergear" en PWA/Telegram), respetando checks de branch protection si existen.
-2. Registrar el resultado (`merged` vs `pr_ready`) en `step_runs` y sincronizar el estado del ítem de backlog vinculado.
+Implementado en Spec 26 (`26-merge-automatico-aprobar-pr-pwa`, auditada `APPROVED` en Neon): `DeliveryConfig.merge_on_human_approval` (default `False`), merge directo `gh pr merge` con fallback acotado a `--auto` si hay checks requeridos pendientes (propagando conflictos/errores como `PrDeliveryError`), overrides por superficie en PWA `kband` (`Aprobar y mergear` / `Solo aprobar`), Telegram (`approve_merge:` / `approve_only:` / `/approve --merge|--no-merge` / `/approve_merge`), CLI (`factory approve --merge/--no-merge`), REST `POST /api/tasks/{id}/approve` (`merge`) y sincronización inmediata del backlog a `DONE` (`BacklogService.sync_task_status`), bloqueando cualquier merge en checkpoints intermedios (`pause_after_spec`).
 
 ### [P1] Recuperar tareas FAILED sin perder el trabajo realizado [OPEN]
 <!-- key: retry-tareas-failed-desde-etapa -->
-**Spec 27 (`Bloque 2`, paso 2 tras Spec 26)** · Permitir reanudar una tarea `FAILED` desde la etapa adecuada del workflow conservando su identidad, rama, worktree, archivos nuevos sin seguimiento y coste acumulado. Hoy `FAILED` es terminal y `feedback` solo acepta `AWAITING_APPROVAL`. En la tarea histórica `task-e5c1b3b7a6` el motor terminó en `FAILED` tras tres auditorías y el backlog seguía mostrando `QUEUED`.
+**Spec 28 (`Bloque 2`, paso 2 tras Spec 27)** · Permitir reanudar una tarea `FAILED` desde la etapa adecuada del workflow conservando su identidad, rama, worktree, archivos nuevos sin seguimiento y coste acumulado. Hoy `FAILED` es terminal y `feedback` solo acepta `AWAITING_APPROVAL`. En la tarea histórica `task-e5c1b3b7a6` el motor terminó en `FAILED` tras tres auditorías y el backlog seguía mostrando `QUEUED`.
 
 **Contexto técnico y costuras de lanzamiento (SDD / `compass-odd`)**:
 - **Capas afectadas**: `core/fsm.py` (`FAILED -> QUEUED`), `core/models.py`, `core/orchestrator.py` (reanudación selectiva, nuevo presupuesto sin borrar intentos ni contaminar al Auditor limpio), `core/hygiene.py` (proteger trabajo recuperable ante poda ordinaria), `core/backlog.py` (estado independiente ítem vs tarea), `adapters/sqlite_store.py`, `cli.py` (`factory retry <task-id> [--stage <stage_id>]`), `adapters/web_api.py`, `core/telegram_bot.py` y `web/` (PWA `kband`).
 - **UI Design Gate (obligatorio para `web/`)**: leer `docs/brain/design.md` antes de editar `web/`, mantener `precision-light` + modo oscuro sin *carditis*, y verificar con `npm --prefix web run check:tokens`, Vitest y Playwright.
-- **Restricciones**: 100 % retrocompatible con `factory.db` y recibos históricos; prohibido duplicar commits, PRs o entregas; respetar arquitectura hexagonal (`Zero Personal Hardcoding`); usar `task-e5c1b3b7a6` únicamente como referencia histórica en solo lectura sin modificarla ni relanzarla. **Orden recomendado**: lanzar después de `auditoria-tests-y-base-red` (o con `depends_on_task_id` hacia Spec 26) porque ambas tocan `orchestrator.py` y `web/`.
+- **Restricciones**: 100 % retrocompatible con `factory.db` y recibos históricos; prohibido duplicar commits, PRs o entregas; respetar arquitectura hexagonal (`Zero Personal Hardcoding`); usar `task-e5c1b3b7a6` únicamente como referencia histórica en solo lectura sin modificarla ni relanzarla. **Orden recomendado**: lanzar después de `auditoria-tests-y-base-red` (o con `depends_on_task_id` hacia Spec 27) porque ambas tocan `orchestrator.py` y `web/`.
 
 **Criterios observables**:
 - **CA-1 · Diagnóstico recuperable y desacoplo tarea/backlog**
@@ -90,10 +86,10 @@ Implementado en Spec 17 (`BacklogStorePort`, `BacklogService`, `docs/brain/backl
 ## Phase: [P1] Bloque 2 · Verificación por criterio, contraste de tests y Base-Red [OPEN]
 <!-- key: phase-bloque-2-verificacion-criterio -->
 Completar el cimiento portable de verificación por tarea y autonomía operativa real:
-- **Ya integrado en `compass-harness` (`3abfaa8`) y `compass-factory` (`f9c6602`, `b6cb477`)**: Specs 09–10 de `compass-harness`, **Spec 24** (`contexto-operativo-bajo-demanda`) y **Spec 25** (`contrato-criterios-discovery-planificador`).
+- **Ya integrado en `compass-harness` (`3abfaa8`) y `compass-factory` (`master`)**: Specs 09–10 de `compass-harness`, **Spec 24** (`contexto-operativo-bajo-demanda`), **Spec 25** (`contrato-criterios-discovery-planificador`) y **Spec 26** (`merge-automatico-aprobar-pr-pwa`).
 - **Pendiente de lanzar desde la PWA (`Paso 1 -> Paso 2`)**:
-  - **Paso 1 (`auditoria-tests-y-base-red`, Spec 26)**: contraste de diff de tests en Auditor limpio + *Base-Red* determinista en `shadow` + `EvidenceTab`.
-  - **Paso 2 (`retry-tareas-failed-desde-etapa`, Spec 27)**: recuperación atómica `FAILED -> QUEUED` en CLI/API/PWA/Telegram (encadenar tras Spec 26 o con `depends_on_task_id` porque ambas tocan `orchestrator.py` y `web/`).
+  - **Paso 1 (`auditoria-tests-y-base-red`, Spec 27)**: contraste de diff de tests en Auditor limpio + *Base-Red* determinista en `shadow` + `EvidenceTab`.
+  - **Paso 2 (`retry-tareas-failed-desde-etapa`, Spec 28)**: recuperación atómica `FAILED -> QUEUED` en CLI/API/PWA/Telegram (encadenar tras Spec 27 o con `depends_on_task_id` porque ambas tocan `orchestrator.py` y `web/`).
 - **Reglas transversales de Bloque 2**: 0 llamadas LLM adicionales, sin modelo juez permanente ni mutantes sintéticos por tarea, sin ampliar `Spec 22` a features puntuales, 100 % retrocompatibilidad con `factory.db` y recibos históricos, arquitectura hexagonal y `Zero Personal Hardcoding`.
 
 ### [P1] Contrato de criterios y vehículo en Discovery, SDD y ODD [DONE]
@@ -102,7 +98,7 @@ Implementado en Spec 25 (`25-contrato-criterios-discovery-planificador`, auditad
 
 ### [P1] Auditoría del diff de tests y comprobación Base-Red en shadow [OPEN]
 <!-- key: auditoria-tests-y-base-red -->
-**Spec 26 (`Bloque 2`, paso 1 inmediato)** · Verificar que los tests añadidos por el implementador demuestran realmente los criterios comprometidos en costuras públicas sin añadir un modelo juez permanente ni mutantes sintéticos por tarea.
+**Spec 27 (`Bloque 2`, paso 1 inmediato)** · Verificar que los tests añadidos por el implementador demuestran realmente los criterios comprometidos en costuras públicas sin añadir un modelo juez permanente ni mutantes sintéticos por tarea.
 
 **Contexto técnico y costuras de lanzamiento (SDD / `compass-odd`)**:
 - **Capas afectadas**: `core/models.py` (extensión retrocompatible de `VerificationEvidence` con resultado `BaseRedReceipt`/`base_red`), `core/verification.py` (serialización, resumen y sección separada en `format_pr_evidence_markdown`), `core/criteria.py` / nuevo módulo puro `core/base_red.py` (clasificación `fail_then_pass`, `pass_then_pass`, `inconclusive`, `skipped` y extracción de diff de tests), `ports/worktree_manager.py` + `adapters/git_worktree.py` (extracto acotado de diff de tests y checkout aislado/efímero de `base_ref` aplicando solo cambios de tests sin ensuciar el worktree candidato), `core/orchestrator.py` (inyectar en el Auditor limpio existente el contrato de criterios + diff de tests; ejecutar *Base-Red* determinista en modo `shadow` antes del gate), `adapters/web_api.py` (exposición JSON) y `web/` (`EvidenceTab` en `kband` mostrando *Base-Red* separado de checks ordinarios).

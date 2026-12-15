@@ -701,6 +701,7 @@ class SddPipelineOrchestrator:
         task_id: str,
         note: str | None = None,
         *,
+        merge: bool | None = None,
         config: FactoryConfig | None = None,
     ) -> TaskRecord:
         """Approve a task paused in AWAITING_APPROVAL to continue or complete."""
@@ -758,6 +759,7 @@ class SddPipelineOrchestrator:
             return updated
 
         pr_url = task.pr_url
+        delivery_action: str | None = None
         evidence = self._load_task_evidence(task)
         if (
             self._pr_delivery is not None
@@ -777,6 +779,11 @@ class SddPipelineOrchestrator:
             evidence = self._delivery_evidence(
                 task, effective_config, Path(task.worktree_path), pushing=True
             )
+            should_merge = (
+                merge
+                if merge is not None
+                else effective_config.delivery.merge_on_human_approval
+            )
             try:
                 pr_body = (
                     f"Task ID: {task.task_id}\n\nApproved: {summary}\n\n"
@@ -789,7 +796,7 @@ class SddPipelineOrchestrator:
                     body=pr_body,
                     delivery_config=effective_config.delivery,
                     draft=False,
-                    auto_merge=False,
+                    auto_merge=should_merge,
                     existing_pr_url=task.pr_url,
                 )
             except PrDeliveryError as exc:
@@ -804,6 +811,7 @@ class SddPipelineOrchestrator:
                 )
                 raise
             pr_url = res.pr_url
+            delivery_action = res.action
             self._store.record_step_run(
                 task_id,
                 StepRunInput(
@@ -828,7 +836,8 @@ class SddPipelineOrchestrator:
             pr_url=pr_url,
             error="" if (task.error or "").startswith(_REVIEW_DISPUTE) else None,
         )
-        self._emit_notification(completed, "task_approved", summary, evidence=evidence)
+        notify_msg = f"{summary} ({delivery_action})" if delivery_action else summary
+        self._emit_notification(completed, "task_approved", notify_msg, evidence=evidence)
         completed = self._maybe_auto_prune_media_artifacts(completed, effective_config)
         if task.worktree_path:
             self._maybe_auto_prune(completed, Path(task.worktree_path), effective_config)

@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from compass_factory.core.backlog import BacklogService
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import (
@@ -151,7 +152,8 @@ class TelegramBotService:
             )
         lines.extend(
             [
-                "/approve <task_id> [note] - Approve awaiting task",
+                "/approve <task_id> [--merge|--no-merge] [note] - Approve awaiting task",
+                "/approve_merge <task_id> [note] - Approve awaiting task and merge PR",
                 "/decide <task_id> <option_num> - Select pending decision option",
                 "/feedback <task_id> <message> - Request changes on awaiting task",
                 "/cancel <task_id> [reason] - Cancel a task",
@@ -615,20 +617,65 @@ class TelegramBotService:
         discarded = discovery.discard_session(session.session_id)
         return f"🗑️ Discovery session {discarded.session_id} discarded."
 
-    def _cmd_approve(self, arg: str) -> str:
-        parts = arg.strip().split(None, 1)
-        if not parts:
-            raise ValueError("Usage: /approve <task_id> [note]")
-        task_id = parts[0]
-        note = parts[1] if len(parts) > 1 else None
+    def _complete_approval(
+        self,
+        task_id: str,
+        *,
+        note: str | None = None,
+        merge: bool | None = None,
+    ) -> tuple[TaskRecord, str]:
+        """Approve a task, sync linked backlog state if complete, and format reply."""
+        before_delivery_count = sum(
+            1
+            for run in self._store.list_step_runs(task_id)
+            if run.runner == "pr_delivery" and run.summary
+        )
         cfg = self._resolve_task_config(task_id)
-        updated = self._orchestrator.approve_task(task_id, note=note, config=cfg)
+        updated = self._orchestrator.approve_task(task_id, note=note, config=cfg, merge=merge)
+        if updated.status == TaskStatus.COMPLETED and hasattr(self._store, "list_backlog_items"):
+            BacklogService(store=self._store, orchestrator=self._orchestrator).sync_task_status(
+                updated.task_id
+            )
         msg = (
             f"✅ Task {updated.task_id} -> {updated.status.value} "
             f"(stage: {updated.current_stage})"
         )
         if updated.pr_url:
             msg += f"\nPR: {updated.pr_url}"
+        delivery_runs = [
+            run
+            for run in self._store.list_step_runs(updated.task_id)
+            if run.runner == "pr_delivery" and run.summary
+        ]
+        if len(delivery_runs) > before_delivery_count:
+            msg += f"\nDelivery: {delivery_runs[-1].summary}"
+        return updated, msg
+
+    def _cmd_approve(self, arg: str, *, default_merge: bool | None = None) -> str:
+        stripped = arg.strip()
+        if not stripped:
+            usage = (
+                "/approve_merge <task_id> [note]"
+                if default_merge is True
+                else "/approve <task_id> [--merge|--no-merge] [note]"
+            )
+            raise ValueError(f"Usage: {usage}")
+        parts = stripped.split(None, 1)
+        task_id = parts[0]
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        merge = default_merge
+        if rest:
+            opt_parts = rest.split(None, 1)
+            if opt_parts[0] == "--merge":
+                merge = True
+                rest = opt_parts[1].strip() if len(opt_parts) > 1 else ""
+            elif opt_parts[0] == "--no-merge":
+                if default_merge is True:
+                    raise ValueError("--no-merge cannot be combined with /approve_merge.")
+                merge = False
+                rest = opt_parts[1].strip() if len(opt_parts) > 1 else ""
+        note = rest or None
+        _, msg = self._complete_approval(task_id, note=note, merge=merge)
         return msg
 
     def _cmd_feedback(self, arg: str) -> str:
@@ -701,6 +748,8 @@ class TelegramBotService:
             return self._cmd_discard(chat_id), _NO_KEYBOARD
         if cmd == "/approve":
             return self._cmd_approve(arg), _NO_KEYBOARD
+        if cmd == "/approve_merge":
+            return self._cmd_approve(arg, default_merge=True), _NO_KEYBOARD
         if cmd == "/decide":
             return self._cmd_decide(arg), _NO_KEYBOARD
         if cmd == "/feedback":
@@ -798,16 +847,19 @@ class TelegramBotService:
             return
 
         task_id = item_id
-        if action == "approve":
-            cfg = self._resolve_task_config(task_id)
-            updated = self._orchestrator.approve_task(task_id, config=cfg)
-            self._safe_answer_callback(callback_id, f"Approved {task_id}")
-            msg = (
-                f"✅ Task {updated.task_id} -> {updated.status.value} "
-                f"(stage: {updated.current_stage})"
+        if action in {"approve", "approve_merge", "approve_only"}:
+            merge_flag = (
+                True if action == "approve_merge" else False if action == "approve_only" else None
             )
-            if updated.pr_url:
-                msg += f"\nPR: {updated.pr_url}"
+            _updated, msg = self._complete_approval(task_id, merge=merge_flag)
+            ack = (
+                f"Approved & merging {task_id}"
+                if action == "approve_merge"
+                else f"Approved (PR only) {task_id}"
+                if action == "approve_only"
+                else f"Approved {task_id}"
+            )
+            self._safe_answer_callback(callback_id, ack)
             self._client.send_message(update.chat_id, msg)
             return
 

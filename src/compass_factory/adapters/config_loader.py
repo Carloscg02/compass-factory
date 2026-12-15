@@ -368,6 +368,9 @@ def _parse_delivery(prev: DeliveryConfig, raw: Any) -> DeliveryConfig:
         delete_branch_on_merge=bool(
             raw.get("delete_branch_on_merge", prev.delete_branch_on_merge)
         ),
+        merge_on_human_approval=bool(
+            raw.get("merge_on_human_approval", prev.merge_on_human_approval)
+        ),
     )
 
 

@@ -104,10 +104,17 @@ export function getTaskDiff(taskId: string): Promise<TaskDiffResponse> {
   return request<TaskDiffResponse>(`/tasks/${encodeURIComponent(taskId)}/diff`);
 }
 
-export function approveTask(taskId: string, note?: string): Promise<TaskDetailResponse> {
+export function approveTask(
+  taskId: string,
+  note?: string,
+  merge?: boolean,
+): Promise<TaskDetailResponse> {
+  const payload: { note?: string; merge?: boolean } = {};
+  if (note) payload.note = note;
+  if (merge !== undefined) payload.merge = merge;
   return request<TaskDetailResponse>(
     `/tasks/${encodeURIComponent(taskId)}/approve`,
-    jsonInit("POST", note ? { note } : {}),
+    jsonInit("POST", payload),
   );
 }
 

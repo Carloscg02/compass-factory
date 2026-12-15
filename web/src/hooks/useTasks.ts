@@ -53,11 +53,20 @@ export function useRecentTasks(filter: RecentFilter, repoAlias: string) {
 export function useApproveTask() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ taskId, note }: { taskId: string; note?: string }) => approveTask(taskId, note),
+    mutationFn: ({
+      taskId,
+      note,
+      merge,
+    }: {
+      taskId: string;
+      note?: string;
+      merge?: boolean;
+    }) => approveTask(taskId, note, merge),
     onSuccess: (_data, { taskId }) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
       void queryClient.invalidateQueries({ queryKey: queryKeys.task(taskId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.metricsRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
     },
   });
 }

@@ -12,6 +12,15 @@ from compass_factory.ports.pr_delivery import PrDeliveryError
 
 _FACTORY_BRANCH_PREFIX = "factory/"
 _ACCEPTANCE_COMMENT_MARKER = "<!-- compass-factory-acceptance -->"
+_AUTO_MERGE_FALLBACK_PATTERNS: tuple[str, ...] = (
+    "not mergeable",
+    "required status",
+    "status check",
+    "base branch policy",
+    "branch protection",
+    "auto-merge",
+    "--auto",
+)
 
 
 def _acceptance_section(body: str) -> str:
@@ -150,6 +159,30 @@ class GhPrDelivery:
         comment = f"{_ACCEPTANCE_COMMENT_MARKER}\nAcceptance evidence · {date} UTC\n\n{section}"
         self._run_checked(["gh", "pr", "comment", pr_url, "--body", comment], cwd=worktree_path)
 
+    def _merge_pr(
+        self,
+        *,
+        worktree_path: Path,
+        pr_url: str,
+        delivery_config: DeliveryConfig,
+    ) -> tuple[bool, str]:
+        base_flags = [f"--{delivery_config.merge_method}"]
+        if delivery_config.delete_branch_on_merge:
+            base_flags.append("--delete-branch")
+        direct_cmd = ["gh", "pr", "merge", pr_url, *base_flags]
+        try:
+            self._run_checked(direct_cmd, cwd=worktree_path)
+            return True, "pr_merged"
+        except PrDeliveryError as exc:
+            msg_lower = str(exc).lower()
+            if "conflict" in msg_lower or not any(
+                pattern in msg_lower for pattern in _AUTO_MERGE_FALLBACK_PATTERNS
+            ):
+                raise
+            auto_cmd = ["gh", "pr", "merge", pr_url, "--auto", *base_flags]
+            self._run_checked(auto_cmd, cwd=worktree_path)
+            return False, "pr_auto_merge_enabled"
+
     def deliver_pr(
         self,
         *,
@@ -200,16 +233,17 @@ class GhPrDelivery:
                 action = "pr_updated"
 
         if auto_merge and not draft and not current_draft:
-            merge_cmd = ["gh", "pr", "merge", pr_url, f"--{delivery_config.merge_method}"]
-            if delivery_config.delete_branch_on_merge:
-                merge_cmd.append("--delete-branch")
-            self._run_checked(merge_cmd, cwd=worktree_path)
+            merged, merge_action = self._merge_pr(
+                worktree_path=worktree_path,
+                pr_url=pr_url,
+                delivery_config=delivery_config,
+            )
             return PrDeliveryResult(
                 branch_name=branch_name,
                 pr_url=pr_url,
                 draft=False,
-                merged=True,
-                action="pr_merged",
+                merged=merged,
+                action=merge_action,
             )
 
         return PrDeliveryResult(

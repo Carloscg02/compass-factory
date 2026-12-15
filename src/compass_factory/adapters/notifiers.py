@@ -158,18 +158,30 @@ class TelegramNotifier:
                 )
                 keyboard = (option_row, action_row)
             else:
-                keyboard = (
-                    (
-                        TelegramInlineButton(
-                            text="✅ Aprobar", callback_data=f"approve:{event.task_id}"
-                        ),
-                        TelegramInlineButton(
-                            text="💬 Feedback", callback_data=f"feedback:{event.task_id}"
-                        ),
-                        TelegramInlineButton(
-                            text="❌ Cancelar", callback_data=f"cancel:{event.task_id}"
-                        ),
+                row0 = (
+                    TelegramInlineButton(
+                        text="✅ Aprobar", callback_data=f"approve:{event.task_id}"
+                    ),
+                    TelegramInlineButton(
+                        text="💬 Feedback", callback_data=f"feedback:{event.task_id}"
+                    ),
+                    TelegramInlineButton(
+                        text="❌ Cancelar", callback_data=f"cancel:{event.task_id}"
                     ),
                 )
+                if event.pr_url:
+                    row1 = (
+                        TelegramInlineButton(
+                            text="🚀 Aprobar y mergear",
+                            callback_data=f"approve_merge:{event.task_id}",
+                        ),
+                        TelegramInlineButton(
+                            text="⏸️ Solo PR",
+                            callback_data=f"approve_only:{event.task_id}",
+                        ),
+                    )
+                    keyboard = (row0, row1)
+                else:
+                    keyboard = (row0,)
         for chat_id in self._chat_ids:
             self._client.send_message(chat_id, text, inline_keyboard=keyboard)

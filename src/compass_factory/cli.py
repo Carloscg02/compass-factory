@@ -987,6 +987,13 @@ def approve_command(
         str | None,
         typer.Option("--note", help="Optional approval note recorded in step_runs."),
     ] = None,
+    merge: Annotated[
+        bool | None,
+        typer.Option(
+            "--merge/--no-merge",
+            help="Override delivery.merge_on_human_approval for final PR approval.",
+        ),
+    ] = None,
     events_file: Annotated[
         Path | None,
         typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
@@ -1002,7 +1009,7 @@ def approve_command(
         cfg, events_file=events_file, global_config=global_config
     )
     try:
-        updated = orchestrator.approve_task(task_id, note=note, config=cfg)
+        updated = orchestrator.approve_task(task_id, note=note, config=cfg, merge=merge)
     except (
         LookupError,
         TaskNotFoundError,
@@ -1012,6 +1019,8 @@ def approve_command(
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+    if updated.status == TaskStatus.COMPLETED and hasattr(store, "list_backlog_items"):
+        BacklogService(store=store, orchestrator=orchestrator).sync_task_status(updated.task_id)
     _emit_task_output(updated, store.list_step_runs(updated.task_id), json_output=json_output)
 
 

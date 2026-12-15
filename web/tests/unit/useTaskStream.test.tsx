@@ -193,13 +193,19 @@ describe("useTaskStream & RealtimeProvider", () => {
         { event_type: "discovery_turn_completed", task_id: "disc-9", stage_id: "discovery" },
         "2",
       );
+      es.emit(
+        "task_approved",
+        { event_type: "task_approved", task_id: "task-1", status: "COMPLETED" },
+        "3",
+      );
     });
 
-    expect(onEventSpy).toHaveBeenCalledTimes(2);
+    expect(onEventSpy).toHaveBeenCalledTimes(3);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["tasks"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["task", "task-1"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["discovery"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["discovery", "disc-9"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["backlog"] });
 
     // visibilitychange to visible triggers reconnectNow + query invalidation
     invalidateSpy.mockClear();
@@ -211,7 +217,7 @@ describe("useTaskStream & RealtimeProvider", () => {
     await waitFor(() => {
       expect(MockEventSource.instances.length).toBeGreaterThanOrEqual(2);
     });
-    expect(MockEventSource.instances.at(-1)!.url).toBe("/api/events?since=2");
+    expect(MockEventSource.instances.at(-1)!.url).toBe("/api/events?since=3");
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["tasks"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["discovery"] });
 

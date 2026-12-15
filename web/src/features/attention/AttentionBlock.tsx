@@ -42,6 +42,12 @@ export function AttentionBlock({
 
   const decision = task.pending_decision;
   const now = useNowMs(60_000);
+  const isIntermediateSpecPause =
+    task.pause_after_spec &&
+    (task.current_stage === "spec" || task.current_stage === "explore");
+  const isFinalPrApproval =
+    task.current_stage === "risk_gate" ||
+    (Boolean(task.pr_url) && !isIntermediateSpecPause);
   const header = showHeaderLink ? (
     <div className="flex min-w-0 items-baseline justify-between gap-3 px-4 pt-3 pb-1 lg:px-6">
       <div className="flex min-w-0 items-center gap-2.5">
@@ -121,7 +127,7 @@ export function AttentionBlock({
     <article aria-label={`Aprobación pendiente: ${task.title}`} className="min-w-0">
       {header}
       <p className="px-4 py-2 text-dense text-text-secondary lg:px-6">
-        {task.pause_after_spec && task.current_stage === "spec" ? (
+        {isIntermediateSpecPause ? (
           "Pausa tras la especificación para revisar antes de construir."
         ) : (
           <>
@@ -152,19 +158,54 @@ export function AttentionBlock({
         >
           Pedir cambios
         </ButtonLink>
-        <Button
-          variant="primary"
-          size="sm"
-          busy={approveMutation.isPending}
-          onClick={() =>
-            approveMutation.mutate({
-              taskId: task.task_id,
-              note: note.trim() || undefined,
-            })
-          }
-        >
-          Aprobar
-        </Button>
+        {isFinalPrApproval ? (
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={approveMutation.isPending}
+              busy={approveMutation.isPending && approveMutation.variables?.merge === false}
+              onClick={() =>
+                approveMutation.mutate({
+                  taskId: task.task_id,
+                  note: note.trim() || undefined,
+                  merge: false,
+                })
+              }
+            >
+              Solo aprobar
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={approveMutation.isPending}
+              busy={approveMutation.isPending && approveMutation.variables?.merge === true}
+              onClick={() =>
+                approveMutation.mutate({
+                  taskId: task.task_id,
+                  note: note.trim() || undefined,
+                  merge: true,
+                })
+              }
+            >
+              Aprobar y mergear
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant="primary"
+            size="sm"
+            busy={approveMutation.isPending}
+            onClick={() =>
+              approveMutation.mutate({
+                taskId: task.task_id,
+                note: note.trim() || undefined,
+              })
+            }
+          >
+            Aprobar
+          </Button>
+        )}
       </div>
     </article>
   );

@@ -129,6 +129,16 @@ class BacklogService:
         task = self._get_linked_task(task_id)
         return task.status if task is not None else None
 
+    def sync_task_status(self, task_id: str) -> BacklogItemRecord | None:
+        """Synchronize the backlog item linked to task_id with the latest task state."""
+        cleaned = task_id.strip()
+        if not cleaned:
+            return None
+        for item in self._store.list_backlog_items(include_archived=True):
+            if item.task_id == cleaned:
+                return self._sync_item_with_task(item)
+        return None
+
     def _sync_item_with_task(self, item: BacklogItemRecord) -> BacklogItemRecord:
         if not item.task_id:
             return item

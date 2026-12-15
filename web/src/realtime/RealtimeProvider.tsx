@@ -103,7 +103,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           ) {
             void queryClient.invalidateQueries({ queryKey: queryKeys.metricsRoot });
           }
-          if (eventType === "task_completed" || eventType === "task_cancelled") {
+          if (
+            eventType === "task_completed" ||
+            eventType === "task_approved" ||
+            eventType === "task_cancelled"
+          ) {
             void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
           }
         } else if (eventType.startsWith("backlog_")) {

@@ -179,6 +179,7 @@ class DeliveryConfig:
     draft_on_high_risk: bool = True
     merge_method: str = "squash"
     delete_branch_on_merge: bool = True
+    merge_on_human_approval: bool = False
 
 
 @dataclass(frozen=True, slots=True)

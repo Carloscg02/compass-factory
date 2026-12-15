@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import taskApproval from "../fixtures/api/task-approval.json" with { type: "json" };
 import taskCompleted from "../fixtures/api/task-completed.json" with { type: "json" };
 import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
@@ -475,5 +476,56 @@ test.describe("Task Detail, NewTaskSheet & DualComposer", () => {
     await expect(page.getByText("El compositor se activa cuando la tarea se detenga")).toBeVisible();
     await expect(page.getByRole("textbox")).toHaveCount(0);
     await expectHealthyView(page, "task-detail-running", guard);
+  });
+
+  test("renders 'Aprobar y mergear' and 'Solo aprobar' on risk_gate PR task and sends merge:false", async ({
+    page,
+  }) => {
+    let approvedOnly = false;
+    const controller = await mockApi(page, {
+      "GET /api/tasks/task-approval-002": () => ({
+        status: 200,
+        body: {
+          ...taskApproval,
+          task: {
+            ...taskApproval.task,
+            status: approvedOnly ? "COMPLETED" : "AWAITING_APPROVAL",
+            current_stage: "risk_gate",
+            pr_url: "https://github.com/org/repo/pull/42",
+          },
+        },
+      }),
+      "POST /api/tasks/task-approval-002/approve": () => {
+        approvedOnly = true;
+        return {
+          status: 200,
+          body: {
+            ...taskApproval,
+            task: {
+              ...taskApproval.task,
+              status: "COMPLETED",
+              current_stage: "risk_gate",
+              pr_url: "https://github.com/org/repo/pull/42",
+            },
+          },
+        };
+      },
+    });
+
+    const guard = attachConsoleGuard(page);
+    await page.goto("/tasks/task-approval-002/thread");
+    const attention = page.getByRole("region", { name: "Requiere tu atención" });
+    await expect(attention.getByRole("button", { name: "Aprobar y mergear" })).toBeVisible();
+    await expect(attention.getByRole("button", { name: "Solo aprobar" })).toBeVisible();
+    await expect(attention.locator(".bg-accent-primary")).toHaveCount(1);
+    await expectHealthyView(page, "task-detail-risk-gate-pr", guard);
+
+    await attention.getByRole("button", { name: "Solo aprobar" }).click();
+    await expect
+      .poll(() =>
+        controller.requests.find((r) => r.pathname === "/api/tasks/task-approval-002/approve")
+          ?.bodyJson,
+      )
+      .toEqual({ merge: false });
   });
 });

@@ -152,6 +152,7 @@ class _CreateTaskBody(BaseModel):
 
 class _ApproveBody(BaseModel):
     note: str | None = None
+    merge: bool | None = None
 
 
 class _DecideBody(BaseModel):
@@ -1182,9 +1183,16 @@ def create_web_app(
         ):
             _, repo_cfg = _require_task_and_cfg(task_id)
             try:
-                updated = ctx.orchestrator.approve_task(task_id, note=body.note, config=repo_cfg)
+                updated = ctx.orchestrator.approve_task(
+                    task_id,
+                    note=body.note,
+                    config=repo_cfg,
+                    merge=body.merge,
+                )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
+            if updated.status == TaskStatus.COMPLETED and hasattr(ctx.store, "list_backlog_items"):
+                backlog_service.sync_task_status(updated.task_id)
             return _build_task_detail_payload(ctx, updated)
 
     @app.post("/api/tasks/{task_id}/decide", dependencies=[Depends(_authenticate)])

@@ -87,6 +87,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **25 · [Contrato de criterios observables](../../specs/25-contrato-criterios-discovery-planificador/spec.md)** · Vocabulario cerrado de 5 vehículos (`existing-test`, `new-seam-test`, `invariant:<id>`, `visual-check`, `manual-only`), inyección y extracción en Discovery/SDD/ODD con 0 LLM extra, veto `auto_merge` en `RiskGate` por `manual-only` esencial y `VerificationEvidence.criteria` ([ficha](modules/criteria-contract.md)).
 
+- [x] **26 · [Merge automático al aprobar PR](../../specs/26-merge-automatico-aprobar-pr-pwa/spec.md)** · Merge en GitHub al aprobar explícitamente en `risk_gate`/PR final desde PWA `kband` (`Aprobar y mergear` / `Solo aprobar`), Telegram (`approve_merge:` / `/approve_merge`), CLI (`--merge/--no-merge`) y REST API (`merge`), con `DeliveryConfig.merge_on_human_approval`, fallback acotado a `--auto` ante checks requeridos pendientes y sincronización inmediata del backlog a `DONE` (`BacklogService.sync_task_status`).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

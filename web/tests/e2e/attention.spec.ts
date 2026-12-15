@@ -343,12 +343,13 @@ test.describe("Atención space", () => {
       // Badge decrements to 1
       await expect(nav.getByRole("link", { name: /Atención.*1 pendientes/ })).toBeVisible();
 
-      // Approve task-approval-002 with optional note -> POST .../approve
+      // Approve final risk_gate task-approval-002 with optional note -> POST .../approve { merge: true }
+      await expect(page.getByRole("button", { name: "Solo aprobar" })).toBeVisible();
       await page.getByLabel("Nota (opcional)").fill("LGTM");
-      await page.getByRole("button", { name: "Aprobar" }).click();
+      await page.getByRole("button", { name: "Aprobar y mergear" }).click();
       await expect.poll(() =>
         controller.requests.find((r) => r.pathname === "/api/tasks/task-approval-002/approve")?.bodyJson,
-      ).toEqual({ note: "LGTM" });
+      ).toEqual({ note: "LGTM", merge: true });
 
       await expect(page.getByText("Nada requiere tu atención")).toBeVisible();
 
