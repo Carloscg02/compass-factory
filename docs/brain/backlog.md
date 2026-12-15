@@ -18,38 +18,32 @@ Ejecutar `git fetch` + `ff-only` de forma segura (cuando el árbol local esté l
 <!-- key: merge-automatico-aprobar-pr-pwa -->
 Implementado en Spec 26 (`26-merge-automatico-aprobar-pr-pwa`, auditada `APPROVED` en Neon): `DeliveryConfig.merge_on_human_approval` (default `False`), merge directo `gh pr merge` con fallback acotado a `--auto` si hay checks requeridos pendientes (propagando conflictos/errores como `PrDeliveryError`), overrides por superficie en PWA `kband` (`Aprobar y mergear` / `Solo aprobar`), Telegram (`approve_merge:` / `approve_only:` / `/approve --merge|--no-merge` / `/approve_merge`), CLI (`factory approve --merge/--no-merge`), REST `POST /api/tasks/{id}/approve` (`merge`) y sincronización inmediata del backlog a `DONE` (`BacklogService.sync_task_status`), bloqueando cualquier merge en checkpoints intermedios (`pause_after_spec`).
 
-### [P1] Recuperar tareas FAILED sin perder el trabajo realizado [OPEN]
-<!-- key: retry-tareas-failed-desde-etapa -->
-**Spec 28 (`Bloque 2`, paso 2 tras Spec 27)** · Permitir reanudar una tarea `FAILED` desde la etapa adecuada del workflow conservando su identidad, rama, worktree, archivos nuevos sin seguimiento y coste acumulado. Hoy `FAILED` es terminal y `feedback` solo acepta `AWAITING_APPROVAL`. En la tarea histórica `task-e5c1b3b7a6` el motor terminó en `FAILED` tras tres auditorías y el backlog seguía mostrando `QUEUED`.
+### [P1] Sincronizar contexto vivo entre consolidate, Discovery y Backlog SQLite [OPEN]
+<!-- key: sincronizacion-contexto-discovery-backlog-consolidate -->
+Resolver de raíz los tres desfases de contexto observados en producción tras el merge de la Spec 27 (`task-d2625d329a`, PR #5 `ded4056` y sesión `disc-e3604ffb`):
+1. En ODD (`compass-odd`), `consolidate` corre **antes** de `risk_gate`/merge y escribió en `handoff.md` *«Pendiente confirmar verificación completa y merge de la PR»* (contradiciendo además el `verify` de `docker_checker` ya verde y sin marcar `[DONE]` en `docs/brain/backlog.md`), de modo que tras el merge quedó texto obsoleto en `master`.
+2. Al preguntar después en `DiscoveryService`, el agente leyó ese `handoff.md` recién mergeado sin recibir el estado real de `tasks`/`backlog_items` en `factory.db` ni el `git log` reciente del repo ya sincronizado, afirmando que la PR seguía pendiente de merge cuando ya estaba mergeada.
+3. `BacklogService.import_from_markdown` es *insert-only* (`skipped_existing` ignora ítems ya existentes) y no se refresca tras promocionar código en producción (`deploy/README.md` / `scripts/promote.py`), dejando títulos, descripciones y estados `[DONE]` desfasados en SQLite respecto a `docs/brain/backlog.md`.
 
-**Contexto técnico y costuras de lanzamiento (SDD / `compass-odd`)**:
-- **Capas afectadas**: `core/fsm.py` (`FAILED -> QUEUED`), `core/models.py`, `core/orchestrator.py` (reanudación selectiva, nuevo presupuesto sin borrar intentos ni contaminar al Auditor limpio), `core/hygiene.py` (proteger trabajo recuperable ante poda ordinaria), `core/backlog.py` (estado independiente ítem vs tarea), `adapters/sqlite_store.py`, `cli.py` (`factory retry <task-id> [--stage <stage_id>]`), `adapters/web_api.py`, `core/telegram_bot.py` y `web/` (PWA `kband`).
-- **UI Design Gate (obligatorio para `web/`)**: leer `docs/brain/design.md` antes de editar `web/`, mantener `precision-light` + modo oscuro sin *carditis*, y verificar con `npm --prefix web run check:tokens`, Vitest y Playwright.
-- **Restricciones**: 100 % retrocompatible con `factory.db` y recibos históricos; prohibido duplicar commits, PRs o entregas; respetar arquitectura hexagonal (`Zero Personal Hardcoding`); usar `task-e5c1b3b7a6` únicamente como referencia histórica en solo lectura sin modificarla ni relanzarla. **Orden recomendado**: lanzar después de `auditoria-tests-y-base-red` (o con `depends_on_task_id` hacia Spec 27) porque ambas tocan `orchestrator.py` y `web/`.
+**Contexto técnico y costuras de lanzamiento (`compass-odd` / SDD)**:
+- **Capas afectadas**: `src/compass_factory/workflows/compass-odd.yaml` (instrucciones de etapa `consolidate`), `src/compass_factory/core/orchestrator.py` (inyección de resumen compacto de `VerificationEvidence` de `verify` y referencia de backlog si existe, sin reabrir etapas previas del Auditor), `src/compass_factory/ports/worktree_manager.py` y `src/compass_factory/adapters/git_worktree.py` (lectura read-only acotada de últimos commits `git log` en el repo), `src/compass_factory/core/discovery.py` (`DiscoveryService` / `build_discovery_prompt` para inyectar contexto vivo compacto read-only de `factory.db` y `git log`), `src/compass_factory/core/backlog.py` (`BacklogService.import_from_markdown`), `src/compass_factory/cli.py` (`factory backlog import`), `src/compass_factory/adapters/web_api.py` (`POST /api/backlog/import`) y documentación/hook seguro post-promote (`deploy/README.md` / `scripts/promote.py` si aplica).
+- **Restricciones**: 0 llamadas LLM adicionales; 100 % retrocompatibilidad con `factory.db`, recibos y sesiones existentes; respetar arquitectura hexagonal (`Zero Personal Hardcoding`); nunca sobrescribir ni perder `item_id`, `task_id` histórico o ítems con tarea activa (`QUEUED`/`RUNNING`/`AWAITING_APPROVAL`) o en `IN_DISCOVERY`.
 
 **Criterios observables**:
-- **CA-1 · Diagnóstico recuperable y desacoplo tarea/backlog**
-  - **Criterio**: Mostrar motivo, etapa fallida, intentos previos, evidencias y cambios recuperables desde la tarea y el ítem de backlog vinculado, distinguiendo el estado real de la tarea (`FAILED`) frente al del ítem sin abrir una nueva tarea duplicada al reintentar.
-  - **Vehículo**: `new-seam-test` (`tests/test_task_retry.py`)
+- **CA-1 · Consolidación post-verify sin afirmaciones pre-merge obsoletas**
+  - **Criterio**: En `compass-odd.yaml` y `core/orchestrator.py`, la etapa `consolidate` recibe el resumen compacto de `VerificationEvidence` (resultado real de `verify`/`docker_checker`) y redacta `handoff.md` reflejando el cambio como entregado (sin afirmar «pendiente de mergear PR» ni contradecir `verify` verde), marcando `[DONE]` en `docs/brain/backlog.md` si el brief/contexto enlaza un `source_key` existente.
+  - **Vehículo**: `new-seam-test` (`tests/test_consolidate_and_discovery_context.py`)
   - **Esencial**: `sí`
-- **CA-2 · Transición atómica `FAILED -> QUEUED` en CLI, API, PWA y Telegram**
-  - **Criterio**: Ofrecer `factory retry <task-id> [--stage <stage_id>]`, endpoint REST, acción en PWA `kband` y Telegram con transición atómica `FAILED -> QUEUED`, rechazando dobles envíos concurrentes, dependencias incumplidas o etapas inválidas y permitiendo posponer/aparcar el trabajo sin perderlo.
-  - **Vehículo**: `new-seam-test` (`tests/test_task_retry.py`, `tests/test_web_api.py`)
+- **CA-2 · Verdad viva en `DiscoveryService` desde `factory.db` y `git log` (0 LLM extra)**
+  - **Criterio**: `DiscoveryService` inyecta en `build_discovery_prompt` un bloque compacto y acotado read-only con los últimos commits de `origin/master` (`git log`) y el estado reciente de `tasks` y `backlog_items` de `factory.db` para ese repositorio, instruyendo explícitamente a priorizar esos hechos vivos sobre prosa potencialmente desfasada de `handoff.md` y manteniendo 0 llamadas LLM adicionales.
+  - **Vehículo**: `new-seam-test` (`tests/test_consolidate_and_discovery_context.py`, `tests/test_discovery_service.py`)
   - **Esencial**: `sí`
-- **CA-3 · Destino recomendado por causa y override por tarea**
-  - **Criterio**: Proponer etapa destino según causa (si falla entrega, reintentar solo entrega pendiente tras comprobar efectos previos; tras auditoría, permitir volver al constructor con el informe, revisar `spec`/`explore` o pedir nueva auditoría independiente) y aceptar cambios puntuales de `runner`/`model` por rol para esa tarea.
-  - **Vehículo**: `new-seam-test` (`tests/test_task_retry.py`)
+- **CA-3 · Refresco idempotente y seguro en `BacklogService.import_from_markdown`**
+  - **Criterio**: `BacklogService.import_from_markdown` (expuesto por `factory backlog import` y `POST /api/backlog/import`) actualiza de forma segura `title`, `details_md`, `priority`, `parent_id` y `status` de ítems existentes emparejados por `source_key` preservando `item_id` y `task_id` históricos, sin duplicar filas y omitiendo cambios de estado sobre ítems vinculados a una tarea activa (`QUEUED`, `RUNNING`, `AWAITING_APPROVAL`) o sesión `IN_DISCOVERY` activa.
+  - **Vehículo**: `new-seam-test` (`tests/test_backlog_store_and_service.py`, `tests/test_web_api_backlog.py`)
   - **Esencial**: `sí`
-- **CA-4 · Preservación integral de worktree, trazabilidad y presupuesto limpio**
-  - **Criterio**: Conservar rama, worktree, archivos nuevos sin seguimiento, `spec`/`plan`/`tasks`, evidencias previas, historial y consumos; registrar solicitante, destino y overrides; asignar nuevo presupuesto de intentos sin borrar los anteriores ni inyectar informes previos en el Auditor limpio.
-  - **Vehículo**: `new-seam-test` (`tests/test_task_retry.py`)
-  - **Esencial**: `sí`
-- **CA-5 · Validación de integridad, poda protegida, idempotencia y UI `kband`**
-  - **Criterio**: Validar disponibilidad/correspondencia de worktree, revisión base y workflow explicando opciones sin sobrescribir cambios; proteger el worktree frente a poda ordinaria; invalidar evidencias afectadas conservando controles posteriores sin duplicar commits/PRs/entregas; renderizar el flujo de retry en `kband` cumpliendo `check:tokens`, Vitest y Playwright.
-  - **Vehículo**: `visual-check` (`web/tests/e2e/smoke-real.spec.ts`, `npm --prefix web run check:tokens`)
-  - **Esencial**: `sí`
-- **CA-6 · Cobertura cruzada SDD y ODD sin regresiones**
-  - **Criterio**: Validar SDD y ODD con fixtures de rechazo de auditoría, entrega interrumpida, worktree ausente, doble reintento y archivos sin seguimiento (manteniendo intacta `task-e5c1b3b7a6`), pasando la suite completa `pytest`, `ruff check src tests` y `compass check`.
+- **CA-4 · Integridad hexagonal y cero regresiones**
+  - **Criterio**: Las suites completas `pytest -q`, `ruff check src tests` y `compass check` pasan sin errores, sin dependencias de infraestructura en `core/` ni rutas o datos personales hardcodeados (`Zero Personal Hardcoding`).
   - **Vehículo**: `existing-test` (`pytest -q`, `ruff check src tests`, `compass check`)
   - **Esencial**: `sí`
 
@@ -86,44 +80,50 @@ Implementado en Spec 17 (`BacklogStorePort`, `BacklogService`, `docs/brain/backl
 ## Phase: [P1] Bloque 2 · Verificación por criterio, contraste de tests y Base-Red [OPEN]
 <!-- key: phase-bloque-2-verificacion-criterio -->
 Completar el cimiento portable de verificación por tarea y autonomía operativa real:
-- **Ya integrado en `compass-harness` (`3abfaa8`) y `compass-factory` (`master`)**: Specs 09–10 de `compass-harness`, **Spec 24** (`contexto-operativo-bajo-demanda`), **Spec 25** (`contrato-criterios-discovery-planificador`) y **Spec 26** (`merge-automatico-aprobar-pr-pwa`).
-- **Pendiente de lanzar desde la PWA (`Paso 1 -> Paso 2`)**:
-  - **Paso 1 (`auditoria-tests-y-base-red`, Spec 27)**: contraste de diff de tests en Auditor limpio + *Base-Red* determinista en `shadow` + `EvidenceTab`.
-  - **Paso 2 (`retry-tareas-failed-desde-etapa`, Spec 28)**: recuperación atómica `FAILED -> QUEUED` en CLI/API/PWA/Telegram (encadenar tras Spec 27 o con `depends_on_task_id` porque ambas tocan `orchestrator.py` y `web/`).
+- **Ya completado y desplegado en producción (`master`)**: Specs 09–10 de `compass-harness`, **Spec 24** (`contexto-operativo-bajo-demanda`), **Spec 25** (`contrato-criterios-discovery-planificador`), **Spec 26** (`merge-automatico-aprobar-pr-pwa`, `bf630bd`) y **Spec 27** (`auditoria-tests-y-base-red`, `ded4056` / PR #5).
+- **Única tarea pendiente de Bloque 2**: **Spec 28 (`retry-tareas-failed-desde-etapa`)**, lista para lanzar directamente desde la PWA `kband` sin dependencias previas.
 - **Reglas transversales de Bloque 2**: 0 llamadas LLM adicionales, sin modelo juez permanente ni mutantes sintéticos por tarea, sin ampliar `Spec 22` a features puntuales, 100 % retrocompatibilidad con `factory.db` y recibos históricos, arquitectura hexagonal y `Zero Personal Hardcoding`.
 
 ### [P1] Contrato de criterios y vehículo en Discovery, SDD y ODD [DONE]
 <!-- key: contrato-criterios-discovery-planificador -->
 Implementado en Spec 25 (`25-contrato-criterios-discovery-planificador`, auditada `APPROVED` en Neon): vocabulario cerrado (`existing-test`, `new-seam-test`, `invariant:<id>`, `visual-check`, `manual-only`) e inyección determinista en `DiscoveryService`, `spec` (`sdd`) y `explore` (`odd`, `compass-odd`, `odd-no-rdd`) con 0 llamadas LLM extra, propagación a `build`/`implement` y Auditor limpio, preservación del handoff ODD, veto `auto_merge` en `RiskGate` por `manual-only` esencial o incidencias de validación, y persistencia retrocompatible en `VerificationEvidence.criteria`. Ver [ficha](modules/criteria-contract.md).
 
-### [P1] Auditoría del diff de tests y comprobación Base-Red en shadow [OPEN]
+### [P1] Auditoría del diff de tests y comprobación Base-Red en shadow [DONE]
 <!-- key: auditoria-tests-y-base-red -->
-**Spec 27 (`Bloque 2`, paso 1 inmediato)** · Verificar que los tests añadidos por el implementador demuestran realmente los criterios comprometidos en costuras públicas sin añadir un modelo juez permanente ni mutantes sintéticos por tarea.
+Implementado en Spec 27 (`task-d2625d329a`, [PR #5](https://github.com/Carloscg02/compass-factory/pull/5), `ded4056`): motor puro `core/base_red.py`, extracción de diff de tests y checkout aislado de `base_ref` en `GitWorktreeManager` (`ports/worktree_manager.py`), contraste del diff acotado de tests junto al contrato de criterios en el Auditor limpio existente (0 LLM extra), ejecución determinista *Base-Red* en `shadow` (`fail_then_pass`, `pass_then_pass`, `inconclusive`, `skipped`), persistencia retrocompatible en `VerificationEvidence.base_red` y visualización separada en Markdown PR, REST JSON y `BaseRedReceipt.tsx` (`EvidenceTab` de `kband`). Ver [ficha](modules/verification-harness-and-evidence-loop.md#4-auditoría-de-tests-y-base-red).
+
+### [P1] Recuperar tareas FAILED sin perder el trabajo realizado [OPEN]
+<!-- key: retry-tareas-failed-desde-etapa -->
+**Spec 28 (`Bloque 2`, única tarea pendiente del bloque)** · Permitir reanudar una tarea `FAILED` desde la etapa adecuada del workflow conservando su identidad, rama, worktree, archivos nuevos sin seguimiento y coste acumulado. Hoy `FAILED` es terminal y `feedback` solo acepta `AWAITING_APPROVAL`. En la tarea histórica `task-e5c1b3b7a6` el motor terminó en `FAILED` tras tres auditorías y el backlog seguía mostrando `QUEUED`. La Spec 27 (`ded4056`) ya está mergeada en `master`, por lo que esta tarea puede lanzarse directamente.
 
 **Contexto técnico y costuras de lanzamiento (SDD / `compass-odd`)**:
-- **Capas afectadas**: `core/models.py` (extensión retrocompatible de `VerificationEvidence` con resultado `BaseRedReceipt`/`base_red`), `core/verification.py` (serialización, resumen y sección separada en `format_pr_evidence_markdown`), `core/criteria.py` / nuevo módulo puro `core/base_red.py` (clasificación `fail_then_pass`, `pass_then_pass`, `inconclusive`, `skipped` y extracción de diff de tests), `ports/worktree_manager.py` + `adapters/git_worktree.py` (extracto acotado de diff de tests y checkout aislado/efímero de `base_ref` aplicando solo cambios de tests sin ensuciar el worktree candidato), `core/orchestrator.py` (inyectar en el Auditor limpio existente el contrato de criterios + diff de tests; ejecutar *Base-Red* determinista en modo `shadow` antes del gate), `adapters/web_api.py` (exposición JSON) y `web/` (`EvidenceTab` en `kband` mostrando *Base-Red* separado de checks ordinarios).
-- **UI Design Gate (obligatorio para `web/`)**: leer `docs/brain/design.md` antes de tocar `web/`, respetar `precision-light` + modo oscuro sin *carditis*, y verificar con `npm --prefix web run check:tokens`, Vitest y Playwright (captura móvil `visual-check`).
-- **Restricciones**: 0 llamadas LLM adicionales; 0 modelo juez permanente; 0 mutantes sintéticos; *Base-Red* estrictamente en modo `shadow` (errores de entorno/setup/timeout clasificados como `inconclusive` sin romper checks ordinarios ni falsos bloqueos; `pass -> pass` aceptado en refactors puros o ampliaciones sobre código existente); 100 % retrocompatible con `factory.db` y recibos históricos; arquitectura hexagonal y `Zero Personal Hardcoding`. **Orden recomendado**: lanzar primero (antes que `retry-tareas-failed-desde-etapa`).
+- **Capas afectadas**: `core/fsm.py` (`FAILED -> QUEUED`), `core/models.py`, `core/orchestrator.py` (reanudación selectiva, nuevo presupuesto sin borrar intentos ni contaminar al Auditor limpio), `core/hygiene.py` (proteger trabajo recuperable ante poda ordinaria), `core/backlog.py` (estado independiente ítem vs tarea), `adapters/sqlite_store.py`, `cli.py` (`factory retry <task-id> [--stage <stage_id>]`), `adapters/web_api.py`, `core/telegram_bot.py` y `web/` (PWA `kband`).
+- **UI Design Gate (obligatorio para `web/`)**: leer `docs/brain/design.md` antes de editar `web/`, mantener `precision-light` + modo oscuro sin *carditis*, y verificar con `npm --prefix web run check:tokens`, Vitest y Playwright.
+- **Restricciones**: 100 % retrocompatible con `factory.db` y recibos históricos; prohibido duplicar commits, PRs o entregas; respetar arquitectura hexagonal (`Zero Personal Hardcoding`); usar `task-e5c1b3b7a6` únicamente como referencia histórica en solo lectura sin modificarla ni relanzarla.
 
 **Criterios observables**:
-- **CA-1 · Auditor limpio con diff de tests y contrato de criterios (0 LLM extra)**
-  - **Criterio**: Inyectar en el Auditor limpio existente (`code_audit` / `review`) el `CriteriaContract` junto al diff de tests del candidato para contrastar si las aserciones prueban lo pedido en costuras públicas sin tautologías ni sobreespecificación, manteniendo 0 llamadas LLM extra y sin fugar revisiones previas ni tocar `consolidate`.
-  - **Vehículo**: `new-seam-test` (`tests/test_criteria_integration.py`, `tests/test_base_red_audit.py`)
+- **CA-1 · Diagnóstico recuperable y desacoplo tarea/backlog**
+  - **Criterio**: Mostrar motivo, etapa fallida, intentos previos, evidencias y cambios recuperables desde la tarea y el ítem de backlog vinculado, distinguiendo el estado real de la tarea (`FAILED`) frente al del ítem sin abrir una nueva tarea duplicada al reintentar.
+  - **Vehículo**: `new-seam-test` (`tests/test_task_retry.py`)
   - **Esencial**: `sí`
-- **CA-2 · Comprobación determinista Base-Red en modo shadow sobre checkout aislado de base_ref**
-  - **Criterio**: Ejecutar únicamente las pruebas nuevas/modificadas del candidato sobre un checkout aislado de `base_ref`, registrando `fail -> pass` en regresiones reproducibles, admitiendo `pass -> pass` en refactors puros, clasificando errores de entorno/dependencias/timeout como `inconclusive` sin afectar `all_checks_passed` ni dejar artefactos residuales en el worktree candidato.
-  - **Vehículo**: `new-seam-test` (`tests/test_base_red_audit.py`)
+- **CA-2 · Transición atómica `FAILED -> QUEUED` en CLI, API, PWA y Telegram**
+  - **Criterio**: Ofrecer `factory retry <task-id> [--stage <stage_id>]`, endpoint REST, acción en PWA `kband` y Telegram con transición atómica `FAILED -> QUEUED`, rechazando dobles envíos concurrentes, dependencias incumplidas o etapas inválidas y permitiendo posponer/aparcar el trabajo sin perderlo.
+  - **Vehículo**: `new-seam-test` (`tests/test_task_retry.py`, `tests/test_web_api.py`)
   - **Esencial**: `sí`
-- **CA-3 · Persistencia retrocompatible en VerificationEvidence, API y Markdown PR**
-  - **Criterio**: Persistir el recibo `base_red` en `VerificationEvidence` preservando lectura de recibos históricos sin esa clave y renderizándolo separado de los checks ordinarios en `format_pr_evidence_markdown` y respuestas JSON de `web_api.py`.
-  - **Vehículo**: `new-seam-test` (`tests/test_verification_core.py`, `tests/test_web_api.py`)
+- **CA-3 · Destino recomendado por causa y override por tarea**
+  - **Criterio**: Proponer etapa destino según causa (si falla entrega, reintentar solo entrega pendiente tras comprobar efectos previos; tras auditoría, permitir volver al constructor con el informe, revisar `spec`/`explore` o pedir nueva auditoría independiente) y aceptar cambios puntuales de `runner`/`model` por rol para esa tarea.
+  - **Vehículo**: `new-seam-test` (`tests/test_task_retry.py`)
   - **Esencial**: `sí`
-- **CA-4 · Visualización separada en PWA kband (`EvidenceTab`)**
-  - **Criterio**: Mostrar el estado de *Base-Red* separado de los checks ordinarios en `EvidenceTab` dentro de `kband` cumpliendo `docs/brain/design.md`, `npm --prefix web run check:tokens`, Vitest y prueba móvil Playwright.
+- **CA-4 · Preservación integral de worktree, trazabilidad y presupuesto limpio**
+  - **Criterio**: Conservar rama, worktree, archivos nuevos sin seguimiento, `spec`/`plan`/`tasks`, evidencias previas, historial y consumos; registrar solicitante, destino y overrides; asignar nuevo presupuesto de intentos sin borrar los anteriores ni inyectar informes previos en el Auditor limpio.
+  - **Vehículo**: `new-seam-test` (`tests/test_task_retry.py`)
+  - **Esencial**: `sí`
+- **CA-5 · Validación de integridad, poda protegida, idempotencia y UI `kband`**
+  - **Criterio**: Validar disponibilidad/correspondencia de worktree, revisión base y workflow explicando opciones sin sobrescribir cambios; proteger el worktree frente a poda ordinaria; invalidar evidencias afectadas conservando controles posteriores sin duplicar commits/PRs/entregas; renderizar el flujo de retry en `kband` cumpliendo `check:tokens`, Vitest y Playwright.
   - **Vehículo**: `visual-check` (`web/tests/e2e/smoke-real.spec.ts`, `npm --prefix web run check:tokens`)
   - **Esencial**: `sí`
-- **CA-5 · Integridad hexagonal y cero regresiones**
-  - **Criterio**: Toda la suite `pytest`, `ruff check src tests` y `compass check` pasan sin errores, sin dependencias de adaptadores en `core/` ni datos personales (`Zero Personal Hardcoding`).
+- **CA-6 · Cobertura cruzada SDD y ODD sin regresiones**
+  - **Criterio**: Validar SDD y ODD con fixtures de rechazo de auditoría, entrega interrumpida, worktree ausente, doble reintento y archivos sin seguimiento (manteniendo intacta `task-e5c1b3b7a6`), pasando la suite completa `pytest`, `ruff check src tests` y `compass check`.
   - **Vehículo**: `existing-test` (`pytest -q`, `ruff check src tests`, `compass check`)
   - **Esencial**: `sí`
 
