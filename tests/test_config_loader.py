@@ -258,7 +258,7 @@ def test_parse_architecture_extra_checks_and_cascade_precedence(tmp_path: Path) 
     )
     assert CascadeConfigLoader().load(repo).commands.extra_checks == ("custom-web-check",)
 
-    # Global factory.yaml explicit extra_checks is preserved over architecture.md
+    # architecture.md overrides global factory.yaml (same cascade as test_cmd/lint_cmd/e2e_cmd)
     repo_no_yaml = tmp_path / "repo-no-yaml"
     (repo_no_yaml / "docs" / "brain").mkdir(parents=True)
     (repo_no_yaml / "docs" / "brain" / "architecture.md").write_text(
@@ -268,13 +268,31 @@ def test_parse_architecture_extra_checks_and_cascade_precedence(tmp_path: Path) 
     global_cfg = tmp_path / "global.yaml"
     global_cfg.write_text(
         """commands:
+  extra_checks: []
+""",
+        encoding="utf-8",
+    )
+    loaded_arch_over_global = CascadeConfigLoader().load(
+        repo_no_yaml, global_config_path=global_cfg
+    )
+    assert loaded_arch_over_global.commands.extra_checks == (
+        "npm --prefix web run test",
+        frontend_static,
+        "python3 -m build --no-isolation",
+    )
+
+    # When architecture.md declares no extra checks, global.yaml extra_checks is preserved
+    repo_plain = tmp_path / "repo-plain"
+    repo_plain.mkdir()
+    global_cfg.write_text(
+        """commands:
   extra_checks:
     - "global-extra"
 """,
         encoding="utf-8",
     )
-    loaded_global = CascadeConfigLoader().load(repo_no_yaml, global_config_path=global_cfg)
-    assert loaded_global.commands.extra_checks == ("global-extra",)
+    loaded_plain = CascadeConfigLoader().load(repo_plain, global_config_path=global_cfg)
+    assert loaded_plain.commands.extra_checks == ("global-extra",)
 
     with pytest.raises(ConfigLoadError):
         (repo / "factory.yaml").write_text(

@@ -1767,17 +1767,11 @@ def load_factory_config(
 
     explicit_stages: tuple[PipelineStageConfig, ...] | None = None
     pending_overrides: list[dict[str, Any]] = []
-    global_explicit_extra_checks = False
 
     if global_config_path is not None and global_config_path.is_file():
-        global_data = _load_yaml_mapping(global_config_path)
-        raw_global_cmds = global_data.get("commands")
-        global_explicit_extra_checks = (
-            isinstance(raw_global_cmds, dict) and "extra_checks" in raw_global_cmds
-        )
         layer_result = _apply_yaml_layer(
             config,
-            global_data,
+            _load_yaml_mapping(global_config_path),
             yaml_dir=global_config_path.parent,
             global_layer=True,
             defer_stages=True,
@@ -1791,9 +1785,7 @@ def load_factory_config(
 
     arch_path = repo_path / "docs" / "brain" / "architecture.md"
     arch_cmds = parse_architecture_commands(arch_path)
-    arch_extra_checks = (
-        () if global_explicit_extra_checks else parse_architecture_extra_checks(arch_path)
-    )
+    arch_extra_checks = parse_architecture_extra_checks(arch_path)
     if arch_cmds or arch_extra_checks:
         config = replace(
             config,

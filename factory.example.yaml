@@ -25,6 +25,8 @@ commands:
   lint_cmd: "ruff check src tests"
   # Active E2E / Playwright command (set to "N/A" to skip at zero cost)
   e2e_cmd: "N/A"
+  # Optional extra deterministic checks (overridden by docs/brain/architecture.md Frontend Unit/Static/Extra Check if present)
+  # extra_checks: []
 
 # Acceptance observes functional outcomes declared in the control configuration.
 # Start with shadow to measure results, then switch to enforce to gate delivery.
@@ -198,7 +200,7 @@ stages:
   - id: "check"
     kind: "command"
     enabled: true
-    commands: ["test_cmd", "lint_cmd", "e2e_cmd", "compass check"]
+    commands: ["test_cmd", "lint_cmd", "extra_checks", "e2e_cmd", "compass check"]
     on_failure_goto: "build"
     max_retries: 2
 
