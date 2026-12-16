@@ -1,6 +1,13 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
+import { attachConsoleGuard, captureMobileEvidence, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
+
+const SYNTHETIC_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const SYNTHETIC_PNG_SHA = createHash("sha256").update(SYNTHETIC_PNG).digest("hex");
 
 test.describe("Atención space", () => {
   for (const theme of ["light", "dark"] as const) {
@@ -395,5 +402,215 @@ test.describe("Atención space", () => {
     await expect(page.getByText("Sin tareas en ejecución")).toBeVisible();
     await expect(page.getByText("No hay tareas que coincidan")).toBeVisible();
     await expectHealthyView(page, "attention-empty", guard);
+  });
+
+  test("renders risk_gate briefing, valid vs stale captures, accessible order & mobile capture", async ({
+    page,
+  }) => {
+    const taskId = "task-risk-briefing-01";
+    const taskBase = {
+      task_id: taskId,
+      repo_path: "/tmp/kband-fixtures-synthetic/repo-demo",
+      title: "Tarjeta de decisión comprensible",
+      status: "AWAITING_APPROVAL",
+      current_stage: "risk_gate",
+      paused_from_stage: null,
+      retry_after: null,
+      worktree_path: null,
+      branch_name: "factory/task-risk-briefing-01",
+      error: null,
+      total_input_tokens: 420,
+      total_output_tokens: 180,
+      total_cached_tokens: 0,
+      total_cost_usd: 0.012,
+      created_at: "2026-12-16T10:00:00+00:00",
+      updated_at: "2026-12-16T10:05:00+00:00",
+      pr_url: "https://github.com/example/demo/pull/99",
+      context_brief: null,
+      pause_after_spec: false,
+      pending_decision_json: null,
+      depends_on_task_id: null,
+      workflow_name: "compass-odd",
+      model_preset: null,
+      role_overrides_json: null,
+      verification_evidence_json: null,
+      source_issue_number: null,
+      source_issue_url: null,
+      verification_evidence: null,
+      pending_decision: null,
+    };
+
+    let staleMode = false;
+
+    await mockApi(page, {
+      "GET /api/tasks": () => ({ status: 200, body: { tasks: [taskBase] } }),
+      [`GET /api/tasks/${taskId}`]: () => ({
+        status: 200,
+        body: {
+          task: taskBase,
+          step_runs: [],
+          pending_decision: null,
+          artifacts: [],
+          evidence_stale: staleMode,
+          retry_diagnostics: null,
+          verification_evidence: {
+            stage_id: "verify",
+            attempt: 1,
+            candidate_digest: "cd".repeat(32),
+            checks: [
+              {
+                command: "pytest -q",
+                passed: true,
+                exit_code: 0,
+                duration_sec: 1.4,
+                error_excerpt: null,
+              },
+              {
+                command: "npm --prefix web run test",
+                passed: true,
+                exit_code: 0,
+                duration_sec: 2.1,
+                error_excerpt: null,
+              },
+            ],
+            all_checks_passed: true,
+            tampering: {
+              flagged: true,
+              deleted_test_files: [],
+              modified_test_files: ["tests/test_existing.py"],
+              added_skip_markers: [],
+              modified_check_configs: [],
+              reasons: ["destructive edit in pre-existing test file: tests/test_existing.py (-2 lines)"],
+            },
+            risk_level: "high_risk",
+            triggered_risk_rules: [
+              "max_diff_lines:460>400",
+              "test_tampering:destructive edit in pre-existing test file: tests/test_existing.py (-2 lines)",
+            ],
+            exception_summary: null,
+            artifacts: [
+              {
+                path: "aprobacion-movil.png",
+                kind: "screenshot",
+                mime_type: "image/png",
+                size_bytes: SYNTHETIC_PNG.length,
+                sha256: SYNTHETIC_PNG_SHA,
+              },
+            ],
+            recorded_at: "2026-12-16T10:03:00+00:00",
+            evidence_stale: staleMode,
+          },
+          approval_summary: {
+            change_summary:
+              "Añade resumen humano de cambio, reglas explicadas, veredicto del Auditor y capturas vigentes antes de aprobar.",
+            change_summary_missing: false,
+            risk_level: "high_risk",
+            risk_label: "Riesgo alto · requiere revisión humana",
+            risk_rules: [
+              {
+                code: "max_diff_lines:460>400",
+                label: "Tamaño del diff",
+                explanation: "El cambio modifica 460 líneas, por encima del límite de 400.",
+              },
+              {
+                code: "test_tampering:destructive edit in pre-existing test file: tests/test_existing.py (-2 lines)",
+                label: "Cambios en pruebas",
+                explanation:
+                  "Edita líneas en una prueba preexistente: tests/test_existing.py (-2 lines).",
+              },
+            ],
+            checks: {
+              total: 2,
+              passed_count: 2,
+              failed_count: 0,
+              passed_commands: ["pytest -q", "npm --prefix web run test"],
+              failed_commands: [],
+              summary: "2/2 comprobaciones superadas",
+            },
+            tampering_flagged: true,
+            tampering_audit: {
+              status: "approved",
+              label: "Candidato aprobado por el Auditor",
+              detail:
+                "El último paso del Auditor aprobó este candidato; el aviso permanece visible para tu revisión.",
+              stage_id: "code_audit",
+              attempt: 1,
+              recorded_at: "2026-12-16T10:04:00+00:00",
+            },
+          },
+        },
+      }),
+    });
+
+    await page.route(`**/api/tasks/${taskId}/artifacts/*`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { "content-type": "image/png" },
+        body: SYNTHETIC_PNG,
+      });
+    });
+
+    const guard = attachConsoleGuard(page);
+    await page.goto("/");
+
+    const card = page.getByRole("article", {
+      name: "Aprobación pendiente: Tarjeta de decisión comprensible",
+    });
+    await expect(card.getByText(/Añade resumen humano de cambio/)).toBeVisible();
+    await expect(card.getByText("Riesgo alto · requiere revisión humana")).toBeVisible();
+    await expect(card.getByText("2/2 comprobaciones superadas")).toBeVisible();
+    await expect(card.getByText("Candidato aprobado por el Auditor")).toBeVisible();
+
+    const thumbBtn = card.getByRole("button", { name: "Ampliar aprobacion-movil.png" });
+    const changesLink = card.getByRole("link", { name: "Pedir cambios" });
+    const soloBtn = card.getByRole("button", { name: "Solo aprobar" });
+    const mergeBtn = card.getByRole("button", { name: "Aprobar y mergear" });
+
+    await expect(thumbBtn).toBeVisible();
+    await expect(changesLink).toBeVisible();
+    await expect(soloBtn).toBeVisible();
+    await expect(mergeBtn).toBeVisible();
+
+    // Unique primary CTA
+    await expect(card.locator(".bg-accent-primary")).toHaveCount(1);
+    await expect(mergeBtn).toHaveClass(/bg-accent-primary/);
+
+    // Verify accessible order via ariaSnapshot: summary and capture precede actions
+    const cardSnap = await card.ariaSnapshot();
+    const idxSummary = cardSnap.indexOf("Añade resumen humano de cambio");
+    const idxRisk = cardSnap.indexOf("Riesgo alto · requiere revisión humana");
+    const idxChecks = cardSnap.indexOf("2/2 comprobaciones superadas");
+    const idxAudit = cardSnap.indexOf("Candidato aprobado por el Auditor");
+    const idxThumb = cardSnap.indexOf('button "Ampliar aprobacion-movil.png"');
+    const idxChanges = cardSnap.indexOf('link "Pedir cambios"');
+    const idxSolo = cardSnap.indexOf('button "Solo aprobar"');
+    const idxMerge = cardSnap.indexOf('button "Aprobar y mergear"');
+    expect(idxSummary).toBeGreaterThan(-1);
+    expect(idxRisk).toBeGreaterThan(idxSummary);
+    expect(idxChecks).toBeGreaterThan(idxRisk);
+    expect(idxAudit).toBeGreaterThan(idxChecks);
+    expect(idxThumb).toBeGreaterThan(idxAudit);
+    expect(idxChanges).toBeGreaterThan(idxThumb);
+    expect(idxSolo).toBeGreaterThan(idxChanges);
+    expect(idxMerge).toBeGreaterThan(idxSolo);
+
+    await expectHealthyView(page, "attention-risk-gate-valid", guard);
+    await captureMobileEvidence(page, "aprobacion-movil");
+
+    // Clicking valid capture opens fullscreen viewer
+    await thumbBtn.click();
+    const viewer = page.getByRole("dialog");
+    await expect(viewer).toBeVisible();
+    await expect(viewer.getByAltText("aprobacion-movil.png")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(viewer).toBeHidden();
+
+    // Now switch to stale evidence and reload: captures and approval badge must disappear
+    staleMode = true;
+    await page.reload();
+    await expect(card.getByText(/Evidencia desactualizada: se ocultan las capturas/)).toBeVisible();
+    await expect(card.getByRole("button", { name: "Ampliar aprobacion-movil.png" })).toHaveCount(0);
+    await expect(card.getByText("Candidato aprobado por el Auditor")).toHaveCount(0);
+    await expectHealthyView(page, "attention-risk-gate-stale", guard);
   });
 });

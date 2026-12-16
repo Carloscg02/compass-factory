@@ -37,10 +37,21 @@ export function EvidenceTab() {
   const { detail } = useTaskDetailContext();
   const taskId = detail.task.task_id;
   const verification = detail.verification_evidence;
-  const stale = detail.evidence_stale || verification?.evidence_stale;
+  const stale = detail.evidence_stale === true || verification?.evidence_stale === true;
+  const validEvidence = detail.evidence_stale === false && verification?.evidence_stale !== true;
+  const historicalNoDigest = Boolean(verification) && !verification?.candidate_digest;
+  const unknownValidity = !stale && detail.evidence_stale !== false;
+  const approvalSummary = detail.approval_summary ?? null;
+  const tamperingAudit =
+    validEvidence && !historicalNoDigest ? (approvalSummary?.tampering_audit ?? null) : null;
   const missing = verification?.missing_captures ?? [];
   const checksCount = verification?.checks.length ?? 0;
-  const checkTone = stale || checksCount === 0 ? "idle" : verification?.all_checks_passed ? "pass" : "fail";
+  const checkTone =
+    stale || historicalNoDigest || unknownValidity || checksCount === 0
+      ? "idle"
+      : verification?.all_checks_passed
+        ? "pass"
+        : "fail";
 
   return (
     <div className="min-w-0 flex-1">
@@ -63,7 +74,17 @@ export function EvidenceTab() {
           tone={checkTone}
           action={
             <SignalLabel tone={checkTone}>
-              {stale ? "Histórico" : checksCount === 0 ? "Sin pruebas técnicas" : verification.all_checks_passed ? "Superadas" : "Fallidas"}
+              {stale
+                ? "Histórico"
+                : historicalNoDigest
+                  ? "Histórico sin huella"
+                  : unknownValidity
+                    ? "Vigencia no confirmada"
+                    : checksCount === 0
+                      ? "Sin pruebas técnicas"
+                      : verification.all_checks_passed
+                        ? "Superadas"
+                        : "Fallidas"}
             </SignalLabel>
           }
         >
@@ -91,10 +112,37 @@ export function EvidenceTab() {
                   Posible manipulación de tests detectada
                 </p>
                 {verification.tampering.reasons.length > 0 && (
-                  <p className="mt-0.5 text-meta text-text-secondary">
+                  <p className="mt-0.5 text-meta wrap-anywhere text-text-secondary">
                     {verification.tampering.reasons.join(" · ")}
                   </p>
                 )}
+                {tamperingAudit?.status === "approved" && (
+                  <div className="mt-2 flex items-start gap-2 border-t border-border-subtle pt-2">
+                    <SignalGlyph tone="pass" className="mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-meta font-medium text-signal-pass">
+                        {tamperingAudit.label}
+                      </p>
+                      <p className="text-meta text-text-secondary">{tamperingAudit.detail}</p>
+                    </div>
+                  </div>
+                )}
+                {tamperingAudit &&
+                  (tamperingAudit.status === "changes_requested" ||
+                    tamperingAudit.status === "escalated") && (
+                    <div className="mt-2 flex items-start gap-2 border-t border-border-subtle pt-2">
+                      <SignalGlyph
+                        tone={tamperingAudit.status === "escalated" ? "attention" : "fail"}
+                        className="mt-0.5 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-meta font-medium text-text-primary">
+                          {tamperingAudit.label}
+                        </p>
+                        <p className="text-meta text-text-secondary">{tamperingAudit.detail}</p>
+                      </div>
+                    </div>
+                  )}
               </div>
             </div>
           )}
@@ -133,14 +181,47 @@ export function EvidenceTab() {
       {verification?.base_red && <BaseRedReceipt baseRed={verification.base_red} />}
 
       {verification?.risk_level && (
-        <Section id="evidence-delivery-risk" title="Riesgo de entrega">
-          <p className="border-b border-border-subtle px-4 py-3 font-mono text-meta text-text-primary lg:px-6">
-            {verification.risk_level === "low_risk"
-              ? "Riesgo bajo"
-              : verification.risk_level === "high_risk"
-                ? "Riesgo alto"
-                : verification.risk_level}
-          </p>
+        <Section
+          id="evidence-delivery-risk"
+          title="Riesgo de entrega"
+          tone={verification.risk_level === "high_risk" ? "attention" : "pass"}
+        >
+          <div className="flex min-w-0 items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+            <SignalGlyph
+              tone={verification.risk_level === "high_risk" ? "attention" : "pass"}
+              className="mt-1 shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-body font-medium text-text-primary lg:text-dense">
+                {verification.risk_level === "low_risk"
+                  ? "Riesgo bajo"
+                  : verification.risk_level === "high_risk"
+                    ? "Riesgo alto · requiere revisión humana"
+                    : verification.risk_level}
+              </p>
+              {verification.risk_level === "high_risk" && (
+                <p className="mt-0.5 text-meta text-text-secondary">
+                  Puerta de revisión humana por política de riesgo; no indica un fallo técnico de las
+                  pruebas.
+                </p>
+              )}
+            </div>
+          </div>
+          {approvalSummary && approvalSummary.risk_rules.length > 0 && (
+            <RowList label="Reglas de riesgo activadas">
+              {approvalSummary.risk_rules.map((rule, index) => (
+                <li
+                  key={`${rule.code}-${index}`}
+                  className="min-w-0 border-b border-border-subtle px-4 py-2.5 lg:px-6"
+                >
+                  <p className="text-dense text-text-primary">{rule.explanation}</p>
+                  <p className="mt-0.5 font-mono text-meta wrap-anywhere text-text-muted">
+                    {rule.code}
+                  </p>
+                </li>
+              ))}
+            </RowList>
+          )}
         </Section>
       )}
 
@@ -152,7 +233,18 @@ export function EvidenceTab() {
         </Section>
       )}
 
-      {!stale && missing.length > 0 && (
+      {!stale && unknownValidity && verification && (
+        <div role="status" className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+          <SignalGlyph tone="idle" className="mt-1 shrink-0" />
+          <div>
+            <p className="text-body font-medium lg:text-dense">Vigencia de evidencia no confirmada</p>
+            <p className="text-meta text-text-secondary">
+              Las capturas, los vídeos y los dictámenes favorables se omiten hasta confirmar la vigencia.
+            </p>
+          </div>
+        </div>
+      )}
+      {validEvidence && missing.length > 0 && (
         <div role="status" className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
           <SignalGlyph tone="attention" className="mt-1 shrink-0" />
           <p className="min-w-0 text-meta wrap-anywhere text-text-secondary">
@@ -161,7 +253,7 @@ export function EvidenceTab() {
           </p>
         </div>
       )}
-      {!stale && verification && (
+      {validEvidence && verification && (
         <ReceiptMedia
           key={mediaVersion(taskId, verification)}
           taskId={taskId}

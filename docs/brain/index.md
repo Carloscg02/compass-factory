@@ -95,6 +95,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **Sincronización de contexto vivo (`consolidate`, Discovery y Backlog SQLite)** · [`task-3267b81ade`](../../odd/tasks/task-3267b81ade.md): inyección compacta de `VerificationEvidence` y `source_key` en `consolidate` ([verificación](modules/verification-harness-and-evidence-loop.md#5-contexto-de-verificación-en-consolidate)), verdad viva read-only (`git log` + `factory.db`) en `DiscoveryService` ([Discovery](modules/prespec-discovery-session.md#4-contexto-vivo-read-only-factorydb--git-log)) y refresco idempotente con guardas transaccionales en `BacklogService.import_from_markdown` más sync post-promote en `scripts/release.py` ([Backlog](modules/backlog-management.md)).
 
+- [x] **29 · [Aprobación comprensible y tarjeta de decisión en kband + `extra_checks`](../../specs/29-aprobacion-comprensible-tarjeta-decision-kband/spec.md)** · Proyección determinista `approval_summary` en `core/verification.py` + `GET /api/tasks/{id}`, briefing de riesgo/Auditor y capturas vigentes en `AttentionBlock.tsx`, diferenciación legible de riesgo/`tampering`/Base-Red en `EvidenceTab.tsx` y `BaseRedReceipt.tsx`, explicabilidad de fallos `FAILED` en `TaskRecoverySection.tsx` y ejecución determinista de `extra_checks` (`Frontend Unit` / `Frontend Static`) desde [`architecture.md`](architecture.md).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

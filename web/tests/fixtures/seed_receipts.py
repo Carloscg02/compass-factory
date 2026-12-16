@@ -1,8 +1,11 @@
-"""Populate the disposable smoke server's SQLite database with two demo receipts."""
+"""Populate the disposable smoke server's SQLite database with demo receipts."""
 
+import base64
+import hashlib
 import sys
 from pathlib import Path
 
+from compass_factory.adapters.git_worktree import GitWorktreeManager
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.models import (
     AcceptanceReceipt,
@@ -13,12 +16,19 @@ from compass_factory.core.models import (
     BaseRedReceipt,
     BaseRedStatus,
     CheckEvidenceItem,
+    EvidenceArtifact,
+    RiskLevel,
     StepRunInput,
+    TamperingReport,
     TaskStatus,
     VerificationEvidence,
 )
 from compass_factory.core.verification import serialize_verification_evidence
 from compass_factory.ports.backlog_store import BacklogItemNotFoundError
+
+_SYNTHETIC_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 
 
 def seed(db: Path, repo: str) -> None:
@@ -131,6 +141,133 @@ def seed(db: Path, repo: str) -> None:
             priority=BacklogPriority.P1,
             status=BacklogItemStatus.QUEUED,
             task_id=retry_task_id,
+        )
+
+    # Seed a risk_gate task with valid capture, audit approval, and Base-Red missing module
+    risk_task_id = "task-demo-risk-gate"
+    if store.get_task(risk_task_id) is None:
+        repo_path = Path(repo)
+        wt_manager = GitWorktreeManager(db.parent.parent / "worktrees")
+        candidate_digest = wt_manager.candidate_digest(repo_path)
+        artifacts_dir = db.parent / "artifacts" / risk_task_id
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
+        capture_path = artifacts_dir / "aprobacion-movil.png"
+        capture_path.write_bytes(_SYNTHETIC_PNG)
+        capture_sha = hashlib.sha256(_SYNTHETIC_PNG).hexdigest()
+
+        store.create_task(risk_task_id, repo, "Aprobación comprensible en kband")
+        store.transition_task(
+            risk_task_id,
+            TaskStatus.RUNNING,
+            current_stage="verify",
+            worktree_path=str(repo_path),
+            branch_name=f"factory/{risk_task_id}",
+        )
+        store.record_step_run(
+            risk_task_id,
+            StepRunInput(
+                stage_id="build",
+                role="builder",
+                runner="agy",
+                model="fast",
+                attempt=1,
+                exit_code=0,
+                status="success",
+                duration_sec=1.1,
+                input_tokens=320,
+                output_tokens=140,
+                cost_usd=0.015,
+                summary=(
+                    "Añade resumen ejecutivo de aprobación y capturas clicables antes de mergear."
+                ),
+            ),
+        )
+        store.record_step_run(
+            risk_task_id,
+            StepRunInput(
+                stage_id="verify",
+                runner="subprocess_checker",
+                attempt=1,
+                exit_code=0,
+                status="success",
+                duration_sec=0.9,
+            ),
+        )
+        store.record_step_run(
+            risk_task_id,
+            StepRunInput(
+                stage_id="code_audit",
+                role="auditor",
+                runner="opencode",
+                model="fast",
+                attempt=1,
+                exit_code=0,
+                status="success",
+                duration_sec=0.7,
+                input_tokens=250,
+                output_tokens=90,
+                cost_usd=0.01,
+                summary="VERDICT: APPROVED",
+            ),
+        )
+        risk_evidence = VerificationEvidence(
+            stage_id="verify",
+            attempt=1,
+            candidate_digest=candidate_digest,
+            checks=(
+                CheckEvidenceItem("pytest -q", True, 0, 0.5),
+                CheckEvidenceItem("ruff check src tests", True, 0, 0.2),
+            ),
+            all_checks_passed=True,
+            tampering=TamperingReport(
+                flagged=True,
+                modified_test_files=("tests/test_existing.py",),
+                reasons=(
+                    "destructive edit in pre-existing test file: tests/test_existing.py (-2 lines)",
+                ),
+            ),
+            risk_level=RiskLevel.HIGH_RISK,
+            triggered_risk_rules=(
+                "max_diff_lines:460>400",
+                "test_tampering:destructive edit in pre-existing test file: "
+                "tests/test_existing.py (-2 lines)",
+            ),
+            artifacts=(
+                EvidenceArtifact(
+                    path="aprobacion-movil.png",
+                    kind="screenshot",
+                    mime_type="image/png",
+                    size_bytes=len(_SYNTHETIC_PNG),
+                    sha256=capture_sha,
+                    stage_id="verify",
+                    attempt=1,
+                ),
+            ),
+            base_red=BaseRedReceipt(
+                mode="shadow",
+                status=BaseRedStatus.INCONCLUSIVE,
+                base_ref="main",
+                test_files=("tests/test_approval_new.py",),
+                command="pytest -q tests/test_approval_new.py",
+                base_exit_code=2,
+                candidate_passed=True,
+                duration_sec=0.25,
+                reason="Pytest collection failed on base_ref (exit 2).",
+                error_excerpt=(
+                    "tests/test_approval_new.py:1: in <module>\n"
+                    "ModuleNotFoundError: No module named 'demo_pkg.core.approval_new'"
+                ),
+            ),
+        )
+        store.save_verification_evidence(
+            risk_task_id,
+            serialize_verification_evidence(risk_evidence),
+        )
+        store.transition_task(
+            risk_task_id,
+            TaskStatus.AWAITING_APPROVAL,
+            current_stage="risk_gate",
+            pr_url="https://github.com/example/demo/pull/101",
         )
 
 

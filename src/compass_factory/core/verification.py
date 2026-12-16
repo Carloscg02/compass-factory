@@ -6,7 +6,7 @@ import json
 import math
 import re
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
@@ -25,6 +25,7 @@ from compass_factory.core.models import (
     FileDiffDetail,
     OperationalContextReceipt,
     RiskLevel,
+    StepRunRecord,
     TamperingReport,
     VerificationEvidence,
     VerificationVehicleKind,
@@ -908,3 +909,533 @@ def is_docs_only_consolidation_paths(paths: Sequence[str] | None) -> bool:
         if not (norm.startswith("docs/brain/") or norm.startswith("odd/")):
             return False
     return True
+
+
+_MAX_DIFF_RULE_RE = re.compile(r"^max_diff_lines:(\d+)>(\d+)$")
+_CAPTURE_TAG_RE = re.compile(r"\[capture:[a-z0-9_-]+\]", re.IGNORECASE)
+_CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+_MD_HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s*")
+_MD_BULLET_RE = re.compile(r"(?m)^\s*[-*+]\s+")
+_CHANGE_SUMMARY_LIMIT = 240
+_AUDIT_STAGE_IDS: frozenset[str] = frozenset({"code_audit", "review"})
+_VERIFY_STAGE_IDS: frozenset[str] = frozenset({"verify", "check"})
+_BUILD_STAGE_IDS: frozenset[str] = frozenset({"build", "implement", "fix"})
+_NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
+    {
+        "human_governance",
+        "operational_context",
+        "criteria_contract",
+        "dependency_gate",
+        "worker_recovery",
+    }
+)
+_AUXILIARY_STEP_RUNNERS: frozenset[str] = _NON_EXEC_STEP_RUNNERS | frozenset(
+    {
+        "semantic_decision_gate",
+        "rdd_gate",
+        "risk_gate",
+        "pr_delivery",
+        "git_sync",
+        "acceptance_policy",
+        "acceptance",
+        "subprocess_checker",
+        "docker_checker",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ExplainedRiskRule:
+    """Human-readable explanation of a single triggered risk rule."""
+
+    code: str
+    label: str
+    explanation: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChecksSummary:
+    """Deterministic breakdown of passed and failed verification checks."""
+
+    total: int
+    passed_count: int
+    failed_count: int
+    passed_commands: tuple[str, ...]
+    failed_commands: tuple[str, ...]
+    summary: str
+
+
+@dataclass(frozen=True, slots=True)
+class TamperingAuditVerdict:
+    """Latest applicable Auditor verdict for a flagged tampering alert."""
+
+    status: str  # "approved" | "changes_requested" | "escalated" | "unavailable"
+    label: str
+    detail: str
+    stage_id: str | None = None
+    attempt: int | None = None
+    recorded_at: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalSummary:
+    """Pure deterministic approval briefing projected from receipt and step runs."""
+
+    change_summary: str
+    change_summary_missing: bool
+    risk_level: str | None
+    risk_label: str
+    risk_rules: tuple[ExplainedRiskRule, ...]
+    checks: ChecksSummary
+    tampering_flagged: bool
+    tampering_audit: TamperingAuditVerdict | None
+
+
+def _explain_tampering_reason(reason: str) -> str:
+    cleaned = reason.strip()
+    lower = cleaned.lower()
+    if lower == "flagged" or not cleaned:
+        return "Se detectaron cambios sensibles en pruebas o configuración de verificación."
+    if lower.startswith("deleted test file:"):
+        target = cleaned.split(":", 1)[1].strip()
+        return f"Elimina el archivo de pruebas {target}."
+    if lower.startswith("destructive edit in pre-existing test file:"):
+        target = cleaned.split(":", 1)[1].strip()
+        return f"Edita líneas en una prueba preexistente: {target}."
+    if lower.startswith("added skip/xfail marker "):
+        rest = cleaned[len("added skip/xfail marker ") :].strip()
+        return f"Añade un marcador de omisión de pruebas ({rest})."
+    for verb, es_verb in (
+        ("added check config:", "Añade configuración de verificación:"),
+        ("modified check config:", "Modifica configuración de verificación:"),
+        ("deleted check config:", "Elimina configuración de verificación:"),
+    ):
+        if lower.startswith(verb):
+            target = cleaned.split(":", 1)[1].strip()
+            return f"{es_verb} {target}."
+    return f"Cambios detectados en pruebas o verificación: {cleaned}."
+
+
+def explain_risk_rule(rule: str) -> ExplainedRiskRule:
+    """Explain a persisted risk rule code deterministically without recalculating policy."""
+    raw = rule.strip()
+    diff_match = _MAX_DIFF_RULE_RE.match(raw)
+    if diff_match:
+        actual, limit = diff_match.group(1), diff_match.group(2)
+        return ExplainedRiskRule(
+            code=raw,
+            label="Tamaño del diff",
+            explanation=(
+                f"El cambio modifica {actual} líneas, por encima del límite de {limit}."
+            ),
+        )
+
+    if raw.startswith("protected_path:"):
+        parts = raw.split(":", 2)
+        if len(parts) == 3 and parts[1].strip() and parts[2].strip():
+            pattern, path = parts[1].strip(), parts[2].strip()
+            expl = (
+                f"Modifica la ruta protegida {path}."
+                if pattern == path
+                else f"Modifica la ruta protegida {path} (regla {pattern})."
+            )
+            return ExplainedRiskRule(code=raw, label="Ruta protegida", explanation=expl)
+        target = parts[1].strip() if len(parts) > 1 and parts[1].strip() else raw
+        return ExplainedRiskRule(
+            code=raw,
+            label="Ruta protegida",
+            explanation=f"Modifica la ruta protegida {target}.",
+        )
+
+    if raw.startswith("test_tampering:"):
+        reason = raw.split(":", 1)[1].strip()
+        return ExplainedRiskRule(
+            code=raw,
+            label="Cambios en pruebas",
+            explanation=_explain_tampering_reason(reason),
+        )
+
+    if raw == "criteria:essential-manual-only":
+        return ExplainedRiskRule(
+            code=raw,
+            label="Criterio manual esencial",
+            explanation=(
+                "Incluye un criterio esencial de verificación manual que impide el "
+                "merge automático."
+            ),
+        )
+
+    if raw == "criteria:validation-issues":
+        return ExplainedRiskRule(
+            code=raw,
+            label="Contrato de criterios",
+            explanation="El contrato de criterios tiene incidencias pendientes de revisión humana.",
+        )
+
+    return ExplainedRiskRule(
+        code=raw,
+        label="Regla de riesgo",
+        explanation=f"Regla de riesgo activada: {raw}.",
+    )
+
+
+def summarize_verification_checks(evidence: VerificationEvidence | None) -> ChecksSummary:
+    """Summarize passed and failed deterministic checks from a verification receipt."""
+    if evidence is None or not evidence.checks:
+        return ChecksSummary(
+            total=0,
+            passed_count=0,
+            failed_count=0,
+            passed_commands=(),
+            failed_commands=(),
+            summary="Sin comprobaciones registradas",
+        )
+    passed = tuple(c.command for c in evidence.checks if c.passed)
+    failed = tuple(c.command for c in evidence.checks if not c.passed)
+    total = len(evidence.checks)
+    passed_count = len(passed)
+    failed_count = len(failed)
+    if failed_count == 0:
+        noun = "comprobación superada" if total == 1 else "comprobaciones superadas"
+        summary = f"{passed_count}/{total} {noun}"
+    else:
+        fail_word = "fallida" if failed_count == 1 else "fallidas"
+        summary = f"{passed_count}/{total} superadas · {failed_count} {fail_word}"
+    return ChecksSummary(
+        total=total,
+        passed_count=passed_count,
+        failed_count=failed_count,
+        passed_commands=passed,
+        failed_commands=failed,
+        summary=summary,
+    )
+
+
+_EXPLICIT_VERDICT_LINE_RE = re.compile(
+    r"^\s*(?:>\s*)?(?:\*\*|`)?\s*(?:FINAL\s+)?VERDICT\s*:\s*"
+    r"(REQUEST_CHANGES|CHANGES_REQUESTED|REJECTED|APPROVED|ESCALATE_SPEC)"
+    r"\s*(?:\*\*|`)?\.?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _has_unambiguous_changes_requested_verdict(summary: str | None) -> bool:
+    """Return True only when summary carries an unambiguous changes-requested verdict line."""
+    if not summary or not summary.strip():
+        return False
+    verdicts = {match.upper() for match in _EXPLICIT_VERDICT_LINE_RE.findall(summary)}
+    if len(verdicts) != 1:
+        return False
+    verdict = next(iter(verdicts))
+    return verdict in {"REQUEST_CHANGES", "CHANGES_REQUESTED", "REJECTED"}
+
+
+def _parse_iso_dt(value: str | None) -> datetime | None:
+    if not value or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def resolve_tampering_audit_verdict(
+    evidence: VerificationEvidence | None,
+    step_runs: Sequence[StepRunRecord],
+    *,
+    evidence_stale: bool = False,
+) -> TamperingAuditVerdict | None:
+    """Resolve the last applicable Auditor verdict for a flagged tampering receipt."""
+    if evidence is None or not evidence.tampering.flagged:
+        return None
+
+    if evidence_stale or evidence.evidence_stale:
+        return TamperingAuditVerdict(
+            status="unavailable",
+            label="Dictamen no vigente",
+            detail=(
+                "La evidencia está desactualizada; los dictámenes anteriores no avalan "
+                "el candidato actual."
+            ),
+        )
+
+    evidence_stage = evidence.stage_id.strip().lower()
+    boundary_stages = _VERIFY_STAGE_IDS | _BUILD_STAGE_IDS
+    if evidence_stage:
+        boundary_stages = boundary_stages | {evidence_stage}
+
+    last_boundary_idx = -1
+    last_matching_evidence_idx = -1
+    last_matching_evidence_step: StepRunRecord | None = None
+    for idx, step in enumerate(step_runs):
+        runner = (step.runner or "").strip().lower()
+        if runner in _NON_EXEC_STEP_RUNNERS:
+            continue
+        stage = step.stage_id.strip().lower()
+        if stage in boundary_stages:
+            last_boundary_idx = idx
+            if evidence_stage and stage == evidence_stage:
+                last_matching_evidence_idx = idx
+                last_matching_evidence_step = step
+
+    recorded_dt = _parse_iso_dt(evidence.recorded_at)
+    if evidence.attempt is not None:
+        has_verified_boundary = (
+            last_boundary_idx >= 0
+            and last_matching_evidence_idx == last_boundary_idx
+            and last_matching_evidence_step is not None
+            and last_matching_evidence_step.attempt == evidence.attempt
+        )
+        raw_candidates: Sequence[StepRunRecord] = (
+            step_runs[last_boundary_idx + 1 :] if has_verified_boundary else ()
+        )
+    elif evidence_stage:
+        has_verified_boundary = False
+        if last_boundary_idx >= 0 and last_matching_evidence_idx == last_boundary_idx:
+            raw_candidates = step_runs[last_boundary_idx + 1 :]
+        else:
+            raw_candidates = ()
+    else:
+        has_verified_boundary = False
+        if recorded_dt is None:
+            raw_candidates = ()
+        elif last_boundary_idx >= 0:
+            raw_candidates = step_runs[last_boundary_idx + 1 :]
+        else:
+            raw_candidates = step_runs
+
+    audit_steps = []
+    for step in raw_candidates:
+        runner = (step.runner or "").strip().lower()
+        if runner != "rdd_gate" and runner in _AUXILIARY_STEP_RUNNERS:
+            continue
+        if step.stage_id.strip().lower() not in _AUDIT_STAGE_IDS:
+            continue
+        if (step.role or "").strip().lower() != "auditor":
+            continue
+        audit_steps.append(step)
+    if not audit_steps:
+        return TamperingAuditVerdict(
+            status="unavailable",
+            label="Dictamen no disponible",
+            detail="No consta una auditoría independiente posterior a esta verificación.",
+        )
+
+    last_audit = audit_steps[-1]
+    if not has_verified_boundary and recorded_dt is not None:
+        step_dt = _parse_iso_dt(last_audit.created_at)
+        if step_dt is None or step_dt < recorded_dt:
+            return TamperingAuditVerdict(
+                status="unavailable",
+                label="Dictamen no disponible",
+                detail="No consta una auditoría independiente posterior a esta verificación.",
+            )
+    last_runner = (last_audit.runner or "").strip().lower()
+    status = last_audit.status.strip().lower()
+    has_tech_error = last_audit.exit_code != 0 or bool(
+        last_audit.error and last_audit.error.strip()
+    )
+
+    if last_runner == "rdd_gate" or status.startswith("skipped"):
+        return TamperingAuditVerdict(
+            status="unavailable",
+            label="Revisión omitida",
+            detail="La revisión independiente se omitió y no acredita aprobación.",
+            stage_id=last_audit.stage_id,
+            attempt=last_audit.attempt,
+            recorded_at=last_audit.created_at or None,
+        )
+
+    if status in {"escalate", "escalated"}:
+        return TamperingAuditVerdict(
+            status="escalated",
+            label="Escalado a especificación",
+            detail="El Auditor escaló el candidato a revisión de especificación.",
+            stage_id=last_audit.stage_id,
+            attempt=last_audit.attempt,
+            recorded_at=last_audit.created_at or None,
+        )
+
+    if status in {"request_changes", "changes_requested", "rejected"}:
+        return TamperingAuditVerdict(
+            status="changes_requested",
+            label="Cambios solicitados",
+            detail="El Auditor solicitó cambios sobre este candidato.",
+            stage_id=last_audit.stage_id,
+            attempt=last_audit.attempt,
+            recorded_at=last_audit.created_at or None,
+        )
+
+    if status == "failure":
+        if has_tech_error:
+            return TamperingAuditVerdict(
+                status="unavailable",
+                label="Dictamen no disponible",
+                detail="La auditoría terminó con un error técnico y no acredita aprobación.",
+                stage_id=last_audit.stage_id,
+                attempt=last_audit.attempt,
+                recorded_at=last_audit.created_at or None,
+            )
+        if _has_unambiguous_changes_requested_verdict(last_audit.summary):
+            return TamperingAuditVerdict(
+                status="changes_requested",
+                label="Cambios solicitados",
+                detail="El Auditor solicitó cambios sobre este candidato.",
+                stage_id=last_audit.stage_id,
+                attempt=last_audit.attempt,
+                recorded_at=last_audit.created_at or None,
+            )
+        return TamperingAuditVerdict(
+            status="unavailable",
+            label="Dictamen no disponible",
+            detail="La auditoría finalizó sin un dictamen inequívoco y no acredita aprobación.",
+            stage_id=last_audit.stage_id,
+            attempt=last_audit.attempt,
+            recorded_at=last_audit.created_at or None,
+        )
+
+    if status in {"success", "approved"} and not has_tech_error:
+        return TamperingAuditVerdict(
+            status="approved",
+            label="Candidato aprobado por el Auditor",
+            detail=(
+                "El último paso del Auditor aprobó este candidato; el aviso permanece "
+                "visible para tu revisión."
+            ),
+            stage_id=last_audit.stage_id,
+            attempt=last_audit.attempt,
+            recorded_at=last_audit.created_at or None,
+        )
+
+    return TamperingAuditVerdict(
+        status="unavailable",
+        label="Dictamen no disponible",
+        detail="No hay un resultado concluyente del Auditor para este candidato.",
+        stage_id=last_audit.stage_id,
+        attempt=last_audit.attempt,
+        recorded_at=last_audit.created_at or None,
+    )
+
+
+def _sanitize_change_summary(raw: str | None) -> str:
+    if not raw:
+        return ""
+    text = _CODE_FENCE_RE.sub(" ", raw)
+    text = _CAPTURE_TAG_RE.sub(" ", text)
+    text = _MD_HEADING_RE.sub("", text)
+    text = _MD_BULLET_RE.sub("", text)
+    text = text.replace("**", "").replace("`", "")
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= _CHANGE_SUMMARY_LIMIT:
+        return text
+    cutoff = text[: _CHANGE_SUMMARY_LIMIT - 1].rsplit(" ", 1)[0].rstrip(".,;:")
+    if not cutoff:
+        cutoff = text[: _CHANGE_SUMMARY_LIMIT - 1]
+    return f"{cutoff}…"
+
+
+def extract_change_summary(
+    task_title: str,
+    step_runs: Sequence[StepRunRecord],
+) -> tuple[str, bool]:
+    """Extract a brief sanitized summary of the latest candidate build step."""
+    for step in reversed(step_runs):
+        runner = (step.runner or "").strip().lower()
+        if runner in _AUXILIARY_STEP_RUNNERS:
+            continue
+        stage = step.stage_id.strip().lower()
+        role = (step.role or "").strip().lower()
+        if stage not in _BUILD_STAGE_IDS and role != "builder":
+            continue
+        if step.status.strip().lower() != "success":
+            continue
+        cleaned = _sanitize_change_summary(step.summary)
+        if cleaned:
+            return cleaned, False
+        break
+    safe_title = task_title.strip() or "Tarea sin título"
+    return f"{safe_title} — Falta el detalle del cambio registrado.", True
+
+
+def build_approval_summary(
+    task_title: str,
+    evidence: VerificationEvidence | None,
+    step_runs: Sequence[StepRunRecord],
+    *,
+    evidence_stale: bool = False,
+) -> ApprovalSummary:
+    """Build a deterministic approval summary from receipt and step runs (zero I/O)."""
+    change_summary, missing = extract_change_summary(task_title, step_runs)
+    checks = summarize_verification_checks(evidence)
+    risk_rules = (
+        tuple(explain_risk_rule(rule) for rule in evidence.triggered_risk_rules)
+        if evidence is not None
+        else ()
+    )
+    risk_level = (
+        evidence.risk_level.value
+        if evidence is not None and evidence.risk_level is not None
+        else None
+    )
+    if risk_level == RiskLevel.HIGH_RISK.value:
+        risk_label = "Riesgo alto · requiere revisión humana"
+    elif risk_level == RiskLevel.LOW_RISK.value:
+        risk_label = "Riesgo bajo"
+    else:
+        risk_label = "Sin clasificación de riesgo"
+
+    tampering_flagged = bool(evidence is not None and evidence.tampering.flagged)
+    tampering_audit = resolve_tampering_audit_verdict(
+        evidence, step_runs, evidence_stale=evidence_stale
+    )
+    return ApprovalSummary(
+        change_summary=change_summary,
+        change_summary_missing=missing,
+        risk_level=risk_level,
+        risk_label=risk_label,
+        risk_rules=risk_rules,
+        checks=checks,
+        tampering_flagged=tampering_flagged,
+        tampering_audit=tampering_audit,
+    )
+
+
+def approval_summary_to_dict(summary: ApprovalSummary) -> dict[str, Any]:
+    """Convert ApprovalSummary into a JSON-serializable dictionary."""
+    return {
+        "change_summary": summary.change_summary,
+        "change_summary_missing": summary.change_summary_missing,
+        "risk_level": summary.risk_level,
+        "risk_label": summary.risk_label,
+        "risk_rules": [
+            {
+                "code": rule.code,
+                "label": rule.label,
+                "explanation": rule.explanation,
+            }
+            for rule in summary.risk_rules
+        ],
+        "checks": {
+            "total": summary.checks.total,
+            "passed_count": summary.checks.passed_count,
+            "failed_count": summary.checks.failed_count,
+            "passed_commands": list(summary.checks.passed_commands),
+            "failed_commands": list(summary.checks.failed_commands),
+            "summary": summary.checks.summary,
+        },
+        "tampering_flagged": summary.tampering_flagged,
+        "tampering_audit": (
+            {
+                "status": summary.tampering_audit.status,
+                "label": summary.tampering_audit.label,
+                "detail": summary.tampering_audit.detail,
+                "stage_id": summary.tampering_audit.stage_id,
+                "attempt": summary.tampering_audit.attempt,
+                "recorded_at": summary.tampering_audit.recorded_at,
+            }
+            if summary.tampering_audit is not None
+            else None
+        ),
+    }

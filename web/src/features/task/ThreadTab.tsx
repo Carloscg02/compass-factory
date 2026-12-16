@@ -174,7 +174,12 @@ export function ThreadTab() {
                 </div>
               </div>
             )}
-            <AttentionBlock task={taskForAttention} repoLabel={repoLabel} showHeaderLink={false} />
+            <AttentionBlock
+              task={taskForAttention}
+              detail={detail}
+              repoLabel={repoLabel}
+              showHeaderLink={false}
+            />
           </Section>
         )}
 

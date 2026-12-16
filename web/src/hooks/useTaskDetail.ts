@@ -79,11 +79,11 @@ export function useTaskAskHistory(taskId: string): readonly AskExchange[] {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function useTask(taskId: string) {
+export function useTask(taskId: string, options?: { enabled?: boolean }) {
   return useQuery<TaskDetailResponse>({
     queryKey: queryKeys.task(taskId),
     queryFn: () => getTask(taskId),
-    enabled: Boolean(taskId),
+    enabled: Boolean(taskId) && (options?.enabled ?? true),
   });
 }
 

@@ -325,4 +325,134 @@ describe("Task retry & backlog decoupling UI", () => {
       expect(retriedSameId).toBe(true);
     });
   });
+
+  it("explains structured audit rejection in plain language and collapses full technical report", async () => {
+    const detailedReport = [
+      "## Auditoría independiente — task-demo",
+      "",
+      "**Se requieren cambios.**",
+      "",
+      "1. **[CRITICAL] CA-1 · Resumen de un candidato anterior.**",
+      "   `verification.py:1331` reutiliza el último build anterior.",
+      "2. **[MAJOR] CA-4 · Faltan comprobaciones web.**",
+      "   No figuran check:tokens ni Vitest en el recibo.",
+      "",
+      "VERDICT: REQUEST_CHANGES",
+    ].join("\n");
+
+    const task = makeFailedTask({ error: detailedReport });
+    const diag = makeDiagnostics({
+      failure_cause: "audit",
+      failed_stage: "code_audit",
+      failure_reason: detailedReport,
+      recommended_reason: "El Auditor rechazó el candidato; reintenta build corrigiendo los puntos.",
+    });
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () =>
+        HttpResponse.json({
+          task,
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: diag,
+        }),
+      ),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(diag)),
+    );
+
+    const user = userEvent.setup();
+    renderTaskThread();
+
+    const recovery = await screen.findByRole("region", { name: "Recuperación" });
+    expect(within(recovery).getByText(/El Auditor independiente pidió cambios/i)).toBeVisible();
+    expect(within(recovery).getByText(/Resumen de un candidato anterior/i)).toBeVisible();
+    expect(within(recovery).getByText(/Faltan comprobaciones web/i)).toBeVisible();
+    expect(within(recovery).getByText(/reintenta build corrigiendo los puntos/i)).toBeVisible();
+
+    const detailsToggle = within(recovery).getByRole("button", {
+      name: /Ver detalle técnico completo/i,
+    });
+    expect(detailsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(recovery).queryByText("VERDICT: REQUEST_CHANGES")).not.toBeInTheDocument();
+
+    await user.click(detailsToggle);
+    expect(detailsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(recovery).getByText(/VERDICT: REQUEST_CHANGES/)).toBeVisible();
+  });
+
+  it("explains failed check command in plain language without raw traceback overload", async () => {
+    const checkError =
+      "Command `npm --prefix web run typecheck` failed (exit_code=2):\nsrc/App.tsx(10,3): error TS2322";
+    const task = makeFailedTask({
+      current_stage: "check",
+      error: checkError,
+    });
+    const diag = makeDiagnostics({
+      failure_cause: "check",
+      failed_stage: "check",
+      failure_reason: checkError,
+      recommended_reason: "Revisa el fallo de verificación en check antes de reintentar.",
+    });
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () =>
+        HttpResponse.json({
+          task,
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: diag,
+        }),
+      ),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(diag)),
+    );
+
+    renderTaskThread();
+
+    const recovery = await screen.findByRole("region", { name: "Recuperación" });
+    expect(within(recovery).getByText(/Falló una comprobación automática/i)).toBeVisible();
+    expect(within(recovery).getByText(/npm --prefix web run typecheck/)).toBeVisible();
+  });
+
+  it("caps extracted highlights at 3 even when numbered findings and failed commands appear together", async () => {
+    const mixedError = [
+      "1. Primer hallazgo importante.",
+      "2. Segundo hallazgo importante.",
+      "3. Tercer hallazgo importante.",
+      "4. Cuarto hallazgo descartado.",
+      "Command `npm --prefix web run lint` failed (exit_code=1):",
+    ].join("\n");
+    const task = makeFailedTask({ error: mixedError });
+    const diag = makeDiagnostics({
+      failure_cause: "audit",
+      failed_stage: "code_audit",
+      failure_reason: mixedError,
+    });
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () =>
+        HttpResponse.json({
+          task,
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: diag,
+        }),
+      ),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(diag)),
+    );
+
+    renderTaskThread();
+
+    const recovery = await screen.findByRole("region", { name: "Recuperación" });
+    const items = within(recovery).getAllByRole("listitem");
+    expect(items).toHaveLength(3);
+  });
 });

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import { expect, it } from "vitest";
-import type { VerificationEvidence } from "@/api/types";
+import type { ApprovalSummary, VerificationEvidence } from "@/api/types";
 import { EvidenceTab } from "@/features/evidence/EvidenceTab";
 import task from "../fixtures/api/task-completed.json";
 
@@ -20,8 +20,21 @@ const receipt = {
 };
 const imageUrl = "/api/tasks/task-completed-004/artifacts/m%C3%B3vil/entrada%201.png?v=";
 
-function tab(verification: VerificationEvidence | null, stale = false) {
-  const detail = { ...task, verification_evidence: verification, evidence_stale: stale };
+function tab(
+  verification: VerificationEvidence | null,
+  stale: boolean | "unknown" = false,
+  approvalSummary?: ApprovalSummary | null,
+) {
+  const detail: Record<string, unknown> = {
+    ...task,
+    verification_evidence: verification,
+    approval_summary: approvalSummary ?? null,
+  };
+  if (stale === "unknown") {
+    delete detail.evidence_stale;
+  } else {
+    detail.evidence_stale = stale;
+  }
   return (
     <MemoryRouter>
       <Routes>
@@ -160,4 +173,105 @@ it("renders Base-Red in a separate section from ordinary verification checks", (
 it("omits Base-Red section for historical receipts without base_red", () => {
   render(tab(receipt));
   expect(screen.queryByRole("region", { name: "Base-Red" })).toBeNull();
+});
+
+it("distinguishes high_risk human review from technical check failure and shows auditor approval beside tampering only when current", () => {
+  const flaggedReceipt: VerificationEvidence = {
+    ...receipt,
+    risk_level: "high_risk",
+    all_checks_passed: true,
+    tampering: {
+      flagged: true,
+      deleted_test_files: [],
+      modified_test_files: ["tests/test_api.py"],
+      added_skip_markers: [],
+      modified_check_configs: [],
+      reasons: ["destructive edit in pre-existing test file: tests/test_api.py (-3 lines)"],
+    },
+    triggered_risk_rules: [
+      "max_diff_lines:450>400",
+      "test_tampering:destructive edit in pre-existing test file: tests/test_api.py (-3 lines)",
+    ],
+  };
+  const approvedSummary: ApprovalSummary = {
+    change_summary: "Añade resumen de aprobación.",
+    change_summary_missing: false,
+    risk_level: "high_risk",
+    risk_label: "Riesgo alto · requiere revisión humana",
+    risk_rules: [
+      {
+        code: "max_diff_lines:450>400",
+        label: "Tamaño del diff",
+        explanation: "El cambio modifica 450 líneas, por encima del límite de 400.",
+      },
+    ],
+    checks: {
+      total: 1,
+      passed_count: 1,
+      failed_count: 0,
+      passed_commands: ["pytest"],
+      failed_commands: [],
+      summary: "1/1 comprobación superada",
+    },
+    tampering_flagged: true,
+    tampering_audit: {
+      status: "approved",
+      label: "Candidato aprobado por el Auditor",
+      detail: "El último paso del Auditor aprobó este candidato; el aviso permanece visible para tu revisión.",
+      stage_id: "code_audit",
+      attempt: 1,
+      recorded_at: "2026-12-16T10:00:00+00:00",
+    },
+  };
+
+  const { rerender } = render(tab(flaggedReceipt, false, approvedSummary));
+
+  // Risk section clearly distinguishes human review from technical failure
+  const riskRegion = within(screen.getByRole("region", { name: "Riesgo de entrega" }));
+  expect(riskRegion.getByText("Riesgo alto · requiere revisión humana")).toBeVisible();
+  expect(riskRegion.getByText(/El cambio modifica 450 líneas/)).toBeVisible();
+
+  // Tampering alert stays visible AND shows auditor approval beside it
+  const receiptRegion = within(screen.getByRole("region", { name: "Recibo de verificación" }));
+  expect(receiptRegion.getByText("Posible manipulación de tests detectada")).toBeVisible();
+  expect(receiptRegion.getByText("Candidato aprobado por el Auditor")).toBeVisible();
+
+  // Without favorable auditor verdict, no approval badge appears beside tampering
+  rerender(
+    tab(flaggedReceipt, false, {
+      ...approvedSummary,
+      tampering_audit: {
+        status: "unavailable",
+        label: "Dictamen no disponible",
+        detail: "No consta una auditoría independiente posterior a esta verificación.",
+        stage_id: null,
+        attempt: null,
+        recorded_at: null,
+      },
+    }),
+  );
+  expect(screen.getByText("Posible manipulación de tests detectada")).toBeVisible();
+  expect(screen.queryByText("Candidato aprobado por el Auditor")).toBeNull();
+
+  // When evidence is stale, never show favorable approval as current
+  rerender(tab(flaggedReceipt, true, approvedSummary));
+  expect(screen.queryByText("Candidato aprobado por el Auditor")).toBeNull();
+
+  // When receipt is historical without candidate_digest, never show favorable approval or green current checks
+  rerender(tab({ ...flaggedReceipt, candidate_digest: null }, false, approvedSummary));
+  const historicalRegion = within(screen.getByRole("region", { name: "Recibo de verificación" }));
+  expect(historicalRegion.getByText("Histórico sin huella")).toBeVisible();
+  expect(historicalRegion.queryByText("Superadas")).toBeNull();
+  expect(screen.queryByText("Candidato aprobado por el Auditor")).toBeNull();
+
+  // When evidence_stale is missing/unknown, hide both captures and favorable approval
+  rerender(tab(flaggedReceipt, "unknown", approvedSummary));
+  expect(screen.getAllByText("Vigencia no confirmada").length).toBeGreaterThanOrEqual(1);
+  expect(screen.getByText("Vigencia de evidencia no confirmada")).toBeVisible();
+  expect(
+    within(screen.getByRole("region", { name: "Recibo de verificación" })).queryByText("Superadas"),
+  ).toBeNull();
+  expect(screen.queryByText("Candidato aprobado por el Auditor")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Capturas" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Ampliar/ })).toBeNull();
 });

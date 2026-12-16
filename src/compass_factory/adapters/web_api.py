@@ -56,6 +56,8 @@ from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import UnknownRoleError, UnknownRunnerError
 from compass_factory.core.retry import RetryIntegrityError
 from compass_factory.core.verification import (
+    approval_summary_to_dict,
+    build_approval_summary,
     deserialize_verification_evidence,
     verification_evidence_to_dict,
 )
@@ -741,8 +743,15 @@ def _matches_attempt(art: EvidenceArtifact, receipt: VerificationEvidence) -> bo
     )
 
 
-def _receipt_files(ctx: WebAppContext, task: TaskRecord) -> tuple[list[dict[str, Any]], bool]:
-    receipt = deserialize_verification_evidence(task.verification_evidence_json)
+def _receipt_files(
+    ctx: WebAppContext,
+    task: TaskRecord,
+    *,
+    receipt: VerificationEvidence | None = None,
+    receipt_loaded: bool = False,
+) -> tuple[list[dict[str, Any]], bool]:
+    if not receipt_loaded:
+        receipt = deserialize_verification_evidence(task.verification_evidence_json)
     stale = bool(receipt and _source_stale(ctx, task, receipt))
     try:
         stored = {a.path: a for a in ctx.artifact_store.list_artifacts(task.task_id)}
@@ -780,8 +789,17 @@ def _receipt_files(ctx: WebAppContext, task: TaskRecord) -> tuple[list[dict[str,
 
 def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str, Any]:
     step_runs = ctx.store.list_step_runs(task.task_id)
-    artifact_items, stale = _receipt_files(ctx, task)
+    receipt = deserialize_verification_evidence(task.verification_evidence_json)
+    artifact_items, stale = _receipt_files(ctx, task, receipt=receipt, receipt_loaded=True)
     serialized = _serialize_task(task)
+    approval_summary = approval_summary_to_dict(
+        build_approval_summary(
+            task.title,
+            receipt,
+            step_runs,
+            evidence_stale=stale,
+        )
+    )
     retry_diagnostics = None
     if task.status == TaskStatus.FAILED:
         try:
@@ -799,6 +817,7 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         "artifacts": artifact_items,
         "evidence_stale": stale,
         "retry_diagnostics": retry_diagnostics,
+        "approval_summary": approval_summary,
     }
 
 

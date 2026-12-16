@@ -3,9 +3,11 @@ import type { MetaResponse, TaskRecord, TaskRetryDiagnostics } from "@/api/types
 import { formatCostUsd } from "@/features/attention/time";
 import { useParkTask, useTaskRetryPlan } from "@/hooks/useTaskDetail";
 import { Button } from "@/ui/Button";
+import { Disclosure } from "@/ui/Disclosure";
 import { MetaSep, Section } from "@/ui/Layout";
 import { errorMessage } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
+import { explainTaskFailure } from "./failureExplain";
 import { RetryTaskSheet } from "./RetryTaskSheet";
 
 function formatAttempts(attempts: Record<string, number>): string {
@@ -24,6 +26,7 @@ export function TaskRecoverySection({
   meta?: MetaResponse;
 }) {
   const [retryOpen, setRetryOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [parkError, setParkError] = useState<string | null>(null);
   const planQuery = useTaskRetryPlan(task.task_id, task.status === "FAILED");
   const parkMutation = useParkTask(task.task_id);
@@ -40,6 +43,7 @@ export function TaskRecoverySection({
   const { recoverable_changes: changes, integrity } = diagnostics;
   const totalFiles = changes.changed_files.length;
   const untrackedCount = changes.untracked_files.length;
+  const explained = explainTaskFailure(diagnostics);
 
   async function handlePark() {
     setParkError(null);
@@ -75,7 +79,36 @@ export function TaskRecoverySection({
           </span>
         </div>
 
-        <p className="text-dense text-text-secondary">{diagnostics.failure_reason}</p>
+        <div className="space-y-1.5">
+          <p className="text-body font-medium text-text-primary lg:text-dense">
+            {explained.headline}
+          </p>
+          <p className="text-dense wrap-anywhere text-text-secondary">{explained.summary}</p>
+          {explained.highlights.length > 0 && (
+            <ul className="space-y-1 border-l-2 border-border-strong pl-3">
+              {explained.highlights.map((item, idx) => (
+                <li key={`${idx}-${item}`} className="text-meta wrap-anywhere text-text-primary">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-meta wrap-anywhere text-text-secondary">
+            <span className="font-medium text-text-primary">Siguiente paso:</span>{" "}
+            {explained.nextStep}
+          </p>
+          {explained.technicalDetail && (
+            <Disclosure
+              summary="Ver detalle técnico completo"
+              open={detailsOpen}
+              onOpenChange={setDetailsOpen}
+            >
+              <pre className="mt-1.5 overflow-x-auto rounded-control border border-border-subtle bg-surface-subtle p-3 font-mono text-mono whitespace-pre-wrap wrap-anywhere text-text-secondary">
+                {explained.technicalDetail}
+              </pre>
+            </Disclosure>
+          )}
+        </div>
 
         <dl className="grid grid-cols-1 gap-y-1.5 text-meta text-text-secondary sm:grid-cols-2 sm:gap-x-6">
           <div>

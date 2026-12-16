@@ -114,9 +114,12 @@ test.describe("Real factory serve smoke test", () => {
     const dbPath = path.join(stateDir, "factory.db");
     const eventsPath = path.join(stateDir, "events.jsonl");
     const liveLogsDir = path.join(stateDir, "live_logs");
+    const artifactsDir = path.join(stateDir, "artifacts");
 
     const yamlContent = [
       `worktree_base_dir: ${JSON.stringify(worktreesDir)}`,
+      "artifacts:",
+      `  root_dir: ${JSON.stringify(artifactsDir)}`,
       "web:",
       "  cookie_secure: false",
       `  events_path: ${JSON.stringify(eventsPath)}`,
@@ -304,5 +307,43 @@ test.describe("Real factory serve smoke test", () => {
     await dialog.getByRole("button", { name: "Confirmar reintento" }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByText("En cola", { exact: true })).toBeVisible();
+  });
+
+  test("renders real risk_gate approval_summary, valid capture, and intelligible EvidenceTab from factory serve", async ({
+    page,
+  }) => {
+    execFileSync(PYTHON, [
+      path.resolve("tests/fixtures/seed_receipts.py"),
+      path.join(tmpDir, "state", "factory.db"),
+      path.join(tmpDir, "repo"),
+    ], { cwd: tmpDir, env: { ...process.env, PYTHONPATH } });
+    const login = await page.request.post(`${baseUrl}/api/auth/login`, { data: { token: SMOKE_TOKEN } });
+    expect(login.ok()).toBe(true);
+    const guard = attachConsoleGuard(page);
+
+    await page.goto(`${baseUrl}/`);
+    const card = page.getByRole("article", {
+      name: "Aprobación pendiente: Aprobación comprensible en kband",
+    });
+    await expect(card.getByText(/Añade resumen ejecutivo de aprobación/)).toBeVisible();
+    await expect(card.getByText("Riesgo alto · requiere revisión humana")).toBeVisible();
+    await expect(card.getByText("2/2 comprobaciones superadas")).toBeVisible();
+    await expect(card.getByText("Candidato aprobado por el Auditor")).toBeVisible();
+    await expect(card.getByRole("button", { name: "Ampliar aprobacion-movil.png" })).toBeVisible();
+    await expect(card.locator(".bg-accent-primary")).toHaveCount(1);
+    await expect(card.getByRole("button", { name: "Aprobar y mergear" })).toHaveClass(/bg-accent-primary/);
+    await expectHealthyView(page, "smoke-real-risk-gate", guard);
+
+    await page.goto(`${baseUrl}/tasks/task-demo-risk-gate/evidence`);
+    const riskRegion = page.getByRole("region", { name: "Riesgo de entrega" });
+    await expect(riskRegion.getByText("Riesgo alto · requiere revisión humana")).toBeVisible();
+    await expect(riskRegion.getByText(/460 líneas/)).toBeVisible();
+    const receiptRegion = page.getByRole("region", { name: "Recibo de verificación" });
+    await expect(receiptRegion.getByText("Posible manipulación de tests detectada")).toBeVisible();
+    await expect(receiptRegion.getByText("Candidato aprobado por el Auditor")).toBeVisible();
+    const baseRedRegion = page.getByRole("region", { name: "Base-Red" });
+    await expect(baseRedRegion.getByText("No concluyente")).toBeVisible();
+    await expect(baseRedRegion.getByText(/módulo ausente en la base/i)).toBeVisible();
+    await expectHealthyView(page, "smoke-real-risk-evidence", guard);
   });
 });

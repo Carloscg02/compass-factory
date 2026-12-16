@@ -25,36 +25,12 @@ Implementado en [`task-3267b81ade`](../../odd/tasks/task-3267b81ade.md):
 - **Verdad viva en `DiscoveryService` (0 LLM extra)**: `RecentCommitsResult` / `WorktreeManagerPort.list_recent_commits` en `adapters/git_worktree.py`, consultas filtradas por `repo_path` y ordenadas por `updated_at DESC` en `adapters/sqlite_store.py`, y bloque `live_context` con presupuestos independientes en `core/discovery.py` priorizando hechos de `git log` y `factory.db` sobre prosa desfasada de `handoff.md`.
 - **Refresco idempotente y seguro del Backlog SQLite**: `BacklogService.import_from_markdown` (`BacklogImportReport.updated`) y `update_backlog_item_from_import` transaccional en SQLite actualizan `title`, `details_md`, `priority`, `parent_id` y `status` emparejados por `source_key` preservando `item_id`/`task_id`, consolidando alias del mismo `repo_path` y protegiendo estados con trabajo activo (`QUEUED`, `RUNNING`, `PAUSED_COOLDOWN`, `AWAITING_APPROVAL`), sesiones `ACTIVE` o tareas `COMPLETED`; refresco post-sync no fatal añadido en `scripts/release.py` y documentado en [`deploy/README.md`](../../deploy/README.md). Ver [Discovery](modules/prespec-discovery-session.md#4-contexto-vivo-read-only-factorydb--git-log), [Backlog](modules/backlog-management.md) y [Verificación](modules/verification-harness-and-evidence-loop.md#5-contexto-de-verificación-en-consolidate).
 
-### [P1] Aprobación comprensible y tarjeta de decisión humana en kband [OPEN]
+### [P1] Aprobación comprensible y tarjeta de decisión humana en kband [DONE]
 <!-- key: aprobacion-comprensible-tarjeta-decision-kband -->
-**Siguiente paso inmediato (antes de empezar el Bloque 3)** · Hacer comprensible desde el móvil qué cambió exactamente, por qué se detuvo en `risk_gate`, cómo dictaminó el Auditor cualquier aviso de tests y qué demuestran las evidencias y capturas antes de pulsar *Aprobar y mergear*.
-
-**Problema observado en producción (`task-3065536067` / Spec 28)**:
-- En `AttentionBlock`, al llegar a `risk_gate` solo aparece *«Checkpoint de aprobación en etapa `risk_gate`»* junto a los botones de acción, sin un resumen legible de qué se construyó, por qué saltó el gate ni la captura móvil verificada a la vista.
-- En `EvidenceTab`, `Riesgo alto` (`max_diff_lines`, `test_tampering`) y `Base-Red: No concluyente` (`exit 2` cuando la PR añade módulos de tests nuevos ausentes en `base_ref`) se muestran como alertas aisladas en rojo/ámbar sin indicar si el Auditor independiente ya auditó esos cambios como benignos ni explicar en lenguaje humano su significado.
-
-**Contexto técnico y costuras de lanzamiento (`compass-odd` / SDD)**:
-- **Capas afectadas**: `src/compass_factory/core/verification.py` (helpers puros y retrocompatibles para resumir reglas de riesgo disparadas en lenguaje claro y cruzar veredicto del último Auditor con `VerificationEvidence`), `src/compass_factory/adapters/web_api.py` (enriquecer el payload JSON de detalle/atención sin romper campos históricos ni exigir migraciones SQLite), `web/src/api/types.ts`, `web/src/features/attention/AttentionBlock.tsx` (tarjeta ejecutiva en `risk_gate` con resumen de cambio, motivo humano del gate, estado del Auditor ante avisos y miniatura en línea de capturas vigentes clicables antes de *Aprobar y mergear*), `web/src/features/evidence/EvidenceTab.tsx` y `web/src/features/evidence/BaseRedReceipt.tsx` (etiquetas claras para `Riesgo alto` como puerta manual, reconciliación visible cuando el Auditor validó ediciones en tests existentes, y nota explicativa cuando `Base-Red` es `inconclusive` por módulos nuevos).
-- **UI Design Gate (obligatorio para `web/`)**: leer `docs/brain/design.md` antes de editar `web/`, mantener `precision-light` + modo oscuro sin *carditis* ni más de 1 botón `primary` por vista, usar solo tokens semánticos (`check:tokens`), validar Vitest (`web/tests/unit/`) y Playwright (`mobile` `375x812` y `desktop` `1280x800`, 0 overflow, 0 errores consola + captura `[capture:aprobacion-movil]`).
-- **Restricciones**: 0 llamadas LLM adicionales; 100 % retrocompatibilidad con `factory.db` y recibos históricos; respetar arquitectura hexagonal y `Zero Personal Hardcoding`.
-
-**Criterios observables**:
-- **CA-1 · Resumen ejecutivo de riesgo y veredicto del Auditor en backend (`verification.py` + `web_api.py`)**
-  - **Criterio**: `GET /api/tasks/{id}` expone de forma determinista y retrocompatible la explicación legible de reglas disparadas en `risk_gate`, las comprobaciones pasadas/fallidas y el último dictamen del Auditor sobre alertas de `tampering` (si existieron), manteniendo 0 llamadas LLM extra y compatibilidad con tareas históricas sin esos campos.
-  - **Vehículo**: `new-seam-test` (`tests/test_web_api_approval_summary.py`, `tests/test_verification_core.py`)
-  - **Esencial**: `sí`
-- **CA-2 · Briefing humano y capturas vigentes en línea dentro de `AttentionBlock`**
-  - **Criterio**: En aprobaciones finales (`risk_gate`), `AttentionBlock` renderiza antes de los botones un resumen compacto (qué cambió, por qué pide aprobación humana, dictamen del Auditor si hubo avisos y vista previa clicable de capturas vigentes cuando `evidence_stale` es `false`), conservando exactamente 1 CTA `primary` (`Aprobar y mergear`), `Solo aprobar` (`secondary`) y `Pedir cambios` (`ghost`), sin horizontal overflow en `375x812` ni `1280x800`.
-  - **Vehículo**: `visual-check` (`web/tests/e2e/attention.spec.ts`, `web/tests/e2e/smoke-real.spec.ts`, `npm --prefix web run check:tokens`)
-  - **Esencial**: `sí`
-- **CA-3 · Evidencias legibles en `EvidenceTab` y `BaseRedReceipt`**
-  - **Criterio**: `EvidenceTab` y `BaseRedReceipt` distinguen con copy claro `Riesgo alto` (requiere revisión humana, no fallo de tests), muestran la validación del Auditor junto a `tampering` cuando fue benigna y explican cuando *Base-Red* resulta `No concluyente` por módulos nuevos ausentes en `base_ref`, verificado con unit tests en Vitest.
-  - **Vehículo**: `new-seam-test` (`web/tests/unit/AttentionBlock.test.tsx`, `web/tests/unit/EvidenceTab.test.tsx`, `web/tests/unit/BaseRedReceipt.test.tsx`)
-  - **Esencial**: `sí`
-- **CA-4 · Integridad hexagonal y cero regresiones**
-  - **Criterio**: Suites completas `pytest -q`, `ruff check src tests`, `npm --prefix web run check:tokens`, `typecheck`, `lint`, `vitest run` y `compass check` pasan en verde sin datos personales ni dependencias de adaptadores en `core/`.
-  - **Vehículo**: `existing-test` (`pytest -q`, `ruff check src tests`, `compass check`)
-  - **Esencial**: `sí`
+Implementado en [Spec 29](../../specs/29-aprobacion-comprensible-tarjeta-decision-kband/spec.md) (`task-3e9ce8ec56`, rescate completo + arreglo estructural de `extra_checks`):
+- **Resumen ejecutivo y dictamen del Auditor (`core/verification.py` + `adapters/web_api.py`)**: proyección determinista `approval_summary` en `GET /api/tasks/{id}` (0 LLM extra, retrocompatible con recibos históricos) con el último resumen de construcción saneado, explicación de reglas de riesgo, desglose de checks pasados/fallidos y atribución temporal estricta del último veredicto del Auditor ante `tampering`.
+- **Tarjetas comprensibles en `kband`**: `AttentionBlock.tsx` muestra qué cambió, por qué requiere aprobación, pruebas + dictamen del Auditor y miniaturas clicables de capturas vigentes antes de *Aprobar y mergear*; `EvidenceTab.tsx` y `BaseRedReceipt.tsx` distinguen riesgo humano, validación del Auditor y módulos nuevos ausentes en `base_ref`; `TaskRecoverySection.tsx` (`failureExplain.ts`) traduce fallos `FAILED` en lenguaje claro con detalle técnico plegable.
+- **Cierre de trampa `CA-4` (`extra_checks`)**: `VerificationCommands.extra_checks` y `CascadeConfigLoader` cargan y ejecutan determinísticamente en `SubprocessChecker`/`DockerChecker` las comprobaciones `Frontend Unit` y `Frontend Static` de `docs/brain/architecture.md`.
 
 ### [P1] Resolver contexto operativo bajo demanda por proyecto y entorno [DONE]
 <!-- key: contexto-operativo-bajo-demanda -->

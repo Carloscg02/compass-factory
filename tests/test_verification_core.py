@@ -11,7 +11,9 @@ from compass_factory.core.models import (
     RddReviewTier,
     RiskLevel,
     RiskPolicyConfig,
+    StepRunRecord,
     TamperingReport,
+    VerificationEvidence,
 )
 from compass_factory.core.risk_gate import (
     CANONICAL_4R_LENSES,
@@ -20,14 +22,18 @@ from compass_factory.core.risk_gate import (
 )
 from compass_factory.core.verification import (
     analyze_test_tampering,
+    approval_summary_to_dict,
+    build_approval_summary,
     build_verification_evidence,
     deserialize_verification_evidence,
+    explain_risk_rule,
     format_auditor_verification_context,
     format_evidence_compact_summary,
     format_exception_report,
     format_pr_evidence_markdown,
     is_check_config_path,
     is_test_path,
+    resolve_tampering_audit_verdict,
     serialize_verification_evidence,
 )
 
@@ -376,3 +382,922 @@ def test_verification_evidence_base_red_roundtrip_and_historical_compat() -> Non
         ),
     )
     assert inconclusive.all_checks_passed is True
+
+
+def _make_step(
+    *,
+    step_id: int,
+    stage_id: str,
+    status: str = "success",
+    role: str | None = None,
+    runner: str | None = "fake",
+    attempt: int = 1,
+    exit_code: int = 0,
+    summary: str | None = None,
+    error: str | None = None,
+    created_at: str = "2026-12-16T10:00:00+00:00",
+) -> StepRunRecord:
+    return StepRunRecord(
+        id=step_id,
+        task_id="task-test",
+        stage_id=stage_id,
+        role=role,
+        runner=runner,
+        model="fake-model",
+        attempt=attempt,
+        exit_code=exit_code,
+        status=status,
+        duration_sec=1.0,
+        input_tokens=10,
+        output_tokens=10,
+        cached_tokens=0,
+        cost_usd=0.0,
+        summary=summary,
+        error=error,
+        created_at=created_at,
+    )
+
+
+def test_explain_risk_rule_preserves_codes_and_handles_unknown_rules() -> None:
+    diff_rule = explain_risk_rule("max_diff_lines:612>400")
+    assert diff_rule.code == "max_diff_lines:612>400"
+    assert "612" in diff_rule.explanation and "400" in diff_rule.explanation
+
+    protected_rule = explain_risk_rule("protected_path:AGENTS.md:AGENTS.md")
+    assert protected_rule.code == "protected_path:AGENTS.md:AGENTS.md"
+    assert "AGENTS.md" in protected_rule.explanation
+
+    tampering_rule = explain_risk_rule(
+        "test_tampering:destructive edit in pre-existing test file: tests/test_a.py (-3 lines)"
+    )
+    assert tampering_rule.code.startswith("test_tampering:")
+    assert "tests/test_a.py" in tampering_rule.explanation
+
+    manual_rule = explain_risk_rule("criteria:essential-manual-only")
+    assert manual_rule.code == "criteria:essential-manual-only"
+    assert "manual" in manual_rule.explanation.lower()
+
+    issues_rule = explain_risk_rule("criteria:validation-issues")
+    assert issues_rule.code == "criteria:validation-issues"
+    assert "criterio" in issues_rule.explanation.lower()
+
+    unknown_rule = explain_risk_rule("custom_policy:foo_bar")
+    assert unknown_rule.code == "custom_policy:foo_bar"
+    assert "custom_policy:foo_bar" in unknown_rule.explanation
+
+
+def test_build_approval_summary_is_deterministic_and_handles_missing_or_partial_receipts() -> None:
+    # Missing evidence and missing build summary
+    empty = build_approval_summary("Añadir tarjeta de decisión", None, ())
+    assert empty.change_summary_missing is True
+    assert "Añadir tarjeta de decisión" in empty.change_summary
+    assert empty.checks.total == 0
+    assert empty.checks.summary == "Sin comprobaciones registradas"
+    assert empty.risk_rules == ()
+    assert empty.tampering_flagged is False
+    assert empty.tampering_audit is None
+
+    # Full receipt with rules, mixed checks, and build summary
+    tampering = TamperingReport(
+        flagged=True,
+        modified_test_files=("tests/test_api.py",),
+        reasons=("destructive edit in pre-existing test file: tests/test_api.py (-4 lines)",),
+    )
+    evidence = build_verification_evidence(
+        stage_id="verify",
+        checks=(
+            CommandCheckResult("pytest -q", 0, "ok", "", 1.0, True),
+            CommandCheckResult("ruff check src tests", 1, "", "E501", 0.5, False),
+        ),
+        tampering=tampering,
+        risk_level=RiskLevel.HIGH_RISK,
+        triggered_risk_rules=(
+            "max_diff_lines:510>400",
+            "test_tampering:destructive edit in pre-existing test file: "
+            "tests/test_api.py (-4 lines)",
+            "unknown_rule:alpha",
+        ),
+        recorded_at="2026-12-16T10:02:00+00:00",
+    )
+    steps = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary=(
+                "[capture:aprobacion-movil]\n## Resumen\n"
+                "Implementa el briefing ejecutivo en `AttentionBlock` y `web_api.py`."
+            ),
+            created_at="2026-12-16T10:01:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="verify",
+            status="success",
+            created_at="2026-12-16T10:02:00+00:00",
+        ),
+        _make_step(
+            step_id=3,
+            stage_id="code_audit",
+            role="auditor",
+            status="success",
+            summary="Resumen truncado sin línea final...",
+            created_at="2026-12-16T10:03:00+00:00",
+        ),
+    )
+
+    first = build_approval_summary("Tarjeta de decisión", evidence, steps)
+    second = build_approval_summary("Tarjeta de decisión", evidence, steps)
+    assert approval_summary_to_dict(first) == approval_summary_to_dict(second)
+
+    assert first.change_summary_missing is False
+    assert "[capture:" not in first.change_summary
+    assert "briefing ejecutivo" in first.change_summary
+    assert [r.code for r in first.risk_rules] == [
+        "max_diff_lines:510>400",
+        "test_tampering:destructive edit in pre-existing test file: tests/test_api.py (-4 lines)",
+        "unknown_rule:alpha",
+    ]
+    assert first.checks.passed_count == 1
+    assert first.checks.failed_count == 1
+    assert first.checks.passed_commands == ("pytest -q",)
+    assert first.checks.failed_commands == ("ruff check src tests",)
+    assert first.tampering_flagged is True
+    assert first.tampering_audit is not None
+    assert first.tampering_audit.status == "approved"
+    assert first.tampering_audit.stage_id == "code_audit"
+
+
+def test_resolve_tampering_audit_verdict_edge_cases() -> None:
+    tampering = TamperingReport(
+        flagged=True,
+        modified_test_files=("tests/test_api.py",),
+        reasons=("destructive edit in pre-existing test file: tests/test_api.py (-2 lines)",),
+    )
+    evidence = build_verification_evidence(
+        stage_id="verify",
+        tampering=tampering,
+        recorded_at="2026-12-16T10:05:00+00:00",
+    )
+
+    # 1. Earlier approval followed by a second review requesting changes must NOT rescue approval
+    steps_re_reviewed = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="success",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+        _make_step(
+            step_id=3,
+            stage_id="review",
+            role="auditor",
+            status="request_changes",
+            exit_code=0,
+            summary="VERDICT: APPROVED (texto contradictorio en body)",
+            created_at="2026-12-16T10:07:00+00:00",
+        ),
+    )
+    v1 = resolve_tampering_audit_verdict(evidence, steps_re_reviewed)
+    assert v1 is not None
+    assert v1.status == "changes_requested"
+    assert v1.stage_id == "review"
+
+    # 1b. status='failure' with exit_code=0 and explicit REQUEST_CHANGES -> changes_requested
+    steps_failure_explicit = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="failure",
+            exit_code=0,
+            summary="Hallazgos bloqueantes.\nVERDICT: REQUEST_CHANGES",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v1b = resolve_tampering_audit_verdict(evidence, steps_failure_explicit)
+    assert v1b is not None
+    assert v1b.status == "changes_requested"
+
+    # 1c. status='failure' with exit_code=0 and NO explicit verdict (fail-closed) -> unavailable
+    steps_failure_no_verdict = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="failure",
+            exit_code=0,
+            summary="Revisión finalizada sin veredicto explícito.",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v1c = resolve_tampering_audit_verdict(evidence, steps_failure_no_verdict)
+    assert v1c is not None
+    assert v1c.status == "unavailable"
+
+    # 1d. status='failure' with exit_code=0 and contradictory APPROVED text -> unavailable
+    steps_failure_contradictory = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="failure",
+            exit_code=0,
+            summary="VERDICT: APPROVED (texto contradictorio en body)",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v1d = resolve_tampering_audit_verdict(evidence, steps_failure_contradictory)
+    assert v1d is not None
+    assert v1d.status == "unavailable"
+
+    # 2. Earlier approval followed by a new verification must NOT rescue old approval
+    steps_re_verified = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:01:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="success",
+            created_at="2026-12-16T10:02:00+00:00",
+        ),
+        _make_step(
+            step_id=3,
+            stage_id="build",
+            role="builder",
+            status="success",
+            created_at="2026-12-16T10:04:00+00:00",
+        ),
+        _make_step(step_id=4, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+    )
+    v2 = resolve_tampering_audit_verdict(evidence, steps_re_verified)
+    assert v2 is not None
+    assert v2.status == "unavailable"
+
+    # 3. Technical error in auditor step does NOT credit approval
+    steps_error = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="failure",
+            exit_code=1,
+            error="Runner timed out",
+            summary="VERDICT: APPROVED",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v3 = resolve_tampering_audit_verdict(evidence, steps_error)
+    assert v3 is not None
+    assert v3.status == "unavailable"
+
+    # 4. Skipped passive review does NOT credit approval
+    steps_skipped = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="review",
+            role="auditor",
+            status="skipped_passive",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v4 = resolve_tampering_audit_verdict(evidence, steps_skipped)
+    assert v4 is not None
+    assert v4.status == "unavailable"
+
+    # 5. Escalated review is distinguished
+    steps_escalated = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="escalate",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v5 = resolve_tampering_audit_verdict(evidence, steps_escalated)
+    assert v5 is not None
+    assert v5.status == "escalated"
+
+    # 6. Ambiguous/unknown status with truncated summary does NOT credit approval
+    steps_ambiguous = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="unknown",
+            summary="Looks good so far...",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v6 = resolve_tampering_audit_verdict(evidence, steps_ambiguous)
+    assert v6 is not None
+    assert v6.status == "unavailable"
+
+    # 7. Stale evidence never credits approval
+    steps_approved = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="success",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v7 = resolve_tampering_audit_verdict(evidence, steps_approved, evidence_stale=True)
+    assert v7 is not None
+    assert v7.status == "unavailable"
+
+
+def test_resolve_tampering_audit_verdict_ignores_auxiliary_step_runners() -> None:
+    tampering = TamperingReport(
+        flagged=True,
+        modified_test_files=("tests/test_api.py",),
+        reasons=("destructive edit in pre-existing test file: tests/test_api.py (-2 lines)",),
+    )
+    evidence = build_verification_evidence(
+        stage_id="verify",
+        tampering=tampering,
+        recorded_at="2026-12-16T10:05:00+00:00",
+    )
+
+    # 1. Auditor requested changes, followed by human_governance approval on same stage
+    steps_human_gov = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            status="failure",
+            exit_code=0,
+            summary="VERDICT: REQUEST_CHANGES",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+        _make_step(
+            step_id=3,
+            stage_id="code_audit",
+            role=None,
+            runner="human_governance",
+            status="approved",
+            summary="Human approved manually",
+            created_at="2026-12-16T10:07:00+00:00",
+        ),
+    )
+    v_gov = resolve_tampering_audit_verdict(evidence, steps_human_gov)
+    assert v_gov is not None
+    assert v_gov.status == "changes_requested"
+
+    # 2. operational_context success on code_audit must NEVER count as Auditor approval
+    steps_ops_ctx = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role=None,
+            runner="operational_context",
+            status="success",
+            summary="Injected operational context",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v_ops = resolve_tampering_audit_verdict(evidence, steps_ops_ctx)
+    assert v_ops is not None
+    assert v_ops.status == "unavailable"
+
+    # 3. Auxiliary step on build stage must not leak into change_summary
+    summary = build_approval_summary(
+        "Título tarea",
+        evidence,
+        (
+            _make_step(
+                step_id=1,
+                stage_id="build",
+                runner="operational_context",
+                status="success",
+                summary="Contexto operativo auxiliar",
+                created_at="2026-12-16T10:01:00+00:00",
+            ),
+        ),
+    )
+    assert summary.change_summary_missing is True
+    assert "Contexto operativo auxiliar" not in summary.change_summary
+
+
+def test_resolve_tampering_audit_verdict_requires_receipt_correspondence() -> None:
+    tampering = TamperingReport(
+        flagged=True,
+        modified_test_files=("tests/test_api.py",),
+        reasons=("destructive edit in pre-existing test file: tests/test_api.py (-2 lines)",),
+    )
+    # Attempt 1 verify + approved audit in step_runs
+    attempt1_steps = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            attempt=1,
+            created_at="2026-12-16T10:01:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:02:00+00:00",
+        ),
+    )
+
+    # Receipt from attempt 2 recorded AFTER attempt 1 audit, without attempt 2 verify step yet
+    attempt2_evidence = VerificationEvidence(
+        stage_id="verify",
+        attempt=2,
+        tampering=tampering,
+        recorded_at="2026-12-16T10:05:00+00:00",
+    )
+    v_stale_attempt = resolve_tampering_audit_verdict(attempt2_evidence, attempt1_steps)
+    assert v_stale_attempt is not None
+    assert v_stale_attempt.status == "unavailable"
+
+    # Same scenario without recorded_at timestamp must still refuse attempt 1's approval
+    attempt2_no_ts = VerificationEvidence(
+        stage_id="verify",
+        attempt=2,
+        tampering=tampering,
+        recorded_at="",
+    )
+    v_no_ts = resolve_tampering_audit_verdict(attempt2_no_ts, attempt1_steps)
+    assert v_no_ts is not None
+    assert v_no_ts.status == "unavailable"
+
+    # Attempt 2 receipt with recorded_at earlier than attempt 1's audit must STILL refuse attempt 1
+    attempt2_earlier_ts = VerificationEvidence(
+        stage_id="verify",
+        attempt=2,
+        tampering=tampering,
+        recorded_at="2026-12-16T10:01:30+00:00",
+    )
+    v_cross_attempt_ts = resolve_tampering_audit_verdict(attempt2_earlier_ts, attempt1_steps)
+    assert v_cross_attempt_ts is not None
+    assert v_cross_attempt_ts.status == "unavailable"
+
+    # Once verify attempt 2 and a subsequent auditor step run, approval applies
+    steps_with_new_audit = attempt1_steps + (
+        _make_step(
+            step_id=3,
+            stage_id="verify",
+            runner="subprocess_checker",
+            attempt=2,
+            status="success",
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+        _make_step(
+            step_id=4,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v_current = resolve_tampering_audit_verdict(attempt2_evidence, steps_with_new_audit)
+    assert v_current is not None
+    assert v_current.status == "approved"
+    assert v_current.stage_id == "code_audit"
+
+
+def test_resolve_tampering_audit_verdict_strict_role_rdd_gate_and_delivery_refresh() -> None:
+    tampering = TamperingReport(
+        flagged=True,
+        modified_test_files=("tests/test_api.py",),
+        reasons=("destructive edit in pre-existing test file: tests/test_api.py (-2 lines)",),
+    )
+    evidence = VerificationEvidence(
+        stage_id="verify",
+        attempt=1,
+        tampering=tampering,
+        recorded_at="2026-12-16T10:05:00+00:00",
+    )
+
+    # 1. Non-auditor roles on code_audit must NEVER credit Auditor approval
+    for non_auditor_role in (None, "builder", "spec_writer"):
+        steps_wrong_role = (
+            _make_step(
+                step_id=1,
+                stage_id="verify",
+                runner="subprocess_checker",
+                attempt=1,
+                created_at="2026-12-16T10:05:00+00:00",
+            ),
+            _make_step(
+                step_id=2,
+                stage_id="code_audit",
+                role=non_auditor_role,
+                runner="opencode",
+                attempt=1,
+                status="success",
+                created_at="2026-12-16T10:06:00+00:00",
+            ),
+        )
+        v_role = resolve_tampering_audit_verdict(evidence, steps_wrong_role)
+        assert v_role is not None
+        assert v_role.status == "unavailable"
+
+    # 2. Real rdd_gate skipped_passive step must NOT be discarded in favor of an earlier approval
+    steps_rdd_skipped = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            attempt=1,
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+        _make_step(
+            step_id=3,
+            stage_id="review",
+            role="auditor",
+            runner="rdd_gate",
+            attempt=1,
+            status="skipped_passive",
+            summary="Skipped by passive RDD gate",
+            created_at="2026-12-16T10:07:00+00:00",
+        ),
+    )
+    v_rdd = resolve_tampering_audit_verdict(evidence, steps_rdd_skipped)
+    assert v_rdd is not None
+    assert v_rdd.status == "unavailable"
+    assert v_rdd.label == "Revisión omitida"
+
+    # 3. Acceptance refresh updating evidence.recorded_at after audit must preserve valid approval
+    steps_audited = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            attempt=1,
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    refreshed_evidence = VerificationEvidence(
+        stage_id="verify",
+        attempt=1,
+        tampering=tampering,
+        recorded_at="2026-12-16T10:15:00+00:00",
+    )
+    v_refreshed = resolve_tampering_audit_verdict(refreshed_evidence, steps_audited)
+    assert v_refreshed is not None
+    assert v_refreshed.status == "approved"
+    assert v_refreshed.stage_id == "code_audit"
+
+
+def test_resolve_tampering_audit_verdict_refuses_earlier_audit_without_attempt() -> None:
+    tampering = TamperingReport(
+        flagged=True,
+        modified_test_files=("tests/test_api.py",),
+        reasons=("destructive edit in pre-existing test file: tests/test_api.py (-2 lines)",),
+    )
+    earlier_steps = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            attempt=1,
+            created_at="2026-12-16T10:00:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:02:00+00:00",
+        ),
+    )
+
+    # 1. Partial receipt at 10:05 without attempt MUST NOT reuse 10:02 approval
+    partial_1005 = VerificationEvidence(
+        stage_id="verify",
+        attempt=None,
+        tampering=tampering,
+        recorded_at="2026-12-16T10:05:00+00:00",
+    )
+    v_stale_audit = resolve_tampering_audit_verdict(partial_1005, earlier_steps)
+    assert v_stale_audit is not None
+    assert v_stale_audit.status == "unavailable"
+
+    # 2. Same partial receipt with empty stage_id MUST ALSO refuse 10:02 approval
+    partial_empty_stage = VerificationEvidence(
+        stage_id="",
+        attempt=None,
+        tampering=tampering,
+        recorded_at="2026-12-16T10:05:00+00:00",
+    )
+    v_empty_stage = resolve_tampering_audit_verdict(partial_empty_stage, earlier_steps)
+    assert v_empty_stage is not None
+    assert v_empty_stage.status == "unavailable"
+
+    # 3. Partial receipt at 10:05 without attempt DOES accept a subsequent 10:06 approval
+    steps_with_1006 = earlier_steps + (
+        _make_step(
+            step_id=3,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=2,
+            status="success",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    v_later_audit = resolve_tampering_audit_verdict(partial_1005, steps_with_1006)
+    assert v_later_audit is not None
+    assert v_later_audit.status == "approved"
+    assert v_later_audit.attempt == 2
+
+    # 4. Partial receipt with missing step created_at MUST refuse attribution when recorded_at set
+    steps_missing_ts = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            attempt=1,
+            created_at="2026-12-16T10:00:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="",
+        ),
+    )
+    v_missing_ts = resolve_tampering_audit_verdict(partial_1005, steps_missing_ts)
+    assert v_missing_ts is not None
+    assert v_missing_ts.status == "unavailable"
+
+    # 5. Partial receipt with no attempt, no recorded_at, and no matching verify step in step_runs
+    partial_no_ts = VerificationEvidence(
+        stage_id="verify",
+        attempt=None,
+        tampering=tampering,
+        recorded_at=None,
+    )
+    audit_only = (
+        _make_step(
+            step_id=1,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:02:00+00:00",
+        ),
+    )
+    v_unanchored = resolve_tampering_audit_verdict(partial_no_ts, audit_only)
+    assert v_unanchored is not None
+    assert v_unanchored.status == "unavailable"
+
+    build_and_audit = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:00:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:02:00+00:00",
+        ),
+    )
+    v_no_verify_step = resolve_tampering_audit_verdict(partial_no_ts, build_and_audit)
+    assert v_no_verify_step is not None
+    assert v_no_verify_step.status == "unavailable"
+
+    # 6. Partial receipt without attempt: approval followed by request_changes with empty
+    # created_at MUST discard the earlier approval (never resurrect an earlier verdict)
+    steps_approved_then_unverified_rc = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            attempt=1,
+            created_at="2026-12-16T10:00:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+        _make_step(
+            step_id=3,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=2,
+            status="request_changes",
+            created_at="",
+        ),
+    )
+    v_resurrected = resolve_tampering_audit_verdict(partial_1005, steps_approved_then_unverified_rc)
+    assert v_resurrected is not None
+    assert v_resurrected.status == "unavailable"
+
+    # 7. Partial 'verify' receipt without attempt followed by a DIFFERENT 'check' step + approved
+    # audit must NOT attribute the check's audit to the verify receipt
+    steps_different_verify_stage = (
+        _make_step(
+            step_id=1,
+            stage_id="check",
+            runner="subprocess_checker",
+            attempt=1,
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:07:00+00:00",
+        ),
+    )
+    v_diff_stage = resolve_tampering_audit_verdict(partial_1005, steps_different_verify_stage)
+    assert v_diff_stage is not None
+    assert v_diff_stage.status == "unavailable"
+
+    # 8. Receipt with neither stage_id nor recorded_at nor attempt after build + review must
+    # return unavailable
+    partial_no_stage_no_ts = VerificationEvidence(
+        stage_id="",
+        attempt=None,
+        tampering=tampering,
+        recorded_at="",
+    )
+    steps_build_and_review = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:00:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="review",
+            role="auditor",
+            runner="opencode",
+            attempt=1,
+            status="success",
+            created_at="2026-12-16T10:02:00+00:00",
+        ),
+    )
+    v_no_stage_no_ts = resolve_tampering_audit_verdict(
+        partial_no_stage_no_ts, steps_build_and_review
+    )
+    assert v_no_stage_no_ts is not None
+    assert v_no_stage_no_ts.status == "unavailable"
+
+
+def test_extract_change_summary_does_not_reuse_previous_build_when_latest_has_no_text() -> None:
+    evidence = VerificationEvidence(
+        stage_id="verify",
+        attempt=2,
+        tampering=TamperingReport(flagged=False),
+        recorded_at="2026-12-16T10:10:00+00:00",
+    )
+    steps = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            attempt=1,
+            status="success",
+            summary="Candidato anterior que fue rechazado en auditoría.",
+            created_at="2026-12-16T10:01:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="build",
+            role="builder",
+            attempt=2,
+            status="success",
+            summary="[capture:aprobacion-movil]",
+            created_at="2026-12-16T10:08:00+00:00",
+        ),
+    )
+
+    summary = build_approval_summary("Tarjeta de decisión", evidence, steps)
+    assert summary.change_summary_missing is True
+    assert "Tarjeta de decisión" in summary.change_summary
+    assert "rechazado en auditoría" not in summary.change_summary
+
+
+def test_resolve_tampering_audit_verdict_treats_ambiguous_failure_mentions_as_unavailable() -> None:
+    tampering = TamperingReport(
+        flagged=True,
+        modified_test_files=("tests/test_api.py",),
+        reasons=("destructive edit in pre-existing test file: tests/test_api.py (-2 lines)",),
+    )
+    evidence = VerificationEvidence(
+        stage_id="verify",
+        attempt=1,
+        tampering=tampering,
+        recorded_at="2026-12-16T10:05:00+00:00",
+    )
+
+    ambiguous_summaries = (
+        "El protocolo distingue REQUEST_CHANGES y APPROVED. Revisión incompleta...",
+        "Ejemplo en prosa: `VERDICT: REQUEST_CHANGES` cuando hay bloqueantes.",
+        "VERDICT: APPROVED\n...\nVERDICT: REQUEST_CHANGES",
+    )
+    for text in ambiguous_summaries:
+        steps = (
+            _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+            _make_step(
+                step_id=2,
+                stage_id="code_audit",
+                role="auditor",
+                status="failure",
+                exit_code=0,
+                summary=text,
+                created_at="2026-12-16T10:06:00+00:00",
+            ),
+        )
+        verdict = resolve_tampering_audit_verdict(evidence, steps)
+        assert verdict is not None
+        assert verdict.status == "unavailable"
+
+    explicit_steps = (
+        _make_step(step_id=1, stage_id="verify", created_at="2026-12-16T10:05:00+00:00"),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            status="failure",
+            exit_code=0,
+            summary="Hallazgo bloqueante reproducido.\n\nVERDICT: REQUEST_CHANGES",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    explicit_verdict = resolve_tampering_audit_verdict(evidence, explicit_steps)
+    assert explicit_verdict is not None
+    assert explicit_verdict.status == "changes_requested"

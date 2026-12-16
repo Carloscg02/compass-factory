@@ -150,6 +150,7 @@
     "recorded_at": "2026-12-11T08:00:00Z"
   },
   "pending_decision": null,
+  "evidence_stale": false,
   "artifacts": [
     {
       "path": "diff.patch",

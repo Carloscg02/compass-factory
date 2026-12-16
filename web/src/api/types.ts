@@ -348,6 +348,47 @@ export interface StepRunRecord {
   created_at: string;
 }
 
+export interface ExplainedRiskRule {
+  code: string;
+  label: string;
+  explanation: string;
+}
+
+export interface ChecksSummary {
+  total: number;
+  passed_count: number;
+  failed_count: number;
+  passed_commands: string[];
+  failed_commands: string[];
+  summary: string;
+}
+
+export type TamperingAuditStatus =
+  | "approved"
+  | "changes_requested"
+  | "escalated"
+  | "unavailable";
+
+export interface TamperingAuditVerdict {
+  status: TamperingAuditStatus;
+  label: string;
+  detail: string;
+  stage_id: string | null;
+  attempt: number | null;
+  recorded_at: string | null;
+}
+
+export interface ApprovalSummary {
+  change_summary: string;
+  change_summary_missing: boolean;
+  risk_level: string | null;
+  risk_label: string;
+  risk_rules: ExplainedRiskRule[];
+  checks: ChecksSummary;
+  tampering_flagged: boolean;
+  tampering_audit: TamperingAuditVerdict | null;
+}
+
 export interface TaskDetailResponse {
   evidence_stale?: boolean;
   task: TaskRecord;
@@ -356,6 +397,7 @@ export interface TaskDetailResponse {
   pending_decision: PendingDecision | null;
   artifacts: ArtifactItem[];
   retry_diagnostics?: TaskRetryDiagnostics | null;
+  approval_summary?: ApprovalSummary | null;
 }
 
 export interface TaskListResponse {

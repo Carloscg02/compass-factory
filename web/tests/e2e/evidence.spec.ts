@@ -175,7 +175,10 @@ test.describe("Evidence subtab", () => {
     await expect(scenario.getByText("El valor observado difiere del esperado.")).toBeVisible();
     await expect(scenario.getByText("1,25 s")).toBeVisible();
     await expect(delivery.getByText("Riesgo bajo")).toBeVisible();
-    await expect(page.getByText("Histórico sin huella")).toBeVisible();
+    await expect(checks.getByText("Histórico sin huella")).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "Capturas" }).getByText("Histórico sin huella"),
+    ).toBeVisible();
     await expect(page.getByRole("alert")).toContainText("Archivo no disponible");
     await page.route("**/artifacts/home-mobile.png", (route) =>
       route.fulfill({ contentType: "image/png", body: ONE_BY_ONE_PNG }),
