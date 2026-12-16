@@ -34,6 +34,26 @@ def _resolve_command(entry: str, command_config: VerificationCommands) -> str | 
     return normalized
 
 
+def resolve_command_entries(
+    commands: Sequence[str],
+    command_config: VerificationCommands,
+) -> list[str]:
+    """Expand stage command aliases (including extra_checks) into runnable shell strings."""
+    resolved: list[str] = []
+    for raw_entry in commands:
+        stripped = raw_entry.strip()
+        if stripped == "extra_checks":
+            for extra in command_config.extra_checks:
+                normalized = str(extra).strip()
+                if normalized and normalized.upper() != "N/A":
+                    resolved.append(normalized)
+            continue
+        single = _resolve_command(raw_entry, command_config)
+        if single is not None:
+            resolved.append(single)
+    return resolved
+
+
 def _build_env_with_local_bin() -> dict[str, str]:
     """Ensure ~/.local/bin is included in PATH so tools like compass are discoverable."""
     local_bin = str(Path.home() / ".local" / "bin")
@@ -84,10 +104,7 @@ class SubprocessChecker:
                 env_overrides["PATH"] = base_path
         results: list[CommandCheckResult] = []
 
-        for raw_entry in commands:
-            resolved_cmd = _resolve_command(raw_entry, command_config)
-            if resolved_cmd is None:
-                continue
+        for resolved_cmd in resolve_command_entries(commands, command_config):
 
             outcome = execute_subprocess(
                 cmd=["sh", "-c", resolved_cmd],

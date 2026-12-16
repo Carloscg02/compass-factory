@@ -69,6 +69,7 @@ class VerificationCommands:
     test_cmd: str = "pytest"
     lint_cmd: str = "ruff check src tests"
     e2e_cmd: str = "N/A"
+    extra_checks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

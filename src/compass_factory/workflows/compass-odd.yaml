@@ -45,6 +45,7 @@ stages:
     commands:
       - test_cmd
       - lint_cmd
+      - extra_checks
       - e2e_cmd
       - compass check
     on_failure_goto: implement

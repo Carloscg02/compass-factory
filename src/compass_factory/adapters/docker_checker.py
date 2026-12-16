@@ -16,7 +16,7 @@ from compass_factory.adapters.runner_common import execute_subprocess
 from compass_factory.adapters.subprocess_checker import (
     SubprocessChecker,
     _format_failure_summary,
-    _resolve_command,
+    resolve_command_entries,
 )
 from compass_factory.core.models import (
     CommandCheckResult,
@@ -135,10 +135,7 @@ class DockerChecker:
 
         host_env = resolve_host_docker_env(effective_cfg.docker_host)
         results: list[CommandCheckResult] = []
-        for raw_entry in commands:
-            resolved_cmd = _resolve_command(raw_entry, command_config)
-            if resolved_cmd is None:
-                continue
+        for resolved_cmd in resolve_command_entries(commands, command_config):
 
             container_name = f"compass-verify-{uuid.uuid4().hex[:12]}"
             cmd = self.build_docker_command(

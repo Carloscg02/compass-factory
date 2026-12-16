@@ -84,3 +84,41 @@ def test_subprocess_checker_captures_failure_summary_on_nonzero_exit_and_timeout
     assert timeout_report.failure_summary is not None
     assert "timed out" in timeout_report.failure_summary.lower()
     assert timeout_report.results[0].passed is False
+
+
+def test_subprocess_checker_expands_extra_checks_in_order_and_skips_na(tmp_path: Path) -> None:
+    workspace = tmp_path / "worktree"
+    workspace.mkdir()
+    checker = SubprocessChecker()
+
+    cmd_cfg = VerificationCommands(
+        test_cmd=f'"{sys.executable}" -c "print(\'unit-ok\')"',
+        extra_checks=(
+            f'"{sys.executable}" -c "print(\'extra-1\')"',
+            "N/A",
+            "",
+            f'"{sys.executable}" -c "print(\'extra-2\')"',
+        ),
+    )
+
+    report = checker.run_commands(
+        workspace_dir=workspace,
+        commands=("test_cmd", "extra_checks"),
+        command_config=cmd_cfg,
+        timeout_sec=10,
+    )
+
+    assert report.passed is True
+    assert len(report.results) == 3
+    assert "unit-ok" in report.results[0].stdout
+    assert "extra-1" in report.results[1].stdout
+    assert "extra-2" in report.results[2].stdout
+
+    empty_extra_report = checker.run_commands(
+        workspace_dir=workspace,
+        commands=("test_cmd", "extra_checks"),
+        command_config=VerificationCommands(test_cmd=cmd_cfg.test_cmd),
+        timeout_sec=10,
+    )
+    assert empty_extra_report.passed is True
+    assert len(empty_extra_report.results) == 1

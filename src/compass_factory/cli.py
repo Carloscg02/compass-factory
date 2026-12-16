@@ -164,6 +164,10 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
     cmd_table.add_row("commands.test_cmd", cfg.commands.test_cmd)
     cmd_table.add_row("commands.lint_cmd", cfg.commands.lint_cmd)
     cmd_table.add_row("commands.e2e_cmd", cfg.commands.e2e_cmd)
+    cmd_table.add_row(
+        "commands.extra_checks",
+        "; ".join(cfg.commands.extra_checks) if cfg.commands.extra_checks else "N/A",
+    )
     cmd_table.add_row("risk_policy.auto_merge_low_risk", str(cfg.risk_policy.auto_merge_low_risk))
     cmd_table.add_row("risk_policy.max_diff_lines", str(cfg.risk_policy.max_diff_lines))
     cmd_table.add_row("docker.enabled", str(cfg.docker.enabled))

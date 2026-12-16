@@ -57,10 +57,22 @@ def test_builtin_workflows_include_e2e_cmd_and_checker_handles_na_and_active(
     compass_odd = {s.id: s for s in loader.load("compass-odd").stages}
     odd_no_rdd = {s.id: s for s in loader.load("odd-no-rdd").stages}
 
-    assert sdd["check"].commands == ("test_cmd", "lint_cmd", "e2e_cmd", "compass check")
-    assert odd["verify"].commands == ("test_cmd", "lint_cmd", "e2e_cmd")
-    assert compass_odd["verify"].commands == ("test_cmd", "lint_cmd", "e2e_cmd", "compass check")
-    assert odd_no_rdd["verify"].commands == ("test_cmd", "lint_cmd", "e2e_cmd")
+    assert sdd["check"].commands == (
+        "test_cmd",
+        "lint_cmd",
+        "extra_checks",
+        "e2e_cmd",
+        "compass check",
+    )
+    assert odd["verify"].commands == ("test_cmd", "lint_cmd", "extra_checks", "e2e_cmd")
+    assert compass_odd["verify"].commands == (
+        "test_cmd",
+        "lint_cmd",
+        "extra_checks",
+        "e2e_cmd",
+        "compass check",
+    )
+    assert odd_no_rdd["verify"].commands == ("test_cmd", "lint_cmd", "extra_checks", "e2e_cmd")
 
     checker = SubprocessChecker()
     marker = tmp_path / "e2e_ran.txt"

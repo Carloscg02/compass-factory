@@ -276,3 +276,51 @@ verify_docker:
         "1g",
     ):
         assert expected in result.stdout
+
+
+def test_docker_checker_expands_extra_checks_into_isolated_docker_runs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    commands_invoked: list[list[str]] = []
+
+    class _Outcome:
+        exit_code = 0
+        stdout = "ok"
+        stderr = ""
+        duration_sec = 0.01
+        timed_out = False
+        not_found = False
+        error = None
+
+    def fake_execute(cmd, cwd, timeout_sec, env_overrides=None):  # type: ignore[no-untyped-def]
+        del cwd, timeout_sec, env_overrides
+        commands_invoked.append(list(cmd))
+        return _Outcome()
+
+    monkeypatch.setattr(
+        "compass_factory.adapters.docker_checker.execute_subprocess",
+        fake_execute,
+    )
+
+    checker = DockerChecker(default_config=VerifyDockerConfig(enabled=True, image="verify:img"))
+    report = checker.run_commands(
+        workspace_dir=ws,
+        commands=("test_cmd", "extra_checks"),
+        command_config=VerificationCommands(
+            test_cmd="pytest -q",
+            extra_checks=("npm --prefix web run test", "npm --prefix web run lint"),
+        ),
+        timeout_sec=30,
+    )
+
+    assert report.passed is True
+    assert [r.command for r in report.results] == [
+        "pytest -q",
+        "npm --prefix web run test",
+        "npm --prefix web run lint",
+    ]
+    assert len(commands_invoked) == 3
+    assert commands_invoked[1][-3:] == ["sh", "-c", "npm --prefix web run test"]
+    assert commands_invoked[2][-3:] == ["sh", "-c", "npm --prefix web run lint"]

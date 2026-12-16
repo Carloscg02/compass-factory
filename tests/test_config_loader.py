@@ -7,6 +7,7 @@ from compass_factory.adapters.config_loader import (
     ConfigLoadError,
     load_factory_config,
     parse_architecture_commands,
+    parse_architecture_extra_checks,
 )
 from compass_factory.core.fsm import InvalidPipelineConfigError
 from compass_factory.core.models import StageKind
@@ -198,3 +199,88 @@ stages:
 def test_load_factory_config_rejects_missing_repo_path(tmp_path: Path) -> None:
     with pytest.raises(ConfigLoadError):
         load_factory_config(tmp_path / "does-not-exist")
+
+
+def test_parse_architecture_extra_checks_and_cascade_precedence(tmp_path: Path) -> None:
+    frontend_static = (
+        "npm --prefix web run typecheck && npm --prefix web run lint "
+        "&& npm --prefix web run check:tokens"
+    )
+    arch = tmp_path / "architecture.md"
+    arch.write_text(
+        f"""## 2. Verification Commands
+- **Unit & Integration Tests (In-Loop TDD)**: `pytest`
+- **Static / Lint Gate**: `ruff check`
+- **Frontend Unit (web/)**: `npm --prefix web run test`
+- **Frontend Static (web/)**: `{frontend_static}`
+- **Extra Check**: `N/A`
+- **Extra Check 2**: `python3 -m build --no-isolation`
+- **E2E / Browser UI Tests (Agent Eyes)**: `npm --prefix web run test:e2e`
+""",
+        encoding="utf-8",
+    )
+
+    assert parse_architecture_extra_checks(arch) == (
+        "npm --prefix web run test",
+        frontend_static,
+        "python3 -m build --no-isolation",
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    real_cfg = CascadeConfigLoader().load(repo_root)
+    assert real_cfg.commands.extra_checks == (
+        "npm --prefix web run test",
+        frontend_static,
+    )
+
+    # Repo factory.yaml overrides architecture.md extra_checks (both [] and custom list)
+    repo = tmp_path / "repo-override"
+    (repo / "docs" / "brain").mkdir(parents=True)
+    (repo / "docs" / "brain" / "architecture.md").write_text(
+        arch.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (repo / "factory.yaml").write_text(
+        """commands:
+  extra_checks: []
+""",
+        encoding="utf-8",
+    )
+    assert CascadeConfigLoader().load(repo).commands.extra_checks == ()
+
+    (repo / "factory.yaml").write_text(
+        """commands:
+  extra_checks:
+    - "custom-web-check"
+    - "N/A"
+""",
+        encoding="utf-8",
+    )
+    assert CascadeConfigLoader().load(repo).commands.extra_checks == ("custom-web-check",)
+
+    # Global factory.yaml explicit extra_checks is preserved over architecture.md
+    repo_no_yaml = tmp_path / "repo-no-yaml"
+    (repo_no_yaml / "docs" / "brain").mkdir(parents=True)
+    (repo_no_yaml / "docs" / "brain" / "architecture.md").write_text(
+        arch.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    global_cfg = tmp_path / "global.yaml"
+    global_cfg.write_text(
+        """commands:
+  extra_checks:
+    - "global-extra"
+""",
+        encoding="utf-8",
+    )
+    loaded_global = CascadeConfigLoader().load(repo_no_yaml, global_config_path=global_cfg)
+    assert loaded_global.commands.extra_checks == ("global-extra",)
+
+    with pytest.raises(ConfigLoadError):
+        (repo / "factory.yaml").write_text(
+            """commands:
+  extra_checks: "not-a-list"
+""",
+            encoding="utf-8",
+        )
+        CascadeConfigLoader().load(repo)

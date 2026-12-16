@@ -75,6 +75,11 @@ _ARCH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+_ARCH_EXTRA_CHECK_PATTERN = re.compile(
+    r"(?:Frontend\s+(?:Unit|Static)|Extra\s+Check)[^:]*:\s*`?([^`\n]+?)`?\s*$",
+    re.IGNORECASE,
+)
+
 _DEFAULT_ROLES: dict[str, RoleRoutingConfig] = {
     "spec_writer": RoleRoutingConfig(runner="agy", model="default"),
     "builder": RoleRoutingConfig(runner="agy", model="default"),
@@ -98,6 +103,40 @@ def parse_architecture_commands(arch_path: Path) -> dict[str, str]:
                 if value:
                     extracted[key] = value
     return extracted
+
+
+def parse_architecture_extra_checks(arch_path: Path) -> tuple[str, ...]:
+    """Extract additional verification commands from architecture.md in order."""
+    if not arch_path.is_file():
+        return ()
+
+    content = arch_path.read_text(encoding="utf-8")
+    extracted: list[str] = []
+    for line in content.splitlines():
+        stripped = line.strip()
+        match = _ARCH_EXTRA_CHECK_PATTERN.search(stripped)
+        if not match:
+            continue
+        value = match.group(1).strip().strip("`").strip()
+        if value and value.upper() != "N/A":
+            extracted.append(value)
+    return tuple(extracted)
+
+
+def _parse_extra_checks(raw_value: Any) -> tuple[str, ...]:
+    """Validate and normalize a YAML commands.extra_checks sequence."""
+    if raw_value is None:
+        return ()
+    if isinstance(raw_value, (str, bytes)) or not isinstance(raw_value, (list, tuple)):
+        raise ConfigLoadError("'commands.extra_checks' must be a list of command strings.")
+    parsed: list[str] = []
+    for item in raw_value:
+        if not isinstance(item, str) or isinstance(item, bool):
+            raise ConfigLoadError("Each entry in 'commands.extra_checks' must be a string.")
+        cleaned = item.strip()
+        if cleaned and cleaned.upper() != "N/A":
+            parsed.append(cleaned)
+    return tuple(parsed)
 
 
 class _ConfigYamlLoader(yaml.SafeLoader):
@@ -1532,6 +1571,11 @@ def _apply_yaml_layer(
     commands = config.commands
     if isinstance(data.get("commands"), dict):
         raw_cmds = data["commands"]
+        extra_checks = (
+            _parse_extra_checks(raw_cmds["extra_checks"])
+            if "extra_checks" in raw_cmds
+            else commands.extra_checks
+        )
         commands = VerificationCommands(
             worktree_setup_cmd=str(
                 raw_cmds.get("worktree_setup_cmd", commands.worktree_setup_cmd)
@@ -1539,6 +1583,7 @@ def _apply_yaml_layer(
             test_cmd=str(raw_cmds.get("test_cmd", commands.test_cmd)),
             lint_cmd=str(raw_cmds.get("lint_cmd", commands.lint_cmd)),
             e2e_cmd=str(raw_cmds.get("e2e_cmd", commands.e2e_cmd)),
+            extra_checks=extra_checks,
         )
 
     roles = dict(config.roles)
@@ -1722,11 +1767,17 @@ def load_factory_config(
 
     explicit_stages: tuple[PipelineStageConfig, ...] | None = None
     pending_overrides: list[dict[str, Any]] = []
+    global_explicit_extra_checks = False
 
     if global_config_path is not None and global_config_path.is_file():
+        global_data = _load_yaml_mapping(global_config_path)
+        raw_global_cmds = global_data.get("commands")
+        global_explicit_extra_checks = (
+            isinstance(raw_global_cmds, dict) and "extra_checks" in raw_global_cmds
+        )
         layer_result = _apply_yaml_layer(
             config,
-            _load_yaml_mapping(global_config_path),
+            global_data,
             yaml_dir=global_config_path.parent,
             global_layer=True,
             defer_stages=True,
@@ -1738,8 +1789,12 @@ def load_factory_config(
             pending_overrides.clear()
         pending_overrides.extend(layer_overrides)
 
-    arch_cmds = parse_architecture_commands(repo_path / "docs" / "brain" / "architecture.md")
-    if arch_cmds:
+    arch_path = repo_path / "docs" / "brain" / "architecture.md"
+    arch_cmds = parse_architecture_commands(arch_path)
+    arch_extra_checks = (
+        () if global_explicit_extra_checks else parse_architecture_extra_checks(arch_path)
+    )
+    if arch_cmds or arch_extra_checks:
         config = replace(
             config,
             commands=VerificationCommands(
@@ -1747,6 +1802,9 @@ def load_factory_config(
                 test_cmd=arch_cmds.get("test_cmd", config.commands.test_cmd),
                 lint_cmd=arch_cmds.get("lint_cmd", config.commands.lint_cmd),
                 e2e_cmd=arch_cmds.get("e2e_cmd", config.commands.e2e_cmd),
+                extra_checks=(
+                    arch_extra_checks if arch_extra_checks else config.commands.extra_checks
+                ),
             ),
         )
 
