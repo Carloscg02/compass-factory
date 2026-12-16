@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from compass_factory.core.backlog_markdown import (
+    _format_item_body,
     parse_backlog_markdown,
     render_backlog_markdown,
     slugify_source_key,
@@ -63,6 +64,8 @@ def compose_item_context_brief(
         sections.append("\n\n".join(parent_lines))
 
     item_lines = [f"Feature: {item.title}"]
+    if item.source_key:
+        item_lines.append(f"Source Key: {item.source_key}")
     if item.summary.strip():
         item_lines.append(item.summary.strip())
     if item.details_md.strip():
@@ -475,10 +478,16 @@ class BacklogService:
 
     def get_linked_discovery_status(self, session_id: str | None) -> DiscoveryStatus | None:
         """Return the current DiscoveryStatus for a linked session_id, if present."""
-        if not session_id or self._discovery is None:
+        if not session_id:
             return None
-        session = self._discovery.get_session(session_id)
-        return session.status if session is not None else None
+        if self._discovery is not None:
+            session = self._discovery.get_session(session_id)
+            return session.status if session is not None else None
+        get_session_fn = getattr(self._store, "get_discovery_session", None)
+        if callable(get_session_fn):
+            session = get_session_fn(session_id)
+            return session.status if session is not None else None
+        return None
 
     def start_discovery_from_item(
         self,
@@ -737,16 +746,47 @@ class BacklogService:
         if not cleaned_alias:
             raise ValueError("repo_alias must not be empty.")
         resolved_repo = Path(_resolve_repo_path_str(repo_path))
+        resolved_repo_str = str(resolved_repo)
         target_file = self._resolve_repo_markdown_path(resolved_repo, file_path)
         if not target_file.is_file():
             raise FileNotFoundError(f"Backlog markdown file not found: '{target_file}'.")
 
+        for existing_item in self._store.list_backlog_items(
+            repo_alias=cleaned_alias,
+            include_archived=True,
+        ):
+            if _resolve_repo_path_str(existing_item.repo_path) != resolved_repo_str:
+                raise ValueError(
+                    f"Repository identity conflict for alias '{cleaned_alias}': "
+                    f"existing backlog items belong to '{existing_item.repo_path}', "
+                    f"not '{resolved_repo_str}'."
+                )
+
         text = target_file.read_text(encoding="utf-8")
         entries = parse_backlog_markdown(text)
 
+        # Index existing items for this physical repo_path across aliases so alias resolution
+        # updates (e.g. directory basename -> configured alias) never duplicate historical items.
+        by_repo_path_and_key: dict[str, BacklogItemRecord] = {}
+        for candidate in sorted(
+            self._store.list_backlog_items(include_archived=True),
+            key=lambda it: (
+                0 if it.repo_alias == cleaned_alias else 1,
+                0 if (it.task_id or it.discovery_session_id) else 1,
+                it.created_at,
+                it.item_id,
+            ),
+        ):
+            if (
+                candidate.source_key
+                and _resolve_repo_path_str(candidate.repo_path) == resolved_repo_str
+            ):
+                by_repo_path_and_key.setdefault(candidate.source_key, candidate)
+
         phase_map: dict[str, str] = {}
-        created_items: list[BacklogItemRecord] = []
+        changed_items: list[BacklogItemRecord] = []
         created_count = 0
+        updated_count = 0
         skipped_count = 0
 
         for entry in entries:
@@ -754,10 +794,93 @@ class BacklogService:
                 cleaned_alias,
                 entry.source_key,
             )
+            if existing is None:
+                existing = by_repo_path_and_key.get(entry.source_key)
             if existing is not None:
-                skipped_count += 1
+                if _resolve_repo_path_str(existing.repo_path) != resolved_repo_str:
+                    raise ValueError(
+                        f"Repository identity conflict for alias '{cleaned_alias}': "
+                        f"item '{existing.item_id}' belongs to '{existing.repo_path}', "
+                        f"not '{resolved_repo_str}'."
+                    )
                 if existing.kind == BacklogItemKind.PHASE:
                     phase_map[entry.source_key] = existing.item_id
+
+                target_parent_id: str | None = None
+                if existing.kind == BacklogItemKind.FEATURE and entry.parent_source_key is not None:
+                    target_parent_id = phase_map.get(entry.parent_source_key)
+                    if target_parent_id is None:
+                        parent_item = self._store.find_backlog_item_by_source_key(
+                            cleaned_alias,
+                            entry.parent_source_key,
+                        )
+                        if parent_item is None:
+                            parent_item = by_repo_path_and_key.get(entry.parent_source_key)
+                        if parent_item is not None and parent_item.kind == BacklogItemKind.PHASE:
+                            target_parent_id = parent_item.item_id
+                            phase_map[entry.parent_source_key] = parent_item.item_id
+
+                next_repo_alias: str | _UnsetType = (
+                    cleaned_alias if existing.repo_alias != cleaned_alias else UNSET
+                )
+                next_title: str | _UnsetType = (
+                    entry.title if entry.title != existing.title else UNSET
+                )
+                existing_body = _format_item_body(existing)
+                next_details: str | _UnsetType = (
+                    entry.details_md
+                    if entry.details_md != existing.details_md and entry.details_md != existing_body
+                    else UNSET
+                )
+                next_priority: BacklogPriority | _UnsetType = (
+                    entry.priority if entry.priority != existing.priority else UNSET
+                )
+                next_parent_id: str | None | _UnsetType = (
+                    target_parent_id
+                    if existing.kind == BacklogItemKind.FEATURE
+                    and target_parent_id != existing.parent_id
+                    else UNSET
+                )
+                if not isinstance(next_parent_id, _UnsetType):
+                    self._validate_hierarchy(
+                        item_id=existing.item_id,
+                        repo_alias=cleaned_alias,
+                        kind=existing.kind,
+                        parent_id=next_parent_id,
+                    )
+                next_status: BacklogItemStatus | _UnsetType = (
+                    entry.status if entry.status != existing.status else UNSET
+                )
+
+                updated_item, changed = self._store.update_backlog_item_from_import(
+                    existing.item_id,
+                    expected_repo_path=resolved_repo_str,
+                    repo_alias=next_repo_alias,
+                    title=next_title,
+                    details_md=next_details,
+                    priority=next_priority,
+                    parent_id=next_parent_id,
+                    status=next_status,
+                )
+                if not changed:
+                    skipped_count += 1
+                    continue
+
+                by_repo_path_and_key[entry.source_key] = updated_item
+                self._emit_backlog_event(
+                    item_id=updated_item.item_id,
+                    repo_path=updated_item.repo_path,
+                    title=updated_item.title,
+                    action="updated",
+                    message=f"Updated backlog item '{updated_item.title}'.",
+                    task_status=(
+                        TaskStatus.COMPLETED
+                        if updated_item.status == BacklogItemStatus.DONE
+                        else TaskStatus.QUEUED
+                    ),
+                )
+                updated_count += 1
+                changed_items.append(updated_item)
                 continue
 
             parent_id: str | None = None
@@ -778,9 +901,44 @@ class BacklogService:
                 source_key=entry.source_key,
             )
             created_count += 1
-            created_items.append(created)
+            changed_items.append(created)
             if created.kind == BacklogItemKind.PHASE:
                 phase_map[entry.source_key] = created.item_id
+
+        # Consolidate any remaining items for this physical repo_path still stored under a
+        # historical alias so parent_id hierarchy and export_to_markdown never stay split.
+        all_items_after = self._store.list_backlog_items(include_archived=True)
+        existing_keys_under_alias = {
+            item.source_key
+            for item in all_items_after
+            if item.repo_alias == cleaned_alias and item.source_key is not None
+        }
+        remaining_other_alias = [
+            item
+            for item in all_items_after
+            if item.repo_alias != cleaned_alias
+            and _resolve_repo_path_str(item.repo_path) == resolved_repo_str
+        ]
+        remaining_other_alias.sort(
+            key=lambda it: (
+                0 if it.kind == BacklogItemKind.PHASE else 1,
+                it.created_at,
+                it.item_id,
+            )
+        )
+        for leftover in remaining_other_alias:
+            if (
+                leftover.source_key is not None
+                and leftover.source_key in existing_keys_under_alias
+            ):
+                continue
+            self._store.update_backlog_item_from_import(
+                leftover.item_id,
+                expected_repo_path=resolved_repo_str,
+                repo_alias=cleaned_alias,
+            )
+            if leftover.source_key is not None:
+                existing_keys_under_alias.add(leftover.source_key)
 
         return BacklogImportReport(
             repo_alias=cleaned_alias,
@@ -788,7 +946,8 @@ class BacklogService:
             scanned=len(entries),
             created=created_count,
             skipped_existing=skipped_count,
-            items=tuple(created_items),
+            items=tuple(changed_items),
+            updated=updated_count,
         )
 
     def export_to_markdown(
@@ -804,16 +963,43 @@ class BacklogService:
         if not cleaned_alias:
             raise ValueError("repo_alias must not be empty.")
         resolved_repo = Path(_resolve_repo_path_str(repo_path))
+        resolved_repo_str = str(resolved_repo)
         target_file = self._resolve_repo_markdown_path(resolved_repo, file_path)
 
         all_repo_items = self._store.list_backlog_items(
             repo_alias=cleaned_alias,
             include_archived=True,
         )
+        for existing_item in all_repo_items:
+            if _resolve_repo_path_str(existing_item.repo_path) != resolved_repo_str:
+                raise ValueError(
+                    f"Repository identity conflict for alias '{cleaned_alias}': "
+                    f"existing backlog items belong to '{existing_item.repo_path}', "
+                    f"not '{resolved_repo_str}'."
+                )
+
+        path_items = [
+            item
+            for item in self._store.list_backlog_items(include_archived=True)
+            if _resolve_repo_path_str(item.repo_path) == resolved_repo_str
+        ]
+        path_aliases = sorted({item.repo_alias for item in path_items})
+        if len(path_aliases) > 1:
+            raise ValueError(
+                f"Ambiguous backlog export for repository '{resolved_repo_str}': "
+                f"items exist under multiple aliases ({', '.join(path_aliases)}). "
+                "Run 'factory backlog import' first to consolidate aliases."
+            )
+
+        effective_alias = cleaned_alias
+        if not all_repo_items and len(path_aliases) == 1:
+            effective_alias = path_aliases[0]
+            all_repo_items = path_items
+
         used_keys = {item.source_key for item in all_repo_items if item.source_key}
 
         items_to_render = self.list_items(
-            repo_alias=cleaned_alias,
+            repo_alias=effective_alias,
             include_archived=include_archived,
         )
         normalized_items: list[BacklogItemRecord] = []

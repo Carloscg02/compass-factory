@@ -11,6 +11,7 @@ from compass_factory.core.models import (
     FileDiffDetail,
     GitSyncResult,
     MergeSyncResult,
+    RecentCommitsResult,
     WorktreeInfo,
     WorktreeInspection,
     WorktreeSnapshot,
@@ -155,6 +156,18 @@ class WorktreeManagerPort(Protocol):
         timeout_sec: int = 120,
     ) -> FastForwardSyncResult:
         """Safely fetch and fast-forward repo_path when the working tree is clean."""
+        ...
+
+    def list_recent_commits(
+        self,
+        repo_path: Path,
+        *,
+        ref: str | None = None,
+        remote: str = "origin",
+        default_branch: str | None = None,
+        limit: int = 8,
+    ) -> RecentCommitsResult:
+        """Read a bounded read-only git log summary for ref or remote default branch."""
         ...
 
     def complete_merge(

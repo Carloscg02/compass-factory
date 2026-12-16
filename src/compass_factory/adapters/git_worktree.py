@@ -22,6 +22,7 @@ from compass_factory.core.models import (
     GitSyncResult,
     MergeSyncResult,
     MergeSyncStatus,
+    RecentCommitsResult,
     WorktreeInfo,
     WorktreeInspection,
     WorktreeSnapshot,
@@ -1111,6 +1112,65 @@ class GitWorktreeManager:
             fetched=fetched,
             detail=detail,
         )
+
+    def list_recent_commits(
+        self,
+        repo_path: Path,
+        *,
+        ref: str | None = None,
+        remote: str = "origin",
+        default_branch: str | None = None,
+        limit: int = 8,
+    ) -> RecentCommitsResult:
+        """Read a bounded read-only git log summary for ref or remote default branch."""
+        if limit <= 0:
+            raise WorktreeError("'limit' must be > 0.")
+        bounded_limit = min(limit, 20)
+        resolved_repo = _ensure_git_repo(repo_path)
+
+        if ref is not None:
+            target_ref = _validate_git_ref_token(ref, "ref")
+        else:
+            clean_remote, clean_default = _validate_remote_and_branch(remote, default_branch)
+            target_ref = "HEAD"
+            if _has_remote(resolved_repo, clean_remote):
+                detected = _detect_remote_default_branch(
+                    resolved_repo, clean_remote, clean_default
+                )
+                if detected is not None and _remote_ref_exists(
+                    resolved_repo, clean_remote, detected
+                ):
+                    target_ref = f"{clean_remote}/{detected}"
+
+        verify_proc = _run_git(
+            resolved_repo,
+            ["rev-parse", "--verify", "--quiet", f"{target_ref}^{{commit}}"],
+        )
+        if verify_proc.returncode != 0:
+            return RecentCommitsResult(target_ref=target_ref, commits=())
+
+        log_proc = _run_git(
+            resolved_repo,
+            [
+                "log",
+                f"-n{bounded_limit}",
+                "--date=short",
+                "--pretty=format:%h %ad %s",
+                target_ref,
+            ],
+        )
+        if log_proc.returncode != 0:
+            return RecentCommitsResult(target_ref=target_ref, commits=())
+
+        commits: list[str] = []
+        for raw_line in log_proc.stdout.splitlines():
+            cleaned = " ".join(raw_line.split())
+            if not cleaned:
+                continue
+            if len(cleaned) > 140:
+                cleaned = f"{cleaned[:137].rstrip()}..."
+            commits.append(cleaned)
+        return RecentCommitsResult(target_ref=target_ref, commits=tuple(commits))
 
     def complete_merge(
         self,

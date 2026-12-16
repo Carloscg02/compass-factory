@@ -20,6 +20,8 @@ from compass_factory.core.discovery import (
 )
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES
 from compass_factory.core.models import (
+    BacklogItemStatus,
+    BacklogPriority,
     DiscoveryStatus,
     DiscoveryTurn,
     FactoryConfig,
@@ -741,3 +743,338 @@ def test_discovery_service_sync_skips_dirty_diverged_offline_and_task_qa(
     assert qa_answer.answer == "Answer 5"
     assert _git_out(local, "rev-parse", "HEAD") == initial_sha
     assert _git_out(contrib, "rev-parse", "HEAD") == remote_sha
+
+
+def test_discovery_injects_live_git_log_and_factory_db_state_without_extra_llm(
+    tmp_path: Path,
+) -> None:
+    prompt_with_live = build_discovery_prompt(
+        repo_path=tmp_path,
+        initial_idea="Next step",
+        turns=(),
+        user_message="Check live state",
+        live_context="Live Repository & Factory Ground Truth:\n- 123abc Merge PR #5",
+    )
+    assert "Live Repository & Factory Ground Truth:" in prompt_with_live
+    assert "123abc Merge PR #5" in prompt_with_live
+
+    # Setup repo with origin/master
+    bare = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "master", str(bare)],
+        check=True,
+        capture_output=True,
+    )
+    seed = tmp_path / "seed"
+    seed.mkdir(parents=True, exist_ok=True)
+    _git_out(seed, "init", "-b", "master")
+    _git_out(seed, "config", "user.name", "Seed")
+    _git_out(seed, "config", "user.email", "seed@example.com")
+    (seed / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    (seed / "docs" / "brain" / "handoff.md").write_text(
+        "# Handoff\n- Spec 27 pendiente de mergear PR.\n",
+        encoding="utf-8",
+    )
+    _git_out(seed, "add", ".")
+    _git_out(seed, "commit", "-m", "Initial brain commit")
+    _git_out(seed, "remote", "add", "origin", str(bare))
+    _git_out(seed, "push", "-u", "origin", "master")
+
+    local = tmp_path / "local"
+    subprocess.run(["git", "clone", str(bare), str(local)], check=True, capture_output=True)
+    _git_out(local, "config", "user.name", "Local")
+    _git_out(local, "config", "user.email", "local@example.com")
+
+    contrib = tmp_path / "contrib"
+    subprocess.run(["git", "clone", str(bare), str(contrib)], check=True, capture_output=True)
+    _git_out(contrib, "config", "user.name", "Contrib")
+    _git_out(contrib, "config", "user.email", "contrib@example.com")
+    (contrib / "merged.txt").write_text("merged on master\n", encoding="utf-8")
+    _git_out(contrib, "add", ".")
+    _git_out(contrib, "commit", "-m", "feat: Spec 27 merged (#5)")
+    merged_sha = _git_out(contrib, "rev-parse", "--short", "HEAD")
+    _git_out(contrib, "push", "origin", "master")
+
+    config = _make_config(
+        tmp_path,
+        git_sync=GitSyncConfig(remote="origin", default_branch="master"),
+    )
+    store = SqliteTaskStore(config.db_path)
+    store.initialize()
+
+    # Populate tasks & backlog_items for local repo and an unrelated repo
+    other_repo = tmp_path / "other-repo"
+    other_repo.mkdir()
+    store.create_task("task-other1", str(other_repo), "Unrelated repo task")
+    store.create_backlog_item(
+        "bl-other1",
+        "other",
+        str(other_repo),
+        "Unrelated backlog item",
+        source_key="unrelated-key",
+    )
+
+    t1 = store.create_task("task-done1", str(local), "Spec 27 audit")
+    store.transition_task(t1.task_id, TaskStatus.RUNNING, current_stage="verify")
+    store.transition_task(
+        t1.task_id,
+        TaskStatus.COMPLETED,
+        current_stage="risk_gate",
+        pr_url="https://github.com/org/repo/pull/5",
+    )
+    store.create_backlog_item(
+        "bl-done1",
+        "demo",
+        str(local),
+        "Auditoria de tests y Base-Red",
+        status=BacklogItemStatus.DONE,
+        task_id=t1.task_id,
+        source_key="auditoria-tests-y-base-red",
+    )
+    store.create_backlog_item(
+        "bl-open1",
+        "demo",
+        str(local),
+        "Siguiente mejora pendiente",
+        status=BacklogItemStatus.OPEN,
+        source_key="siguiente-mejora-pendiente",
+    )
+
+    # Also add >15 older tasks to verify bounded output
+    for idx in range(15):
+        store.create_task(f"task-hist-{idx:02d}", str(local), f"Historical task {idx}")
+
+    runner = _FakeDiscoveryRunner(
+        "spec-runner",
+        lambda req, n: RunResult(
+            status=RunStatus.SUCCESS,
+            exit_code=0,
+            output=(
+                f"Turn {n}\n"
+                "---DISCOVERY_BRIEF---\nTitle: Next\nSummary.\n---END_DISCOVERY_BRIEF---"
+            ),
+            runner="spec-runner",
+            model=req.model,
+        ),
+    )
+    registry = RunnerRegistry()
+    registry.register("spec-runner", runner)
+    worktree_mgr = GitWorktreeManager(config.worktree_base_dir)
+    orchestrator = SddPipelineOrchestrator(
+        store=store,
+        worktree_manager=worktree_mgr,
+        runner_registry=registry,
+        checker=SubprocessChecker(),
+    )
+    service = DiscoveryService(
+        store=store,
+        orchestrator=orchestrator,
+        runner_registry=registry,
+        worktree_manager=worktree_mgr,
+    )
+
+    session, _ = service.start_session(
+        chat_id=777,
+        repo_alias="demo",
+        repo_path=local,
+        initial_idea="Plan next step after Spec 27",
+        config=config,
+    )
+    assert len(runner.calls) == 1  # 0 extra LLM calls
+    prompt_1 = runner.calls[0].prompt
+    assert "origin/master" in prompt_1
+    assert merged_sha in prompt_1
+    assert "feat: Spec 27 merged (#5)" in prompt_1
+    assert "task-done1" in prompt_1
+    assert "COMPLETED" in prompt_1
+    assert "auditoria-tests-y-base-red" in prompt_1
+    assert "siguiente-mejora-pendiente" in prompt_1
+    assert "handoff.md" in prompt_1
+    assert "Unrelated repo task" not in prompt_1
+    assert "Unrelated backlog item" not in prompt_1
+
+    # New commit on origin/master + DB update reflected on reply turn without extra LLM calls
+    (contrib / "second.txt").write_text("second\n", encoding="utf-8")
+    _git_out(contrib, "add", ".")
+    _git_out(contrib, "commit", "-m", "feat: Spec 28 merged (#6)")
+    second_sha = _git_out(contrib, "rev-parse", "--short", "HEAD")
+    _git_out(contrib, "push", "origin", "master")
+
+    service.reply_session_by_id(session.session_id, "What is live now?", config)
+    assert len(runner.calls) == 2
+    prompt_2 = runner.calls[1].prompt
+    assert second_sha in prompt_2
+    assert "feat: Spec 28 merged (#6)" in prompt_2
+
+
+def test_discovery_live_context_filters_repo_before_limit_orders_recent_and_reserves_budgets(
+    tmp_path: Path,
+) -> None:
+    bare = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "master", str(bare)],
+        check=True,
+        capture_output=True,
+    )
+    seed = tmp_path / "seed"
+    seed.mkdir(parents=True, exist_ok=True)
+    _git_out(seed, "init", "-b", "master")
+    _git_out(seed, "config", "user.name", "Seed")
+    _git_out(seed, "config", "user.email", "seed@example.com")
+    (seed / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    (seed / "docs" / "brain" / "handoff.md").write_text("# Handoff\n", encoding="utf-8")
+    _git_out(seed, "add", ".")
+    _git_out(seed, "commit", "-m", "Initial brain commit")
+    _git_out(seed, "remote", "add", "origin", str(bare))
+    _git_out(seed, "push", "-u", "origin", "master")
+
+    contrib = tmp_path / "contrib"
+    subprocess.run(["git", "clone", str(bare), str(contrib)], check=True, capture_output=True)
+    _git_out(contrib, "config", "user.name", "Contrib")
+    _git_out(contrib, "config", "user.email", "contrib@example.com")
+    for idx in range(8):
+        (contrib / f"c_{idx}.txt").write_text(f"{idx}\n", encoding="utf-8")
+        _git_out(contrib, "add", ".")
+        _git_out(
+            contrib,
+            "commit",
+            "-m",
+            f"feat(long-commit-{idx}): " + ("X" * 90),
+        )
+    _git_out(contrib, "push", "origin", "master")
+
+    local = tmp_path / "local"
+    subprocess.run(["git", "clone", str(bare), str(local)], check=True, capture_output=True)
+    _git_out(local, "config", "user.name", "Local")
+    _git_out(local, "config", "user.email", "local@example.com")
+
+    config = FactoryConfig(
+        db_path=tmp_path / "factory.db",
+        worktree_base_dir=tmp_path / "worktrees",
+        brain_path=None,
+        workflow="compass-odd",
+        commands=VerificationCommands(test_cmd="true", lint_cmd="true", e2e_cmd="N/A"),
+        roles={"discovery": RoleRoutingConfig(runner="spec-runner", model="fast")},
+        stages=DEFAULT_PIPELINE_STAGES,
+        timeouts=TimeoutConfig(agent_timeout_sec=30, command_timeout_sec=30),
+        risk_policy=RiskPolicyConfig(auto_merge_low_risk=True, max_diff_lines=400),
+        git_sync=GitSyncConfig(remote="origin", default_branch="master"),
+    )
+    store = SqliteTaskStore(config.db_path)
+    store.initialize()
+
+    # Case A: local tasks created earlier, including one older task updated last,
+    # followed by 110 tasks in another repo (must not crowd out local tasks!)
+    t_old_updated = store.create_task(
+        "task-local-recent-upd",
+        str(local),
+        "Old local task updated last " + ("T" * 80),
+    )
+    for idx in range(9):
+        store.create_task(
+            f"task-local-{idx:02d}",
+            str(local),
+            f"Local task {idx} with very long title " + ("L" * 80),
+            # transition via direct update below? No, pr_url on COMPLETED
+        )
+        store.transition_task(f"task-local-{idx:02d}", TaskStatus.RUNNING, current_stage="build")
+        store.transition_task(
+            f"task-local-{idx:02d}",
+            TaskStatus.COMPLETED,
+            current_stage="risk_gate",
+            pr_url=f"https://github.com/org/very-long-repo-name/pull/{100 + idx}",
+        )
+
+    # Transition the oldest-created local task LAST so it has newest updated_at
+    store.transition_task(t_old_updated.task_id, TaskStatus.RUNNING, current_stage="verify")
+    store.transition_task(
+        t_old_updated.task_id,
+        TaskStatus.COMPLETED,
+        current_stage="risk_gate",
+        pr_url="https://github.com/org/very-long-repo-name/pull/999",
+    )
+
+    other_repo = tmp_path / "other-repo"
+    other_repo.mkdir()
+    for idx in range(110):
+        store.create_task(f"task-other-{idx:03d}", str(other_repo), f"Other repo task {idx}")
+
+    # Case B: 14 OPEN backlog items + several older DONE items + 1 recently updated DONE item
+    for idx in range(14):
+        store.create_backlog_item(
+            f"bl-open-{idx:02d}",
+            "demo",
+            str(local),
+            f"Open feature {idx}",
+            status=BacklogItemStatus.OPEN,
+            position=idx,
+            source_key=f"open-feature-{idx:02d}",
+        )
+    for idx in range(6):
+        item = store.create_backlog_item(
+            f"bl-done-old-{idx:02d}",
+            "demo",
+            str(local),
+            f"Old done feature {idx}",
+            status=BacklogItemStatus.OPEN,
+            position=20 + idx,
+            source_key=f"old-done-feature-{idx:02d}",
+        )
+        store.update_backlog_item(item.item_id, status=BacklogItemStatus.DONE)
+
+    # Create/update this DONE item LAST (high position, low priority P3) -> must still appear!
+    latest_done = store.create_backlog_item(
+        "bl-done-latest",
+        "demo",
+        str(local),
+        "Latest delivered backlog item",
+        status=BacklogItemStatus.OPEN,
+        priority=BacklogPriority.P3,
+        position=999,
+        source_key="latest-delivered-item",
+    )
+    store.update_backlog_item(latest_done.item_id, status=BacklogItemStatus.DONE)
+
+    runner = _FakeDiscoveryRunner(
+        "spec-runner",
+        lambda req, _n: RunResult(
+            status=RunStatus.SUCCESS,
+            exit_code=0,
+            output="Ok\n---DISCOVERY_BRIEF---\nTitle: Next\nSummary.\n---END_DISCOVERY_BRIEF---",
+            runner="spec-runner",
+            model=req.model,
+        ),
+    )
+    registry = RunnerRegistry()
+    registry.register("spec-runner", runner)
+    worktree_mgr = GitWorktreeManager(config.worktree_base_dir)
+    orchestrator = SddPipelineOrchestrator(
+        store=store,
+        worktree_manager=worktree_mgr,
+        runner_registry=registry,
+        checker=SubprocessChecker(),
+    )
+    service = DiscoveryService(
+        store=store,
+        orchestrator=orchestrator,
+        runner_registry=registry,
+        worktree_manager=worktree_mgr,
+    )
+
+    service.start_session(
+        chat_id=888,
+        repo_alias="demo",
+        repo_path=local,
+        initial_idea="Check live context budget and recency",
+        config=config,
+    )
+    assert len(runner.calls) == 1
+    prompt = runner.calls[0].prompt
+
+    # All 3 sections must be present (8 long commits + 8 long tasks must NOT truncate backlog!)
+    assert "Recent Commits (origin/master):" in prompt
+    assert "Recent Factory Tasks (factory.db):" in prompt
+    assert "Backlog Items (factory.db):" in prompt
+    assert "task-local-recent-upd" in prompt
+    assert "task-other-" not in prompt
+    assert "latest-delivered-item" in prompt

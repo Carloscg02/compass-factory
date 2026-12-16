@@ -434,3 +434,86 @@ def test_discovery_save_backlog_apply_split_and_discuss_conflict_guard(tmp_path:
         release.set()
         first_resp = first.result(timeout=5.0)
         assert first_resp.status_code == 200
+
+
+def test_web_api_backlog_import_refreshes_existing_items_and_guards_active_status(
+    tmp_path: Path,
+) -> None:
+    client, repo_path, _ = _build_app(tmp_path)
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+
+    (repo_path / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        (
+            "# Backlog — alpha\n\n"
+            "## Phase: Fase API [P1] [OPEN]\n"
+            "<!-- key: phase-api -->\n"
+            "Resumen.\n\n"
+            "## Standalone Features\n\n"
+            "### [P2] Item Editable [OPEN]\n"
+            "<!-- key: item-editable -->\n"
+            "Detalle v1.\n\n"
+            "### [P1] Item Activo [OPEN]\n"
+            "<!-- key: item-activo -->\n"
+            "En cola.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    r_first = client.post("/api/backlog/import", headers=headers, json={"repo_alias": "alpha"})
+    assert r_first.status_code == 200, r_first.text
+    assert r_first.json()["created"] == 3
+    assert r_first.json()["updated"] == 0
+
+    listed = client.get("/api/backlog?repo=alpha", headers=headers).json()["items"]
+    by_key = {item["source_key"]: item for item in listed}
+    editable_id = by_key["item-editable"]["item_id"]
+    active_id = by_key["item-activo"]["item_id"]
+    phase_id = by_key["phase-api"]["item_id"]
+
+    # Launch active_id so it is QUEUED with an active task
+    r_launch = client.post(f"/api/backlog/{active_id}/launch", headers=headers, json={})
+    assert r_launch.status_code == 200, r_launch.text
+    active_task_id = r_launch.json()["item"]["task_id"]
+
+    # Update markdown: move item-editable under phase-api, update fields & mark both [DONE]
+    backlog_md.write_text(
+        (
+            "# Backlog — alpha\n\n"
+            "## Phase: Fase API [P1] [OPEN]\n"
+            "<!-- key: phase-api -->\n"
+            "Resumen.\n\n"
+            "### [P0] Item Editable v2 [DONE]\n"
+            "<!-- key: item-editable -->\n"
+            "Detalle v2.\n\n"
+            "## Standalone Features\n\n"
+            "### [P1] Item Activo Renombrado [DONE]\n"
+            "<!-- key: item-activo -->\n"
+            "En cola.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    r_second = client.post("/api/backlog/import", headers=headers, json={"repo_alias": "alpha"})
+    assert r_second.status_code == 200, r_second.text
+    payload = r_second.json()
+    assert payload["created"] == 0
+    assert payload["updated"] == 2
+    assert payload["skipped_existing"] == 1
+
+    listed_after = client.get("/api/backlog?repo=alpha", headers=headers).json()["items"]
+    assert len(listed_after) == 3
+    after_by_key = {item["source_key"]: item for item in listed_after}
+
+    assert after_by_key["item-editable"]["item_id"] == editable_id
+    assert after_by_key["item-editable"]["title"] == "Item Editable v2"
+    assert after_by_key["item-editable"]["details_md"] == "Detalle v2."
+    assert after_by_key["item-editable"]["priority"] == "P0"
+    assert after_by_key["item-editable"]["parent_id"] == phase_id
+    assert after_by_key["item-editable"]["status"] == "DONE"
+
+    assert after_by_key["item-activo"]["item_id"] == active_id
+    assert after_by_key["item-activo"]["task_id"] == active_task_id
+    assert after_by_key["item-activo"]["title"] == "Item Activo Renombrado"
+    assert after_by_key["item-activo"]["status"] == "QUEUED"

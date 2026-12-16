@@ -32,3 +32,13 @@ Sesión conversacional Pre-Spec (Fase 0 de Discovery multi-turno en Telegram) pe
 - `tests/test_orchestrator_context_and_pause.py` (inyección de `context_brief` en `spec`/`build` y pausa/reanudación por tarea con `pause_after_spec=True`).
 - `tests/test_discovery_service.py` (fallback `discovery -> spec_writer`, `read_only=True` + reversión de escrituras ilegales por snapshot, poda automática en `start_session`, extracción de brief y resiliencia ante errores/`COOLDOWN`).
 - `tests/test_telegram_discovery_and_cli.py` (`/new`, `/discover`, `/confirm`, `/discard`, anti-*path-traversal*, prioridad `_pending_feedback` > Discovery, callbacks `disc_*` con propiedad de `chat_id`, `factory telegram --once --json` contra `ThreadingHTTPServer` y `factory status`).
+
+---
+
+## 4. Contexto vivo read-only (`factory.db` + `git log`)
+Ampliado en [`task-3267b81ade`](../../../odd/tasks/task-3267b81ade.md) con **0 llamadas LLM adicionales** para evitar que `DiscoveryService` asuma prosa desfasada de `docs/brain/handoff.md`:
+
+- **Lectura Git acotada**: `RecentCommitsResult` (`core/models.py`) y `WorktreeManagerPort.list_recent_commits` (`ports/worktree_manager.py`, implementado en `adapters/git_worktree.py`) obtienen los últimos commits read-only de `origin/<default_branch>` (o `HEAD`).
+- **Consultas filtradas en `factory.db`**: `TaskStorePort.list_tasks(..., repo_path=..., order_by_updated=...)` y `BacklogStorePort.list_backlog_items(..., order_by_updated=...)` (`adapters/sqlite_store.py`) filtran por repositorio antes de limitar y ordenan por `updated_at DESC`.
+- **Inyección en `build_discovery_prompt`**: `DiscoveryService._build_live_context_block` compone un bloque compacto `live_context` con presupuestos independientes para commits recientes, tareas y backlog (sin truncamientos cruzados), instruyendo a priorizar estos hechos vivos sobre prosa potencialmente obsoleta de `handoff.md` y sin equiparar `COMPLETED` con merge cuando falte confirmación en `git log`.
+- **Cobertura**: `tests/test_consolidate_and_discovery_context.py` y `tests/test_discovery_service.py`.

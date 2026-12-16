@@ -663,28 +663,44 @@ class SqliteTaskStore:
         self,
         status: TaskStatus | None = None,
         limit: int = 50,
+        *,
+        repo_path: str | None = None,
+        order_by_updated: bool = False,
     ) -> list[TaskRecord]:
-        """List tasks ordered by most recently created first."""
+        """List tasks ordered by most recently created (or updated) first."""
+        filters: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            filters.append("status = ?")
+            params.append(status.value)
+        if repo_path is not None:
+            raw_repo = repo_path.strip()
+            resolved_repo = self._normalize_repo_path(raw_repo)
+            trimmed_raw = raw_repo.rstrip("/") or raw_repo
+            trimmed_resolved = resolved_repo.rstrip("/") or resolved_repo
+            candidates = list(
+                dict.fromkeys([raw_repo, resolved_repo, trimmed_raw, trimmed_resolved])
+            )
+            placeholders = ", ".join("?" for _ in candidates)
+            filters.append(f"rtrim(repo_path, '/') IN ({placeholders})")
+            params.extend([c.rstrip("/") or c for c in candidates])
+        where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+        order_clause = (
+            "ORDER BY updated_at DESC, created_at DESC, rowid DESC"
+            if order_by_updated
+            else "ORDER BY created_at DESC, rowid DESC"
+        )
+        params.append(limit)
         with self._connect() as conn:
-            if status is not None:
-                rows = conn.execute(
-                    """
-                    SELECT * FROM tasks
-                    WHERE status = ?
-                    ORDER BY created_at DESC, rowid DESC
-                    LIMIT ?;
-                    """,
-                    (status.value, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT * FROM tasks
-                    ORDER BY created_at DESC, rowid DESC
-                    LIMIT ?;
-                    """,
-                    (limit,),
-                ).fetchall()
+            rows = conn.execute(
+                f"""
+                SELECT * FROM tasks
+                {where_clause}
+                {order_clause}
+                LIMIT ?;
+                """,
+                tuple(params),
+            ).fetchall()
             return [_row_to_task(row) for row in rows]
 
     def transition_task(
@@ -1687,8 +1703,9 @@ class SqliteTaskStore:
         kind: BacklogItemKind | None = None,
         parent_id: str | None = None,
         include_archived: bool = False,
+        order_by_updated: bool = False,
     ) -> list[BacklogItemRecord]:
-        """List backlog items ordered by position, priority, and creation time."""
+        """List backlog items ordered by position/priority or most recently updated."""
         filters: list[str] = []
         params: list[Any] = []
         if repo_alias is not None:
@@ -1707,10 +1724,10 @@ class SqliteTaskStore:
             filters.append("parent_id = ?")
             params.append(parent_id)
         where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
-        query = f"""
-            SELECT * FROM backlog_items
-            {where_clause}
-            ORDER BY
+        order_clause = (
+            "ORDER BY updated_at DESC, created_at DESC, rowid DESC"
+            if order_by_updated
+            else """ORDER BY
                 position ASC,
                 CASE priority
                     WHEN 'P0' THEN 0
@@ -1720,7 +1737,12 @@ class SqliteTaskStore:
                     ELSE 4
                 END ASC,
                 created_at ASC,
-                rowid ASC;
+                rowid ASC"""
+        )
+        query = f"""
+            SELECT * FROM backlog_items
+            {where_clause}
+            {order_clause};
         """
         with self._connect() as conn:
             rows = conn.execute(query, tuple(params)).fetchall()
@@ -1822,3 +1844,198 @@ class SqliteTaskStore:
                 (repo_alias, source_key),
             ).fetchone()
             return _row_to_backlog_item(row) if row is not None else None
+
+    @staticmethod
+    def _normalize_repo_path(raw: str) -> str:
+        try:
+            return str(Path(raw).resolve())
+        except OSError:
+            return raw.strip()
+
+    @staticmethod
+    def _is_task_protected_for_import(
+        conn: sqlite3.Connection,
+        task_id: str,
+        current_status: BacklogItemStatus,
+        target_status: BacklogItemStatus,
+    ) -> bool:
+        """Check active task statuses and completed-task anti-oscillation for a task_id."""
+        active_task_statuses = {
+            TaskStatus.QUEUED.value,
+            TaskStatus.RUNNING.value,
+            TaskStatus.PAUSED_COOLDOWN.value,
+            TaskStatus.AWAITING_APPROVAL.value,
+        }
+        task_row = conn.execute(
+            "SELECT status FROM tasks WHERE task_id = ?;",
+            (task_id,),
+        ).fetchone()
+        if task_row is None:
+            return False
+        task_status = str(task_row["status"])
+        if task_status in active_task_statuses:
+            return True
+        if (
+            task_status == TaskStatus.COMPLETED.value
+            and current_status
+            in {
+                BacklogItemStatus.QUEUED,
+                BacklogItemStatus.DONE,
+                BacklogItemStatus.ARCHIVED,
+                BacklogItemStatus.IN_DISCOVERY,
+            }
+            and target_status not in {BacklogItemStatus.DONE, BacklogItemStatus.ARCHIVED}
+        ):
+            return True
+        return False
+
+    @classmethod
+    def _is_import_status_protected(
+        cls,
+        conn: sqlite3.Connection,
+        current: BacklogItemRecord,
+        target_status: BacklogItemStatus,
+    ) -> bool:
+        """Check active task/discovery and completed-task guards in the active transaction."""
+        if current.task_id and cls._is_task_protected_for_import(
+            conn,
+            current.task_id,
+            current.status,
+            target_status,
+        ):
+            return True
+
+        if current.discovery_session_id:
+            disc_rows = conn.execute(
+                """
+                SELECT session_id, status, created_task_id
+                FROM discovery_sessions
+                WHERE session_id = ? OR backlog_item_id = ?;
+                """,
+                (current.discovery_session_id, current.item_id),
+            ).fetchall()
+        else:
+            disc_rows = conn.execute(
+                """
+                SELECT session_id, status, created_task_id
+                FROM discovery_sessions
+                WHERE backlog_item_id = ?;
+                """,
+                (current.item_id,),
+            ).fetchall()
+
+        for row in disc_rows:
+            if str(row["status"]) == DiscoveryStatus.ACTIVE.value:
+                return True
+            created_task_id = row["created_task_id"]
+            if created_task_id and cls._is_task_protected_for_import(
+                conn,
+                str(created_task_id),
+                current.status,
+                target_status,
+            ):
+                return True
+
+        return False
+
+    def update_backlog_item_from_import(
+        self,
+        item_id: str,
+        *,
+        expected_repo_path: str,
+        repo_alias: str | _UnsetType = UNSET,
+        title: str | _UnsetType = UNSET,
+        details_md: str | _UnsetType = UNSET,
+        priority: BacklogPriority | _UnsetType = UNSET,
+        parent_id: str | None | _UnsetType = UNSET,
+        status: BacklogItemStatus | _UnsetType = UNSET,
+    ) -> tuple[BacklogItemRecord, bool]:
+        """Atomically refresh an imported backlog item inside one write transaction."""
+        now = _utc_now_iso()
+        expected_norm = self._normalize_repo_path(expected_repo_path)
+
+        with self._connect(write=True) as conn:
+            current = _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+            if self._normalize_repo_path(current.repo_path) != expected_norm:
+                raise ValueError(
+                    f"Repository identity conflict for item '{item_id}': "
+                    f"belongs to '{current.repo_path}', not '{expected_repo_path}'."
+                )
+
+            updates: list[str] = []
+            params: list[Any] = []
+
+            if not isinstance(repo_alias, _UnsetType):
+                cleaned_alias = repo_alias.strip()
+                if not cleaned_alias:
+                    raise ValueError("repo_alias must not be empty.")
+                if cleaned_alias != current.repo_alias:
+                    alias_rows = conn.execute(
+                        (
+                            "SELECT item_id, repo_path, source_key FROM backlog_items "
+                            "WHERE repo_alias = ?;"
+                        ),
+                        (cleaned_alias,),
+                    ).fetchall()
+                    for row in alias_rows:
+                        if self._normalize_repo_path(str(row["repo_path"])) != expected_norm:
+                            raise ValueError(
+                                f"Repository identity conflict for alias '{cleaned_alias}': "
+                                f"existing item '{row['item_id']}' belongs to "
+                                f"'{row['repo_path']}', not '{expected_repo_path}'."
+                            )
+                        if (
+                            current.source_key is not None
+                            and row["source_key"] == current.source_key
+                            and str(row["item_id"]) != current.item_id
+                        ):
+                            raise ValueError(
+                                f"Duplicate backlog source_key '{current.source_key}' already "
+                                f"exists under alias '{cleaned_alias}'."
+                            )
+                    updates.append("repo_alias = ?")
+                    params.append(cleaned_alias)
+
+            if not isinstance(title, _UnsetType):
+                cleaned_title = title.strip()
+                if not cleaned_title:
+                    raise ValueError("Backlog item title must not be empty.")
+                if cleaned_title != current.title:
+                    updates.append("title = ?")
+                    params.append(cleaned_title)
+
+            if not isinstance(details_md, _UnsetType) and details_md != current.details_md:
+                updates.append("details_md = ?")
+                params.append(details_md)
+
+            if not isinstance(priority, _UnsetType) and priority != current.priority:
+                updates.append("priority = ?")
+                params.append(BacklogPriority(priority).value)
+
+            if not isinstance(parent_id, _UnsetType):
+                norm_parent = parent_id.strip() if isinstance(parent_id, str) else None
+                if norm_parent == "":
+                    norm_parent = None
+                if norm_parent != current.parent_id:
+                    updates.append("parent_id = ?")
+                    params.append(norm_parent)
+
+            if not isinstance(status, _UnsetType):
+                target_status = BacklogItemStatus(status)
+                if target_status != current.status and not self._is_import_status_protected(
+                    conn, current, target_status
+                ):
+                    updates.append("status = ?")
+                    params.append(target_status.value)
+
+            if not updates:
+                return current, False
+
+            updates.append("updated_at = ?")
+            params.append(now)
+            params.append(item_id)
+            conn.execute(
+                f"UPDATE backlog_items SET {', '.join(updates)} WHERE item_id = ?;",
+                tuple(params),
+            )
+            return _row_to_backlog_item(self._require_backlog_row(conn, item_id)), True
