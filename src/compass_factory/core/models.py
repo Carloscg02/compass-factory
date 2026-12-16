@@ -320,6 +320,14 @@ class FastForwardSyncResult:
 
 
 @dataclass(frozen=True, slots=True)
+class RecentCommitsResult:
+    """Read-only bounded git log summary for a target repository ref."""
+
+    target_ref: str
+    commits: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class PruneItem:
     """Per-worktree decision recorded by WorktreeHygieneService.prune."""
 
@@ -941,6 +949,7 @@ class BacklogImportReport:
     created: int
     skipped_existing: int
     items: tuple[BacklogItemRecord, ...] = ()
+    updated: int = 0
 
 
 class DiscoveryStatus(StrEnum):

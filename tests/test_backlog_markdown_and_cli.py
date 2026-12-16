@@ -19,6 +19,7 @@ from compass_factory.core.models import (
     BacklogItemKind,
     BacklogItemStatus,
     BacklogPriority,
+    TaskStatus,
 )
 
 
@@ -329,3 +330,342 @@ def test_cli_backlog_commands_end_to_end(tmp_path: Path) -> None:
     assert res_import.exit_code == 0, res_import.output
     import_report = json.loads(res_import.output)
     assert import_report["created"] == 2
+    assert import_report["updated"] == 0
+
+    # Edit docs/brain/backlog.md and re-import via CLI using repo path (resolves alias 'myrepo')
+    backlog_md.write_text(
+        backlog_md.read_text(encoding="utf-8")
+        .replace("### Spec One [P0] [OPEN]", "### Spec One Refreshed [P1] [DONE]")
+        .replace("- Criterio 1", "- Criterio 1\n- Criterio 2"),
+        encoding="utf-8",
+    )
+    res_reimport = runner.invoke(
+        app,
+        [
+            "backlog",
+            "import",
+            "--repo",
+            str(repo_path),
+            "--db",
+            str(db_path),
+            "--global-config",
+            str(global_cfg),
+            "--json",
+        ],
+    )
+    assert res_reimport.exit_code == 0, res_reimport.output
+    reimport_report = json.loads(res_reimport.output)
+    assert reimport_report["repo_alias"] == "myrepo"
+    assert reimport_report["created"] == 0
+    assert reimport_report["updated"] == 1
+    assert reimport_report["items"][0]["title"] == "Spec One Refreshed"
+    assert reimport_report["items"][0]["priority"] == "P1"
+    assert reimport_report["items"][0]["status"] == "DONE"
+    assert "- Criterio 2" in reimport_report["items"][0]["details_md"]
+
+
+def test_cli_backlog_import_rejects_same_basename_different_repo_path(tmp_path: Path) -> None:
+    repo_a = tmp_path / "org_a" / "app"
+    repo_b = tmp_path / "org_b" / "app"
+    (repo_a / "docs" / "brain").mkdir(parents=True)
+    (repo_b / "docs" / "brain").mkdir(parents=True)
+
+    (repo_a / "docs" / "brain" / "backlog.md").write_text(
+        "## Standalone Features\n\n### [P1] Original A [OPEN]\n<!-- key: item-1 -->\nBody A.\n",
+        encoding="utf-8",
+    )
+    (repo_b / "docs" / "brain" / "backlog.md").write_text(
+        "## Standalone Features\n\n### [P2] Hijack B [DONE]\n<!-- key: item-1 -->\nBody B.\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "factory.db"
+    global_cfg = tmp_path / "factory.yaml"
+    global_cfg.write_text("{}\n", encoding="utf-8")
+    runner = CliRunner()
+
+    res_a = runner.invoke(
+        app,
+        [
+            "backlog",
+            "import",
+            "--repo",
+            str(repo_a),
+            "--db",
+            str(db_path),
+            "--global-config",
+            str(global_cfg),
+            "--json",
+        ],
+    )
+    assert res_a.exit_code == 0, res_a.output
+
+    res_b = runner.invoke(
+        app,
+        [
+            "backlog",
+            "import",
+            "--repo",
+            str(repo_b),
+            "--db",
+            str(db_path),
+            "--global-config",
+            str(global_cfg),
+            "--json",
+        ],
+    )
+    assert res_b.exit_code != 0
+
+    store = SqliteTaskStore(db_path)
+    items = store.list_backlog_items(repo_alias="app", include_archived=True)
+    assert len(items) == 1
+    assert items[0].title == "Original A"
+    assert items[0].status == BacklogItemStatus.OPEN
+    assert Path(items[0].repo_path).resolve() == repo_a.resolve()
+
+
+def test_cli_backlog_import_migrates_historical_dir_alias_to_configured_alias(
+    tmp_path: Path,
+) -> None:
+    repo_path = tmp_path / "compass-factory"
+    (repo_path / "docs" / "brain").mkdir(parents=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        (
+            "## Standalone Features\n\n"
+            "### [P1] Item Historico [OPEN]\n"
+            "<!-- key: item-historico -->\n"
+            "Detalle v1.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "factory.db"
+    empty_cfg = tmp_path / "empty.yaml"
+    empty_cfg.write_text("{}\n", encoding="utf-8")
+    runner = CliRunner()
+
+    # Step 1: Historical import without configured alias (stored under directory basename)
+    res_first = runner.invoke(
+        app,
+        [
+            "backlog",
+            "import",
+            "--repo",
+            str(repo_path),
+            "--db",
+            str(db_path),
+            "--global-config",
+            str(empty_cfg),
+            "--json",
+        ],
+    )
+    assert res_first.exit_code == 0, res_first.output
+    assert json.loads(res_first.output)["repo_alias"] == "compass-factory"
+
+    store = SqliteTaskStore(db_path)
+    hist_item = store.list_backlog_items(repo_alias="compass-factory")[0]
+    t = store.create_task("task-cli-hist", str(repo_path), "Item Historico")
+    store.transition_task(t.task_id, TaskStatus.RUNNING, current_stage="build")
+    store.transition_task(t.task_id, TaskStatus.COMPLETED, current_stage="risk_gate")
+    store.update_backlog_item(hist_item.item_id, task_id=t.task_id)
+
+    # Step 2: Config later maps 'kband' -> repo_path; CLI --repo <path> must NOT duplicate
+    configured_cfg = tmp_path / "configured.yaml"
+    configured_cfg.write_text(
+        f"web:\n  repos:\n    kband: {repo_path}\n",
+        encoding="utf-8",
+    )
+    backlog_md.write_text(
+        (
+            "## Standalone Features\n\n"
+            "### [P0] Item Historico Actualizado [DONE]\n"
+            "<!-- key: item-historico -->\n"
+            "Detalle v2.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    res_second = runner.invoke(
+        app,
+        [
+            "backlog",
+            "import",
+            "--repo",
+            str(repo_path),
+            "--db",
+            str(db_path),
+            "--global-config",
+            str(configured_cfg),
+            "--json",
+        ],
+    )
+    assert res_second.exit_code == 0, res_second.output
+    report = json.loads(res_second.output)
+    assert report["repo_alias"] == "kband"
+    assert report["created"] == 0
+    assert report["updated"] == 1
+
+    all_items = store.list_backlog_items(include_archived=True)
+    assert len(all_items) == 1
+    assert all_items[0].item_id == hist_item.item_id
+    assert all_items[0].task_id == t.task_id
+    assert all_items[0].repo_alias == "kband"
+    assert all_items[0].title == "Item Historico Actualizado"
+    assert all_items[0].status == BacklogItemStatus.DONE
+
+
+def test_cli_backlog_export_preserves_historical_items_after_alias_change_without_import(
+    tmp_path: Path,
+) -> None:
+    repo_path = tmp_path / "compass-factory"
+    (repo_path / "docs" / "brain").mkdir(parents=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        (
+            "# Backlog — compass-factory\n\n"
+            "## Phase: Bloque Historico [P1] [OPEN]\n"
+            "<!-- key: phase-bloque-hist -->\n"
+            "Resumen fase.\n\n"
+            "### Spec Historica 1 [P1] [DONE]\n"
+            "<!-- key: spec-historica-1 -->\n"
+            "Detalle 1.\n\n"
+            "## Standalone Features\n\n"
+            "### [P0] Spec Historica 2 [OPEN]\n"
+            "<!-- key: spec-historica-2 -->\n"
+            "Detalle 2.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "factory.db"
+    empty_cfg = tmp_path / "empty.yaml"
+    empty_cfg.write_text("{}\n", encoding="utf-8")
+    runner = CliRunner()
+
+    # Step 1: Historical import stored under directory basename 'compass-factory'
+    res_import = runner.invoke(
+        app,
+        [
+            "backlog",
+            "import",
+            "--repo",
+            str(repo_path),
+            "--db",
+            str(db_path),
+            "--global-config",
+            str(empty_cfg),
+            "--json",
+        ],
+    )
+    assert res_import.exit_code == 0, res_import.output
+    assert json.loads(res_import.output)["repo_alias"] == "compass-factory"
+
+    # Step 2: Config later introduces alias 'demo' for the same repo_path,
+    # and user runs `backlog export` BEFORE running `backlog import`.
+    configured_cfg = tmp_path / "configured.yaml"
+    configured_cfg.write_text(
+        f"web:\n  repos:\n    demo: {repo_path}\n",
+        encoding="utf-8",
+    )
+    backlog_md.write_text("# stale\n", encoding="utf-8")
+
+    res_export = runner.invoke(
+        app,
+        [
+            "backlog",
+            "export",
+            "--repo",
+            str(repo_path),
+            "--db",
+            str(db_path),
+            "--global-config",
+            str(configured_cfg),
+        ],
+    )
+    assert res_export.exit_code == 0, res_export.output
+
+    exported_text = backlog_md.read_text(encoding="utf-8")
+    assert "Bloque Historico" in exported_text
+    assert "Spec Historica 1" in exported_text
+    assert "Spec Historica 2" in exported_text
+    assert "spec-historica-1" in exported_text
+    assert "spec-historica-2" in exported_text
+
+
+def test_export_to_markdown_rejects_ambiguous_split_aliases_for_same_repo(
+    tmp_path: Path,
+) -> None:
+    repo_path = tmp_path / "compass-factory"
+    (repo_path / "docs" / "brain").mkdir(parents=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    original_md = "# Backlog — untouched\n\n### Keep me [OPEN]\n"
+    backlog_md.write_text(original_md, encoding="utf-8")
+
+    store = SqliteTaskStore(tmp_path / "factory.db")
+    store.initialize()
+    svc = BacklogService(store=store)
+
+    svc.create_item(
+        repo_alias="compass-factory",
+        repo_path=repo_path,
+        title="Item Under Old Alias",
+    )
+    svc.create_item(
+        repo_alias="demo",
+        repo_path=repo_path,
+        title="Item Under New Alias",
+    )
+
+    with pytest.raises(ValueError, match="Ambiguous|multiple aliases"):
+        svc.export_to_markdown("demo", repo_path)
+
+    assert backlog_md.read_text(encoding="utf-8") == original_md
+
+
+def test_cli_backlog_import_prefers_web_repos_over_telegram_repos_on_shared_alias(
+    tmp_path: Path,
+) -> None:
+    repo_web = tmp_path / "repo-web"
+    repo_tg = tmp_path / "repo-tg"
+    (repo_web / "docs" / "brain").mkdir(parents=True)
+    (repo_tg / "docs" / "brain").mkdir(parents=True)
+    (repo_web / "docs" / "brain" / "backlog.md").write_text(
+        (
+            "## Standalone Features\n\n"
+            "### [P1] Web Repo Spec [OPEN]\n"
+            "<!-- key: web-repo-spec -->\n"
+            "From web repo.\n"
+        ),
+        encoding="utf-8",
+    )
+
+    cfg_path = tmp_path / "global.yaml"
+    cfg_path.write_text(
+        (
+            f"telegram:\n  repos:\n    shared: {repo_tg}\n"
+            f"web:\n  repos:\n    shared: {repo_web}\n"
+        ),
+        encoding="utf-8",
+    )
+    db_path = tmp_path / "factory.db"
+    runner = CliRunner()
+
+    res = runner.invoke(
+        app,
+        [
+            "backlog",
+            "import",
+            "--repo",
+            str(repo_web),
+            "--db",
+            str(db_path),
+            "--global-config",
+            str(cfg_path),
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    report = json.loads(res.output)
+    assert report["repo_alias"] == "shared"
+    assert report["created"] == 1

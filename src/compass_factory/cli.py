@@ -2101,6 +2101,26 @@ def _resolve_backlog_repo(
     candidate = Path(cleaned)
     if candidate.is_dir():
         resolved = candidate.resolve()
+        # Prefer web.repos over telegram.repos on alias/path collisions, matching web_api.py
+        prioritized_repos = [
+            *cfg.web.repos.items(),
+            *(
+                (alias, configured_path)
+                for alias, configured_path in cfg.telegram.repos.items()
+                if alias not in cfg.web.repos
+            ),
+        ]
+        for alias, configured_path in prioritized_repos:
+            try:
+                if configured_path.resolve() == resolved:
+                    return alias, resolved
+            except OSError:
+                continue
+        if resolved.name in known_repos:
+            raise ValueError(
+                f"Repository alias conflict: directory name '{resolved.name}' is already "
+                f"configured for '{known_repos[resolved.name].resolve()}', not '{resolved}'."
+            )
         return resolved.name, resolved
     cwd_resolved = Path(".").resolve()
     if cwd_resolved.name == cleaned:
@@ -2377,8 +2397,8 @@ def backlog_import_command(
         typer.echo(json.dumps(_to_jsonable(report), indent=2))
         return
     typer.echo(
-        f"Imported {report.created} item(s) from {report.file_path} "
-        f"(scanned={report.scanned}, skipped={report.skipped_existing})."
+        f"Imported {report.created} item(s) and updated {report.updated} item(s) "
+        f"from {report.file_path} (scanned={report.scanned}, skipped={report.skipped_existing})."
     )
 
 

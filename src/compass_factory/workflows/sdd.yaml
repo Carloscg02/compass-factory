@@ -61,8 +61,11 @@ stages:
     read_only: false
     max_retries: 2
     prompt_instructions: >-
-      Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to
-      reflect the completed task, and ensure all tests and compass check still pass.
+      Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to reflect the
+      completed task as delivered using the Consolidation Verification Context (never claim
+      "pendiente de mergear PR" / "pending PR merge" or contradict passing deterministic checks).
+      If a linked backlog source_key is provided, mark it [DONE] in docs/brain/backlog.md while
+      preserving its key comment. Ensure all tests and compass check still pass.
   - id: risk_gate
     kind: gate
     enabled: true

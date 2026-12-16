@@ -14,6 +14,7 @@ from typing import Any
 
 from compass_factory.core.acceptance import fingerprint, format_feedback, select_scenarios
 from compass_factory.core.acceptance_gate import AcceptanceGate, needs_operator, public_criteria
+from compass_factory.core.backlog_markdown import parse_backlog_markdown
 from compass_factory.core.base_red import (
     build_base_red_test_command,
     classify_base_red_result,
@@ -53,6 +54,7 @@ from compass_factory.core.models import (
     BaseRedStatus,
     CriteriaContract,
     DeliveryEffectsSummary,
+    DiscoveryStatus,
     EvidenceArtifact,
     FactoryConfig,
     HumanDecisionPrompt,
@@ -104,6 +106,7 @@ from compass_factory.core.verification import (
     deserialize_verification_evidence,
     diff_snapshot_changed_paths,
     format_auditor_verification_context,
+    format_consolidate_verification_context,
     format_evidence_compact_summary,
     format_exception_report,
     format_pr_evidence_markdown,
@@ -268,7 +271,11 @@ def build_stage_prompt(
     elif stage.id == "consolidate":
         lines.append(
             "Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) to "
-            "reflect the completed task, and ensure all tests and compass check still pass."
+            "reflect the completed task as delivered using the Consolidation Verification Context "
+            "(never claim 'pendiente de mergear PR' / 'pending PR merge' or contradict passing "
+            "deterministic checks). If a linked backlog source_key is provided, mark it [DONE] "
+            "in docs/brain/backlog.md while preserving its key comment. Ensure all tests and "
+            "compass check still pass."
         )
 
     if decision_gate:
@@ -379,6 +386,96 @@ def _summarize_text(text: str, limit: int = 400) -> str | None:
     if len(stripped) <= limit:
         return stripped
     return f"{stripped[:limit]}..."
+
+
+_BACKLOG_HTML_KEY_RE = re.compile(r"<!--\s*key\s*:\s*([a-zA-Z0-9._-]+)\s*-->")
+_BACKLOG_FIELD_KEY_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?(?:Source\s*Key|source_key)\s*[:=]\s*`?([a-zA-Z0-9._-]+)`?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _extract_candidate_backlog_keys(context_brief: str | None) -> list[str]:
+    if not context_brief:
+        return []
+    seen: list[str] = []
+    for pattern in (_BACKLOG_HTML_KEY_RE, _BACKLOG_FIELD_KEY_RE):
+        for match in pattern.finditer(context_brief):
+            key = match.group(1).strip()
+            if key and key not in seen:
+                seen.append(key)
+    return seen
+
+
+def _resolve_consolidate_backlog_link_for_task(
+    store: TaskStorePort,
+    task: TaskRecord,
+    worktree_path: Path,
+) -> tuple[str | None, str | None]:
+    backlog_file = worktree_path / "docs" / "brain" / "backlog.md"
+    if not backlog_file.is_file():
+        return None, None
+    try:
+        entries = parse_backlog_markdown(backlog_file.read_text(encoding="utf-8"))
+    except OSError:
+        return None, None
+    by_key = {entry.source_key: entry for entry in entries if entry.source_key}
+    if not by_key:
+        return None, None
+
+    candidates: list[tuple[str, str | None]] = []
+    backlog_items: list[Any] = []
+    list_backlog_fn = getattr(store, "list_backlog_items", None)
+    if callable(list_backlog_fn):
+        try:
+            backlog_items = list(list_backlog_fn(include_archived=True))
+            for item in backlog_items:
+                if getattr(item, "task_id", None) == task.task_id and getattr(
+                    item, "source_key", None
+                ):
+                    candidates.append((item.source_key, getattr(item, "title", None)))
+        except Exception:
+            backlog_items = []
+    list_sessions_fn = getattr(store, "list_discovery_sessions", None)
+    if callable(list_sessions_fn):
+        try:
+            try:
+                sessions = list_sessions_fn(status=DiscoveryStatus.CONFIRMED, limit=1000)
+            except TypeError:
+                sessions = list_sessions_fn()
+            items_by_id = {
+                getattr(item, "item_id", ""): item
+                for item in backlog_items
+                if getattr(item, "item_id", None)
+            }
+            for sess in sessions:
+                if getattr(sess, "created_task_id", None) != task.task_id:
+                    continue
+                linked_item_id = getattr(sess, "backlog_item_id", None)
+                if not linked_item_id:
+                    continue
+                linked_item = items_by_id.get(linked_item_id)
+                if linked_item is None:
+                    get_item_fn = getattr(store, "get_backlog_item", None)
+                    if callable(get_item_fn):
+                        try:
+                            linked_item = get_item_fn(linked_item_id)
+                        except Exception:
+                            linked_item = None
+                if linked_item is not None and getattr(linked_item, "source_key", None):
+                    candidates.append(
+                        (linked_item.source_key, getattr(linked_item, "title", None))
+                    )
+        except Exception:
+            pass
+    for key in _extract_candidate_backlog_keys(task.context_brief):
+        candidates.append((key, None))
+
+    for key, title in candidates:
+        if key in by_key:
+            entry = by_key[key]
+            return key, entry.title or title
+    return None, None
 
 
 class SddPipelineOrchestrator:
@@ -2203,6 +2300,19 @@ class SddPipelineOrchestrator:
                 f"{base_verification_ctx}\n\n{test_diff_ctx}"
                 if test_diff_ctx
                 else base_verification_ctx
+            )
+        elif stage.id == "consolidate":
+            fresh_task = self._store.get_task(task.task_id) or task
+            latest_evidence = self._load_task_evidence(fresh_task)
+            linked_source_key, linked_title = _resolve_consolidate_backlog_link_for_task(
+                self._store,
+                fresh_task,
+                worktree_path,
+            )
+            verification_context = format_consolidate_verification_context(
+                latest_evidence,
+                backlog_source_key=linked_source_key,
+                backlog_item_title=linked_title,
             )
 
         active_scenarios = active_acceptance_scenarios(config.acceptance)

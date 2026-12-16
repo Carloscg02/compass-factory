@@ -151,6 +151,17 @@ def sync(sha):
     run("git", "merge", "--quiet", "--ff-only", sha)
     if run("git", "rev-parse", "HEAD") != sha:
         raise RuntimeError("Local master is not at the approved revision")
+    backlog_md = REPO / "docs/brain/backlog.md"
+    factory_bin = CURRENT / ".venv/bin/factory"
+    global_cfg = HOME / "factory.yaml"
+    if backlog_md.is_file() and DB.is_file() and factory_bin.is_file():
+        cmd = [str(factory_bin), "backlog", "import", "--repo", str(REPO), "--db", str(DB)]
+        if global_cfg.is_file():
+            cmd.extend(["--global-config", str(global_cfg)])
+        try:
+            print(run(*cmd, cwd=REPO))
+        except Exception as exc:
+            print(f"Backlog refresh skipped: {exc}")
 
 
 def switch(sha):

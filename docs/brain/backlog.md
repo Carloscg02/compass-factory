@@ -18,40 +18,16 @@ Ejecutar `git fetch` + `ff-only` de forma segura (cuando el árbol local esté l
 <!-- key: merge-automatico-aprobar-pr-pwa -->
 Implementado en Spec 26 (`26-merge-automatico-aprobar-pr-pwa`, auditada `APPROVED` en Neon): `DeliveryConfig.merge_on_human_approval` (default `False`), merge directo `gh pr merge` con fallback acotado a `--auto` si hay checks requeridos pendientes (propagando conflictos/errores como `PrDeliveryError`), overrides por superficie en PWA `kband` (`Aprobar y mergear` / `Solo aprobar`), Telegram (`approve_merge:` / `approve_only:` / `/approve --merge|--no-merge` / `/approve_merge`), CLI (`factory approve --merge/--no-merge`), REST `POST /api/tasks/{id}/approve` (`merge`) y sincronización inmediata del backlog a `DONE` (`BacklogService.sync_task_status`), bloqueando cualquier merge en checkpoints intermedios (`pause_after_spec`).
 
-### [P1] Sincronizar contexto vivo entre consolidate, Discovery y Backlog SQLite [OPEN]
+### [P1] Sincronizar contexto vivo entre consolidate, Discovery y Backlog SQLite [DONE]
 <!-- key: sincronizacion-contexto-discovery-backlog-consolidate -->
-**Siguiente paso 1 (antes de empezar el Bloque 3)** · Resolver de raíz los desfases de contexto observados tras el merge de la Spec 27 (`task-d2625d329a`, PR #5 `ded4056`, sesión `disc-e3604ffb`) y la Spec 28 (`task-3065536067`):
-- *(Nota: la preservación de `evidence_stale=false` y capturas cuando `consolidate` solo toca docs en `docs/brain/**` u `odd/**` ya quedó corregida en `master`).*
-- **Lo pendiente en esta tarea**:
-  1. En ODD (`compass-odd`), `consolidate` corre **antes** de `risk_gate`/merge y redacta `handoff.md` como «pendiente de merge» o contradiciendo un `verify` ya verde en `docker_checker` (y sin marcar `[DONE]` en `docs/brain/backlog.md`), dejando prosa obsoleta una vez fusionada la PR.
-  2. `DiscoveryService` lee `handoff.md` sin recibir la verdad viva de `tasks`/`backlog_items` en `factory.db` ni el `git log` reciente de `origin/master`, por lo que llega a afirmar que una PR ya fusionada sigue pendiente de merge.
-  3. `BacklogService.import_from_markdown` es *insert-only* (`skipped_existing` ignora ítems ya existentes) y no se refresca tras promocionar código en producción (`deploy/README.md` / `scripts/promote.py`), dejando títulos, descripciones y estados `[DONE]` desfasados en SQLite respecto a `docs/brain/backlog.md`.
-
-**Contexto técnico y costuras de lanzamiento (`compass-odd` / SDD)**:
-- **Capas afectadas**: `src/compass_factory/workflows/compass-odd.yaml` (instrucciones de etapa `consolidate`), `src/compass_factory/core/orchestrator.py` (inyección de resumen compacto de `VerificationEvidence` de `verify` y referencia de backlog si existe, sin reabrir etapas previas del Auditor), `src/compass_factory/ports/worktree_manager.py` y `src/compass_factory/adapters/git_worktree.py` (lectura read-only acotada de últimos commits `git log` en el repo), `src/compass_factory/core/discovery.py` (`DiscoveryService` / `build_discovery_prompt` para inyectar contexto vivo compacto read-only de `factory.db` y `git log`), `src/compass_factory/core/backlog.py` (`BacklogService.import_from_markdown`), `src/compass_factory/cli.py` (`factory backlog import`), `src/compass_factory/adapters/web_api.py` (`POST /api/backlog/import`) y documentación/hook seguro post-promote (`deploy/README.md` / `scripts/promote.py` si aplica).
-- **Restricciones**: 0 llamadas LLM adicionales; 100 % retrocompatibilidad con `factory.db`, recibos y sesiones existentes; respetar arquitectura hexagonal (`Zero Personal Hardcoding`); nunca sobrescribir ni perder `item_id`, `task_id` histórico o ítems con tarea activa (`QUEUED`/`RUNNING`/`AWAITING_APPROVAL`) o en `IN_DISCOVERY`.
-
-**Criterios observables**:
-- **CA-1 · Consolidación post-verify sin afirmaciones pre-merge obsoletas**
-  - **Criterio**: En `compass-odd.yaml` y `core/orchestrator.py`, la etapa `consolidate` recibe el resumen compacto de `VerificationEvidence` (resultado real de `verify`/`docker_checker`) y redacta `handoff.md` reflejando el cambio como entregado (sin afirmar «pendiente de mergear PR» ni contradecir `verify` verde), marcando `[DONE]` en `docs/brain/backlog.md` si el brief/contexto enlaza un `source_key` existente.
-  - **Vehículo**: `new-seam-test` (`tests/test_consolidate_and_discovery_context.py`)
-  - **Esencial**: `sí`
-- **CA-2 · Verdad viva en `DiscoveryService` desde `factory.db` y `git log` (0 LLM extra)**
-  - **Criterio**: `DiscoveryService` inyecta en `build_discovery_prompt` un bloque compacto y acotado read-only con los últimos commits de `origin/master` (`git log`) y el estado reciente de `tasks` y `backlog_items` de `factory.db` para ese repositorio, instruyendo explícitamente a priorizar esos hechos vivos sobre prosa potencialmente desfasada de `handoff.md` y manteniendo 0 llamadas LLM adicionales.
-  - **Vehículo**: `new-seam-test` (`tests/test_consolidate_and_discovery_context.py`, `tests/test_discovery_service.py`)
-  - **Esencial**: `sí`
-- **CA-3 · Refresco idempotente y seguro en `BacklogService.import_from_markdown`**
-  - **Criterio**: `BacklogService.import_from_markdown` (expuesto por `factory backlog import` y `POST /api/backlog/import`) actualiza de forma segura `title`, `details_md`, `priority`, `parent_id` y `status` de ítems existentes emparejados por `source_key` preservando `item_id` y `task_id` históricos, sin duplicar filas y omitiendo cambios de estado sobre ítems vinculados a una tarea activa (`QUEUED`, `RUNNING`, `AWAITING_APPROVAL`) o sesión `IN_DISCOVERY` activa.
-  - **Vehículo**: `new-seam-test` (`tests/test_backlog_store_and_service.py`, `tests/test_web_api_backlog.py`)
-  - **Esencial**: `sí`
-- **CA-4 · Integridad hexagonal y cero regresiones**
-  - **Criterio**: Las suites completas `pytest -q`, `ruff check src tests` y `compass check` pasan sin errores, sin dependencias de infraestructura en `core/` ni rutas o datos personales hardcodeados (`Zero Personal Hardcoding`).
-  - **Vehículo**: `existing-test` (`pytest -q`, `ruff check src tests`, `compass check`)
-  - **Esencial**: `sí`
+Implementado en [`task-3267b81ade`](../../odd/tasks/task-3267b81ade.md):
+- **Consolidación grounded (`consolidate`)**: `format_consolidate_verification_context` en `core/verification.py`, `_resolve_consolidate_backlog_link_for_task` en `core/orchestrator.py` (incluyendo enlaces desde sesiones Discovery `CONFIRMED`) e instrucciones actualizadas en `compass-odd.yaml` y `sdd.yaml` para redactar `handoff.md` (`<= 30` líneas) como entregado sin afirmaciones pre-merge ni contradicciones con `verify` verde y marcar `[DONE]` el `source_key` vinculado en `docs/brain/backlog.md`.
+- **Verdad viva en `DiscoveryService` (0 LLM extra)**: `RecentCommitsResult` / `WorktreeManagerPort.list_recent_commits` en `adapters/git_worktree.py`, consultas filtradas por `repo_path` y ordenadas por `updated_at DESC` en `adapters/sqlite_store.py`, y bloque `live_context` con presupuestos independientes en `core/discovery.py` priorizando hechos de `git log` y `factory.db` sobre prosa desfasada de `handoff.md`.
+- **Refresco idempotente y seguro del Backlog SQLite**: `BacklogService.import_from_markdown` (`BacklogImportReport.updated`) y `update_backlog_item_from_import` transaccional en SQLite actualizan `title`, `details_md`, `priority`, `parent_id` y `status` emparejados por `source_key` preservando `item_id`/`task_id`, consolidando alias del mismo `repo_path` y protegiendo estados con trabajo activo (`QUEUED`, `RUNNING`, `PAUSED_COOLDOWN`, `AWAITING_APPROVAL`), sesiones `ACTIVE` o tareas `COMPLETED`; refresco post-sync no fatal añadido en `scripts/release.py` y documentado en [`deploy/README.md`](../../deploy/README.md). Ver [Discovery](modules/prespec-discovery-session.md#4-contexto-vivo-read-only-factorydb--git-log), [Backlog](modules/backlog-management.md) y [Verificación](modules/verification-harness-and-evidence-loop.md#5-contexto-de-verificación-en-consolidate).
 
 ### [P1] Aprobación comprensible y tarjeta de decisión humana en kband [OPEN]
 <!-- key: aprobacion-comprensible-tarjeta-decision-kband -->
-**Siguiente paso 2 (antes de empezar el Bloque 3; encadenar tras `sincronizacion-contexto-discovery-backlog-consolidate`)** · Hacer comprensible desde el móvil qué cambió exactamente, por qué se detuvo en `risk_gate`, cómo dictaminó el Auditor cualquier aviso de tests y qué demuestran las evidencias y capturas antes de pulsar *Aprobar y mergear*.
+**Siguiente paso inmediato (antes de empezar el Bloque 3)** · Hacer comprensible desde el móvil qué cambió exactamente, por qué se detuvo en `risk_gate`, cómo dictaminó el Auditor cualquier aviso de tests y qué demuestran las evidencias y capturas antes de pulsar *Aprobar y mergear*.
 
 **Problema observado en producción (`task-3065536067` / Spec 28)**:
 - En `AttentionBlock`, al llegar a `risk_gate` solo aparece *«Checkpoint de aprobación en etapa `risk_gate`»* junto a los botones de acción, sin un resumen legible de qué se construyó, por qué saltó el gate ni la captura móvil verificada a la vista.

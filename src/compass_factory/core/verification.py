@@ -625,6 +625,48 @@ def format_auditor_verification_context(
     return "\n".join(lines)
 
 
+def format_consolidate_verification_context(
+    evidence: VerificationEvidence | None,
+    *,
+    backlog_source_key: str | None = None,
+    backlog_item_title: str | None = None,
+) -> str:
+    """Format a compact verification + backlog sync context for the consolidate stage."""
+    lines = [
+        "Consolidation Verification Context:",
+        f"Summary: {format_evidence_compact_summary(evidence)}",
+    ]
+    if evidence is not None and evidence.checks:
+        lines.append(f"Executed Checks (stage: {evidence.stage_id}):")
+        for check in evidence.checks:
+            status_label = "PASS" if check.passed else "FAIL"
+            lines.append(
+                f"- [{status_label}] `{check.command}` "
+                f"(exit_code={check.exit_code}, duration={check.duration_sec:.2f}s)"
+            )
+    else:
+        lines.append("Executed Checks: none recorded yet.")
+
+    if evidence is not None and evidence.evidence_stale:
+        lines.append("Warning: Verification receipt is marked stale.")
+
+    lines.append(
+        "Handoff Rule: Write docs/brain/handoff.md (<= 30 lines) reflecting this change as already "
+        "delivered/completed based strictly on the verified checks above. NEVER write "
+        "'pendiente de mergear PR' / 'pending PR merge' or pre-merge caveats, and NEVER contradict "
+        "passing verify/docker_checker checks."
+    )
+    cleaned_key = backlog_source_key.strip() if backlog_source_key else ""
+    if cleaned_key:
+        title_note = f" ({backlog_item_title.strip()})" if backlog_item_title else ""
+        lines.append(
+            f"Backlog Sync Rule: Linked item `source_key={cleaned_key}`{title_note}. "
+            f"Mark its heading as [DONE] in docs/brain/backlog.md while preserving "
+            f"`<!-- key: {cleaned_key} -->`."
+        )
+    return "\n".join(lines)
+
+
 def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
     """Render a structured ## Verification Evidence Markdown section for Pull Request bodies."""
     if evidence is None:

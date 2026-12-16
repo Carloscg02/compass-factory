@@ -272,3 +272,70 @@ def test_missing_js_rolls_back_even_when_real_http_returns_200(
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_sync_refreshes_backlog_after_fast_forward_non_fatally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "docs" / "brain").mkdir(parents=True)
+    (repo / "docs" / "brain" / "backlog.md").write_text("# Backlog\n", encoding="utf-8")
+    current = tmp_path / "current"
+    factory_bin = current / ".venv" / "bin" / "factory"
+    factory_bin.parent.mkdir(parents=True)
+    factory_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    db = tmp_path / "factory.db"
+    db.write_text("", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    global_cfg = home / "factory.yaml"
+    global_cfg.write_text("web: {}\n", encoding="utf-8")
+
+    monkeypatch.setattr(release, "HOME", home)
+    monkeypatch.setattr(release, "REPO", repo)
+    monkeypatch.setattr(release, "CURRENT", current)
+    monkeypatch.setattr(release, "DB", db)
+
+    calls: list[tuple[tuple[str, ...], Path]] = []
+
+    def fake_run(*args: object, cwd: Path = repo, **_kwargs: object) -> str:
+        str_args = tuple(str(a) for a in args)
+        calls.append((str_args, cwd))
+        if str_args[:3] == ("git", "branch", "--show-current"):
+            return "master"
+        if str_args[:2] == ("git", "status"):
+            return ""
+        if str_args[:2] == ("git", "merge"):
+            return ""
+        if str_args[:2] == ("git", "rev-parse"):
+            return CANDIDATE
+        if str_args[0] == str(factory_bin):
+            return "Imported 0 item(s) and updated 1 item(s)"
+        raise AssertionError(f"Unexpected call: {str_args}")
+
+    monkeypatch.setattr(release, "run", fake_run)
+    release.sync(CANDIDATE)
+
+    backlog_calls = [c for c, _ in calls if c[0] == str(factory_bin)]
+    assert len(backlog_calls) == 1
+    assert backlog_calls[0] == (
+        str(factory_bin),
+        "backlog",
+        "import",
+        "--repo",
+        str(repo),
+        "--db",
+        str(db),
+        "--global-config",
+        str(global_cfg),
+    )
+
+    # Failure in backlog import must not abort release sync
+    def failing_backlog_run(*args: object, cwd: Path = repo, **_kwargs: object) -> str:
+        str_args = tuple(str(a) for a in args)
+        if str_args[0] == str(factory_bin):
+            raise subprocess.CalledProcessError(1, str_args)
+        return fake_run(*args, cwd=cwd)
+
+    monkeypatch.setattr(release, "run", failing_backlog_run)
+    release.sync(CANDIDATE)

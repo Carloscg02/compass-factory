@@ -75,7 +75,10 @@ stages:
     prompt_instructions: >-
       Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) and any affected
       docs/brain/index.md or module doc to keep the Compass project brain aligned after this ODD task.
-      Ensure all tests and compass check still pass.
+      Use the Consolidation Verification Context as ground truth: write docs/brain/handoff.md as already
+      delivered (never claim "pendiente de mergear PR" / "pending PR merge" or contradict passing
+      verify/docker_checker checks). If a linked backlog source_key is provided, mark that item [DONE]
+      in docs/brain/backlog.md while preserving its key comment. Ensure all tests and compass check still pass.
   - id: risk_gate
     kind: gate
     enabled: true

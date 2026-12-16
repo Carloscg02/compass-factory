@@ -57,8 +57,11 @@ class TaskStorePort(Protocol):
         self,
         status: TaskStatus | None = None,
         limit: int = 50,
+        *,
+        repo_path: str | None = None,
+        order_by_updated: bool = False,
     ) -> list[TaskRecord]:
-        """List tasks optionally filtered by TaskStatus."""
+        """List tasks optionally filtered by TaskStatus and/or repo_path."""
         ...
 
     def transition_task(

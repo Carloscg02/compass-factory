@@ -22,6 +22,8 @@ from compass_factory.core.decision_gate import sanitize_mobile_links
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import (
     BacklogItemKind,
+    BacklogItemRecord,
+    BacklogItemStatus,
     BacklogPriority,
     BacklogSplitProposal,
     DiscoverySessionRecord,
@@ -53,7 +55,11 @@ from compass_factory.ports.agent_runner import AgentRunnerPort
 from compass_factory.ports.discovery_store import DiscoveryStorePort
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.operational_context import OperationalProbePort
-from compass_factory.ports.worktree_manager import WorktreeManagerPort, WorktreeSyncError
+from compass_factory.ports.worktree_manager import (
+    WorktreeError,
+    WorktreeManagerPort,
+    WorktreeSyncError,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -92,6 +98,7 @@ def build_discovery_prompt(
     extra_prompt_instructions: str | None = None,
     operational_context: str | None = None,
     available_invariants: str | None = None,
+    live_context: str | None = None,
 ) -> str:
     """Build a read-only conversational discovery prompt tailored for mobile review."""
     lines = [
@@ -142,6 +149,8 @@ def build_discovery_prompt(
         lines.extend(["", available_invariants.strip()])
     if operational_context and operational_context.strip():
         lines.extend(["", operational_context.strip()])
+    if live_context and live_context.strip():
+        lines.extend(["", live_context.strip()])
     lines.extend(["", f"Initial Idea:\n{initial_idea.strip()}"])
     if turns:
         lines.extend(["", "Conversation History:"])
@@ -493,11 +502,211 @@ class DiscoveryService:
         except WorktreeSyncError as exc:
             _logger.warning("Discovery git sync skipped for '%s': %s", repo_path, exc)
 
+    def _build_live_context_block(
+        self,
+        *,
+        repo_path: Path,
+        repo_alias: str,
+        config: FactoryConfig,
+    ) -> str:
+        """Build a bounded read-only live ground-truth block from git log and factory.db."""
+        resolved_repo = repo_path.resolve()
+
+        def _same_repo(candidate: str) -> bool:
+            if not candidate.strip():
+                return False
+            try:
+                return Path(candidate).resolve() == resolved_repo
+            except OSError:
+                return candidate.strip().rstrip("/") == str(repo_path).rstrip("/")
+
+        def _clip(text: str, limit: int = 80) -> str:
+            cleaned = " ".join(text.split())
+            if len(cleaned) <= limit:
+                return cleaned
+            return f"{cleaned[: limit - 3].rstrip()}..."
+
+        def _render_bounded_section(
+            title: str,
+            entries: list[str],
+            *,
+            budget_chars: int,
+            total_count: int,
+        ) -> str:
+            section_lines = [title]
+            if not entries:
+                section_lines.append("- (none)")
+                return "\n".join(section_lines)
+            used = len(title)
+            shown = 0
+            for idx, entry in enumerate(entries):
+                line = f"- {entry}"
+                has_more = idx < len(entries) - 1 or total_count > len(entries)
+                reserve = 26 if has_more else 0
+                if used + 1 + len(line) + reserve > budget_chars:
+                    if shown == 0:
+                        allowed = max(24, budget_chars - used - reserve - 1)
+                        line = _clip(line, allowed)
+                        section_lines.append(line)
+                        used += 1 + len(line)
+                        shown += 1
+                    else:
+                        break
+                else:
+                    section_lines.append(line)
+                    used += 1 + len(line)
+                    shown += 1
+            remaining = total_count - shown
+            if remaining > 0 and used + 22 <= budget_chars:
+                section_lines.append(f"- ... (+{remaining} more)")
+            return "\n".join(section_lines)
+
+        sections = [
+            "\n".join(
+                [
+                    "Live Repository & Factory Ground Truth (Read-Only):",
+                    (
+                        "Priority Rule: Treat these live git commits and factory.db records "
+                        "(tasks, backlog_items) as ground truth over potentially stale prose in "
+                        "docs/brain/handoff.md (if a task is COMPLETED in factory.db, do not claim "
+                        "it is still running/pending execution; treat a PR or change as merged "
+                        "only when its commit appears in git log)."
+                    ),
+                ]
+            )
+        ]
+
+        # 1. Recent commits (git log)
+        list_commits_fn = (
+            getattr(self._worktree_manager, "list_recent_commits", None)
+            if self._worktree_manager is not None
+            else None
+        )
+        if callable(list_commits_fn):
+            try:
+                commit_log = list_commits_fn(
+                    resolved_repo,
+                    remote=config.git_sync.remote,
+                    default_branch=config.git_sync.default_branch,
+                    limit=8,
+                )
+                clipped_commits = [_clip(c, 92) for c in commit_log.commits[:8]]
+                sections.append(
+                    _render_bounded_section(
+                        f"Recent Commits ({commit_log.target_ref}):",
+                        clipped_commits,
+                        budget_chars=720,
+                        total_count=len(commit_log.commits),
+                    )
+                )
+            except (WorktreeError, OSError):
+                sections.append("Recent Commits: unavailable")
+
+        # 2. Recent tasks from factory.db for this repository (filtered & sorted before limit)
+        list_tasks_fn = getattr(self._store, "list_tasks", None)
+        if callable(list_tasks_fn):
+            try:
+                try:
+                    raw_tasks = list_tasks_fn(
+                        limit=100,
+                        repo_path=str(repo_path),
+                        order_by_updated=True,
+                    )
+                except TypeError:
+                    raw_tasks = list_tasks_fn(limit=100)
+                repo_tasks = sorted(
+                    (t for t in raw_tasks if _same_repo(t.repo_path)),
+                    key=lambda t: (t.updated_at, t.created_at),
+                    reverse=True,
+                )
+                task_entries: list[str] = []
+                for task in repo_tasks[:8]:
+                    pr_part = f" pr={_clip(task.pr_url, 48)}" if task.pr_url else ""
+                    task_entries.append(
+                        f"{task.task_id} [{task.status.value}] stage={task.current_stage}"
+                        f'{pr_part} "{_clip(task.title, 60)}"'
+                    )
+                sections.append(
+                    _render_bounded_section(
+                        "Recent Factory Tasks (factory.db):",
+                        task_entries,
+                        budget_chars=850,
+                        total_count=len(repo_tasks),
+                    )
+                )
+            except Exception:
+                pass
+
+        # 3. Backlog items from factory.db for this repository (ordered by updated_at DESC)
+        list_backlog_fn = getattr(self._store, "list_backlog_items", None)
+        if callable(list_backlog_fn):
+            try:
+                try:
+                    all_items = list_backlog_fn(include_archived=False, order_by_updated=True)
+                except TypeError:
+                    all_items = list_backlog_fn(include_archived=False)
+                repo_items = [
+                    item
+                    for item in all_items
+                    if (
+                        _same_repo(item.repo_path)
+                        if item.repo_path.strip()
+                        else item.repo_alias == repo_alias
+                    )
+                ]
+                active_items = sorted(
+                    (item for item in repo_items if item.status != BacklogItemStatus.DONE),
+                    key=lambda item: (item.updated_at, item.created_at),
+                    reverse=True,
+                )
+                done_items = sorted(
+                    (item for item in repo_items if item.status == BacklogItemStatus.DONE),
+                    key=lambda item: (item.updated_at, item.created_at),
+                    reverse=True,
+                )
+                selected_pool: list[BacklogItemRecord] = []
+                selected_pool.extend(active_items[:8])
+                selected_pool.extend(done_items[:4])
+                if len(selected_pool) < 12:
+                    extra_needed = 12 - len(selected_pool)
+                    seen_ids = {item.item_id for item in selected_pool}
+                    remaining_ordered = sorted(
+                        (item for item in repo_items if item.item_id not in seen_ids),
+                        key=lambda item: (item.updated_at, item.created_at),
+                        reverse=True,
+                    )
+                    selected_pool.extend(remaining_ordered[:extra_needed])
+                selected = sorted(
+                    selected_pool,
+                    key=lambda item: (item.updated_at, item.created_at),
+                    reverse=True,
+                )[:12]
+                backlog_entries: list[str] = []
+                for item in selected:
+                    key_part = f" key={item.source_key}" if item.source_key else ""
+                    task_part = f" task={item.task_id}" if item.task_id else ""
+                    backlog_entries.append(
+                        f"[{item.status.value}] [{item.priority.value}] "
+                        f"({item.kind.value}){key_part}{task_part} {_clip(item.title, 60)}"
+                    )
+                sections.append(
+                    _render_bounded_section(
+                        "Backlog Items (factory.db):",
+                        backlog_entries,
+                        budget_chars=850,
+                        total_count=len(repo_items),
+                    )
+                )
+            except Exception:
+                pass
+
+        return "\n".join(sections)
+
     def _run_read_only_turn(
         self,
         *,
         repo_path: Path,
-        prompt: str,
+        prompt: str | Callable[[], str],
         config: FactoryConfig,
         guard_fn: Callable[[], None] | None = None,
         sync_with_remote: bool = False,
@@ -510,6 +719,7 @@ class DiscoveryService:
                 guard_fn()
             if sync_with_remote:
                 self._sync_repo_before_turn(repo_path, config)
+            resolved_prompt = prompt() if callable(prompt) else prompt
             snapshot: WorktreeSnapshot | None = (
                 self._worktree_manager.capture_snapshot(repo_path)
                 if self._worktree_manager is not None
@@ -520,7 +730,7 @@ class DiscoveryService:
                 result = runner.run(
                     RunRequest(
                         workspace_dir=repo_path,
-                        prompt=prompt,
+                        prompt=resolved_prompt,
                         model=model,
                         timeout_sec=config.timeouts.agent_timeout_sec,
                         read_only=True,
@@ -619,19 +829,23 @@ class DiscoveryService:
         invariants_prompt = format_discovery_invariants_context(
             active_acceptance_scenarios(config.acceptance)
         )
-        prompt = build_discovery_prompt(
-            repo_path=resolved_repo,
-            initial_idea=cleaned_idea,
-            turns=(),
-            user_message=cleaned_idea,
-            extra_prompt_instructions=extra_prompt_instructions,
-            operational_context=ops_prompt,
-            available_invariants=invariants_prompt,
-        )
         try:
             result = self._run_read_only_turn(
                 repo_path=resolved_repo,
-                prompt=prompt,
+                prompt=lambda: build_discovery_prompt(
+                    repo_path=resolved_repo,
+                    initial_idea=cleaned_idea,
+                    turns=(),
+                    user_message=cleaned_idea,
+                    extra_prompt_instructions=extra_prompt_instructions,
+                    operational_context=ops_prompt,
+                    available_invariants=invariants_prompt,
+                    live_context=self._build_live_context_block(
+                        repo_path=resolved_repo,
+                        repo_alias=repo_alias,
+                        config=config,
+                    ),
+                ),
                 config=config,
                 sync_with_remote=True,
             )
@@ -732,19 +946,23 @@ class DiscoveryService:
         invariants_prompt = format_discovery_invariants_context(
             active_acceptance_scenarios(config.acceptance)
         )
-        prompt = build_discovery_prompt(
-            repo_path=repo_path,
-            initial_idea=session.initial_idea,
-            turns=session.turns,
-            user_message=cleaned_msg,
-            extra_prompt_instructions=self._resolve_session_extra_instructions(session),
-            operational_context=ops_prompt,
-            available_invariants=invariants_prompt,
-        )
         try:
             result = self._run_read_only_turn(
                 repo_path=repo_path,
-                prompt=prompt,
+                prompt=lambda: build_discovery_prompt(
+                    repo_path=repo_path,
+                    initial_idea=session.initial_idea,
+                    turns=session.turns,
+                    user_message=cleaned_msg,
+                    extra_prompt_instructions=self._resolve_session_extra_instructions(session),
+                    operational_context=ops_prompt,
+                    available_invariants=invariants_prompt,
+                    live_context=self._build_live_context_block(
+                        repo_path=repo_path,
+                        repo_alias=session.repo_alias,
+                        config=config,
+                    ),
+                ),
                 config=config,
                 sync_with_remote=True,
             )

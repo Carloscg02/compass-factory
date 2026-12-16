@@ -63,3 +63,11 @@ Cuando una etapa con `test_cmd` supera sus comprobaciones, [el orquestador](../.
 Sin tests cambiados elegibles o si fallan las comprobaciones ordinarias, el orquestador omite el recibo. `VerificationEvidence.base_red` es opcional en el JSON existente de SQLite y en la API. Los recibos históricos siguen siendo válidos. La PR y la pestaña **Evidencias** de [kband](../../../web/src/features/evidence/BaseRedReceipt.tsx) muestran Base-Red en una sección independiente cuando existe.
 
 Las pruebas de referencia son `test_base_red_audit.py`, `test_criteria_integration.py`, `test_verification_core.py` y `test_web_api.py`, junto con Vitest para `BaseRedReceipt` y `EvidenceTab` y la captura móvil `base-red-movil` en `smoke-real.spec.ts`.
+
+## 5. Contexto de verificación en `consolidate`
+
+Ampliado en [`task-3267b81ade`](../../../odd/tasks/task-3267b81ade.md) para mantener alineado el cierre documental sin añadir llamadas LLM ni exponer el bloque *Skeptic* ni `test_diff` propios del Auditor:
+
+- `format_consolidate_verification_context` (`core/verification.py`) genera un bloque compacto con el resumen y resultado real de los checks ejecutados en `verify`/`check` más la regla de cierre de `docs/brain/handoff.md` (`<= 30` líneas, redactado como entregado sin afirmaciones pre-merge obsoletas ni contradicciones con checks en verde).
+- `_resolve_consolidate_backlog_link_for_task` (`core/orchestrator.py`) resuelve el `source_key` vinculado a la tarea (desde `backlog_items` o sesiones Discovery `CONFIRMED` por `created_task_id`) y lo añade a las instrucciones de `consolidate` en `compass-odd.yaml` y `sdd.yaml` para marcar el ítem `[DONE]` en `docs/brain/backlog.md` preservando su comentario `<!-- key: ... -->`.
+- La edición exclusiva de Markdown bajo `docs/brain/` (salvo `architecture.md` y `decisions/`) u `odd/` preserva `evidence_stale=false` y las capturas vigentes (`is_docs_only_consolidation_paths`). Cobertura en `tests/test_consolidate_and_discovery_context.py`.

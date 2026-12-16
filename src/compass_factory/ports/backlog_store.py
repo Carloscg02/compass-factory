@@ -54,8 +54,9 @@ class BacklogStorePort(Protocol):
         kind: BacklogItemKind | None = None,
         parent_id: str | None = None,
         include_archived: bool = False,
+        order_by_updated: bool = False,
     ) -> list[BacklogItemRecord]:
-        """List backlog items ordered by position, priority, and creation time."""
+        """List backlog items ordered by position/priority or most recently updated."""
         ...
 
     def update_backlog_item(
@@ -87,4 +88,24 @@ class BacklogStorePort(Protocol):
         source_key: str,
     ) -> BacklogItemRecord | None:
         """Fetch a backlog item by (repo_alias, source_key) or return None."""
+        ...
+
+    def update_backlog_item_from_import(
+        self,
+        item_id: str,
+        *,
+        expected_repo_path: str,
+        repo_alias: str | _UnsetType = UNSET,
+        title: str | _UnsetType = UNSET,
+        details_md: str | _UnsetType = UNSET,
+        priority: BacklogPriority | _UnsetType = UNSET,
+        parent_id: str | None | _UnsetType = UNSET,
+        status: BacklogItemStatus | _UnsetType = UNSET,
+    ) -> tuple[BacklogItemRecord, bool]:
+        """Atomically refresh an imported backlog item inside one write transaction.
+
+        Checks repository path identity and active-work/completed-task status guards
+        on the latest stored row inside the same write transaction before persisting
+        changes. Returns ``(record, changed)``.
+        """
         ...
