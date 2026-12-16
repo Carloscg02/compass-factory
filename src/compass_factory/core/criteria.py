@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Collection, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from compass_factory.core.models import (
     AcceptanceConfig,
     AcceptanceCriterion,
     AcceptanceScenario,
     CriteriaContract,
+    VerificationCommands,
     VerificationVehicleKind,
 )
 
@@ -667,3 +669,156 @@ def format_criteria_prompt_context(
     if contract.auto_merge_veto_reason:
         lines.append(f"Gate Note: auto-merge vetoed ({contract.auto_merge_veto_reason}).")
     return "\n".join(lines)
+
+
+_BACKTICK_SPAN_RE = re.compile(r"`([^`\n]+)`")
+_PKG_MANAGERS = frozenset({"npm", "pnpm", "yarn"})
+_KNOWN_STANDALONE_CLIS = frozenset(
+    {"pytest", "ruff", "vitest", "playwright", "mypy", "bandit", "eslint", "tsc", "jest"}
+)
+_SCRIPT_ALIASES: dict[str, str] = {
+    "test": "vitest",
+    "test:e2e": "playwright",
+    "lint": "eslint",
+    "typecheck": "tsc",
+}
+
+
+def _split_shell_segments(command: str) -> list[str]:
+    return [seg.strip() for seg in re.split(r"\s*(?:&&|\|\||;)\s*", command) if seg.strip()]
+
+
+def _extract_segment_capabilities(segment: str) -> list[tuple[str, str]]:
+    """Extract canonical (capability_key, display_cmd) pairs from one command segment."""
+    try:
+        tokens = shlex.split(segment)
+    except ValueError:
+        tokens = segment.split()
+    idx = 0
+    if tokens and tokens[0] == "env":
+        idx += 1
+    while idx < len(tokens) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return []
+    tokens = tokens[idx:]
+    exe = PurePosixPath(tokens[0].replace("\\", "/")).name.lower()
+
+    if exe.startswith("python") and len(tokens) >= 3 and tokens[1] == "-m":
+        mod = tokens[2].lower()
+        if mod in _KNOWN_STANDALONE_CLIS:
+            return [(mod, segment)]
+        return []
+
+    if exe in _PKG_MANAGERS:
+        # e.g. npm --prefix web run check:tokens | pnpm test
+        run_idx = next((i for i, tok in enumerate(tokens[1:], 1) if tok == "run"), None)
+        if run_idx is not None and run_idx + 1 < len(tokens):
+            script = tokens[run_idx + 1].lower()
+            caps = [(f"npm:{script}", segment)]
+            if script in _SCRIPT_ALIASES:
+                caps.append((_SCRIPT_ALIASES[script], segment))
+            return caps
+        if len(tokens) >= 2 and tokens[1].lower() in {"test", "t"}:
+            return [("npm:test", segment), ("vitest", segment)]
+        return []
+
+    if exe == "npx" and len(tokens) >= 2:
+        tool = tokens[1].lower()
+        if tool in _KNOWN_STANDALONE_CLIS:
+            return [(tool, segment)]
+        return []
+
+    if exe == "compass" and len(tokens) >= 2 and tokens[1].lower() == "check":
+        return [("compass:check", segment)]
+
+    if exe in {"cargo", "go"} and len(tokens) >= 2 and tokens[1].lower() == "test":
+        return [(f"{exe}:test", segment)]
+
+    if exe in _KNOWN_STANDALONE_CLIS:
+        reverse_script = {v: f"npm:{k}" for k, v in _SCRIPT_ALIASES.items()}.get(exe)
+        caps = [(exe, segment)]
+        if reverse_script:
+            caps.append((reverse_script, segment))
+        return caps
+
+    return []
+
+
+def _collect_configured_command_strings(
+    command_config: VerificationCommands,
+    stage_commands: Sequence[str] | None,
+) -> list[str]:
+    entries = (
+        ["test_cmd", "lint_cmd", "extra_checks", "e2e_cmd"]
+        if stage_commands is None
+        else list(stage_commands)
+    )
+    resolved: list[str] = []
+    for entry in entries:
+        alias = entry.strip()
+        if not alias:
+            continue
+        if alias == "extra_checks":
+            for extra in command_config.extra_checks:
+                cleaned = extra.strip()
+                if cleaned and cleaned.upper() != "N/A":
+                    resolved.append(cleaned)
+            continue
+        attr_val = {
+            "test_cmd": command_config.test_cmd,
+            "lint_cmd": command_config.lint_cmd,
+            "e2e_cmd": command_config.e2e_cmd,
+            "worktree_setup_cmd": command_config.worktree_setup_cmd,
+        }.get(alias, alias)
+        cleaned = str(attr_val).strip()
+        if cleaned and cleaned.upper() != "N/A":
+            resolved.append(cleaned)
+    return resolved
+
+
+def audit_criteria_command_coverage(
+    contract: CriteriaContract,
+    command_config: VerificationCommands,
+    stage_commands: Sequence[str] | None = None,
+) -> CriteriaContract:
+    """Validate deterministically that commands cited by essential criteria are configured."""
+    if not contract.has_content:
+        return contract
+
+    configured_cmds = _collect_configured_command_strings(command_config, stage_commands)
+    covered_keys: set[str] = set()
+    for cmd_str in configured_cmds:
+        for seg in _split_shell_segments(cmd_str):
+            for cap_key, _disp in _extract_segment_capabilities(seg):
+                covered_keys.add(cap_key)
+
+    extra_issues: list[str] = []
+    for crit in contract.criteria:
+        if not crit.essential or crit.vehicle_kind is VerificationVehicleKind.MANUAL_ONLY:
+            continue
+        spans = _BACKTICK_SPAN_RE.findall(crit.criterion or "")
+        spans.extend(_BACKTICK_SPAN_RE.findall(crit.target or ""))
+        if crit.target and "`" not in crit.target:
+            spans.extend(part.strip() for part in crit.target.split(",") if part.strip())
+
+        for span in spans:
+            for seg in _split_shell_segments(span):
+                caps = _extract_segment_capabilities(seg)
+                if not caps:
+                    continue
+                if not any(cap_key in covered_keys for cap_key, _ in caps):
+                    extra_issues.append(
+                        f"{crit.id}: command '{seg}' required by essential criterion is not "
+                        "configured in deterministic verification commands."
+                    )
+
+    if not extra_issues:
+        return contract
+    merged_issues = _dedupe_preserve_order([*contract.validation_issues, *extra_issues])
+    return CriteriaContract(
+        criteria=contract.criteria,
+        pending_coverage=contract.pending_coverage,
+        validation_issues=merged_issues,
+        source_stage=contract.source_stage,
+    )

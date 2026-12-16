@@ -37,11 +37,24 @@ def test_select_candidate_test_files_excludes_deleted_and_non_tests() -> None:
 def test_build_base_red_test_command_targets_only_candidate_tests() -> None:
     cmd = build_base_red_test_command(
         "pytest -q",
-        ("tests/test_alpha.py", "tests/conftest.py", "web/tests/unit/foo.test.tsx"),
+        (
+            "tests/test_alpha.py",
+            "tests/alpha_test.py",
+            "tests/conftest.py",
+            "web/tests/fixtures/seed_receipts.py",
+            "tests/helpers/utils.py",
+            "web/tests/unit/foo.test.tsx",
+        ),
     )
-    assert cmd == "pytest -q tests/test_alpha.py"
+    assert cmd == "pytest -q tests/test_alpha.py tests/alpha_test.py"
 
-    assert build_base_red_test_command("pytest -q", ("tests/conftest.py",)) is None
+    assert (
+        build_base_red_test_command(
+            "pytest -q",
+            ("tests/conftest.py", "web/tests/fixtures/seed_receipts.py"),
+        )
+        is None
+    )
     assert build_base_red_test_command("N/A", ("tests/test_alpha.py",)) is None
 
     custom = build_base_red_test_command(

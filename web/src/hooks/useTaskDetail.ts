@@ -10,6 +10,7 @@ import {
   getTaskDiff,
   getTaskRetryPlan,
   parkTask,
+  resolveTask,
   retryTask,
 } from "@/api/endpoints";
 import { queryKeys } from "@/api/keys";
@@ -17,6 +18,7 @@ import type {
   CreateTaskBody,
   FeedbackBody,
   ParkTaskBody,
+  ResolveTaskBody,
   RetryTaskBody,
   TaskDetailResponse,
   TaskDiffResponse,
@@ -174,6 +176,21 @@ export function useParkTask(taskId: string) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.task(taskId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.retryPlan(taskId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
+    },
+  });
+}
+
+export function useResolveTask(taskId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ResolveTaskBody) => resolveTask(taskId, body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.task(taskId), updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.task(taskId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.retryPlan(taskId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metricsRoot });
     },
   });
 }

@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from compass_factory.adapters.file_digest import cached_digest
 from compass_factory.core.acceptance_gate import digest_entries
@@ -33,6 +34,39 @@ from compass_factory.ports.worktree_manager import WorktreeError, WorktreeSyncEr
 _SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _FACTORY_BRANCH_PREFIX = "refs/heads/factory/"
 _GIT_COMMIT_IDENTITY = ("-c", "user.name=Compass Factory", "-c", "user.email=factory@localhost")
+_SSH_SCP_REMOTE_RE = re.compile(r"^[^@/\s]+@([A-Za-z0-9.-]+):(.+)$")
+
+
+def _derive_commit_url(remote_url: str, commit_sha: str) -> str | None:
+    """Normalize a GitHub/GitLab HTTPS or SSH origin URL into a commit browse URL."""
+    raw = remote_url.strip()
+    if not raw:
+        return None
+    host = ""
+    path_part = ""
+    if "://" in raw:
+        parsed = urlsplit(raw)
+        if parsed.scheme.lower() not in {"https", "http", "ssh"}:
+            return None
+        host = (parsed.hostname or "").lower()
+        path_part = parsed.path.lstrip("/")
+    else:
+        scp_match = _SSH_SCP_REMOTE_RE.match(raw)
+        if not scp_match:
+            return None
+        host = scp_match.group(1).lower()
+        path_part = scp_match.group(2).lstrip("/")
+
+    clean_path = path_part.strip("/")
+    if clean_path.endswith(".git"):
+        clean_path = clean_path[:-4].rstrip("/")
+    if not host or "/" not in clean_path or any(ch.isspace() for ch in clean_path):
+        return None
+    if "github" in host:
+        return f"https://{host}/{clean_path}/commit/{commit_sha}"
+    if "gitlab" in host:
+        return f"https://{host}/{clean_path}/-/commit/{commit_sha}"
+    return None
 
 
 class WorktreeSetupError(WorktreeError):
@@ -1609,3 +1643,24 @@ class GitWorktreeManager:
             base_ref=head_sha,
             setup_executed=False,
         )
+
+    def resolve_commit_ref(
+        self,
+        repo_path: Path,
+        commit_ref: str,
+    ) -> tuple[str, str | None]:
+        """Verify commit_ref resolves to a Git commit SHA and optional browse URL."""
+        resolved_repo = _ensure_git_repo(repo_path)
+        cleaned = _validate_git_ref_token(commit_ref.strip(), "commit_ref")
+        proc = _run_git(resolved_repo, ["rev-parse", "--verify", f"{cleaned}^{{commit}}"])
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or proc.stdout.strip() or f"invalid ref {cleaned!r}"
+            raise WorktreeError(f"Unable to resolve Git commit {commit_ref!r}: {detail}")
+        full_sha = proc.stdout.strip()
+        remote_proc = _run_git(resolved_repo, ["remote", "get-url", "origin"])
+        commit_url = (
+            _derive_commit_url(remote_proc.stdout, full_sha)
+            if remote_proc.returncode == 0
+            else None
+        )
+        return full_sha, commit_url

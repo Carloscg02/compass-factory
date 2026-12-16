@@ -1187,6 +1187,78 @@ class SqliteTaskStore:
             )
             return _row_to_task(self._require_task_row(conn, task_id))
 
+    def resolve_task(
+        self,
+        task_id: str,
+        *,
+        step_input: StepRunInput,
+        pr_url: str | None = None,
+        clear_worktree: bool = True,
+    ) -> TaskRecord:
+        """Atomically transition a FAILED task to COMPLETED and record manual resolution."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            existing = _row_to_task(self._require_task_row(conn, task_id))
+            if existing.status != TaskStatus.FAILED:
+                raise InvalidStateTransitionError(
+                    f"Cannot resolve task '{task_id}' from status {existing.status.value}."
+                )
+            validate_status_transition(existing.status, TaskStatus.COMPLETED)
+            next_pr_url = pr_url.strip() if pr_url and pr_url.strip() else existing.pr_url
+            next_worktree_path = None if clear_worktree else existing.worktree_path
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = ?,
+                    current_stage = 'risk_gate',
+                    paused_from_stage = NULL,
+                    retry_after = NULL,
+                    pending_decision_json = NULL,
+                    parked_at = NULL,
+                    parked_reason = NULL,
+                    error = NULL,
+                    worktree_path = ?,
+                    pr_url = ?,
+                    updated_at = ?
+                WHERE task_id = ?;
+                """,
+                (
+                    TaskStatus.COMPLETED.value,
+                    next_worktree_path,
+                    next_pr_url,
+                    now,
+                    task_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO step_runs (
+                    task_id, stage_id, role, runner, model, attempt, exit_code,
+                    status, duration_sec, input_tokens, output_tokens, cached_tokens,
+                    cost_usd, summary, error, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    task_id,
+                    step_input.stage_id,
+                    step_input.role,
+                    step_input.runner,
+                    step_input.model,
+                    step_input.attempt,
+                    step_input.exit_code,
+                    step_input.status,
+                    step_input.duration_sec,
+                    step_input.input_tokens,
+                    step_input.output_tokens,
+                    step_input.cached_tokens,
+                    step_input.cost_usd,
+                    step_input.summary,
+                    step_input.error,
+                    now,
+                ),
+            )
+            return _row_to_task(self._require_task_row(conn, task_id))
+
     def park_task(
         self,
         task_id: str,

@@ -99,6 +99,7 @@ from compass_factory.ports.live_log import LiveLogSinkPort
 from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryPort
 from compass_factory.ports.workflow_loader import WorkflowLoadError
+from compass_factory.ports.worktree_manager import WorktreeError
 
 app = typer.Typer(
     name="factory",
@@ -170,6 +171,10 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
     )
     cmd_table.add_row("risk_policy.auto_merge_low_risk", str(cfg.risk_policy.auto_merge_low_risk))
     cmd_table.add_row("risk_policy.max_diff_lines", str(cfg.risk_policy.max_diff_lines))
+    cmd_table.add_row(
+        "budget.max_task_tokens",
+        str(cfg.budget.max_task_tokens) if cfg.budget.max_task_tokens > 0 else "unlimited",
+    )
     cmd_table.add_row("docker.enabled", str(cfg.docker.enabled))
     cmd_table.add_row("docker.image", cfg.docker.image)
     cmd_table.add_row("docker.network", cfg.docker.network)
@@ -1307,6 +1312,83 @@ def retry_command(
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+    _emit_task_output(updated, store.list_step_runs(updated.task_id), json_output=json_output)
+
+
+@app.command("resolve")
+def resolve_command(
+    task_id: Annotated[str, typer.Argument(help="FAILED task ID resolved manually.")],
+    commit: Annotated[
+        str,
+        typer.Option("--commit", help="Verified Git commit SHA or ref resolving the task."),
+    ],
+    note: Annotated[
+        str | None,
+        typer.Option("--note", help="Optional human resolution note stored in step_runs."),
+    ] = None,
+    pr_url: Annotated[
+        str | None,
+        typer.Option("--pr-url", help="Optional explicit commit or PR URL override."),
+    ] = None,
+    keep_worktree: Annotated[
+        bool,
+        typer.Option(
+            "--keep-worktree",
+            help="Keep local task worktree and factory branch instead of pruning.",
+        ),
+    ] = False,
+    requested_by: Annotated[
+        str,
+        typer.Option("--requested-by", help="Operator or channel recording resolution."),
+    ] = "cli",
+    repo: Annotated[
+        Path | None,
+        typer.Option("--repo", help="Optional target repository directory."),
+    ] = None,
+    global_config: Annotated[
+        Path | None,
+        typer.Option("--global-config", help="Optional global factory.yaml path."),
+    ] = None,
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", help="Optional SQLite factory.db override."),
+    ] = None,
+    events_file: Annotated[
+        Path | None,
+        typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit task state and step runs as JSON."),
+    ] = False,
+) -> None:
+    """Resolve a FAILED task to COMPLETED using an external verified commit."""
+    cfg = _resolve_governance_config(task_id, repo, global_config, db)
+    store, orchestrator = _build_orchestrator(
+        cfg, events_file=events_file, global_config=global_config
+    )
+    try:
+        updated = orchestrator.resolve_task_manually(
+            task_id,
+            commit_ref=commit,
+            note=note,
+            pr_url=pr_url,
+            prune_worktree=not keep_worktree,
+            requested_by=requested_by,
+            config=cfg,
+        )
+    except (
+        ValueError,
+        LookupError,
+        TaskNotFoundError,
+        InvalidStateTransitionError,
+        InvalidPipelineConfigError,
+        WorktreeError,
+    ) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if updated.status == TaskStatus.COMPLETED and hasattr(store, "list_backlog_items"):
+        BacklogService(store=store, orchestrator=orchestrator).sync_task_status(updated.task_id)
     _emit_task_output(updated, store.list_step_runs(updated.task_id), json_output=json_output)
 
 

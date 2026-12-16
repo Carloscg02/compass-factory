@@ -40,6 +40,7 @@ _NON_EXEC_RUNNERS: frozenset[str] = frozenset(
         "criteria_contract",
         "dependency_gate",
         "worker_recovery",
+        "budget_breaker",
     }
 )
 

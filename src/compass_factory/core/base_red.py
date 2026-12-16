@@ -83,6 +83,21 @@ def _is_pytest_command(cmd: str) -> bool:
     return False
 
 
+_IGNORED_PYTEST_DIRS = frozenset({"fixtures", "fixture", "helpers", "helper", "__pycache__"})
+
+
+def _is_pytest_target_file(path: str) -> bool:
+    posix = PurePosixPath(path)
+    if posix.suffix.lower() != ".py":
+        return False
+    name = posix.name.lower()
+    if name in {"conftest.py", "__init__.py"}:
+        return False
+    if any(part.lower() in _IGNORED_PYTEST_DIRS for part in posix.parts[:-1]):
+        return False
+    return name.startswith("test_") or name.endswith("_test.py")
+
+
 def build_base_red_test_command(
     base_test_cmd: str,
     test_files: Sequence[str],
@@ -96,12 +111,7 @@ def build_base_red_test_command(
         return None
 
     if _is_pytest_command(cleaned_cmd):
-        py_targets = [
-            f
-            for f in normalized_files
-            if PurePosixPath(f).suffix.lower() == ".py"
-            and PurePosixPath(f).name.lower() not in {"conftest.py", "__init__.py"}
-        ]
+        py_targets = [f for f in normalized_files if _is_pytest_target_file(f)]
         if not py_targets:
             return None
         quoted = " ".join(shlex.quote(path) for path in py_targets)

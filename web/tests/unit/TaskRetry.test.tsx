@@ -455,4 +455,76 @@ describe("Task retry & backlog decoupling UI", () => {
     const items = within(recovery).getAllByRole("listitem");
     expect(items).toHaveLength(3);
   });
+
+  it("allows resolving a FAILED task manually from ResolveTaskSheet and clears recovery section", async () => {
+    const user = userEvent.setup();
+    let currentTask = makeFailedTask();
+    const diag = makeDiagnostics();
+    let resolvePayload: Record<string, unknown> | null = null;
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () =>
+        HttpResponse.json({
+          task: currentTask,
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: currentTask.status === "FAILED" ? diag : null,
+        }),
+      ),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(diag)),
+      http.post("/api/tasks/task-retry-ui-1/resolve", async ({ request }) => {
+        resolvePayload = (await request.json()) as Record<string, unknown>;
+        currentTask = makeFailedTask({
+          status: "COMPLETED",
+          current_stage: "risk_gate",
+          worktree_path: null,
+          error: null,
+          pr_url: "https://github.com/acme/demo/commit/6da810d8",
+        });
+        const response: TaskDetailResponse = {
+          task: currentTask,
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          evidence_stale: false,
+          retry_diagnostics: null,
+          approval_summary: null,
+        };
+        return HttpResponse.json(response);
+      }),
+    );
+
+    renderTaskThread();
+
+    const recovery = await screen.findByRole("region", { name: "Recuperación" });
+    await user.click(within(recovery).getByRole("button", { name: "Marcar resuelta" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Marcar tarea como resuelta" });
+    await user.type(
+      within(dialog).getByLabelText("Commit de resolución (SHA o ref)"),
+      "6da810d8",
+    );
+    await user.type(
+      within(dialog).getByLabelText("Nota de resolución (opcional)"),
+      "Resuelto en local en Spec 29.",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Confirmar resolución" }));
+
+    await waitFor(() => {
+      expect(resolvePayload).toEqual({
+        commit_ref: "6da810d8",
+        note: "Resuelto en local en Spec 29.",
+        prune_worktree: true,
+        requested_by: "kband",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Recuperación" })).not.toBeInTheDocument();
+    });
+  });
 });

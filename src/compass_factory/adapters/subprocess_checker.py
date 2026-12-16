@@ -34,24 +34,32 @@ def _resolve_command(entry: str, command_config: VerificationCommands) -> str | 
     return normalized
 
 
-def resolve_command_entries(
+def resolve_command_entries_with_meta(
     commands: Sequence[str],
     command_config: VerificationCommands,
-) -> list[str]:
-    """Expand stage command aliases (including extra_checks) into runnable shell strings."""
-    resolved: list[str] = []
+) -> list[tuple[str, bool]]:
+    """Expand stage command aliases into (resolved_cmd, is_e2e) tuples."""
+    resolved: list[tuple[str, bool]] = []
     for raw_entry in commands:
         stripped = raw_entry.strip()
         if stripped == "extra_checks":
             for extra in command_config.extra_checks:
                 normalized = str(extra).strip()
                 if normalized and normalized.upper() != "N/A":
-                    resolved.append(normalized)
+                    resolved.append((normalized, False))
             continue
         single = _resolve_command(raw_entry, command_config)
         if single is not None:
-            resolved.append(single)
+            resolved.append((single, stripped == "e2e_cmd"))
     return resolved
+
+
+def resolve_command_entries(
+    commands: Sequence[str],
+    command_config: VerificationCommands,
+) -> list[str]:
+    """Expand stage command aliases (including extra_checks) into runnable shell strings."""
+    return [cmd for cmd, _is_e2e in resolve_command_entries_with_meta(commands, command_config)]
 
 
 def _build_env_with_local_bin() -> dict[str, str]:
@@ -104,7 +112,9 @@ class SubprocessChecker:
                 env_overrides["PATH"] = base_path
         results: list[CommandCheckResult] = []
 
-        for resolved_cmd in resolve_command_entries(commands, command_config):
+        for resolved_cmd, is_e2e in resolve_command_entries_with_meta(commands, command_config):
+            if is_e2e and any(not item.passed for item in results):
+                continue
 
             outcome = execute_subprocess(
                 cmd=["sh", "-c", resolved_cmd],

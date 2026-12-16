@@ -97,6 +97,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **29 · [Aprobación comprensible y tarjeta de decisión en kband + `extra_checks`](../../specs/29-aprobacion-comprensible-tarjeta-decision-kband/spec.md)** · Proyección determinista `approval_summary` en `core/verification.py` + `GET /api/tasks/{id}`, briefing de riesgo/Auditor y capturas vigentes en `AttentionBlock.tsx`, diferenciación legible de riesgo/`tampering`/Base-Red en `EvidenceTab.tsx` y `BaseRedReceipt.tsx`, explicabilidad de fallos `FAILED` en `TaskRecoverySection.tsx` y ejecución determinista de `extra_checks` (`Frontend Unit` / `Frontend Static`) desde [`architecture.md`](architecture.md).
 
+- [x] **30 · [Convergencia de Auditoría, Preflight `Spec ↔ Checks`, Fail-Fast, Base-Red y Rescate Humano](../../specs/30-convergencia-auditoria-preflight-y-rescate/spec.md)** · Política acotada de convergencia en re-auditorías `attempt >= 2` preservando aislamiento limpio, autoridad determinista `Verified Checks Authority` sobre `[PASS]`, inyección de `retry.note` (`Operator Retry Amendment`), `BudgetConfig(max_task_tokens)` como circuit breaker en `AWAITING_APPROVAL`, preflight `audit_criteria_command_coverage`, fail-fast previo a `e2e_cmd`, limpieza de resúmenes transitorios del Builder, filtro de ficheros `pytest` en `Base-Red`, y rescate humano auditable `FAILED -> COMPLETED` (`factory resolve`, `POST /api/tasks/{id}/resolve` y `ResolveTaskSheet.tsx`).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

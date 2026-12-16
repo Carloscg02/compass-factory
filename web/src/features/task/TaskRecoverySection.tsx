@@ -8,6 +8,7 @@ import { MetaSep, Section } from "@/ui/Layout";
 import { errorMessage } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
 import { explainTaskFailure } from "./failureExplain";
+import { ResolveTaskSheet } from "./ResolveTaskSheet";
 import { RetryTaskSheet } from "./RetryTaskSheet";
 
 function formatAttempts(attempts: Record<string, number>): string {
@@ -26,6 +27,7 @@ export function TaskRecoverySection({
   meta?: MetaResponse;
 }) {
   const [retryOpen, setRetryOpen] = useState(false);
+  const [resolveOpen, setResolveOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [parkError, setParkError] = useState<string | null>(null);
   const planQuery = useTaskRetryPlan(task.task_id, task.status === "FAILED");
@@ -186,6 +188,13 @@ export function TaskRecoverySection({
               Aparcar trabajo
             </Button>
           )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setResolveOpen(true)}
+          >
+            Marcar resuelta
+          </Button>
         </div>
       </div>
 
@@ -195,6 +204,11 @@ export function TaskRecoverySection({
         taskId={task.task_id}
         diagnostics={diagnostics}
         meta={meta}
+      />
+      <ResolveTaskSheet
+        open={resolveOpen}
+        onClose={() => setResolveOpen(false)}
+        taskId={task.task_id}
       />
     </Section>
   );

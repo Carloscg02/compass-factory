@@ -30,6 +30,7 @@ import type {
   MetricsResponse,
   ParkTaskBody,
   PatchModelSettingsBody,
+  ResolveTaskBody,
   RetryTaskBody,
   SaveDiscoveryToBacklogBody,
   SaveDiscoveryToBacklogResponse,
@@ -157,6 +158,13 @@ export function parkTask(taskId: string, body?: ParkTaskBody): Promise<TaskDetai
   return request<TaskDetailResponse>(
     `/tasks/${encodeURIComponent(taskId)}/park`,
     jsonInit("POST", body ?? {}),
+  );
+}
+
+export function resolveTask(taskId: string, body: ResolveTaskBody): Promise<TaskDetailResponse> {
+  return request<TaskDetailResponse>(
+    `/tasks/${encodeURIComponent(taskId)}/resolve`,
+    jsonInit("POST", body),
   );
 }
 

@@ -328,6 +328,14 @@ export interface ParkTaskBody {
   requested_by?: string | null;
 }
 
+export interface ResolveTaskBody {
+  commit_ref: string;
+  note?: string | null;
+  pr_url?: string | null;
+  prune_worktree?: boolean;
+  requested_by?: string | null;
+}
+
 export interface StepRunRecord {
   id: number;
   task_id: string;

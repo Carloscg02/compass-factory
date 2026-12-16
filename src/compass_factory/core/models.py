@@ -171,6 +171,13 @@ class TimeoutConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class BudgetConfig:
+    """Token budget circuit breaker per task (0 disables the limit)."""
+
+    max_task_tokens: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class DeliveryConfig:
     """Remote Git push and GitHub Pull Request delivery settings."""
 
@@ -730,6 +737,7 @@ class FactoryConfig:
     model_catalog: dict[str, tuple[str, ...]] = field(default_factory=dict)
     acceptance: AcceptanceConfig = field(default_factory=AcceptanceConfig)
     operational_context: OperationalContextConfig = field(default_factory=OperationalContextConfig)
+    budget: BudgetConfig = field(default_factory=BudgetConfig)
 
 
 @dataclass(frozen=True, slots=True)

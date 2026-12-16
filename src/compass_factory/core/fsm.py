@@ -64,7 +64,7 @@ VALID_STATUS_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
         }
     ),
     TaskStatus.COMPLETED: frozenset(),
-    TaskStatus.FAILED: frozenset({TaskStatus.QUEUED}),
+    TaskStatus.FAILED: frozenset({TaskStatus.QUEUED, TaskStatus.COMPLETED}),
     TaskStatus.CANCELLED: frozenset(),
 }
 

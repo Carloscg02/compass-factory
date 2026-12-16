@@ -43,6 +43,7 @@ def test_task_status_has_exactly_seven_lifecycle_states() -> None:
         (TaskStatus.AWAITING_APPROVAL, TaskStatus.FAILED),
         (TaskStatus.AWAITING_APPROVAL, TaskStatus.CANCELLED),
         (TaskStatus.FAILED, TaskStatus.QUEUED),
+        (TaskStatus.FAILED, TaskStatus.COMPLETED),
     ],
 )
 def test_validate_status_transition_allows_valid_lifecycle_edges(
@@ -59,7 +60,6 @@ def test_validate_status_transition_allows_valid_lifecycle_edges(
         (TaskStatus.PAUSED_COOLDOWN, TaskStatus.COMPLETED),
         (TaskStatus.COMPLETED, TaskStatus.RUNNING),
         (TaskStatus.FAILED, TaskStatus.RUNNING),
-        (TaskStatus.FAILED, TaskStatus.COMPLETED),
         (TaskStatus.FAILED, TaskStatus.CANCELLED),
         (TaskStatus.CANCELLED, TaskStatus.RUNNING),
     ],

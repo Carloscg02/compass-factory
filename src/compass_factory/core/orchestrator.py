@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from compass_factory.core.acceptance import fingerprint, format_feedback, select_scenarios
 from compass_factory.core.acceptance_gate import AcceptanceGate, needs_operator, public_criteria
@@ -23,6 +24,7 @@ from compass_factory.core.base_red import (
 )
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
+    audit_criteria_command_coverage,
     extract_criteria_from_context_brief,
     extract_criteria_from_worktree,
     format_criteria_prompt_context,
@@ -185,8 +187,145 @@ _NON_AGENT_STEP_RUNNERS: frozenset[str] = frozenset(
         "criteria_contract",
         "dependency_gate",
         "worker_recovery",
+        "budget_breaker",
     }
 )
+
+def _is_real_audit_rejection(step: StepRunRecord, stage_id: str) -> bool:
+    """Return True only when step recorded a genuine audit rejection verdict on stage_id."""
+    if step.runner in _NON_AGENT_STEP_RUNNERS:
+        return False
+    if (step.role or "").strip().lower() != "auditor" or step.stage_id != stage_id:
+        return False
+    norm_status = step.status.strip().lower()
+    if norm_status in {"request_changes", "changes_requested", "rejected"}:
+        return True
+    return norm_status == "failure" and step.exit_code == 0 and not step.error
+
+
+def _build_prior_audit_convergence_context(
+    step_runs: Sequence[StepRunRecord],
+    stage_id: str,
+    attempt: int,
+) -> str | None:
+    """Build clean-isolated convergence guidance from prior rejected audit count."""
+    if attempt < 2:
+        return None
+    last_reset_idx = max(
+        (
+            idx
+            for idx, step in enumerate(step_runs)
+            if step.runner == "human_governance" and step.status in {"feedback", "retry"}
+        ),
+        default=-1,
+    )
+    cycle_steps = step_runs[last_reset_idx + 1 :] if last_reset_idx >= 0 else step_runs
+    prior_rejections = sum(1 for step in cycle_steps if _is_real_audit_rejection(step, stage_id))
+    if prior_rejections == 0:
+        return None
+    return "\n".join(
+        [
+            f"Re-Audit Convergence Policy (Attempt {attempt}):",
+            (
+                f"This is re-audit pass {attempt} for '{stage_id}' after "
+                f"{prior_rejections} prior REQUEST_CHANGES round(s) and subsequent "
+                "Builder fix(es). Clean auditor isolation is preserved (prior auditor "
+                "prose is intentionally omitted)."
+            ),
+            (
+                "Convergence Rule: Evaluate strictly against the Acceptance Criteria, "
+                "Verified Checks Authority (do NOT dispute passing deterministic checks), "
+                "and genuine correctness, security, or regression defects in the current "
+                "diff. Do NOT expand scope or block on new synthetic, stylistic, or "
+                "cosmetic edge cases outside the criteria; report non-blocking "
+                "suggestions under LOW/NOTE only."
+            ),
+        ]
+    )
+
+
+def _extract_latest_retry_field(
+    retry_state: Mapping[str, Any] | None,
+    field: str,
+) -> str:
+    """Read a field from top-level retry_state or its latest history entry."""
+    if not retry_state:
+        return ""
+    direct = retry_state.get(field)
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    history = retry_state.get("history")
+    if isinstance(history, list) and history:
+        latest = history[-1]
+        if isinstance(latest, Mapping):
+            val = latest.get(field)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
+_BUDGET_NEXT_LIMIT_RE = re.compile(r"\bnext_limit=(\d+)\b")
+
+
+def _extract_step_failure_report(step: StepRunRecord) -> str | None:
+    """Extract failure detail, preferring error output for deterministic command checkers."""
+    if step.runner in {"subprocess_checker", "docker_checker"}:
+        text = (step.error or step.summary or "").strip()
+    else:
+        text = (step.summary or step.error or "").strip()
+    return text or None
+
+
+def _compute_budget_effective_limit(
+    step_runs: Sequence[StepRunRecord],
+    max_task_tokens: int,
+) -> int:
+    """Compute the active token budget limit honoring prior approved budget pauses."""
+    pauses = [s for s in step_runs if s.runner == "budget_breaker" and s.status == "paused"]
+    if not pauses:
+        return max_task_tokens
+    match = _BUDGET_NEXT_LIMIT_RE.search(pauses[-1].summary or "")
+    if match:
+        return int(match.group(1))
+    return max_task_tokens * (len(pauses) + 1)
+
+
+def _recover_budget_pause_feedback(
+    prior_steps: Sequence[StepRunRecord],
+    *,
+    is_audit_stage: bool,
+) -> str | None:
+    """Preserve prior failure report when resuming a non-audit stage from a budget pause."""
+    if is_audit_stage or len(prior_steps) < 2:
+        return None
+    if not (
+        prior_steps[-1].runner == "human_governance"
+        and prior_steps[-1].status == "approved"
+        and prior_steps[-2].runner == "budget_breaker"
+        and prior_steps[-2].status == "paused"
+    ):
+        return None
+    last_reset_idx = max(
+        (
+            idx
+            for idx, step in enumerate(prior_steps[:-2])
+            if step.runner == "human_governance" and step.status in {"feedback", "retry"}
+        ),
+        default=-1,
+    )
+    window = prior_steps[last_reset_idx + 1 : -2] if last_reset_idx >= 0 else prior_steps[:-2]
+    last_fail_step = next(
+        (
+            s
+            for s in reversed(window)
+            if s.status in {"failure", "escalate"} and s.runner not in _NON_AGENT_STEP_RUNNERS
+        ),
+        None,
+    )
+    if last_fail_step is None:
+        return None
+    report_text = _extract_step_failure_report(last_fail_step)
+    return f"Prior {last_fail_step.stage_id} report:\n{report_text}" if report_text else None
 
 
 def _latest_handoff_summary(
@@ -968,6 +1107,12 @@ class SddPipelineOrchestrator:
         self._acceptance.check_policy(
             task_id, effective_config.acceptance if effective_config else None
         )
+        prior_steps = self._store.list_step_runs(task_id)
+        budget_paused = bool(
+            prior_steps
+            and prior_steps[-1].runner == "budget_breaker"
+            and prior_steps[-1].status == "paused"
+        )
         summary = note.strip() if note and note.strip() else "Approved by human operator"
         self._store.record_step_run(
             task_id,
@@ -978,6 +1123,20 @@ class SddPipelineOrchestrator:
                 summary=summary,
             ),
         )
+
+        if budget_paused:
+            updated = self._store.transition_task(
+                task_id,
+                TaskStatus.QUEUED,
+                current_stage=task.current_stage,
+                error="",
+            )
+            self._emit_notification(
+                updated,
+                "task_approved",
+                f"Budget extended; resumed at stage '{task.current_stage}'.",
+            )
+            return updated
 
         next_stage: PipelineStageConfig | None = None
         if effective_config is not None:
@@ -1609,7 +1768,95 @@ class SddPipelineOrchestrator:
         self._emit_notification(parked, "task_parked", cleaned_reason)
         return parked
 
-    def _cleanup_task_worktree(self, repo_path: Path, task: TaskRecord) -> None:
+    def resolve_task_manually(
+        self,
+        task_id: str,
+        *,
+        commit_ref: str,
+        note: str | None = None,
+        pr_url: str | None = None,
+        prune_worktree: bool = True,
+        requested_by: str = "operator",
+        config: FactoryConfig | None = None,
+    ) -> TaskRecord:
+        """Mark a FAILED task as COMPLETED after verifying an external/manual commit."""
+        _ = config
+        task = self._store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        if task.status != TaskStatus.FAILED:
+            raise InvalidStateTransitionError(
+                f"Task '{task_id}' cannot be resolved manually from status {task.status.value}."
+            )
+        cleaned_ref = commit_ref.strip()
+        if not cleaned_ref:
+            raise ValueError("commit_ref must be a non-empty Git commit SHA or ref.")
+
+        repo_path = Path(task.repo_path) if task.repo_path else None
+        resolve_fn = getattr(self._worktree_manager, "resolve_commit_ref", None)
+        if repo_path is not None and not repo_path.is_dir():
+            raise WorktreeError(f"Repository path does not exist for task '{task_id}': {repo_path}")
+        if repo_path is not None and callable(resolve_fn):
+            resolved_sha, derived_url = resolve_fn(repo_path, cleaned_ref)
+        else:
+            resolved_sha, derived_url = cleaned_ref, None
+
+        if pr_url and pr_url.strip():
+            cleaned_url = pr_url.strip()
+            parsed_url = urlsplit(cleaned_url)
+            if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc:
+                raise ValueError("pr_url must be a valid http:// or https:// URL.")
+            effective_pr_url: str | None = cleaned_url
+        else:
+            effective_pr_url = derived_url
+        if prune_worktree and repo_path is not None:
+            self._cleanup_task_worktree(repo_path, task, delete_branch=True)
+            prune_fn = getattr(self._worktree_manager, "prune_metadata", None)
+            if callable(prune_fn):
+                try:
+                    prune_fn(repo_path)
+                except Exception:
+                    pass
+
+        cleaned_req = requested_by.strip() if requested_by and requested_by.strip() else "operator"
+        summary_parts = [f"Resolved manually by {cleaned_req} at commit {resolved_sha}"]
+        if note and note.strip():
+            summary_parts.append(note.strip())
+        summary = " | ".join(summary_parts)
+        step_input = StepRunInput(
+            stage_id=task.current_stage,
+            runner="human_governance",
+            status="resolved_manually",
+            summary=summary,
+        )
+
+        resolve_store_fn = getattr(self._store, "resolve_task", None)
+        if callable(resolve_store_fn):
+            updated = resolve_store_fn(
+                task_id,
+                step_input=step_input,
+                pr_url=effective_pr_url,
+                clear_worktree=prune_worktree,
+            )
+        else:
+            updated = self._store.transition_task(
+                task_id,
+                TaskStatus.COMPLETED,
+                current_stage="risk_gate",
+                error=None,
+                pr_url=effective_pr_url,
+            )
+            self._store.record_step_run(task_id, step_input)
+        self._emit_notification(updated, "task_resolved_manually", summary)
+        return updated
+
+    def _cleanup_task_worktree(
+        self,
+        repo_path: Path,
+        task: TaskRecord,
+        *,
+        delete_branch: bool = False,
+    ) -> None:
         if not repo_path.is_dir():
             return
         try:
@@ -1624,7 +1871,9 @@ class SddPipelineOrchestrator:
                         target_wt = info.worktree_path
                         break
             if target_wt is not None:
-                self._worktree_manager.remove_worktree(repo_path, target_wt, delete_branch=False)
+                self._worktree_manager.remove_worktree(
+                    repo_path, target_wt, delete_branch=delete_branch
+                )
         except Exception:
             pass
 
@@ -1778,11 +2027,21 @@ class SddPipelineOrchestrator:
                 )
             current_stage = next_enabled
 
+        effective_prior = list(prior_steps)
+        while (
+            len(effective_prior) >= 2
+            and effective_prior[-1].runner == "human_governance"
+            and effective_prior[-1].status == "approved"
+            and effective_prior[-2].runner == "budget_breaker"
+            and effective_prior[-2].status == "paused"
+        ):
+            effective_prior = effective_prior[:-2]
+
         feedback: str | None = None
-        if prior_steps and prior_steps[-1].runner == "human_governance":
-            if prior_steps[-1].status == "feedback":
-                feedback = prior_steps[-1].summary
-            elif prior_steps[-1].status == "retry" and not expects_audit_verdict(current_stage):
+        if effective_prior and effective_prior[-1].runner == "human_governance":
+            if effective_prior[-1].status == "feedback":
+                feedback = effective_prior[-1].summary
+            elif effective_prior[-1].status == "retry" and not expects_audit_verdict(current_stage):
                 prior_before_retry = prior_steps[:last_reset_idx]
                 last_fail_step = next(
                     (
@@ -1795,14 +2054,21 @@ class SddPipelineOrchestrator:
                 )
                 parts: list[str] = []
                 if last_fail_step is not None:
-                    report_text = last_fail_step.summary or last_fail_step.error
+                    report_text = _extract_step_failure_report(last_fail_step)
                     if report_text:
                         parts.append(f"Prior {last_fail_step.stage_id} report:\n{report_text}")
-                if not parts and retry_state and retry_state.get("previous_error"):
-                    parts.append(f"Prior failure:\n{retry_state['previous_error']}")
-                if retry_state and retry_state.get("note"):
-                    parts.append(f"Operator retry note:\n{retry_state['note']}")
+                prev_err = _extract_latest_retry_field(retry_state, "previous_error")
+                if not parts and prev_err:
+                    parts.append(f"Prior failure:\n{prev_err}")
+                retry_note_val = _extract_latest_retry_field(retry_state, "note")
+                if retry_note_val:
+                    parts.append(f"Operator retry note:\n{retry_note_val}")
                 feedback = "\n\n".join(parts) if parts else None
+        if feedback is None:
+            feedback = _recover_budget_pause_feedback(
+                prior_steps,
+                is_audit_stage=expects_audit_verdict(current_stage),
+            )
         handoff_context = _latest_handoff_summary(prior_steps, stage_map)
         while True:
             auto_merge_allowed = False
@@ -1810,6 +2076,47 @@ class SddPipelineOrchestrator:
             task = self._store.update_task_progress(task.task_id, current_stage=current_stage.id)
             attempt_counts[current_stage.id] += 1
             attempt = attempt_counts[current_stage.id]
+
+            if current_stage.kind == StageKind.AGENT and config.budget.max_task_tokens > 0:
+                fresh_budget = self._store.get_task(task.task_id) or task
+                consumed = fresh_budget.total_input_tokens + fresh_budget.total_output_tokens
+                budget_steps = self._store.list_step_runs(task.task_id)
+                effective_limit = _compute_budget_effective_limit(
+                    budget_steps, config.budget.max_task_tokens
+                )
+                if consumed >= effective_limit:
+                    next_limit = max(
+                        effective_limit + config.budget.max_task_tokens,
+                        consumed + config.budget.max_task_tokens,
+                    )
+                    pause_summary = (
+                        f"Token budget reached: {consumed}/{effective_limit} tokens "
+                        f"before '{current_stage.id}' (attempt {attempt}); "
+                        f"next_limit={next_limit}."
+                    )
+                    pause_err = (
+                        f"Budget circuit breaker: consumed {consumed} tokens "
+                        f"(limit {effective_limit}). Approve to grant another "
+                        f"{config.budget.max_task_tokens} tokens (new limit {next_limit}) "
+                        "or cancel."
+                    )
+                    self._store.record_step_run(
+                        task.task_id,
+                        StepRunInput(
+                            stage_id=current_stage.id,
+                            runner="budget_breaker",
+                            status="paused",
+                            summary=pause_summary,
+                        ),
+                    )
+                    paused = self._store.transition_task(
+                        task.task_id,
+                        TaskStatus.AWAITING_APPROVAL,
+                        current_stage=current_stage.id,
+                        error=pause_err,
+                    )
+                    self._emit_notification(paused, "task_awaiting_approval", pause_err)
+                    return paused
             self._emit_notification(
                 task,
                 "stage_started",
@@ -2296,11 +2603,24 @@ class SddPipelineOrchestrator:
                 base_ref=base_ref,
                 base_red=latest_evidence.base_red if latest_evidence is not None else None,
             )
-            verification_context = (
-                f"{base_verification_ctx}\n\n{test_diff_ctx}"
-                if test_diff_ctx
-                else base_verification_ctx
+            audit_ctx_parts = [base_verification_ctx]
+            if test_diff_ctx:
+                audit_ctx_parts.append(test_diff_ctx)
+            convergence_ctx = _build_prior_audit_convergence_context(
+                self._store.list_step_runs(task.task_id),
+                stage.id,
+                attempt,
             )
+            if convergence_ctx:
+                audit_ctx_parts.append(convergence_ctx)
+            retry_state = deserialize_retry_state(fresh_task.retry_state_json)
+            retry_note = _extract_latest_retry_field(retry_state, "note")
+            if retry_note:
+                audit_ctx_parts.append(
+                    "Operator Retry Amendment (authoritative scope clarification from "
+                    f"human operator):\n{retry_note}"
+                )
+            verification_context = "\n\n".join(audit_ctx_parts)
         elif stage.id == "consolidate":
             fresh_task = self._store.get_task(task.task_id) or task
             latest_evidence = self._load_task_evidence(fresh_task)
@@ -2525,6 +2845,17 @@ class SddPipelineOrchestrator:
             planner_contract = merge_criteria_contracts(output_contract, worktree_contract)
             merged_contract = merge_criteria_contracts(existing_criteria, planner_contract)
             if merged_contract.has_content:
+                command_stage_entries = tuple(
+                    cmd
+                    for s in config.stages
+                    if s.enabled and s.kind == StageKind.COMMAND
+                    for cmd in s.commands
+                )
+                merged_contract = audit_criteria_command_coverage(
+                    merged_contract,
+                    config.commands,
+                    command_stage_entries,
+                )
                 self._record_criteria_contract_evidence(
                     task, stage.id, criteria_role, merged_contract
                 )

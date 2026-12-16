@@ -210,3 +210,11 @@ class WorktreeManagerPort(Protocol):
     ) -> WorktreeInfo:
         """Attach a worktree to an existing task branch without overwriting prior commits."""
         ...
+
+    def resolve_commit_ref(
+        self,
+        repo_path: Path,
+        commit_ref: str,
+    ) -> tuple[str, str | None]:
+        """Verify commit_ref resolves to a Git commit SHA and optional browse URL."""
+        ...

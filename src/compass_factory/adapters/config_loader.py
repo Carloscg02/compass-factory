@@ -27,6 +27,7 @@ from compass_factory.core.models import (
     AcceptanceConfig,
     AcceptanceScenario,
     ArtifactsConfig,
+    BudgetConfig,
     DeliveryConfig,
     DockerMountSpec,
     DockerRunnerConfig,
@@ -1519,6 +1520,17 @@ def _parse_operational_context(
     )
 
 
+def _parse_budget(base: BudgetConfig, raw_value: Any) -> BudgetConfig:
+    if not isinstance(raw_value, dict):
+        raise ConfigLoadError("'budget' must be a mapping.")
+    if "max_task_tokens" not in raw_value:
+        return base
+    raw_limit = raw_value["max_task_tokens"]
+    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
+        raise ConfigLoadError("'budget.max_task_tokens' must be a non-negative integer.")
+    return BudgetConfig(max_task_tokens=raw_limit)
+
+
 def _apply_yaml_layer(
     config: FactoryConfig,
     data: dict[str, Any],
@@ -1710,6 +1722,11 @@ def _apply_yaml_layer(
         if "operational_context" in data and data["operational_context"] is not None
         else config.operational_context
     )
+    budget = (
+        _parse_budget(config.budget, data["budget"])
+        if "budget" in data and data["budget"] is not None
+        else config.budget
+    )
     updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -1734,6 +1751,7 @@ def _apply_yaml_layer(
         model_catalog=model_catalog,
         acceptance=acceptance,
         operational_context=operational_context,
+        budget=budget,
     )
     if defer_stages:
         return updated_config, explicit_stages, override_patches
@@ -1763,6 +1781,7 @@ def load_factory_config(
         verify_docker=VerifyDockerConfig(),
         git_sync=GitSyncConfig(),
         issues=IssueTriggerConfig(),
+        budget=BudgetConfig(),
     )
 
     explicit_stages: tuple[PipelineStageConfig, ...] | None = None

@@ -151,6 +151,17 @@ class TaskStorePort(Protocol):
         """Mark a FAILED task as parked/postponed without losing work."""
         ...
 
+    def resolve_task(
+        self,
+        task_id: str,
+        *,
+        step_input: StepRunInput,
+        pr_url: str | None = None,
+        clear_worktree: bool = True,
+    ) -> TaskRecord:
+        """Atomically transition a FAILED task to COMPLETED and record manual resolution."""
+        ...
+
     def save_verification_evidence(
         self,
         task_id: str,

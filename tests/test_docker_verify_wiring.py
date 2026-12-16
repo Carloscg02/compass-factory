@@ -324,3 +324,47 @@ def test_docker_checker_expands_extra_checks_into_isolated_docker_runs(
     assert len(commands_invoked) == 3
     assert commands_invoked[1][-3:] == ["sh", "-c", "npm --prefix web run test"]
     assert commands_invoked[2][-3:] == ["sh", "-c", "npm --prefix web run lint"]
+
+
+def test_docker_checker_skips_e2e_cmd_when_prior_command_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    commands_invoked: list[str] = []
+
+    class _Outcome:
+        def __init__(self, exit_code: int) -> None:
+            self.exit_code = exit_code
+            self.stdout = ""
+            self.stderr = "boom" if exit_code else "ok"
+            self.duration_sec = 0.01
+            self.timed_out = False
+            self.not_found = False
+            self.error = None
+
+    def fake_execute(cmd, cwd, timeout_sec, env_overrides=None):  # type: ignore[no-untyped-def]
+        del cwd, timeout_sec, env_overrides
+        shell_cmd = cmd[-1]
+        commands_invoked.append(shell_cmd)
+        return _Outcome(1 if "pytest" in shell_cmd else 0)
+
+    monkeypatch.setattr(
+        "compass_factory.adapters.docker_checker.execute_subprocess",
+        fake_execute,
+    )
+
+    checker = DockerChecker(default_config=VerifyDockerConfig(enabled=True, image="verify:img"))
+    report = checker.run_commands(
+        workspace_dir=ws,
+        commands=("test_cmd", "lint_cmd", "e2e_cmd"),
+        command_config=VerificationCommands(
+            test_cmd="pytest -q",
+            lint_cmd="ruff check src",
+            e2e_cmd="npm --prefix web run test:e2e",
+        ),
+        timeout_sec=30,
+    )
+
+    assert report.passed is False
+    assert commands_invoked == ["pytest -q", "ruff check src"]

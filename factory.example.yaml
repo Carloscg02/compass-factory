@@ -100,6 +100,12 @@ timeouts:
   agent_timeout_sec: 900
   command_timeout_sec: 300
 
+# Optional per-task token budget circuit breaker (0 = unlimited).
+# When total input + output tokens reach this limit before an agent stage,
+# the task pauses in AWAITING_APPROVAL so you can grant another block or cancel.
+# budget:
+#   max_task_tokens: 0
+
 risk_policy:
   auto_merge_low_risk: false
   protected_paths:

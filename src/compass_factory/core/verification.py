@@ -598,6 +598,18 @@ def format_auditor_verification_context(
     else:
         lines.append("Executed Checks: none recorded yet.")
 
+    if (
+        evidence is not None
+        and any(check.passed for check in evidence.checks)
+        and not evidence.evidence_stale
+    ):
+        lines.append(
+            "Verified Checks Authority: Commands listed above as [PASS] were already executed "
+            "deterministically by the factory verifier on this candidate; do NOT emit "
+            "REQUEST_CHANGES solely because your read-only sandbox lacks a runtime/binary to "
+            "re-run them."
+        )
+
     if evidence and evidence.evidence_stale:
         lines.append("Stale receipt. The checked candidate or attempt changed.")
     if evidence and evidence.missing_captures:
@@ -927,6 +939,7 @@ _NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
         "criteria_contract",
         "dependency_gate",
         "worker_recovery",
+        "budget_breaker",
     }
 )
 _AUXILIARY_STEP_RUNNERS: frozenset[str] = _NON_EXEC_STEP_RUNNERS | frozenset(
@@ -1318,6 +1331,17 @@ def resolve_tampering_audit_verdict(
     )
 
 
+_TRANSIENT_PROGRESS_SENTENCE_RE = re.compile(
+    r"^\s*(?:"
+    r"Running\b[^\n.!?]*(?:suite|tests?|pytest|ruff|vitest|playwright|check)"
+    r"[^\n.!?]*(?:[.!?]|(?=\n|$))"
+    r"|Waiting\s+for\b[^\n.!?]*(?:complete|finish|run)[^\n.!?]*(?:[.!?]|(?=\n|$))"
+    r"|Esperando\s+a\s+que\s+(?:finalice|termine|complete)[^\n.!?]*(?:[.!?]|(?=\n|$))"
+    r")\s*",
+    re.IGNORECASE,
+)
+
+
 def _sanitize_change_summary(raw: str | None) -> str:
     if not raw:
         return ""
@@ -1326,6 +1350,11 @@ def _sanitize_change_summary(raw: str | None) -> str:
     text = _MD_HEADING_RE.sub("", text)
     text = _MD_BULLET_RE.sub("", text)
     text = text.replace("**", "").replace("`", "")
+    while True:
+        stripped_text = _TRANSIENT_PROGRESS_SENTENCE_RE.sub("", text, count=1)
+        if stripped_text == text:
+            break
+        text = stripped_text
     text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     if len(text) <= _CHANGE_SUMMARY_LIMIT:

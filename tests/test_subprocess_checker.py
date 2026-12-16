@@ -122,3 +122,52 @@ def test_subprocess_checker_expands_extra_checks_in_order_and_skips_na(tmp_path:
     )
     assert empty_extra_report.passed is True
     assert len(empty_extra_report.results) == 1
+
+
+def test_subprocess_checker_skips_e2e_cmd_fail_fast_when_prior_check_fails(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "worktree"
+    workspace.mkdir()
+    e2e_marker = workspace / "e2e_ran.txt"
+    checker = SubprocessChecker()
+
+    failing_cmds = VerificationCommands(
+        test_cmd=f'"{sys.executable}" -c "import sys; sys.exit(1)"',
+        lint_cmd="echo lint-ok",
+        extra_checks=("echo extra-ok",),
+        e2e_cmd=(
+            f'"{sys.executable}" -c '
+            f'"from pathlib import Path; Path(\'{e2e_marker.as_posix()}\').write_text(\'ran\')"'
+        ),
+    )
+
+    fail_report = checker.run_commands(
+        workspace_dir=workspace,
+        commands=("test_cmd", "lint_cmd", "extra_checks", "e2e_cmd"),
+        command_config=failing_cmds,
+        timeout_sec=10,
+    )
+    assert fail_report.passed is False
+    assert [r.command for r in fail_report.results] == [
+        failing_cmds.test_cmd,
+        "echo lint-ok",
+        "echo extra-ok",
+    ]
+    assert not e2e_marker.exists()
+
+    passing_cmds = VerificationCommands(
+        test_cmd="echo test-ok",
+        lint_cmd="echo lint-ok",
+        extra_checks=("echo extra-ok",),
+        e2e_cmd=failing_cmds.e2e_cmd,
+    )
+    pass_report = checker.run_commands(
+        workspace_dir=workspace,
+        commands=("test_cmd", "lint_cmd", "extra_checks", "e2e_cmd"),
+        command_config=passing_cmds,
+        timeout_sec=10,
+    )
+    assert pass_report.passed is True
+    assert len(pass_report.results) == 4
+    assert e2e_marker.read_text(encoding="utf-8") == "ran"

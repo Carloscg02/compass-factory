@@ -188,6 +188,14 @@ class _ParkBody(BaseModel):
     requested_by: str | None = None
 
 
+class _ResolveBody(BaseModel):
+    commit_ref: NonEmptyStr
+    note: str | None = None
+    pr_url: str | None = None
+    prune_worktree: bool = True
+    requested_by: str | None = None
+
+
 class _AskBody(BaseModel):
     question: NonEmptyStr
 
@@ -713,7 +721,7 @@ def _map_domain_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, PrDeliveryError):
         return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
-    if isinstance(exc, (ValueError, WorkflowLoadError, ConfigLoadError)):
+    if isinstance(exc, (ValueError, WorktreeError, WorkflowLoadError, ConfigLoadError)):
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
 
@@ -1342,6 +1350,28 @@ def create_web_app(
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
+            return _build_task_detail_payload(ctx, updated)
+
+    @app.post("/api/tasks/{task_id}/resolve", dependencies=[Depends(_authenticate)])
+    def resolve_task(task_id: str, body: _ResolveBody) -> dict[str, Any]:
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            _, repo_cfg = _require_task_and_cfg(task_id)
+            try:
+                updated = ctx.orchestrator.resolve_task_manually(
+                    task_id,
+                    commit_ref=body.commit_ref,
+                    note=body.note,
+                    pr_url=body.pr_url,
+                    prune_worktree=body.prune_worktree,
+                    requested_by=body.requested_by or "web",
+                    config=repo_cfg,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            if updated.status == TaskStatus.COMPLETED and hasattr(ctx.store, "list_backlog_items"):
+                backlog_service.sync_task_status(updated.task_id)
             return _build_task_detail_payload(ctx, updated)
 
     @app.post("/api/tasks/{task_id}/ask", dependencies=[Depends(_authenticate)])
