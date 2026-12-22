@@ -759,6 +759,46 @@ def test_example_codex_models_are_selectable_and_persisted_by_role(
     assert roles["auditor"]["runner"] == "opencode"
 
 
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-helium-low",
+        "gemini-helium-medium",
+        "gemini-helium-high",
+        "gemini-helium-xhigh",
+    ],
+)
+def test_example_agy_helium_models_are_selectable_and_persisted_by_role(
+    tmp_path: Path, model: str
+) -> None:
+    ctx, _, _, _, repo = _build_test_context(tmp_path)
+    example = Path(__file__).resolve().parents[1] / "factory.example.yaml"
+    config = CascadeConfigLoader().load(repo_path=repo, global_config_path=example)
+    ctx.config = replace(ctx.config, model_catalog=config.model_catalog)
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+    client = TestClient(create_web_app(ctx), headers=headers)
+
+    meta = client.get("/api/meta").json()
+    assert "agy" in meta["registered_runners"]
+    assert meta["model_catalog"]["agy"] == [
+        "default",
+        "gemini-helium-low",
+        "gemini-helium-medium",
+        "gemini-helium-high",
+        "gemini-helium-xhigh",
+    ]
+    selection = {"runner": "agy", "model": model}
+    response = client.patch(
+        "/api/settings/models", json={"role_overrides": {"builder": selection}}
+    )
+    assert response.status_code == 200
+    fresh_client = TestClient(create_web_app(ctx), headers=headers)
+    roles = fresh_client.get("/api/meta").json()["effective_settings"]["roles"]
+    assert roles["builder"]["runner"] == "agy"
+    assert roles["builder"]["model"] == model
+    assert roles["auditor"]["runner"] == "opencode"
+
+
 def test_receipt_binds_exact_bytes_version_attempt_and_live_candidate(tmp_path: Path) -> None:
     from hashlib import sha256
 

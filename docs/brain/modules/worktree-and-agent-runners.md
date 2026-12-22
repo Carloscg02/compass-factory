@@ -55,3 +55,6 @@ El usuario del worker completó el inicio de sesión por dispositivo. El código
 **Por comprobar a largo plazo.** Falta observar la renovación al vencer el acceso y la reutilización después de reiniciar la máquina. Un estado de sesión local positivo no garantiza que la siguiente solicitud remota vaya a funcionar. En el siguiente uso normal, registrar fecha y resultado de una operación real. No cerrar sesión para ensayar la renovación.
 
 Si falla una tarea, comprobar primero `codex login status` con el usuario del worker y en un contenedor nuevo con los mismos montajes. Si difieren, revisar HOME, ruta y permisos de escritura antes de repetir la autorización. Si coinciden, distinguir un fallo de autenticación de un error del modelo, cuota o ejecución de herramientas. Consultar el [procedimiento de despliegue](../../DEPLOYMENT.md#codex-en-docker-arm64). No registrar códigos ni credenciales.
+
+## Modelos Helium en `agy`
+`model_catalog.agy` incluye los 4 identificadores literales expuestos por `agy models` (`gemini-helium-low`, `gemini-helium-medium`, `gemini-helium-high`, `gemini-helium-xhigh`), sin sufijo `@effort` (a diferencia de `codex`). Alimentan `/api/meta`, **Fábrica**, **Backlog**, **Discovery**, **Reintentar**, `factory models` y Telegram `/models`. Verificado en el VPS ARM64 con `agy 1.5.25` dentro de Docker rootless (`compass-factory-runner:latest`).
