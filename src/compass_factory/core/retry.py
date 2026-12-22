@@ -22,6 +22,7 @@ from compass_factory.core.models import (
     TaskStatus,
     WorktreeIntegrityStatus,
 )
+from compass_factory.core.quota import is_hard_quota_exhausted
 from compass_factory.core.verification import (
     deserialize_verification_evidence,
     format_evidence_compact_summary,
@@ -33,6 +34,9 @@ from compass_factory.core.workflows import (
 )
 
 DELIVERY_RETRY_STAGE_ID = "delivery"
+RECOVERABLE_TASK_STATUSES: frozenset[TaskStatus] = frozenset(
+    {TaskStatus.FAILED, TaskStatus.CANCELLED}
+)
 _NON_EXEC_RUNNERS: frozenset[str] = frozenset(
     {
         "human_governance",
@@ -117,6 +121,9 @@ def classify_failure_cause(
         return FailureCause.DELIVERY
     if "pre-push git sync failed" in err_lower or "merge conflict with" in err_lower:
         return FailureCause.GIT_SYNC
+
+    if is_hard_quota_exhausted(err_text) or "cooldown" in err_lower or "429" in err_lower:
+        return FailureCause.AGENT
 
     failed_stage = stage_map.get(task.current_stage)
     if failed_stage is not None:
@@ -498,7 +505,9 @@ def build_retry_diagnostics(
     """Assemble deterministic TaskRetryDiagnostics from store, config, and Git inspection."""
     cause = classify_failure_cause(task, step_runs, stages)
     attempts_counter: Counter[str] = Counter(
-        step.stage_id for step in step_runs if step.runner not in _NON_EXEC_RUNNERS
+        step.stage_id
+        for step in step_runs
+        if step.runner not in _NON_EXEC_RUNNERS and step.status != "cooldown"
     )
     previous_attempts = dict(sorted(attempts_counter.items()))
     total_attempts = sum(previous_attempts.values())
@@ -544,7 +553,7 @@ def build_retry_diagnostics(
         or not integrity.base_ref_resolvable
     )
     can_retry = (
-        task.status == TaskStatus.FAILED
+        task.status in RECOVERABLE_TASK_STATUSES
         and dependency_met
         and not blocking_integrity
     )

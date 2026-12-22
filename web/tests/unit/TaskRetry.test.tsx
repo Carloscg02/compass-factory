@@ -527,4 +527,158 @@ describe("Task retry & backlog decoupling UI", () => {
       expect(screen.queryByRole("region", { name: "Recuperación" })).not.toBeInTheDocument();
     });
   });
+
+  it("renders recovery section and actions for CANCELLED tasks", async () => {
+    const user = userEvent.setup();
+    const cancelledTask = makeFailedTask({
+      status: "CANCELLED",
+      current_stage: "build",
+      error: "Quota exhausted: stopped by user",
+    });
+    const diag = makeDiagnostics({
+      task_status: "CANCELLED",
+      failed_stage: "build",
+      failure_cause: "agent",
+      failure_reason: "Quota exhausted: stopped by user",
+      recommended_stage: "build",
+      recommended_reason: "",
+    });
+    let retried = false;
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () =>
+        HttpResponse.json({
+          task: retried ? makeFailedTask({ status: "QUEUED", error: null }) : cancelledTask,
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: retried ? null : diag,
+        }),
+      ),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(diag)),
+      http.post("/api/tasks/task-retry-ui-1/retry", () => {
+        retried = true;
+        return HttpResponse.json({
+          task: makeFailedTask({ status: "QUEUED", current_stage: "build", error: null }),
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: null,
+        });
+      }),
+    );
+
+    renderTaskThread();
+
+    const recovery = await screen.findByRole("region", { name: "Recuperación" });
+    expect(within(recovery).getByText(/Cancelada en build/i)).toBeVisible();
+    expect(within(recovery).getByText(/se canceló pero conserva el trabajo/i)).toBeVisible();
+    expect(within(recovery).getByText(/cambia de modelo/i)).toBeVisible();
+    expect(within(recovery).getByRole("button", { name: "Marcar resuelta" })).toBeVisible();
+    expect(within(recovery).getByRole("button", { name: "Aparcar trabajo" })).toBeVisible();
+    await user.click(within(recovery).getByRole("button", { name: "Reintentar tarea" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Confirmar reintento" }));
+
+    await waitFor(() => {
+      expect(retried).toBe(true);
+    });
+  });
+
+  it("explains hard quota exhaustion clearly with model-switch recovery guidance", async () => {
+    const quotaError = "Quota exhausted (fail-fast for recovery): usage limit reached";
+    const task = makeFailedTask({ current_stage: "build", error: quotaError });
+    const diag = makeDiagnostics({
+      failed_stage: "build",
+      failure_cause: "agent",
+      failure_reason: quotaError,
+    });
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () =>
+        HttpResponse.json({
+          task,
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: diag,
+        }),
+      ),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(diag)),
+    );
+
+    renderTaskThread();
+
+    const recovery = await screen.findByRole("region", { name: "Recuperación" });
+    expect(within(recovery).getByText(/Se agotó la cuota del modelo/i)).toBeVisible();
+    expect(within(recovery).getByText(/cambia de modelo/i)).toBeVisible();
+  });
+
+  it("exposes retry action on BacklogDetail for items linked to CANCELLED tasks", async () => {
+    const cancelledItem: BacklogItem = {
+      item_id: "bl-cancel-ui-1",
+      repo_alias: "alpha",
+      repo_path: "/tmp/repo-alpha",
+      parent_id: null,
+      kind: "feature",
+      title: "Spec cancelada recuperable",
+      summary: "Resumen",
+      details_md: "Detalles",
+      priority: "P1",
+      status: "OPEN",
+      position: 0,
+      discovery_session_id: null,
+      task_id: "task-retry-ui-1",
+      source_key: null,
+      created_at: "2026-12-15T10:00:00Z",
+      updated_at: "2026-12-15T10:05:00Z",
+      task_status: "CANCELLED",
+      discovery_status: null,
+    };
+    const diag = makeDiagnostics({
+      task_status: "CANCELLED",
+      failed_stage: "build",
+      failure_cause: "agent",
+      failure_reason: "Quota loop stopped by user",
+    });
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/backlog", () => HttpResponse.json({ items: [cancelledItem] })),
+      http.get("/api/backlog/bl-cancel-ui-1", () =>
+        HttpResponse.json({
+          item: cancelledItem,
+          children: [],
+          linked_task_diagnostics: diag,
+        }),
+      ),
+    );
+
+    const queryClient = createAppQueryClient({ onUnauthorized: vi.fn() });
+    queryClient.setDefaultOptions({ queries: { retry: false }, mutations: { retry: false } });
+    const router = createMemoryRouter(
+      [
+        { path: "/backlog", element: <BacklogView /> },
+        { path: "/backlog/:itemId", element: <BacklogView /> },
+      ],
+      { initialEntries: ["/backlog/bl-cancel-ui-1"] },
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    const detail = await screen.findByRole("article", { name: "Spec cancelada recuperable" });
+    expect(within(detail).getByRole("button", { name: "Reintentar tarea" })).toBeVisible();
+    expect(within(detail).queryByRole("button", { name: "Lanzar a fábrica" })).not.toBeInTheDocument();
+    const diagHeading = within(detail).getByText(/Diagnóstico recuperable de la tarea/i);
+    expect(diagHeading.className).toContain("text-signal-attention");
+  });
 });

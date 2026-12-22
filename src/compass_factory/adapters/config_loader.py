@@ -1523,12 +1523,22 @@ def _parse_operational_context(
 def _parse_budget(base: BudgetConfig, raw_value: Any) -> BudgetConfig:
     if not isinstance(raw_value, dict):
         raise ConfigLoadError("'budget' must be a mapping.")
-    if "max_task_tokens" not in raw_value:
-        return base
-    raw_limit = raw_value["max_task_tokens"]
-    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
-        raise ConfigLoadError("'budget.max_task_tokens' must be a non-negative integer.")
-    return BudgetConfig(max_task_tokens=raw_limit)
+    max_task_tokens = base.max_task_tokens
+    if "max_task_tokens" in raw_value:
+        raw_limit = raw_value["max_task_tokens"]
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
+            raise ConfigLoadError("'budget.max_task_tokens' must be a non-negative integer.")
+        max_task_tokens = raw_limit
+    max_cooldown_retries = base.max_cooldown_retries
+    if "max_cooldown_retries" in raw_value:
+        raw_cd = raw_value["max_cooldown_retries"]
+        if isinstance(raw_cd, bool) or not isinstance(raw_cd, int) or raw_cd < 0:
+            raise ConfigLoadError("'budget.max_cooldown_retries' must be a non-negative integer.")
+        max_cooldown_retries = raw_cd
+    return BudgetConfig(
+        max_task_tokens=max_task_tokens,
+        max_cooldown_retries=max_cooldown_retries,
+    )
 
 
 def _apply_yaml_layer(

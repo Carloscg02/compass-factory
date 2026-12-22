@@ -15,14 +15,12 @@ from pathlib import Path
 from typing import IO, Any, Protocol, runtime_checkable
 
 from compass_factory.core.models import RunRequest, RunResult, RunStatus
+from compass_factory.core.quota import COOLDOWN_SIGNAL_RE, is_hard_quota_exhausted
 
 DEFAULT_COOLDOWN_SEC = 900
+DEFAULT_MAX_QUOTA_STREAM_HITS = 4
 
-_COOLDOWN_SIGNAL_RE = re.compile(
-    r"(?:\b429\b|rate[-_\s]?limit|too\s+many\s+requests|"
-    r"quota\s+exceeded|resource_exhausted|window\s+exhausted|try\s+again\s+in)",
-    re.IGNORECASE,
-)
+_COOLDOWN_SIGNAL_RE = COOLDOWN_SIGNAL_RE
 
 _RETRY_AFTER_RE = re.compile(
     r"retry[-_\s]?after[:\s=]+(\d+)\s*"
@@ -48,6 +46,7 @@ class SubprocessOutcome:
     timed_out: bool
     not_found: bool
     error: str | None
+    aborted_early: bool = False
 
 
 def _build_execution_env(
@@ -77,7 +76,8 @@ def _drain_stream_lines(
     stream: IO[str] | None,
     stream_name: str,
     chunks: list[str],
-    on_output_line: Callable[[str, str], None],
+    on_output_line: Callable[[str, str], None] | None,
+    on_watch_line: Callable[[str, str], None] | None = None,
 ) -> None:
     """Read lines from a child process pipe until EOF without crashing on callback errors."""
     if stream is None:
@@ -85,10 +85,17 @@ def _drain_stream_lines(
     try:
         for raw_line in iter(stream.readline, ""):
             chunks.append(raw_line)
-            try:
-                on_output_line(stream_name, raw_line.rstrip("\r\n"))
-            except Exception:
-                pass
+            clean_line = raw_line.rstrip("\r\n")
+            if on_watch_line is not None:
+                try:
+                    on_watch_line(stream_name, clean_line)
+                except Exception:
+                    pass
+            if on_output_line is not None:
+                try:
+                    on_output_line(stream_name, clean_line)
+                except Exception:
+                    pass
     except ValueError:
         pass
     finally:
@@ -98,15 +105,118 @@ def _drain_stream_lines(
             pass
 
 
+def _update_json_depth(
+    line: str,
+    depth: int,
+    in_string: bool,
+    escaped: bool,
+) -> tuple[int, bool, bool]:
+    for ch in line:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+    return depth, in_string, escaped
+
+
+def _make_quota_line_watcher(
+    abort_event: threading.Event,
+    *,
+    max_quota_stream_hits: int,
+) -> Callable[[str, str], None]:
+    """Return a thread-safe stream callback aborting on hard quota or consecutive 429 loops."""
+    lock = threading.Lock()
+    consecutive_hits = 0
+    json_depth = 0
+    json_in_string = False
+    json_escaped = False
+
+    def _reset_hits() -> None:
+        nonlocal consecutive_hits
+        with lock:
+            consecutive_hits = 0
+
+    def _watch(stream_name: str, line: str) -> None:
+        nonlocal consecutive_hits, json_depth, json_in_string, json_escaped
+        stripped = line.strip()
+        if not stripped:
+            return
+        if stream_name == "stdout":
+            if json_depth > 0:
+                json_depth, json_in_string, json_escaped = _update_json_depth(
+                    stripped, json_depth, json_in_string, json_escaped
+                )
+                if json_depth <= 0:
+                    json_depth = 0
+                    json_in_string = False
+                    json_escaped = False
+                    _reset_hits()
+                return
+            if stripped.startswith(("{", "[")):
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError:
+                    d, s, e = _update_json_depth(stripped, 0, False, False)
+                    if d > 0:
+                        json_depth, json_in_string, json_escaped = d, s, e
+                    return
+                if isinstance(parsed, dict) and _is_explicit_error_obj(parsed):
+                    check_text = stripped
+                elif isinstance(parsed, list):
+                    matched = [
+                        json.dumps(item)
+                        for item in parsed
+                        if isinstance(item, dict) and _is_explicit_error_obj(item)
+                    ]
+                    if not matched:
+                        _reset_hits()
+                        return
+                    check_text = "\n".join(matched)
+                else:
+                    _reset_hits()
+                    return
+            else:
+                check_text = stripped
+        else:
+            check_text = stripped
+
+        if is_hard_quota_exhausted(check_text):
+            abort_event.set()
+            return
+        if _COOLDOWN_SIGNAL_RE.search(check_text):
+            with lock:
+                consecutive_hits += 1
+                if consecutive_hits >= max(1, max_quota_stream_hits):
+                    abort_event.set()
+            return
+        _reset_hits()
+
+    return _watch
+
+
 def execute_subprocess(
     cmd: list[str],
     cwd: Path,
     timeout_sec: int,
     env_overrides: dict[str, str] | None = None,
     on_output_line: Callable[[str, str], None] | None = None,
+    *,
+    abort_on_quota_loop: bool = False,
+    max_quota_stream_hits: int = DEFAULT_MAX_QUOTA_STREAM_HITS,
 ) -> SubprocessOutcome:
     """Run a CLI command in an isolated process group with strict timeout cleanup."""
     env = _build_execution_env(cwd=cwd, env_overrides=env_overrides)
+    use_stream_threads = on_output_line is not None or abort_on_quota_loop
 
     start = time.monotonic()
     try:
@@ -119,7 +229,7 @@ def execute_subprocess(
             stderr=subprocess.PIPE,
             text=True,
             errors="replace",
-            bufsize=1 if on_output_line is not None else -1,
+            bufsize=1 if use_stream_threads else -1,
             start_new_session=True,
         )
     except FileNotFoundError as exc:
@@ -133,7 +243,7 @@ def execute_subprocess(
             error=str(exc),
         )
 
-    if on_output_line is None:
+    if not use_stream_threads:
         try:
             stdout, stderr = proc.communicate(timeout=timeout_sec)
         except subprocess.TimeoutExpired:
@@ -162,24 +272,45 @@ def execute_subprocess(
             error=None,
         )
 
+    abort_event = threading.Event()
+    watcher = (
+        _make_quota_line_watcher(abort_event, max_quota_stream_hits=max_quota_stream_hits)
+        if abort_on_quota_loop
+        else None
+    )
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
     stdout_reader = threading.Thread(
         target=_drain_stream_lines,
-        args=(proc.stdout, "stdout", stdout_chunks, on_output_line),
+        args=(proc.stdout, "stdout", stdout_chunks, on_output_line, watcher),
         daemon=True,
     )
     stderr_reader = threading.Thread(
         target=_drain_stream_lines,
-        args=(proc.stderr, "stderr", stderr_chunks, on_output_line),
+        args=(proc.stderr, "stderr", stderr_chunks, on_output_line, watcher),
         daemon=True,
     )
     stdout_reader.start()
     stderr_reader.start()
 
-    try:
-        proc.wait(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
+    deadline = start + max(0.0, float(timeout_sec))
+    timed_out = False
+    aborted_early = False
+    while True:
+        if abort_event.is_set():
+            aborted_early = True
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        try:
+            proc.wait(timeout=min(0.05, remaining))
+            break
+        except subprocess.TimeoutExpired:
+            continue
+
+    if aborted_early or timed_out:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -190,6 +321,17 @@ def execute_subprocess(
             pass
         stdout_reader.join(timeout=2.0)
         stderr_reader.join(timeout=2.0)
+        if aborted_early:
+            return SubprocessOutcome(
+                exit_code=-9,
+                stdout="".join(stdout_chunks),
+                stderr="".join(stderr_chunks),
+                duration_sec=time.monotonic() - start,
+                timed_out=False,
+                not_found=False,
+                error="Aborted early: quota/rate-limit loop detected",
+                aborted_early=True,
+            )
         return SubprocessOutcome(
             exit_code=-1,
             stdout="".join(stdout_chunks),
@@ -357,6 +499,36 @@ class CliAgentRunnerProtocol(Protocol):
         ...
 
 
+def _pick_cooldown_error_message(
+    parsed_error: str | None,
+    stderr: str,
+    stdout: str,
+    fallback: str | None,
+) -> str:
+    if parsed_error and parsed_error.strip():
+        return parsed_error.strip()
+    for text in (stderr, stdout):
+        for line in text.splitlines():
+            clean = line.strip()
+            if clean and (is_hard_quota_exhausted(clean) or _COOLDOWN_SIGNAL_RE.search(clean)):
+                return clean
+    return (
+        stderr.strip()
+        or stdout.strip()
+        or (fallback.strip() if fallback else "")
+        or "Rate limit or quota exhausted"
+    )
+
+
+def _build_quota_haystack(stdout: str, stderr: str) -> str:
+    """Exclude valid JSON stdout prose when checking hard quota exhaustion."""
+    stripped_out = stdout.strip()
+    if stripped_out.startswith(("{", "[")):
+        explicit_err = _extract_explicit_json_error(stripped_out)
+        return f"{stderr}\n{explicit_err or ''}"
+    return f"{stderr}\n{stdout}"
+
+
 def normalize_subprocess_outcome(
     *,
     outcome: SubprocessOutcome,
@@ -380,7 +552,35 @@ def normalize_subprocess_outcome(
             model=request.model,
         )
 
-    if outcome.timed_out:
+    parsed = parser(outcome.stdout)
+    if outcome.aborted_early or outcome.timed_out:
+        detected = detect_cooldown(
+            stdout=outcome.stdout,
+            stderr=outcome.stderr,
+            exit_code=1,
+            default_cooldown_sec=default_cooldown_sec,
+        )
+        haystack = _build_quota_haystack(outcome.stdout, outcome.stderr)
+        if outcome.aborted_early or detected is not None:
+            return RunResult(
+                status=RunStatus.COOLDOWN,
+                exit_code=outcome.exit_code,
+                output=parsed.output,
+                raw_stdout=outcome.stdout,
+                raw_stderr=outcome.stderr,
+                duration_sec=outcome.duration_sec,
+                input_tokens=parsed.input_tokens,
+                output_tokens=parsed.output_tokens,
+                cached_tokens=parsed.cached_tokens,
+                cost_usd=parsed.cost_usd,
+                retry_after_sec=detected if detected is not None else default_cooldown_sec,
+                quota_exhausted=bool(outcome.aborted_early or is_hard_quota_exhausted(haystack)),
+                error=_pick_cooldown_error_message(
+                    parsed.error_message, outcome.stderr, outcome.stdout, outcome.error
+                ),
+                runner=runner_name,
+                model=request.model,
+            )
         return RunResult(
             status=RunStatus.TIMEOUT,
             exit_code=-1,
@@ -393,7 +593,6 @@ def normalize_subprocess_outcome(
             model=request.model,
         )
 
-    parsed = parser(outcome.stdout)
     retry_after = detect_cooldown(
         stdout=outcome.stdout,
         stderr=outcome.stderr,
@@ -402,6 +601,7 @@ def normalize_subprocess_outcome(
     )
 
     if retry_after is not None:
+        haystack = _build_quota_haystack(outcome.stdout, outcome.stderr)
         error_msg = (
             parsed.error_message
             or outcome.stderr.strip()
@@ -420,6 +620,7 @@ def normalize_subprocess_outcome(
             cached_tokens=parsed.cached_tokens,
             cost_usd=parsed.cost_usd,
             retry_after_sec=retry_after,
+            quota_exhausted=is_hard_quota_exhausted(haystack),
             error=error_msg,
             runner=runner_name,
             model=request.model,
@@ -478,6 +679,7 @@ def run_cli_command(
         "cwd": request.workspace_dir,
         "timeout_sec": request.timeout_sec,
         "env_overrides": request.env_overrides,
+        "abort_on_quota_loop": True,
     }
     if request.on_output_line is not None:
         kwargs["on_output_line"] = request.on_output_line

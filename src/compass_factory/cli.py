@@ -175,6 +175,7 @@ def _render_config_tables(cfg: FactoryConfig) -> None:
         "budget.max_task_tokens",
         str(cfg.budget.max_task_tokens) if cfg.budget.max_task_tokens > 0 else "unlimited",
     )
+    cmd_table.add_row("budget.max_cooldown_retries", str(cfg.budget.max_cooldown_retries))
     cmd_table.add_row("docker.enabled", str(cfg.docker.enabled))
     cmd_table.add_row("docker.image", cfg.docker.image)
     cmd_table.add_row("docker.network", cfg.docker.network)
@@ -1186,6 +1187,8 @@ def cancel_command(
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+    if hasattr(store, "list_backlog_items"):
+        BacklogService(store=store, orchestrator=orchestrator).sync_task_status(cancelled.task_id)
     _emit_task_output(cancelled, store.list_step_runs(cancelled.task_id), json_output=json_output)
 
 
@@ -1312,6 +1315,8 @@ def retry_command(
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+    if hasattr(store, "list_backlog_items"):
+        BacklogService(store=store, orchestrator=orchestrator).sync_task_status(updated.task_id)
     _emit_task_output(updated, store.list_step_runs(updated.task_id), json_output=json_output)
 
 

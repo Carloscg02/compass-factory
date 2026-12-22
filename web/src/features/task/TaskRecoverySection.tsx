@@ -30,10 +30,12 @@ export function TaskRecoverySection({
   const [resolveOpen, setResolveOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [parkError, setParkError] = useState<string | null>(null);
-  const planQuery = useTaskRetryPlan(task.task_id, task.status === "FAILED");
+  const isRecoverable = task.status === "FAILED" || task.status === "CANCELLED";
+  const isCancelled = task.status === "CANCELLED";
+  const planQuery = useTaskRetryPlan(task.task_id, isRecoverable);
   const parkMutation = useParkTask(task.task_id);
 
-  if (task.status !== "FAILED") {
+  if (!isRecoverable) {
     return null;
   }
 
@@ -63,13 +65,17 @@ export function TaskRecoverySection({
     <Section
       id="thread-recovery"
       title="Recuperación"
-      tone={diagnostics.parked ? "attention" : "fail"}
+      tone={diagnostics.parked || isCancelled ? "attention" : "fail"}
     >
       <div className="flex flex-col gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <SignalLabel tone={diagnostics.parked ? "attention" : "fail"}>
-              {diagnostics.parked ? "Pospuesta · Recuperable" : `Fallo en ${diagnostics.failed_stage}`}
+            <SignalLabel tone={diagnostics.parked || isCancelled ? "attention" : "fail"}>
+              {diagnostics.parked
+                ? "Pospuesta · Recuperable"
+                : isCancelled
+                  ? `Cancelada en ${diagnostics.failed_stage}`
+                  : `Fallo en ${diagnostics.failed_stage}`}
             </SignalLabel>
             <MetaSep />
             <span className="font-mono text-meta text-text-muted">

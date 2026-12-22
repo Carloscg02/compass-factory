@@ -1081,7 +1081,7 @@ class SqliteTaskStore:
         now = _utc_now_iso()
         with self._connect(write=True) as conn:
             existing = _row_to_task(self._require_task_row(conn, task_id))
-            if existing.status != TaskStatus.FAILED:
+            if existing.status not in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
                 raise InvalidStateTransitionError(
                     f"Cannot retry task '{task_id}' from status {existing.status.value}."
                 )
@@ -1199,7 +1199,7 @@ class SqliteTaskStore:
         now = _utc_now_iso()
         with self._connect(write=True) as conn:
             existing = _row_to_task(self._require_task_row(conn, task_id))
-            if existing.status != TaskStatus.FAILED:
+            if existing.status not in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
                 raise InvalidStateTransitionError(
                     f"Cannot resolve task '{task_id}' from status {existing.status.value}."
                 )
@@ -1270,7 +1270,7 @@ class SqliteTaskStore:
         now = _utc_now_iso()
         with self._connect(write=True) as conn:
             existing = _row_to_task(self._require_task_row(conn, task_id))
-            if existing.status != TaskStatus.FAILED:
+            if existing.status not in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
                 raise InvalidStateTransitionError(
                     f"Cannot park task '{task_id}' from status {existing.status.value}."
                 )

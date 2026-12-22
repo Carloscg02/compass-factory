@@ -99,6 +99,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **30 · [Convergencia de Auditoría, Preflight `Spec ↔ Checks`, Fail-Fast, Base-Red y Rescate Humano](../../specs/30-convergencia-auditoria-preflight-y-rescate/spec.md)** · Política acotada de convergencia en re-auditorías `attempt >= 2` preservando aislamiento limpio, autoridad determinista `Verified Checks Authority` sobre `[PASS]`, inyección de `retry.note` (`Operator Retry Amendment`), `BudgetConfig(max_task_tokens)` como circuit breaker en `AWAITING_APPROVAL`, preflight `audit_criteria_command_coverage`, fail-fast previo a `e2e_cmd`, limpieza de resúmenes transitorios del Builder, filtro de ficheros `pytest` en `Base-Red`, y rescate humano auditable `FAILED -> COMPLETED` (`factory resolve`, `POST /api/tasks/{id}/resolve` y `ResolveTaskSheet.tsx`).
 
+- [x] **31 · [Cuota Fail-Fast, Tope de Cooldowns y Recuperación de Tareas `CANCELLED`](../../specs/31-cuota-fail-fast-y-recuperacion-cancelled/spec.md)** · Módulo puro `core/quota.py`, corta-circuito en streaming en `execute_subprocess`/`DockerAgentRunner` (limpiando contenedores en `aborted_early`) y detección de cuota en timeout, `BudgetConfig.max_cooldown_retries` (`3`) con fail-fast inmediato a `FAILED` recuperable ante cuota dura (excluyendo `cooldown` de `attempt_counts`), y recuperación completa `CANCELLED -> QUEUED|COMPLETED` en FSM, SQLite, Orchestrator, Backlog, CLI, REST y `kband` (`TaskRecoverySection.tsx`, `failureExplain.ts`, `BacklogDetail.tsx`).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

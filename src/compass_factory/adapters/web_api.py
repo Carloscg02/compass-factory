@@ -809,7 +809,7 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         )
     )
     retry_diagnostics = None
-    if task.status == TaskStatus.FAILED:
+    if task.status in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
         try:
             repo_cfg = _resolve_repo_config(ctx, Path(task.repo_path) if task.repo_path else None)
             retry_diagnostics = _to_jsonable(
@@ -860,7 +860,10 @@ def _build_backlog_detail_payload(
             for child in child_records
         ]
     linked_task_diagnostics = None
-    if item.task_id and serialized.get("task_status") == TaskStatus.FAILED.value:
+    if item.task_id and serialized.get("task_status") in {
+        TaskStatus.FAILED.value,
+        TaskStatus.CANCELLED.value,
+    }:
         try:
             repo_cfg = (
                 _resolve_repo_config(ctx, Path(item.repo_path))
@@ -1302,6 +1305,8 @@ def create_web_app(
                 updated = ctx.orchestrator.cancel_task(task_id, reason=body.reason)
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
+            if hasattr(ctx.store, "list_backlog_items"):
+                backlog_service.sync_task_status(updated.task_id)
             return _build_task_detail_payload(ctx, updated)
 
     @app.get("/api/tasks/{task_id}/retry-plan", dependencies=[Depends(_authenticate)])
@@ -1333,6 +1338,8 @@ def create_web_app(
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
+            if hasattr(ctx.store, "list_backlog_items"):
+                backlog_service.sync_task_status(updated.task_id)
             return _build_task_detail_payload(ctx, updated)
 
     @app.post("/api/tasks/{task_id}/park", dependencies=[Depends(_authenticate)])

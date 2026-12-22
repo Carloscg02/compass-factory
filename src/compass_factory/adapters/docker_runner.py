@@ -370,6 +370,7 @@ class DockerAgentRunner:
                 timeout_sec=request.timeout_sec,
                 env_overrides=host_env,
                 on_output_line=request.on_output_line,
+                abort_on_quota_loop=True,
             )
         else:
             outcome = execute_subprocess(
@@ -377,8 +378,9 @@ class DockerAgentRunner:
                 cwd=request.workspace_dir,
                 timeout_sec=request.timeout_sec,
                 env_overrides=host_env,
+                abort_on_quota_loop=True,
             )
-        if outcome.timed_out:
+        if outcome.timed_out or outcome.aborted_early:
             self._cleanup_container(container_name, cwd=request.workspace_dir)
 
         return normalize_subprocess_outcome(

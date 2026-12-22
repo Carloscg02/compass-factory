@@ -65,7 +65,7 @@ VALID_STATUS_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     ),
     TaskStatus.COMPLETED: frozenset(),
     TaskStatus.FAILED: frozenset({TaskStatus.QUEUED, TaskStatus.COMPLETED}),
-    TaskStatus.CANCELLED: frozenset(),
+    TaskStatus.CANCELLED: frozenset({TaskStatus.QUEUED, TaskStatus.COMPLETED}),
 }
 
 DEFAULT_PIPELINE_STAGES: tuple[PipelineStageConfig, ...] = (

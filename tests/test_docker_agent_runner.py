@@ -162,6 +162,7 @@ def test_docker_runner_builds_hardened_command_ro_rw_and_worktree_mount(
         cwd: Path,
         timeout_sec: int,
         env_overrides: dict[str, str] | None = None,
+        **_kwargs: object,
     ) -> SubprocessOutcome:
         captured_calls.append(
             {
@@ -282,6 +283,7 @@ def test_docker_runner_filters_secret_env_and_forbidden_mounts_in_runtime(
         cwd: Path,
         timeout_sec: int,
         env_overrides: dict[str, str] | None = None,
+        **_kwargs: object,
     ) -> SubprocessOutcome:
         captured_cmds.append(cmd)
         return SubprocessOutcome(0, json.dumps({"response": "ok"}), "", 0.1, False, False, None)
@@ -352,6 +354,7 @@ def test_docker_runner_timeout_cleanup_and_cooldown_error_handling(
         cwd: Path,
         timeout_sec: int,
         env_overrides: dict[str, str] | None = None,
+        **_kwargs: object,
     ) -> SubprocessOutcome:
         recorded.append((cmd, timeout_sec))
         if len(recorded) == 1:
@@ -391,6 +394,7 @@ def test_docker_runner_timeout_cleanup_and_cooldown_error_handling(
         cwd: Path,
         timeout_sec: int,
         env_overrides: dict[str, str] | None = None,
+        **_kwargs: object,
     ) -> SubprocessOutcome:
         return SubprocessOutcome(
             exit_code=1,
@@ -415,6 +419,7 @@ def test_docker_runner_timeout_cleanup_and_cooldown_error_handling(
         cwd: Path,
         timeout_sec: int,
         env_overrides: dict[str, str] | None = None,
+        **_kwargs: object,
     ) -> SubprocessOutcome:
         return SubprocessOutcome(
             exit_code=125,
@@ -482,6 +487,7 @@ def test_docker_runner_binary_and_docker_host_isolation(
         cwd: Path,
         timeout_sec: int,
         env_overrides: dict[str, str] | None = None,
+        **_kwargs: object,
     ) -> SubprocessOutcome:
         calls.append(
             {
@@ -575,7 +581,7 @@ def test_rootless_cap_only_for_codex_on_verified_daemon(
 ) -> None:
     calls = []
 
-    def docker(cmd, cwd, timeout_sec, env_overrides):
+    def docker(cmd, cwd, timeout_sec, env_overrides, **_kwargs):
         calls.append((cmd, env_overrides))
         stdout = '["name=seccomp,profile=builtin","name=rootless"]' if cmd[1] == "info" else "ok"
         return SubprocessOutcome(0, stdout, "", 0, False, False, None)

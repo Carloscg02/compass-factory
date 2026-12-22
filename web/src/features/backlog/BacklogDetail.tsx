@@ -89,7 +89,9 @@ export function BacklogDetail({
           item.kind === "feature" &&
           !item.task_id &&
           (item.status === "OPEN" || item.status === "IN_DISCOVERY");
-        const hasFailedTask = Boolean(item.task_id && item.task_status === "FAILED");
+        const hasRecoverableTask = Boolean(
+          item.task_id && (item.task_status === "FAILED" || item.task_status === "CANCELLED"),
+        );
         const siblings = item.parent_id
           ? allItems.filter((other) => other.parent_id === item.parent_id)
           : [];
@@ -191,7 +193,7 @@ export function BacklogDetail({
               <div className="flex flex-wrap items-center gap-2 pt-2">
                 {item.kind === "feature" ? (
                   <>
-                    {hasFailedTask && linkedDiagnostics ? (
+                    {hasRecoverableTask && linkedDiagnostics ? (
                       <Button
                         variant="primary"
                         size="sm"
@@ -259,9 +261,14 @@ export function BacklogDetail({
               )}
             </div>
 
-            {hasFailedTask && linkedDiagnostics && (
+            {hasRecoverableTask && linkedDiagnostics && (
               <div className="flex flex-col gap-2 border-b border-border-subtle px-4 py-4 lg:px-6">
-                <p className="font-mono text-meta font-medium uppercase tracking-wide text-signal-fail">
+                <p
+                  className={cn(
+                    "font-mono text-meta font-medium uppercase tracking-wide",
+                    item.task_status === "CANCELLED" ? "text-signal-attention" : "text-signal-fail",
+                  )}
+                >
                   // Diagnóstico recuperable de la tarea ({linkedDiagnostics.task_id})
                 </p>
                 <p className="text-dense text-text-secondary">

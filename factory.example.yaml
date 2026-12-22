@@ -105,6 +105,7 @@ timeouts:
 # the task pauses in AWAITING_APPROVAL so you can grant another block or cancel.
 # budget:
 #   max_task_tokens: 0
+#   max_cooldown_retries: 3
 
 risk_policy:
   auto_merge_low_risk: false

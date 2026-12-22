@@ -150,7 +150,7 @@ class BacklogService:
         if not item.task_id:
             return None
         task = self._get_linked_task(item.task_id)
-        if task is None or task.status != TaskStatus.FAILED:
+        if task is None or task.status not in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
             return None
         try:
             return self._orchestrator.diagnose_retry(item.task_id, config=config)
@@ -185,6 +185,20 @@ class BacklogService:
             return self._store.update_backlog_item(
                 item.item_id,
                 status=BacklogItemStatus.OPEN,
+            )
+        if (
+            task.status
+            in {
+                TaskStatus.QUEUED,
+                TaskStatus.RUNNING,
+                TaskStatus.PAUSED_COOLDOWN,
+                TaskStatus.AWAITING_APPROVAL,
+            }
+            and item.status == BacklogItemStatus.OPEN
+        ):
+            return self._store.update_backlog_item(
+                item.item_id,
+                status=BacklogItemStatus.QUEUED,
             )
         return item
 

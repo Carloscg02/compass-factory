@@ -1,11 +1,10 @@
 # Handoff — `compass-factory`
 
-## Estado actual (Spec 30 completa)
-- **Bloque 2 + Endurecimiento Pre-Bloque 3 cerrados en `master`**:
-  - **Spec 30 (`specs/30-convergencia-auditoria-preflight-y-rescate/spec.md`)**: re-auditoría convergente con aislamiento limpio (`attempt >= 2`), autoridad determinista `[PASS]`, `Operator Retry Amendment` para `retry.note`, `BudgetConfig.max_task_tokens` (circuit breaker a `AWAITING_APPROVAL` en mismo stage), preflight `Spec ↔ Comandos` (`audit_criteria_command_coverage`), fail-fast antes de `e2e_cmd`, saneado de progreso transitorio en Builder, filtro de `fixtures/`/`conftest.py`/helpers en `Base-Red`, y rescate humano `FAILED -> COMPLETED` en CLI (`factory resolve`), API (`POST /api/tasks/{id}/resolve`) y PWA `kband` (`ResolveTaskSheet.tsx`).
+## Estado actual (Spec 31 completa)
+- **Bloque 2 + Endurecimiento Pre-Bloque 3 + Spec 31 cerrados en `master`**:
+  - **Spec 30**: convergencia limpia en re-auditorías `attempt >= 2`, autoridad determinista `[PASS]`, `Operator Retry Amendment`, `BudgetConfig.max_task_tokens`, preflight `Spec ↔ Comandos`, fail-fast antes de `e2e_cmd`, filtro `Base-Red` y rescate humano `FAILED -> COMPLETED`.
+  - **Spec 31 (`specs/31-cuota-fail-fast-y-recuperacion-cancelled/spec.md`)**: detección de cuota dura (`core/quota.py`), corta-circuito en streaming en `execute_subprocess`/`DockerAgentRunner` (sin falsos positivos JSON), `BudgetConfig.max_cooldown_retries` (`3`) y paso inmediato a `FAILED` recuperable ante cuota agotada, más recuperación completa de tareas `CANCELLED` (`retry_task`, `park_task`, `resolve_task_manually`) en backend, CLI, REST y `kband`.
 
 ## Siguiente objetivo operativo
-1. Lanzar desde PWA `kband` el **Bloque 3 (`phase-bloque-3-automerge-y-evals-prod`)** en orden:
-   - `automerge-graduado-modo-sombra` (P1)
-   - `telemetria-fabrica-y-etiquetado-movil` (P2)
-2. Mantener auditoría con modelo estable distinto de `astra` hasta calibrar timeouts/edge-cases y vigilar topes `budget.max_task_tokens` si se habilitan en `factory.yaml`.
+1. Recuperar en `kband` la tarea `task-a1859b4dfb` (`bl-2635d0f264`, **Modo Sombra de Auto-Merge**) si sigue en `CANCELLED` (cambiando de modelo/proveedor si la cuota original no ha vuelto).
+2. Completar después **`telemetria-fabrica-y-etiquetado-movil`** (P1), **`revision-legible-pwa-threadtab`** (P2) y **`factory-bench-tareas-reales`** (P2).

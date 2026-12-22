@@ -92,8 +92,10 @@ from compass_factory.core.operational_context import (
     parse_operational_trace_block,
     resolve_operational_context,
 )
+from compass_factory.core.quota import is_hard_quota_exhausted
 from compass_factory.core.registry import RunnerRegistry
 from compass_factory.core.retry import (
+    RECOVERABLE_TASK_STATUSES,
     RetryIntegrityError,
     build_retry_diagnostics,
     deserialize_retry_state,
@@ -1551,7 +1553,7 @@ class SddPipelineOrchestrator:
         task = self._store.get_task(task_id)
         if task is None:
             raise LookupError(f"Task '{task_id}' not found.")
-        if task.status != TaskStatus.FAILED:
+        if task.status not in RECOVERABLE_TASK_STATUSES:
             raise InvalidStateTransitionError(
                 f"Task '{task_id}' cannot be retried from status {task.status.value}."
             )
@@ -1750,7 +1752,7 @@ class SddPipelineOrchestrator:
         task = self._store.get_task(task_id)
         if task is None:
             raise LookupError(f"Task '{task_id}' not found.")
-        if task.status != TaskStatus.FAILED:
+        if task.status not in RECOVERABLE_TASK_STATUSES:
             raise InvalidStateTransitionError(
                 f"Task '{task_id}' cannot be parked from status {task.status.value}."
             )
@@ -1784,7 +1786,7 @@ class SddPipelineOrchestrator:
         task = self._store.get_task(task_id)
         if task is None:
             raise LookupError(f"Task '{task_id}' not found.")
-        if task.status != TaskStatus.FAILED:
+        if task.status not in RECOVERABLE_TASK_STATUSES:
             raise InvalidStateTransitionError(
                 f"Task '{task_id}' cannot be resolved manually from status {task.status.value}."
             )
@@ -1970,7 +1972,7 @@ class SddPipelineOrchestrator:
         attempt_counts: Counter[str] = Counter(
             step.stage_id
             for step in prior_steps
-            if step.runner not in _NON_AGENT_STEP_RUNNERS
+            if step.runner not in _NON_AGENT_STEP_RUNNERS and step.status != "cooldown"
         )
         last_reset_idx = max(
             (
@@ -2145,29 +2147,23 @@ class SddPipelineOrchestrator:
                     )
                 )
                 latest_task = self._store.get_task(task.task_id) or task
+                is_failed_stop = paused_task is not None and paused_task.status == TaskStatus.FAILED
                 pause_reason = (
                     "human decision"
                     if paused_task and paused_task.status == TaskStatus.AWAITING_APPROVAL
                     else "cooldown"
                 )
-                self._emit_notification(
-                    latest_task,
-                    "stage_completed",
-                    (
-                        f"Stage '{current_stage.id}' paused ({pause_reason})."
-                        if paused_task is not None
-                        else f"Stage '{current_stage.id}' finished ({outcome.value})."
-                    ),
+                stop_msg = (
+                    f"Stage '{current_stage.id}' finished ({outcome.value})."
+                    if paused_task is None or is_failed_stop
+                    else f"Stage '{current_stage.id}' paused ({pause_reason})."
                 )
+                self._emit_notification(latest_task, "stage_completed", stop_msg)
                 self._append_live_log(
                     task.task_id,
                     stage_id=current_stage.id,
                     stream="stage",
-                    text=(
-                        f"Stage '{current_stage.id}' paused ({pause_reason})"
-                        if paused_task is not None
-                        else f"Stage '{current_stage.id}' finished ({outcome.value})"
-                    ),
+                    text=stop_msg.rstrip("."),
                 )
                 if paused_task is not None:
                     return paused_task
@@ -2509,6 +2505,41 @@ class SddPipelineOrchestrator:
         )
         return outcome, next_feedback, paused_task
 
+    def _should_fail_fast_on_cooldown(
+        self,
+        task_id: str,
+        result: RunResult,
+        reason: str,
+        max_cooldown_retries: int,
+    ) -> tuple[bool, str]:
+        """Return (should_fail_fast, failure_message) for a RunStatus.COOLDOWN outcome."""
+        prior_steps = self._store.list_step_runs(task_id)
+        consecutive_cooldowns = 0
+        for prev_step in reversed(prior_steps):
+            if (
+                prev_step.runner == "human_governance"
+                and prev_step.status in {"feedback", "retry"}
+            ):
+                break
+            if prev_step.runner in _NON_AGENT_STEP_RUNNERS:
+                continue
+            if prev_step.status == "cooldown":
+                consecutive_cooldowns += 1
+            else:
+                break
+        hard_quota = bool(result.quota_exhausted or is_hard_quota_exhausted(reason))
+        if hard_quota:
+            return True, f"Quota exhausted (fail-fast for recovery): {reason}"
+        if consecutive_cooldowns >= max_cooldown_retries:
+            return (
+                True,
+                (
+                    f"Cooldown retry limit reached "
+                    f"({consecutive_cooldowns}/{max_cooldown_retries}): {reason}"
+                ),
+            )
+        return False, reason
+
     def _run_agent_stage_with_decision(
         self,
         *,
@@ -2728,6 +2759,29 @@ class SddPipelineOrchestrator:
 
         if result.status == RunStatus.COOLDOWN:
             reason = result.error or "Rate limit / cooldown"
+            fail_fast, cd_msg = self._should_fail_fast_on_cooldown(
+                task.task_id, result, reason, config.budget.max_cooldown_retries
+            )
+            if fail_fast:
+                self._record_agent_step(
+                    task_id=task.task_id,
+                    stage=stage,
+                    runner_name=runner.name,
+                    model=model,
+                    attempt=attempt,
+                    result=result,
+                    status="failure",
+                    error=cd_msg,
+                )
+                failed_task = self._store.transition_task(
+                    task.task_id,
+                    TaskStatus.FAILED,
+                    current_stage=stage.id,
+                    error=cd_msg,
+                )
+                self._emit_notification(failed_task, "task_failed", cd_msg)
+                self._cascade_dependency_failure(task.task_id, cd_msg)
+                return StageOutcome.FAILURE, cd_msg, failed_task, None
             self._record_agent_step(
                 task_id=task.task_id,
                 stage=stage,
@@ -2739,7 +2793,7 @@ class SddPipelineOrchestrator:
                 error=reason,
             )
             paused = self._store.pause_for_cooldown(
-                task.task_id,
+                task_id=task.task_id,
                 retry_after=_compute_retry_after_iso(result.retry_after_sec),
                 reason=reason,
             )
@@ -3435,6 +3489,29 @@ class SddPipelineOrchestrator:
             if result.status == RunStatus.COOLDOWN:
                 self._worktree_manager.abort_merge(worktree_path)
                 reason = result.error or "Rate limit / cooldown"
+                fail_fast, cd_msg = self._should_fail_fast_on_cooldown(
+                    task.task_id, result, reason, config.budget.max_cooldown_retries
+                )
+                if fail_fast:
+                    self._store.record_step_run(
+                        task.task_id,
+                        StepRunInput(
+                            stage_id="git_sync",
+                            role=config.git_sync.conflict_resolver_role,
+                            runner=result.runner or runner.name,
+                            model=result.model or model,
+                            attempt=attempt,
+                            exit_code=result.exit_code,
+                            status="failure",
+                            duration_sec=result.duration_sec,
+                            input_tokens=result.input_tokens,
+                            output_tokens=result.output_tokens,
+                            cached_tokens=result.cached_tokens,
+                            cost_usd=result.cost_usd,
+                            error=cd_msg,
+                        ),
+                    )
+                    return False, None, cd_msg
                 self._store.record_step_run(
                     task.task_id,
                     StepRunInput(

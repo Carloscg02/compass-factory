@@ -31,6 +31,8 @@ const DEFAULT_SUMMARY_BY_CAUSE: Record<string, string> = {
 const NUMBERED_FINDING_RE = /^\s*\d+\.\s+(.+)$/;
 const COMMAND_FAILED_RE = /Command\s+`([^`]+)`\s+failed(?:\s*\(exit_code=(-?\d+)\))?/g;
 const VERDICT_LINE_RE = /^\s*(?:FINAL\s+)?VERDICT\s*:/i;
+const QUOTA_EXHAUSTED_RE =
+  /\bquota\s+(?:exhausted|exceeded)\b|\bout\s+of\s+quota\b|\binsufficient[_\s]+quota\b|\bexceeded\s+(?:your\s+)?(?:current\s+)?quota\b|\busage\s+limit\b|\bcredit\s+balance(?:\s+is)?\s+(?:too\s+low|exhausted|depleted)\b|\bbilling\s+hard\s+limit\b|\b(?:daily|weekly|monthly|plan|account|token)\s+limit\s+(?:reached|exceeded|exhausted)\b/i;
 
 function cleanMarkdownInline(text: string): string {
   return text
@@ -123,20 +125,30 @@ export function explainTaskFailure(
   diagnostics: Pick<
     TaskRetryDiagnostics,
     "failure_cause" | "failed_stage" | "failure_reason" | "recommended_reason"
-  >,
+  > & { task_status?: string },
 ): ExplainedTaskFailure {
   const cause = diagnostics.failure_cause.trim().toLowerCase();
   const rawReason = (diagnostics.failure_reason ?? "").trim();
-  const headline =
-    cause === "check"
-      ? `${HEADLINE_BY_CAUSE.check} en ${diagnostics.failed_stage}`
-      : (HEADLINE_BY_CAUSE[cause] ?? HEADLINE_BY_CAUSE.unknown);
+  const isCancelled = diagnostics.task_status === "CANCELLED";
+  const hasQuotaSignal = QUOTA_EXHAUSTED_RE.test(rawReason);
+  const isQuotaExhausted = !isCancelled && hasQuotaSignal;
+
+  const headline = isCancelled
+    ? `La tarea se canceló en ${diagnostics.failed_stage}`
+    : isQuotaExhausted
+      ? "Se agotó la cuota del modelo"
+      : cause === "check"
+        ? `${HEADLINE_BY_CAUSE.check} en ${diagnostics.failed_stage}`
+        : (HEADLINE_BY_CAUSE[cause] ?? HEADLINE_BY_CAUSE.unknown);
 
   const highlights = extractHighlights(cause, rawReason);
-  const summary = extractPlainSummary(cause, rawReason, highlights);
-  const nextStep =
-    diagnostics.recommended_reason?.trim() ||
-    "Pulsa «Reintentar tarea» para retomar desde la etapa recomendada sin perder tus cambios.";
+  const summary = isCancelled
+    ? "La ejecución se canceló pero conserva el trabajo, la rama y los consumos previos."
+    : extractPlainSummary(cause, rawReason, highlights);
+  const nextStep = hasQuotaSignal
+    ? "Reintenta la tarea cuando vuelva la cuota o cambia de modelo en el panel de reintento sin perder el trabajo hecho."
+    : diagnostics.recommended_reason?.trim() ||
+      "Pulsa «Reintentar tarea» para retomar desde la etapa recomendada sin perder tus cambios.";
 
   const hasTechnicalDetail =
     rawReason.length > 0 &&

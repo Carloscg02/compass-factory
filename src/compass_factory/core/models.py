@@ -172,9 +172,10 @@ class TimeoutConfig:
 
 @dataclass(frozen=True, slots=True)
 class BudgetConfig:
-    """Token budget circuit breaker per task (0 disables the limit)."""
+    """Token budget circuit breaker and cooldown retry cap per task."""
 
     max_task_tokens: int = 0
+    max_cooldown_retries: int = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -1282,6 +1283,7 @@ class RunResult:
     cached_tokens: int = 0
     cost_usd: float = 0.0
     retry_after_sec: int | None = None
+    quota_exhausted: bool = False
     error: str | None = None
     runner: str = ""
     model: str = ""
