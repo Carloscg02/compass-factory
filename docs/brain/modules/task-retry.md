@@ -1,6 +1,6 @@
-# Recuperación de tareas FAILED · Spec 28
+# Recuperación de tareas FAILED y CANCELLED · Specs 28 y 31
 
-El [orquestador](../../../src/compass_factory/core/orchestrator.py) recupera la misma tarea SDD u ODD mediante una acción explícita. `feedback` sigue reservado a la espera de aprobación. `COMPLETED` y `CANCELLED` son terminales.
+El [orquestador](../../../src/compass_factory/core/orchestrator.py) recupera la misma tarea SDD u ODD mediante una acción explícita. `feedback` sigue reservado a la espera de aprobación. Desde la [Spec 31](../../../specs/31-cuota-fail-fast-y-recuperacion-cancelled/spec.md) también se puede diagnosticar, aparcar, reintentar o resolver manualmente una tarea `CANCELLED`. Una tarea `COMPLETED` queda cerrada.
 
 ## Elegir desde dónde continuar
 
@@ -18,7 +18,8 @@ Si falta el worktree y hay indicios de trabajo previo, revisa el diagnóstico an
 
 ## Historial, evidencias y entrega
 
-- [SQLite](../../../src/compass_factory/adapters/sqlite_store.py) comprueba estado y dependencia en `BEGIN IMMEDIATE`. Guarda el paso `retry`, destino, ajustes y evidencia junto con el cambio `FAILED → QUEUED` y retira el aparcado. El nuevo ciclo renueva los intentos disponibles y conserva los pasos, tokens y coste acumulados. `retry_state_json` resume los últimos 20 reintentos.
+- [SQLite](../../../src/compass_factory/adapters/sqlite_store.py) comprueba estado y dependencia en `BEGIN IMMEDIATE`. Guarda el paso `retry`, destino, ajustes y evidencia junto con el cambio de `FAILED` o `CANCELLED` a `QUEUED` y retira el aparcado. El nuevo ciclo renueva los intentos disponibles y conserva los pasos, tokens y coste acumulados. `retry_state_json` resume los últimos 20 reintentos.
+- Si otro ejecutor ya resolvió el encargo, verificar el cambio antes de registrar `factory resolve <id> --commit <sha> --keep-worktree`. La opción conserva la rama y el worktree. El registro de un commit por sí solo no prueba que se haya integrado o desplegado.
 - Al volver a una etapa ordinaria, el recibo anterior queda obsoleto. Para una auditoría limpia o entrega pendiente, se marca obsoleto si el digest disponible difiere del candidato actual.
 - `--stage delivery` solo se admite tras fallos de entrega o sincronización Git. Reanuda la finalización sin repetir el pipeline previo. El adaptador de GitHub reconoce una PR ya fusionada.
 

@@ -48,10 +48,11 @@ A la vez, se busca que el mismo ecosistema sirva como **Centro de Control person
    - **Fase inicial (bajo coste)**: combinar la suscripción actual de **Antigravity (Gemini Pro)** con **modelos chinos económicos** (DeepSeek / GLM vía suscripción o API key con límites de gasto).
    - **Escalabilidad futura**: si el ecosistema madura o genera ingresos, debe ser trivial enchufar suscripciones o planes superiores (p. ej. **Claude** o **Codex** de ~100 €/mes, o APIs *frontier*) en roles concretos sin tocar la lógica del orquestador.
 
-6. **Ambición Futura (Exploratoria): Ingresos Extra y Conexión con Personas de a Pie**
-   - *(Idea muy verde y abierta a pivotar)*: una vez la fábrica sea estable para aprendizaje y portfolio, explorar su uso para generar ingresos extra paralelos.
-   - **Vía prioritaria a explorar**: automatizaciones prácticas, integraciones y **MCPs a medida** para conectar a personas de a pie, autónomos o pequeñas empresas con la IA de forma nativa y segura, usando la fábrica para construir, testear y mantener las soluciones con control de calidad.
-   - *Regla de realidad*: validar primero que existe un problema real por el que alguien paga antes de poner a la fábrica a construir producto a ciegas.
+6. **Validación comercial de un primer encargo de pago**
+   - Usar kband como herramienta personal para crear y mantener soluciones que generen ingresos. La posible adopción de Factory y Harness como software libre es un objetivo independiente.
+   - Investigar pronto cómo conectar las webs de comercios cercanos con asistentes de IA. Enseñar el valor mediante una demostración privada con su oferta pública y medir qué mejora frente a la web actual. Quedan abiertos el sector, la tecnología y la forma de cobro.
+   - Mantener como prioridad la mejora de kband. Una ampliación temporal de cuota puede acelerar ambos frentes. El servicio y su mantenimiento deben poder continuar al retirar los planes adicionales. El operador decide sobre gasto y apertura de proyectos.
+   - Buscar un primer cobro y comprobar si la entrega se puede repetir con margen antes de invertir en un producto para otros mercados.
 
 ---
 
@@ -109,3 +110,9 @@ A la vez, se busca que el mismo ecosistema sirva como **Centro de Control person
     - **Mantenimiento reactivo en modo borrador**: añadir observadores/triggers ligeros (errores nuevos en logs/VPS, GitHub Issues sin clasificar, alertas de dependencias) que lancen automáticamente una fase read-only de `Discovery`/diagnóstico y dejen tarjetas listas en **Backlog / Atención** de `kband` con causa probable y acción de 1 toque — nunca modificando ni desplegando nada sin pasar por `RiskGate` y las pruebas deterministas.
     - **Integración agnóstica con agentes persistentes (*always-on*) externos (Dots, Muse, Grok Bot, Slack, etc.)**: estos agentes **no** sustituyen a los runners headless del pipeline (`Builder`/`Verify`/`Auditor`), sino que se conectan opcionalmente como **disparadores de entrada** a través de una interfaz estándar (webhook / MCP / GitHub Issue) para encolar propuestas en `Discovery`/`Backlog` bajo las mismas reglas de aislamiento, verificación y aprobación de la fábrica.
     - **Regla de foco**: esta evolución queda registrada en `docs/brain/deferred.md` y no se implementa hasta consolidar la autonomía calibrada y la mejora recursiva offline (Bloques 2–4).
+
+## 6. Prioridades acordadas el 22 de diciembre de 2026
+
+El [backlog de los bloques 3 y 4](brain/backlog.md) actualiza el orden de validación de la sección 5. Empezar con el historial propio y entornos desechables. El objetivo es entregar desde Discovery hasta el despliegue con el menor número de intervenciones posible dentro de un alcance, entorno y presupuesto autorizados. Reservar las consultas para decisiones nuevas, riesgos sin autorización y excepciones que la fábrica no pueda resolver.
+
+La fábrica podrá proponer y construir mejoras propias y del arnés. Su fusión requiere siempre aprobación explícita del operador sobre la revisión concreta. El tamaño del cambio será una señal contextual junto al impacto, la reversibilidad y la evidencia. La sustitución de la regla actual de 400 líneas está pendiente de calibración.
