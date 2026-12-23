@@ -1079,6 +1079,28 @@ class BacklogItemRecord:
     source_key: str | None
     created_at: str
     updated_at: str
+    import_base_title: str | None = None
+    import_base_details_md: str | None = None
+    import_base_priority: BacklogPriority | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BacklogImportConflict:
+    """Field-level conflict detected during Markdown import without overwriting local edits."""
+
+    item_id: str
+    source_key: str
+    title: str
+    fields: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BacklogImportItemResult:
+    """Outcome of atomically reconciling one imported backlog item."""
+
+    item: BacklogItemRecord
+    changed: bool
+    conflict_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1092,6 +1114,12 @@ class BacklogImportReport:
     skipped_existing: int
     items: tuple[BacklogItemRecord, ...] = ()
     updated: int = 0
+    conflicts: tuple[BacklogImportConflict, ...] = ()
+    conflicted: int = 0
+
+    def __post_init__(self) -> None:
+        if self.conflicted == 0 and self.conflicts:
+            object.__setattr__(self, "conflicted", len(self.conflicts))
 
 
 class DiscoveryStatus(StrEnum):

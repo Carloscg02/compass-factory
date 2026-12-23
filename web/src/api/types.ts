@@ -644,12 +644,22 @@ export interface ImportBacklogBody {
   file_path?: string | null;
 }
 
+export interface BacklogImportConflict {
+  item_id: string;
+  source_key: string;
+  title: string;
+  fields: string[];
+}
+
 export interface ImportBacklogResponse {
   repo_alias: string;
   file_path: string;
   scanned: number;
   created: number;
+  updated?: number;
   skipped_existing: number;
+  conflicted?: number;
+  conflicts?: BacklogImportConflict[];
   items: BacklogItem[];
 }
 

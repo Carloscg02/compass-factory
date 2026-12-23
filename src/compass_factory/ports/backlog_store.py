@@ -7,6 +7,7 @@ from typing import Protocol
 from compass_factory.core.backlog_link import BacklogLinkRepair
 from compass_factory.core.models import (
     UNSET,
+    BacklogImportItemResult,
     BacklogItemKind,
     BacklogItemRecord,
     BacklogItemStatus,
@@ -40,6 +41,9 @@ class BacklogStorePort(Protocol):
         discovery_session_id: str | None = None,
         task_id: str | None = None,
         source_key: str | None = None,
+        import_base_title: str | None = None,
+        import_base_details_md: str | None = None,
+        import_base_priority: BacklogPriority | None = None,
     ) -> BacklogItemRecord:
         """Insert a new backlog item."""
         ...
@@ -103,12 +107,13 @@ class BacklogStorePort(Protocol):
         priority: BacklogPriority | _UnsetType = UNSET,
         parent_id: str | None | _UnsetType = UNSET,
         status: BacklogItemStatus | _UnsetType = UNSET,
-    ) -> tuple[BacklogItemRecord, bool]:
-        """Atomically refresh an imported backlog item inside one write transaction.
+    ) -> BacklogImportItemResult:
+        """Atomically reconcile an imported backlog item inside one write transaction.
 
-        Checks repository path identity and active-work/completed-task status guards
-        on the latest stored row inside the same write transaction before persisting
-        changes. Returns ``(record, changed)``.
+        Checks repository path identity, field-level three-way comparison against the
+        last imported base (preserving local edits and reporting conflicts), and
+        active-work/completed-task status guards on the latest stored row inside the
+        same write transaction before persisting changes.
         """
         ...
 

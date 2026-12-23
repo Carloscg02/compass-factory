@@ -1991,3 +1991,408 @@ def test_prune_discarded_session_with_cancelled_task_resets_in_discovery_to_open
     refreshed = svc.get_item(item.item_id)
     assert refreshed.discovery_session_id is None
     assert refreshed.status == BacklogItemStatus.OPEN
+
+
+def test_import_from_markdown_preserves_kband_and_discovery_edits_on_reimport(
+    tmp_path: Path,
+) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    repo_path = tmp_path / "repo-keep-edits"
+    _init_git_repo(repo_path)
+    (repo_path / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P2] Ficha editada en kband [OPEN]
+<!-- key: ficha-kband -->
+Texto original kband.
+
+### [P2] Ficha editada en Discovery [OPEN]
+<!-- key: ficha-discovery -->
+Texto original discovery.
+""",
+        encoding="utf-8",
+    )
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    registry = RunnerRegistry()
+    registry.register("agy", _StubRunner("agy"))
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=registry)
+    svc = BacklogService(store=store, orchestrator=orch, discovery_service=discovery)
+
+    # 1. Import items from backlog.md
+    first = svc.import_from_markdown("demo", repo_path)
+    assert first.created == 2
+    by_key = {it.source_key: it for it in svc.list_items(repo_alias="demo")}
+    kband_item = by_key["ficha-kband"]
+    disc_item = by_key["ficha-discovery"]
+
+    # 2. Edit first item in kband and save second from ACTIVE Discovery session
+    svc.update_item(
+        kband_item.item_id,
+        title="Ficha editada en kband v2",
+        details_md="Nuevo detalle acordado en kband.",
+        priority=BacklogPriority.P0,
+    )
+    session = store.create_discovery_session(
+        "disc-active-edit",
+        1,
+        "demo",
+        str(repo_path),
+        "Idea inicial",
+        backlog_item_id=disc_item.item_id,
+    )
+    store.append_discovery_turn(
+        session.session_id,
+        "assistant",
+        "Brief acordado en Discovery.",
+        latest_brief="Brief acordado en Discovery.",
+    )
+    store.update_backlog_item(
+        disc_item.item_id,
+        status=BacklogItemStatus.IN_DISCOVERY,
+        discovery_session_id=session.session_id,
+    )
+    svc.save_discovery_to_backlog(session.session_id, title="Ficha Discovery v2")
+
+    # 3. Re-import the exact same unchanged backlog.md twice
+    for _ in range(2):
+        report = svc.import_from_markdown("demo", repo_path)
+        assert report.updated == 0
+        assert report.conflicted == 0
+
+    # 4. Both items must preserve local kband / Discovery edits
+    after_kband = svc.get_item(kband_item.item_id)
+    assert after_kband.title == "Ficha editada en kband v2"
+    assert after_kband.details_md == "Nuevo detalle acordado en kband."
+    assert after_kband.priority == BacklogPriority.P0
+
+    after_disc = svc.get_item(disc_item.item_id)
+    assert after_disc.title == "Ficha Discovery v2"
+    assert after_disc.details_md == "Brief acordado en Discovery."
+
+
+def test_import_from_markdown_applies_markdown_edits_and_updates_base(tmp_path: Path) -> None:
+    repo_path = tmp_path / "repo-md-updates"
+    _init_git_repo(repo_path)
+    (repo_path / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P2] Titulo v1 [OPEN]
+<!-- key: ficha-md -->
+Detalle v1.
+""",
+        encoding="utf-8",
+    )
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    svc = BacklogService(store=store)
+    svc.import_from_markdown("demo", repo_path)
+
+    # Untouched item receives Markdown edits and advances base
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P0] Titulo v2 [OPEN]
+<!-- key: ficha-md -->
+Detalle v2.
+""",
+        encoding="utf-8",
+    )
+    second = svc.import_from_markdown("demo", repo_path)
+    assert second.updated == 1
+    assert second.conflicted == 0
+    item = svc.list_items(repo_alias="demo")[0]
+    assert item.title == "Titulo v2"
+    assert item.details_md == "Detalle v2."
+    assert item.priority == BacklogPriority.P0
+    assert item.import_base_title == "Titulo v2"
+    assert item.import_base_details_md == "Detalle v2."
+    assert item.import_base_priority == BacklogPriority.P0
+
+    # Later local edit against the updated base is preserved cleanly
+    svc.update_item(item.item_id, title="Titulo local v3")
+    third = svc.import_from_markdown("demo", repo_path)
+    assert third.updated == 0
+    assert third.conflicted == 0
+    assert svc.get_item(item.item_id).title == "Titulo local v3"
+
+
+def test_import_from_markdown_reports_and_repeats_field_conflicts_until_aligned(
+    tmp_path: Path,
+) -> None:
+    repo_path = tmp_path / "repo-conflicts"
+    _init_git_repo(repo_path)
+    (repo_path / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P2] Titulo base [OPEN]
+<!-- key: ficha-conflicto -->
+Detalle base.
+""",
+        encoding="utf-8",
+    )
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    svc = BacklogService(store=store)
+    svc.import_from_markdown("demo", repo_path)
+    item = svc.list_items(repo_alias="demo")[0]
+
+    # Local edits details_md; Markdown edits BOTH details_md (conflict) and priority (clean apply)
+    svc.update_item(item.item_id, details_md="Detalle kband.")
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P0] Titulo base [OPEN]
+<!-- key: ficha-conflicto -->
+Detalle markdown.
+""",
+        encoding="utf-8",
+    )
+
+    for expected_updated in (1, 0):
+        report = svc.import_from_markdown("demo", repo_path)
+        assert report.updated == expected_updated
+        assert report.conflicted == 1
+        assert len(report.conflicts) == 1
+        conflict = report.conflicts[0]
+        assert conflict.item_id == item.item_id
+        assert conflict.source_key == "ficha-conflicto"
+        assert conflict.fields == ("details_md",)
+        current = svc.get_item(item.item_id)
+        assert current.details_md == "Detalle kband."
+        assert current.priority == BacklogPriority.P0
+        assert current.import_base_priority == BacklogPriority.P0
+        assert current.import_base_details_md == "Detalle base."
+
+    # Once Markdown matches kband, conflict clears and base catches up
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P0] Titulo base [OPEN]
+<!-- key: ficha-conflicto -->
+Detalle kband.
+""",
+        encoding="utf-8",
+    )
+    resolved = svc.import_from_markdown("demo", repo_path)
+    assert resolved.updated == 0
+    assert resolved.conflicted == 0
+    assert resolved.conflicts == ()
+    assert svc.get_item(item.item_id).import_base_details_md == "Detalle kband."
+
+
+def test_import_from_markdown_reconciles_inside_write_transaction_under_race(
+    tmp_path: Path,
+) -> None:
+    repo_path = tmp_path / "repo-field-race"
+    _init_git_repo(repo_path)
+    (repo_path / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P2] Item Carrera Limpia [OPEN]
+<!-- key: carrera-limpia -->
+Detalle base limpio.
+
+### [P2] Item Carrera Conflicto [OPEN]
+<!-- key: carrera-conflicto -->
+Detalle base conflicto.
+""",
+        encoding="utf-8",
+    )
+
+    cfg = _make_config(tmp_path)
+    real_store = SqliteTaskStore(cfg.db_path)
+    real_store.initialize()
+    direct_svc = BacklogService(store=real_store)
+    direct_svc.import_from_markdown("demo", repo_path)
+
+    # Markdown leaves carrera-limpia untouched, modifies carrera-conflicto
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P2] Item Carrera Limpia [OPEN]
+<!-- key: carrera-limpia -->
+Detalle base limpio.
+
+### [P2] Item Carrera Conflicto MD [OPEN]
+<!-- key: carrera-conflicto -->
+Detalle markdown conflicto.
+""",
+        encoding="utf-8",
+    )
+
+    class _ConcurrentEditStore:
+        def __init__(self) -> None:
+            self._injected: set[str] = set()
+
+        def find_backlog_item_by_source_key(self, repo_alias: str, source_key: str) -> object:
+            found = real_store.find_backlog_item_by_source_key(repo_alias, source_key)
+            if found is not None and source_key not in self._injected:
+                self._injected.add(source_key)
+                if source_key == "carrera-limpia":
+                    direct_svc.update_item(found.item_id, title="Item Carrera Limpia kband")
+                elif source_key == "carrera-conflicto":
+                    direct_svc.update_item(
+                        found.item_id,
+                        title="Item Carrera Conflicto kband",
+                        details_md="Detalle kband conflicto.",
+                    )
+            return found
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(real_store, name)
+
+    racing_svc = BacklogService(store=_ConcurrentEditStore())  # type: ignore[arg-type]
+    report = racing_svc.import_from_markdown("demo", repo_path)
+    assert report.updated == 0
+    assert report.conflicted == 1
+    assert report.conflicts[0].source_key == "carrera-conflicto"
+    assert report.conflicts[0].fields == ("title", "details_md")
+
+    by_key = {it.source_key: it for it in direct_svc.list_items(repo_alias="demo")}
+    assert by_key["carrera-limpia"].title == "Item Carrera Limpia kband"
+    assert by_key["carrera-conflicto"].title == "Item Carrera Conflicto kband"
+    assert by_key["carrera-conflicto"].details_md == "Detalle kband conflicto."
+
+
+def test_import_from_markdown_migrates_legacy_table_without_base_columns(tmp_path: Path) -> None:
+    repo_path = tmp_path / "repo-legacy-base"
+    _init_git_repo(repo_path)
+    (repo_path / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Standalone Features
+
+### [P1] Igual [OPEN]
+<!-- key: igual -->
+Mismo detalle.
+
+### [P1] Divergente [OPEN]
+<!-- key: divergente -->
+Texto markdown antiguo.
+""",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "legacy.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            f"""
+            CREATE TABLE backlog_items (
+                item_id TEXT PRIMARY KEY,
+                repo_alias TEXT NOT NULL,
+                repo_path TEXT NOT NULL,
+                parent_id TEXT,
+                kind TEXT NOT NULL DEFAULT 'feature',
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                details_md TEXT NOT NULL DEFAULT '',
+                priority TEXT NOT NULL DEFAULT 'P2',
+                status TEXT NOT NULL DEFAULT 'OPEN',
+                position INTEGER NOT NULL DEFAULT 0,
+                discovery_session_id TEXT,
+                task_id TEXT,
+                source_key TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO backlog_items VALUES (
+                'bl-igual', 'demo', '{repo_path.resolve()}', NULL, 'feature',
+                'Igual', '', 'Mismo detalle.', 'P1', 'OPEN', 0, NULL, NULL,
+                'igual', '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00'
+            );
+            INSERT INTO backlog_items VALUES (
+                'bl-div', 'demo', '{repo_path.resolve()}', NULL, 'feature',
+                'Divergente kband', '', 'Texto editado en kband.', 'P0', 'OPEN', 1, NULL, NULL,
+                'divergente', '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00'
+            );
+            """
+        )
+
+    store = SqliteTaskStore(db_path)
+    store.initialize()
+    store.initialize()  # idempotent migration
+    svc = BacklogService(store=store)
+
+    report = svc.import_from_markdown("demo", repo_path)
+    assert report.updated == 0
+    assert report.conflicted == 1
+    assert report.conflicts[0].source_key == "divergente"
+    assert report.conflicts[0].fields == ("title", "details_md", "priority")
+
+    igual = svc.get_item("bl-igual")
+    assert igual.import_base_title == "Igual"
+    assert igual.import_base_details_md == "Mismo detalle."
+    assert igual.import_base_priority == BacklogPriority.P1
+
+    div = svc.get_item("bl-div")
+    assert div.title == "Divergente kband"
+    assert div.details_md == "Texto editado en kband."
+    assert div.priority == BacklogPriority.P0
+    assert div.import_base_title is None
+
+
+def test_import_from_markdown_preserves_format_item_body_and_export_roundtrip(
+    tmp_path: Path,
+) -> None:
+    repo_path = tmp_path / "repo-roundtrip"
+    _init_git_repo(repo_path)
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    svc = BacklogService(store=store)
+
+    phase = svc.create_item(
+        repo_alias="demo", repo_path=repo_path, title="Fase RT", kind=BacklogItemKind.PHASE
+    )
+    child = svc.create_item(
+        repo_alias="demo",
+        repo_path=repo_path,
+        title="Child RT",
+        parent_id=phase.item_id,
+        summary="Resumen breve.",
+        details_md="Cuerpo completo.",
+        source_key="child-rt",
+    )
+    svc.export_to_markdown("demo", repo_path)
+    report = svc.import_from_markdown("demo", repo_path)
+    assert report.updated == 0
+    assert report.conflicted == 0
+    refreshed = svc.get_item(child.item_id)
+    assert refreshed.parent_id == phase.item_id
+    assert refreshed.summary == "Resumen breve."
+    assert refreshed.details_md == "Cuerpo completo."

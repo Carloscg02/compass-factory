@@ -2554,8 +2554,15 @@ def backlog_import_command(
         return
     typer.echo(
         f"Imported {report.created} item(s) and updated {report.updated} item(s) "
-        f"from {report.file_path} (scanned={report.scanned}, skipped={report.skipped_existing})."
+        f"from {report.file_path} (scanned={report.scanned}, skipped={report.skipped_existing}, "
+        f"conflicts={report.conflicted})."
     )
+    for conflict in report.conflicts:
+        fields = ", ".join(conflict.fields)
+        typer.echo(
+            f"CONFLICT {conflict.source_key} ({conflict.item_id}) [{fields}]: "
+            f"se conserva kband ('{conflict.title}')."
+        )
 
 
 @backlog_app.command("export")
