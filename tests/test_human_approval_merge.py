@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from compass_factory.adapters.config_loader import (
@@ -1608,7 +1609,9 @@ def test_ca4_delivery_only_retry_cli_and_telegram_enforce_same_governance_veto(
             "cli:another-operator",
         ],
     )
-    assert spoofed.exit_code != 0 and "--approved-by" in spoofed.output
+    assert spoofed.exit_code == 2
+    message = Text.from_ansi(spoofed.output).plain
+    assert "--approved-by must match the effective CLI account" in message
     assert bad_res.exit_code != 0
     assert "revision" in (bad_res.output or "").lower()
     assert store.get_task(task.task_id).status is TaskStatus.AWAITING_APPROVAL
