@@ -2350,7 +2350,7 @@ class SqliteTaskStore:
                 base_updates.append("import_base_priority = ?")
                 base_params.append(reconciled.base_priority_update.value)
 
-            if not isinstance(parent_id, _UnsetType):
+            if not isinstance(parent_id, _UnsetType) and current.kind == BacklogItemKind.FEATURE:
                 norm_parent = parent_id.strip() if isinstance(parent_id, str) else None
                 if norm_parent == "":
                     norm_parent = None

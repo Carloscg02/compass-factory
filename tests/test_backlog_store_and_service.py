@@ -2287,6 +2287,59 @@ Detalle markdown conflicto.
     assert by_key["carrera-conflicto"].details_md == "Detalle kband conflicto."
 
 
+def test_import_from_markdown_concurrent_feature_to_phase_never_assigns_parent_id(
+    tmp_path: Path,
+) -> None:
+    repo_path = tmp_path / "repo-race-phase"
+    _init_git_repo(repo_path)
+    (repo_path / "docs" / "brain").mkdir(parents=True, exist_ok=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        """# Backlog — demo
+
+## Phase: Fase Carrera [P1] [OPEN]
+<!-- key: phase-race -->
+Fase contenedor.
+
+### [P2] Hija Convertida [OPEN]
+<!-- key: child-race -->
+Detalle inicial.
+""",
+        encoding="utf-8",
+    )
+
+    cfg = _make_config(tmp_path)
+    real_store = SqliteTaskStore(cfg.db_path)
+    real_store.initialize()
+    direct_svc = BacklogService(store=real_store)
+    direct_svc.import_from_markdown("demo", repo_path)
+
+    class _ConvertToPhaseStore:
+        def __init__(self) -> None:
+            self._injected = False
+
+        def find_backlog_item_by_source_key(self, repo_alias: str, source_key: str) -> object:
+            found = real_store.find_backlog_item_by_source_key(repo_alias, source_key)
+            if found is not None and source_key == "child-race" and not self._injected:
+                self._injected = True
+                direct_svc.update_item(
+                    found.item_id,
+                    kind=BacklogItemKind.PHASE,
+                    parent_id=None,
+                )
+            return found
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(real_store, name)
+
+    racing_svc = BacklogService(store=_ConvertToPhaseStore())  # type: ignore[arg-type]
+    racing_svc.import_from_markdown("demo", repo_path)
+
+    by_key = {it.source_key: it for it in direct_svc.list_items(repo_alias="demo")}
+    assert by_key["child-race"].kind == BacklogItemKind.PHASE
+    assert by_key["child-race"].parent_id is None
+
+
 def test_import_from_markdown_migrates_legacy_table_without_base_columns(tmp_path: Path) -> None:
     repo_path = tmp_path / "repo-legacy-base"
     _init_git_repo(repo_path)
@@ -2358,12 +2411,14 @@ Texto markdown antiguo.
     assert igual.import_base_title == "Igual"
     assert igual.import_base_details_md == "Mismo detalle."
     assert igual.import_base_priority == BacklogPriority.P1
+    assert igual.updated_at == "2026-12-01T00:00:00+00:00"
 
     div = svc.get_item("bl-div")
     assert div.title == "Divergente kband"
     assert div.details_md == "Texto editado en kband."
     assert div.priority == BacklogPriority.P0
     assert div.import_base_title is None
+    assert div.updated_at == "2026-12-01T00:00:00+00:00"
 
 
 def test_import_from_markdown_preserves_format_item_body_and_export_roundtrip(
