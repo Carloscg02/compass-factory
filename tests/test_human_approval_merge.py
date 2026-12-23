@@ -2896,10 +2896,10 @@ def test_ca2_pr_delivery_rejects_mismatched_discovered_or_created_pr_before_merg
     assert outcome.status != TaskStatus.COMPLETED
 
 
-def test_ca6_docker_mount_inspection_fails_closed_on_depth_and_entry_limits(
+def test_ca6_docker_mount_inspection_finds_stores_beyond_default_scan_limits(
     tmp_path: Path,
 ) -> None:
-    """Both DockerAgentRunner and DockerChecker must reject mounts exceeding scan limits."""
+    """Both DockerAgentRunner and DockerChecker must find deeply nested credential stores."""
     from compass_factory.core.models import VerifyDockerConfig
 
     # 1. Directory exceeding entry count limit (1025 entries, credential past limit)
@@ -2908,6 +2908,9 @@ def test_ca6_docker_mount_inspection_fails_closed_on_depth_and_entry_limits(
     for idx in range(1025):
         (many_dir / f"file_{idx:04d}.txt").write_text("ok", encoding="utf-8")
     assert is_forbidden_mount_path(str(many_dir)) is True
+    assert is_forbidden_mount_path(str(many_dir), full_scan=True) is False
+    (many_dir / ".git-credentials").touch()
+    assert is_forbidden_mount_path(str(many_dir), full_scan=True) is True
 
     # 2. Directory exceeding depth limit with hidden credential deeper than max depth
     deep_dir = tmp_path / "deep-entries"

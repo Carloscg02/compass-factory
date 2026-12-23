@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -68,6 +69,15 @@ def _is_forbidden_entry_name(name: str) -> bool:
     return lowered in _FORBIDDEN_MOUNT_BASENAMES
 
 
+def _resolve_mount_path(path: str | Path) -> str:
+    """Surface permission errors and loops, but still check names in dangling paths."""
+    try:
+        return os.path.realpath(path, strict=True)
+    except FileNotFoundError:
+        # Host paths declared for other environments may not be present here.
+        return os.path.realpath(path)
+
+
 def _contains_credential_store(root_dir: Path, *, full_scan: bool = False) -> bool:
     """Return True if a host directory contains credential stores or symlinks to them."""
     for rel_parts in _FORBIDDEN_RELATIVE_STORES:
@@ -102,16 +112,13 @@ def _contains_credential_store(root_dir: Path, *, full_scan: bool = False) -> bo
                 if _is_forbidden_entry_name(name):
                     return True
                 entry_path = current_path / name
-                if entry_path.is_symlink():
-                    try:
-                        resolved_target = os.path.realpath(entry_path)
-                    except OSError:
-                        return True
+                if stat.S_ISLNK(entry_path.lstat().st_mode):
+                    resolved_target = _resolve_mount_path(entry_path)
                     if _has_forbidden_mount_components(resolved_target):
                         return True
                 if not full_scan and entries_seen >= _MAX_MOUNT_SCAN_ENTRIES:
                     return True
-    except OSError:
+    except (OSError, RecursionError):
         return True
     return False
 
@@ -126,16 +133,20 @@ def is_forbidden_mount_path(
         return False
 
     try:
-        resolved = os.path.realpath(path_value)
+        resolved = _resolve_mount_path(path_value)
     except OSError:
         return True
     if _has_forbidden_mount_components(resolved):
         return True
 
     resolved_path = Path(resolved)
-    if resolved_path.is_dir() and _contains_credential_store(resolved_path, full_scan=full_scan):
+    try:
+        mode = resolved_path.stat().st_mode
+    except FileNotFoundError:
+        return False
+    except OSError:
         return True
-    return False
+    return stat.S_ISDIR(mode) and _contains_credential_store(resolved_path, full_scan=full_scan)
 
 
 def is_valid_seccomp_profile(profile: str) -> bool:
@@ -269,7 +280,8 @@ def append_valid_extra_mounts(
             or not target
             or not PurePosixPath(source).is_absolute()
             or not PurePosixPath(target).is_absolute()
-            or is_forbidden_mount_path(source, check_host_fs=True)
+            # Recheck the whole source at launch, including changes since config load.
+            or is_forbidden_mount_path(source, full_scan=True)
             or is_forbidden_mount_path(target, check_host_fs=False)
         ):
             continue

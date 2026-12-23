@@ -571,7 +571,9 @@ def _validate_common_container_config(
                 raise ConfigLoadError(
                     f"'{section}.extra_mounts.{label}' must be a non-empty absolute path."
                 )
-            if is_forbidden_mount_path(raw_path, check_host_fs=(label == "source")):
+            if is_forbidden_mount_path(
+                raw_path, check_host_fs=(label == "source"), full_scan=True
+            ):
                 raise ConfigLoadError(
                     f"Forbidden docker mount path '{raw_path}' in {section}.extra_mounts.{label}."
                 )
