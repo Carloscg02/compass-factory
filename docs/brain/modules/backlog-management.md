@@ -1,6 +1,6 @@
 # Módulo Vertical: `backlog-management` (`Spec 17`)
 
-> **Spec de referencia**: [`specs/17-backlog-management/spec.md`](../../../specs/17-backlog-management/spec.md) · Ampliado en [`specs/33-vinculo-discovery-tarea-backlog/spec.md`](../../../specs/33-vinculo-discovery-tarea-backlog/spec.md) y [`specs/34-importacion-conserva-ediciones/spec.md`](../../../specs/34-importacion-conserva-ediciones/spec.md)  
+> **Spec de referencia**: [`specs/17-backlog-management/spec.md`](../../../specs/17-backlog-management/spec.md) · Ampliado en [`specs/33-vinculo-discovery-tarea-backlog/spec.md`](../../../specs/33-vinculo-discovery-tarea-backlog/spec.md) y [`specs/34-importacion-conserva-ediciones/spec.md`](../../../specs/34-importacion-conserva-ediciones/spec.md)
 > **Estado**: Spec 17, Spec 33 (`3.2a`, integrada en `master` local como `2f15928`) y Spec 34 (`3.2d`, integrada en `master` local como `aac9276`, sin push ni despliegue) auditadas `APPROVED`. Spec 34 verificada (`793 passed` Python tras fix menor `4c8b038`; frontend en `c7316be`: `115 passed` Vitest, `91 passed, 1 skipped` Playwright E2E, `check:tokens` 0 violaciones, `compass check` OK).
 
 ---

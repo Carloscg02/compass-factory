@@ -4,13 +4,13 @@ El [backlog](backlog.md) define el alcance y las pruebas de cada ficha. Lee la c
 
 ## Por dónde empezar
 
-**No relanzar 3.2.** Se ha recuperado en una rama local. Antes de continuar, comprobar la aprobación de la revisión, la integración, el despliegue y la configuración efectiva del worker. Contrastar el historial de la tarea fallida con la ficha y conservarlo como rescate asistido. Hasta verificar la protección, mantener desactivados `risk_policy.auto_merge_low_risk` y `delivery.merge_on_human_approval`.
+**No relanzar 3.2.** Se desplegó con la revisión `83d78d1`. Conservar el intento fallido como rescate asistido. Para las fichas [3.2a](../../specs/33-vinculo-discovery-tarea-backlog/spec.md) y [3.2d](../../specs/34-importacion-conserva-ediciones/spec.md), comprobar la revisión servida y la importación antes de pasar a **3.1**. La reparación del vínculo histórico requiere una decisión independiente.
 
 **Estabilización antes de usar la cola de la PWA.** Trabajar desde Codex o Antigravity con una sola ficha en curso. Usar registros saneados y proveedores simulados para ensayar gasto y decisiones. El primer piloto desde kband será una ficha acotada con tope explícito, tras verificar la parada, reanudación, trazabilidad y revisión final del tramo siguiente.
 
 | Orden sugerido si hay un solo ejecutor | Resultado que desbloquea el siguiente tramo |
 |---|---|
-| 3.2 → 3.2a → 3.1 | Aprobación por revisión, ficha vinculada y coste por intento |
+| 3.2 → 3.2a → 3.2d → 3.1 | Aprobación por revisión, ficha vinculada, ediciones conservadas y coste por intento |
 | 3.5b → 3.2b → 3.2c | Reserva previa, hallazgos completos y parada recuperable al segundo rechazo |
 | 4.1 → 3.3 → 3.3b | Repetición sin inferencia del incidente, alcance acotado y auditoría profunda del conjunto |
 | 3.5 → 3.5c | Decisiones recuperables y secuencias opcionales |
@@ -34,7 +34,7 @@ Para adelantar una ficha, comprobar su campo **Requiere**. Por ejemplo, 4.2 pued
 
 Usar este encargo cambiando el número o la clave. En un checkout limpio partir de la base integrada, siguiendo [AGENTS.md](../../AGENTS.md). Si hay trabajo activo en la PWA, continuar allí o acordar el relevo antes de abrir otra rama.
 
-> Ejecuta la ficha 3.2a (`vinculo-discovery-tarea-backlog`) de docs/brain/backlog.md. Lee el cerebro, la fase y docs/brain/ejecucion-bloques-3-4.md. Comprueba los requisitos contra la base y busca trabajo previo antes de gastar cuota. Aplica SDD, TDD y auditoría independiente. Resuelve lo verificable dentro del alcance y detente si necesitas una decisión nueva. Deja los resultados, riesgos y revisión candidata para mi aprobación. No fusiones ni despliegues.
+> Ejecuta la ficha 3.1 (`telemetria-fabrica-y-etiquetado-movil`) de docs/brain/backlog.md. Lee el cerebro, la fase y docs/brain/ejecucion-bloques-3-4.md. Comprueba los requisitos contra la base y busca trabajo previo antes de gastar cuota. Aplica SDD, TDD y auditoría independiente. Resuelve lo verificable dentro del alcance y detente si necesitas una decisión nueva. Deja los resultados, riesgos y revisión candidata para mi aprobación. No fusiones ni despliegues.
 
 Registrar el relevo en el handoff con clave, base, rama o tarea, último check observado y siguiente acción. Si el agente local carece de acceso al servidor, indicar que el estado remoto está sin comprobar. Una ejecución local no crea por sí misma una tarea en SQLite. Tras integrar la rama, contrastar el refresco por clave y evitar relanzar lo entregado.
 

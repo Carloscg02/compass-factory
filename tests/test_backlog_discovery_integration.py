@@ -355,3 +355,86 @@ def test_phase_discovery_split_and_apply_discovery_split(tmp_path: Path) -> None
 
     with pytest.raises(ValueError):
         backlog.apply_discovery_split(session.session_id, proposals=[])
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_save_rejects_session_confirmed_by_another_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    repo_path, cfg, store, _, discovery, backlog = _setup_services(tmp_path, ["Brief", "Brief"])
+    if linked:
+        item = backlog.create_item(repo_alias="demo", repo_path=repo_path, title="Feature")
+        _, session, _ = backlog.start_discovery_from_item(item.item_id, config=cfg)
+    else:
+        session, _ = discovery.start_session(
+            chat_id=7, repo_alias="demo", repo_path=repo_path, initial_idea="Feature", config=cfg
+        )
+
+    other_store = SqliteTaskStore(cfg.db_path)
+    other_discovery = DiscoveryService(
+        store=other_store,
+        orchestrator=discovery._orchestrator,
+        runner_registry=discovery._runner_registry,
+    )
+    original_get = discovery.get_session
+
+    def get_then_confirm(session_id: str):
+        snapshot = original_get(session_id)
+        other_discovery.confirm_session(session_id=session_id, config=cfg)
+        return snapshot
+
+    monkeypatch.setattr(discovery, "get_session", get_then_confirm)
+    from compass_factory.core.fsm import InvalidStateTransitionError
+
+    with pytest.raises(InvalidStateTransitionError):
+        backlog.save_discovery_to_backlog(session.session_id)
+    confirmed = other_store.get_discovery_session(session.session_id)
+    assert confirmed is not None and confirmed.created_task_id
+    items = store.list_backlog_items(include_archived=True)
+    if linked:
+        assert len(items) == 1
+        assert items[0].task_id == confirmed.created_task_id
+        assert items[0].status == BacklogItemStatus.QUEUED
+    else:
+        assert items == []
+
+
+def test_free_discovery_save_rolls_back_item_when_link_fails(tmp_path: Path) -> None:
+    import sqlite3
+
+    repo_path, cfg, store, _, discovery, backlog = _setup_services(tmp_path, ["Brief"])
+    session, _ = discovery.start_session(
+        chat_id=7, repo_alias="demo", repo_path=repo_path, initial_idea="Feature", config=cfg
+    )
+    with sqlite3.connect(cfg.db_path) as connection:
+        connection.execute(
+            "CREATE TRIGGER reject_discovery_link BEFORE UPDATE OF backlog_item_id "
+            "ON discovery_sessions BEGIN SELECT RAISE(ABORT, 'link failed'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="link failed"):
+        backlog.save_discovery_to_backlog(session.session_id)
+    assert store.list_backlog_items(include_archived=True) == []
+    assert store.get_discovery_session(session.session_id) == session
+
+
+def test_save_rejects_item_changed_by_another_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from compass_factory.core.fsm import InvalidStateTransitionError
+
+    repo_path, cfg, store, _, _, backlog = _setup_services(tmp_path, ["Brief"])
+    item = backlog.create_item(repo_alias="demo", repo_path=repo_path, title="Feature")
+    _, session, _ = backlog.start_discovery_from_item(item.item_id, config=cfg)
+    other_store = SqliteTaskStore(cfg.db_path)
+    original_get = store.get_backlog_item
+
+    def get_then_edit(item_id: str):
+        snapshot = original_get(item_id)
+        other_store.update_backlog_item(item_id, title="Concurrent edit")
+        return snapshot
+
+    monkeypatch.setattr(store, "get_backlog_item", get_then_edit)
+    with pytest.raises(InvalidStateTransitionError):
+        backlog.save_discovery_to_backlog(session.session_id)
+    assert other_store.get_backlog_item(item.item_id).title == "Concurrent edit"
+    assert other_store.get_discovery_session(session.session_id) == session

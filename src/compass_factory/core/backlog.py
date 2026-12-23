@@ -642,50 +642,57 @@ class BacklogService:
             ]
             details_md = assistant_turns[-1] if assistant_turns else session.initial_idea.strip()
 
-        if session.backlog_item_id:
-            existing = self._store.get_backlog_item(session.backlog_item_id)
-            next_title = title.strip() if title is not None and title.strip() else existing.title
-            next_summary = summary.strip() if summary is not None else existing.summary
-            updated_item = self._store.update_backlog_item(
-                existing.item_id,
-                title=next_title,
-                summary=next_summary,
-                details_md=details_md,
-                status=BacklogItemStatus.OPEN,
-                discovery_session_id=session.session_id,
-            )
-            self._emit_backlog_event(
-                item_id=updated_item.item_id,
-                repo_path=updated_item.repo_path,
-                title=updated_item.title,
-                action="saved_from_discovery",
-                message=f"Saved Discovery brief into '{updated_item.title}'.",
-            )
-            return updated_item, session
-
+        existing = (
+            self._store.get_backlog_item(session.backlog_item_id)
+            if session.backlog_item_id
+            else None
+        )
         resolved_title = (
             title.strip()
             if title is not None and title.strip()
+            else existing.title
+            if existing is not None
             else extract_title_from_brief(session.initial_idea, session.latest_brief)
         )
-        resolved_summary = summary.strip() if summary is not None else ""
-        created_item = self.create_item(
-            repo_alias=session.repo_alias,
-            repo_path=Path(session.repo_path),
+        resolved_summary = summary.strip() if summary is not None else (
+            existing.summary if existing is not None else ""
+        )
+        if existing is None:
+            parent_id = parent_id.strip() if parent_id is not None else None
+            parent_id = parent_id or None
+            self._validate_hierarchy(
+                item_id=None, repo_alias=session.repo_alias, kind=kind, parent_id=parent_id
+            )
+            if not session.repo_alias.strip() or not resolved_title.strip():
+                raise ValueError("Repository alias and backlog title must not be empty.")
+        item, linked_session = self._store.save_discovery_backlog(
+            session,
+            existing=existing,
+            new_item_id=f"bl-{uuid.uuid4().hex[:10]}",
             title=resolved_title,
-            kind=kind,
-            parent_id=parent_id,
             summary=resolved_summary,
             details_md=details_md,
+            kind=kind,
+            parent_id=parent_id,
             priority=priority,
-            status=BacklogItemStatus.OPEN,
-            discovery_session_id=session.session_id,
         )
-        linked_session = self._discovery.set_session_backlog_item(
-            session.session_id,
-            created_item.item_id,
-        )
-        return created_item, linked_session
+        if existing is None:
+            self._emit_backlog_event(
+                item_id=item.item_id,
+                repo_path=item.repo_path,
+                title=item.title,
+                action="created",
+                message=f"Created backlog {item.kind.value} '{item.title}'.",
+            )
+        else:
+            self._emit_backlog_event(
+                item_id=item.item_id,
+                repo_path=item.repo_path,
+                title=item.title,
+                action="saved_from_discovery",
+                message=f"Saved Discovery brief into '{item.title}'.",
+            )
+        return item, linked_session
 
     def apply_discovery_split(
         self,

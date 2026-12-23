@@ -1958,6 +1958,93 @@ class SqliteTaskStore:
             raise BacklogItemNotFoundError(f"Backlog item '{item_id}' was not found.")
         return row
 
+    def save_discovery_backlog(
+        self,
+        session: DiscoverySessionRecord,
+        *,
+        existing: BacklogItemRecord | None,
+        new_item_id: str,
+        title: str,
+        summary: str,
+        details_md: str,
+        kind: BacklogItemKind,
+        parent_id: str | None,
+        priority: BacklogPriority,
+    ) -> tuple[BacklogItemRecord, DiscoverySessionRecord]:
+        """Persist a Discovery brief and both links in one write transaction."""
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            current = _row_to_discovery_session(
+                self._require_discovery_row(conn, session.session_id)
+            )
+            if (
+                current != session
+                or current.status != DiscoveryStatus.ACTIVE
+                or current.created_task_id
+                or current.backlog_item_id != (existing.item_id if existing else None)
+            ):
+                raise InvalidStateTransitionError("Discovery session changed before saving.")
+            if existing is not None:
+                item = _row_to_backlog_item(self._require_backlog_row(conn, existing.item_id))
+                if (
+                    item != existing
+                    or item.task_id
+                    or item.status not in {BacklogItemStatus.OPEN, BacklogItemStatus.IN_DISCOVERY}
+                    or item.discovery_session_id not in {None, session.session_id}
+                    or item.repo_alias != session.repo_alias
+                    or self._normalize_repo_path(item.repo_path)
+                    != self._normalize_repo_path(session.repo_path)
+                ):
+                    raise InvalidStateTransitionError(
+                        "Backlog Discovery link changed or conflicts."
+                    )
+                other_session = conn.execute(
+                    "SELECT 1 FROM discovery_sessions WHERE backlog_item_id = ? "
+                    "AND session_id <> ? AND (status <> 'DISCARDED' "
+                    "OR created_task_id IS NOT NULL) LIMIT 1;",
+                    (item.item_id, session.session_id),
+                ).fetchone()
+                if other_session is not None:
+                    raise InvalidStateTransitionError("Backlog has another Discovery session.")
+                item_id = item.item_id
+                conn.execute(
+                    """UPDATE backlog_items SET title = ?, summary = ?, details_md = ?,
+                       status = ?, discovery_session_id = ?, updated_at = ? WHERE item_id = ?;""",
+                    (title, summary, details_md, BacklogItemStatus.OPEN.value,
+                     session.session_id, now, item_id),
+                )
+            else:
+                if parent_id is not None:
+                    parent = _row_to_backlog_item(self._require_backlog_row(conn, parent_id))
+                    if (
+                        kind != BacklogItemKind.FEATURE
+                        or parent.kind != BacklogItemKind.PHASE
+                        or parent.parent_id is not None
+                        or parent.repo_alias != session.repo_alias
+                    ):
+                        raise InvalidStateTransitionError("Backlog parent changed or conflicts.")
+                item_id = new_item_id
+                conn.execute(
+                    """INSERT INTO backlog_items (
+                       item_id, repo_alias, repo_path, parent_id, kind, title, summary,
+                       details_md, priority, status, position, discovery_session_id,
+                       created_at, updated_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?);""",
+                    (item_id, session.repo_alias.strip(),
+                     self._normalize_repo_path(session.repo_path),
+                     parent_id, kind.value, title, summary, details_md, priority.value,
+                     BacklogItemStatus.OPEN.value, session.session_id, now, now),
+                )
+                conn.execute(
+                    "UPDATE discovery_sessions SET backlog_item_id = ?, updated_at = ? "
+                    "WHERE session_id = ?;",
+                    (item_id, now, session.session_id),
+                )
+            return (
+                _row_to_backlog_item(self._require_backlog_row(conn, item_id)),
+                _row_to_discovery_session(self._require_discovery_row(conn, session.session_id)),
+            )
+
     def create_backlog_item(
         self,
         item_id: str,

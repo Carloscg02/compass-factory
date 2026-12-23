@@ -12,6 +12,7 @@ from compass_factory.core.models import (
     BacklogItemRecord,
     BacklogItemStatus,
     BacklogPriority,
+    DiscoverySessionRecord,
     TaskRecord,
     _UnsetType,
 )
@@ -23,6 +24,22 @@ class BacklogItemNotFoundError(LookupError):
 
 class BacklogStorePort(Protocol):
     """Contract for transactional CRUD persistence of backlog phases and features."""
+
+    def save_discovery_backlog(
+        self,
+        session: DiscoverySessionRecord,
+        *,
+        existing: BacklogItemRecord | None,
+        new_item_id: str,
+        title: str,
+        summary: str,
+        details_md: str,
+        kind: BacklogItemKind,
+        parent_id: str | None,
+        priority: BacklogPriority,
+    ) -> tuple[BacklogItemRecord, DiscoverySessionRecord]:
+        """Save an active session and its backlog link atomically."""
+        ...
 
     def create_backlog_item(
         self,
