@@ -102,6 +102,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **31 · [Cuota Fail-Fast, Tope de Cooldowns y Recuperación de Tareas `CANCELLED`](../../specs/31-cuota-fail-fast-y-recuperacion-cancelled/spec.md)** · Módulo puro `core/quota.py`, corta-circuito en streaming en `execute_subprocess`/`DockerAgentRunner` (limpiando contenedores en `aborted_early`) y detección de cuota en timeout, `BudgetConfig.max_cooldown_retries` (`3`) con fail-fast inmediato a `FAILED` recuperable ante cuota dura (excluyendo `cooldown` de `attempt_counts`), y recuperación completa `CANCELLED -> QUEUED|COMPLETED` en FSM, SQLite, Orchestrator, Backlog, CLI, REST y `kband` (`TaskRecoverySection.tsx`, `failureExplain.ts`, `BacklogDetail.tsx`).
 
+- [x] **32 · [Aprobación humana para fusionar automejoras](../../specs/32-aprobacion-humana-automejoras/spec.md)** · Política de [entrega protegida](modules/remote-delivery-and-telegram-bot.md) por repositorio y superficie, autorización para la PR y revisión comprobadas, e identificación del operador en CLI, kband y Telegram. [Estabilización antes de reanudar la cola](ejecucion-bloques-3-4.md).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

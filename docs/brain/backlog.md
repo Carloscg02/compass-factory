@@ -83,17 +83,7 @@ Implementado en Spec 28 (`task-3065536067`, [PR #6](https://github.com/Carloscg0
 <!-- key: phase-bloque-3-automerge-y-evals-prod -->
 Tras Discovery, llegar al despliegue dentro del alcance y presupuesto autorizados. Cada ficha es un encargo SDD independiente para PWA, Codex o Antigravity. Comprobar requisitos en la base integrada según `docs/brain/ejecucion-bloques-3-4.md`. Si faltan, informar antes de construir. Conservar la clave. Probar éxito y bloqueo en aislamiento, auditar y adjuntar evidencia. Toda fusión de Factory o Harness exige aprobación expresa del operador para esa revisión. Sin operaciones sobre producción en pruebas. Cierre en 3.10.
 
-### [P0] 3.1 · Medir entrega útil, intervención y consumo por tarea [OPEN]
-<!-- key: telemetria-fabrica-y-etiquetado-movil -->
-**Requiere** Spec 31, sin dependencias nuevas. **Entrada** `core/acceptance_report.py`, `cli.py`, `adapters/sqlite_store.py` y `tests/test_acceptance_report.py`.
-
-Primera entrega en SQLite y `factory evals-report`. Reutilizar tareas, sesiones de Discovery, intentos y recibos. Sin inferencia adicional. Mantener el informe de aceptación y su JSON existentes. Extenderlos con datos de entrega sin exigir GitHub en cada lectura. Migrar una copia de la base anterior y leerla dos veces.
-- Separar ejecución, PR abierta, merge solicitado, fusión confirmada y despliegue observado por revisión. Registrar fuente y fecha. `COMPLETED` por sí solo no acredita entrega.
-- Distinguir ejecución autónoma tras Discovery, asistencia, rescate y aprobación final obligatoria de automejoras. Un reintento conserva la tarea y su coste. Un rescate manual nunca cuenta como éxito autónomo.
-- Agrupar por repo, workflow, versión, preset y modelo efectivo por etapa. Informar entrada, caché, salida, tiempo, cuota y coste conocido. Distinguir suscripción, coste desconocido y cero real. Incluir fallidas y reintentos en el gasto de la cohorte dividido por entregas útiles únicas. Mostrar ausencia de datos si no hay denominador.
-- Probar una PR pendiente de CI, una tarea reintentada y fusionada, un rescate y un registro histórico incompleto. La relectura de eventos no duplica resultados.
-
-### [P0] 3.2 · Exigir autorización humana para fusionar automejoras [OPEN]
+### [P0] 3.2 · Exigir autorización humana para fusionar automejoras [DONE]
 <!-- key: aprobacion-humana-automejoras -->
 **Requiere** Spec 31, independiente de 3.1. **Entrada** `core/orchestrator.py`, `adapters/gh_pr_delivery.py` y `tests/test_human_approval_merge.py`.
 
@@ -103,15 +93,71 @@ Antes de habilitar trabajo autónomo sobre la fábrica, identificar desde config
 - Verificar con una automejora de una línea, una PR mixta y otra con nueva revisión tras aprobar. Registrar decisión, identidad y revisión. El CI/CD puede desplegar la revisión fusionada conforme a la política del entorno.
 - Probar también el reintento solo de entrega, un alias del mismo repo y un destino de identidad incierta. Fallar de forma segura si falta identidad o autorización. Verificar en el adaptador que no se solicita merge automático. El proceso que ejecuta al candidato no debe recibir credenciales capaces de eludir la decisión.
 
+### [P0] 3.2a · Vincular ficha, Discovery y tarea sin duplicar lanzamientos [OPEN]
+<!-- key: vinculo-discovery-tarea-backlog -->
+**Requiere** 3.2. **Entrada** `core/discovery.py`, `core/backlog.py`, `adapters/sqlite_store.py` y `tests/test_backlog_discovery_integration.py`.
+
+Al confirmar Discovery desde una hija, usar su título, clave, identificador y repositorio. Conservar la fase como contexto. Compartir la vinculación y las transiciones con el lanzamiento directo.
+- Confirmar dos veces, incluso tras caída entre encolado y vinculación o desde dos interfaces. Debe quedar una tarea y la misma referencia consultable en ambos sentidos. Una tarea fallida permite recuperar desde la ficha sin crear otra.
+- Reproducir el incidente de 3.2 con SQLite temporal. La sesión confirmada conoce la tarea y la ficha permanece en `IN_DISCOVERY` sin vínculo. Ofrecer diagnóstico en seco y reparación idempotente solo con relación inequívoca. Preservar el rescate manual y el historial. No deducir por título, relanzar ni cambiar producción durante las pruebas.
+- Verificar importación repetida, sesión sin origen, dos posibles tareas, estado de fallo y acceso desde móvil al detalle correcto.
+
+### [P0] 3.1 · Medir entrega útil, intervención y consumo por tarea [OPEN]
+<!-- key: telemetria-fabrica-y-etiquetado-movil -->
+**Requiere** Spec 31, sin dependencias nuevas. **Entrada** `core/acceptance_report.py`, `cli.py`, `adapters/sqlite_store.py` y `tests/test_acceptance_report.py`.
+
+Empezar con una lectura local de los registros existentes y probarla con el rescate de 3.2. Desglosar llamadas y consumo por etapa, intento y motivo de repetición. Distinguir rechazos de auditoría, checks rotos e infraestructura.
+
+Primera entrega en SQLite y `factory evals-report`. Reutilizar tareas, sesiones de Discovery, intentos y recibos. Sin inferencia adicional. Mantener el informe de aceptación y su JSON existentes. Extenderlos con datos de entrega sin exigir GitHub en cada lectura. Migrar una copia de la base anterior y leerla dos veces.
+- Separar ejecución, PR abierta, merge solicitado, fusión confirmada y despliegue observado por revisión. Registrar fuente y fecha. `COMPLETED` por sí solo no acredita entrega.
+- Distinguir ejecución autónoma tras Discovery, asistencia, rescate y aprobación final obligatoria de automejoras. Un reintento conserva la tarea y su coste. Un rescate manual nunca cuenta como éxito autónomo.
+- Agrupar por repo, workflow, versión, preset y modelo efectivo por etapa. Informar entrada, caché, salida, tiempo, cuota y coste conocido. Distinguir suscripción, coste desconocido y cero real. Incluir fallidas y reintentos en el gasto de la cohorte dividido por entregas útiles únicas. Mostrar ausencia de datos si no hay denominador.
+- Probar una PR pendiente de CI, una tarea reintentada y fusionada, un rescate y un registro histórico incompleto. La relectura de eventos no duplica resultados.
+
+### [P0] 3.5b · Reservar presupuesto y parar antes del siguiente gasto [OPEN]
+<!-- key: presupuesto-acumulado-por-encargo -->
+**Requiere** 3.1. **Entrada** `core/models.py` (BudgetConfig), `core/quota.py`, `core/orchestrator.py` y `adapters/sqlite_store.py`.
+
+Priorizar el límite por encargo antes de ampliar la autonomía. Hoy `max_task_tokens=0` lo desactiva y una llamada puede rebasar el saldo. Exigir un límite operativo explícito para el modo autónomo. Si el proveedor no garantiza un máximo, mostrar la incertidumbre y limitar también las llamadas. Conservar el uso acumulado incluso en retry manual, cambio de modelo y reinicio. Ampliar el tope requiere decisión registrada.
+- Aplicar límites por encargo y mes con reserva separada para experimentos. Incluir Discovery, subtareas, rechazos y reintentos. Si falta precio, exigir límites explícitos de consumo o llamadas. No contratar ni subir de plan automáticamente.
+- Reservar antes de invocar y reconciliar después. Probar dos solicitudes sobre el último saldo, reinicio, respuesta sin consumo y cambio de mes. Una reserva incierta no se libera dos veces ni se interpreta como gasto cero.
+- Mostrar saldo, unidad, motivo de parada y cómo reanudar desde CLI y kband. Verificar con proveedor simulado que no se inicia otra llamada al agotar el límite.
+
+### [P0] 3.2b · Conservar hallazgos de auditoría y pruebas de corrección [OPEN]
+<!-- key: hallazgos-auditoria-verificables -->
+**Requiere** 3.1. **Entrada** `core/orchestrator.py`, `core/verification.py`, `core/models.py` y `tests/test_task_retry.py`.
+
+Persistir por revisión cada bloqueo con ID estable, severidad, criterio o riesgo, ubicación, escenario reproducible y evidencia. Separar sugerencias. El Builder recibe todos los bloqueos vigentes con referencia al informe íntegro, incluso al recuperar tras reinicio. Conservar lectura de informes antiguos e indicar información incompleta.
+- Asociar cada corrección con el cambio y su prueba antes y después cuando sea reproducible. Una afirmación del Builder o una suite general verde no cierra un hallazgo.
+- Mantener independiente al Auditor. Recibe contrato, cambios, comprobaciones y hechos verificables. Comparar después los hallazgos por causa y evidencia, sin trasladar la opinión del auditor anterior ni ocultar riesgos nuevos.
+- Probar tres bloqueos con el último fuera del resumen, uno reformulado, uno resuelto y una regresión. Una salida truncada o inválida deja la revisión inconclusa y recuperable.
+
+### [P0] 3.2c · Detener bucles de revisión y recuperar con coste acotado [OPEN]
+<!-- key: freno-bucles-revision -->
+**Requiere** 3.2b y 3.5b. **Entrada** `core/orchestrator.py`, `core/retry.py`, `core/decision_gate.py` y `tests/test_task_retry.py`.
+
+Contar por encargo los ciclos completos de construcción, checks y auditoría aunque cambie la etapa. Permitir una corrección focalizada con presupuesto tras el primer rechazo reproducible. Si falla infraestructura, repetir únicamente la comprobación afectada dentro del límite.
+- Por defecto, pausar antes de otro Builder al segundo rechazo, si se repite la causa sin progreso demostrable, aparece un crítico nuevo tras corregir o falta saldo. Medir progreso por evidencia de resolución. Una redacción distinta o menos hallazgos no bastan.
+- Conservar worktree, base, revisión, gasto e informe. Ofrecer continuar con tope, dividir, cambiar modelo, aparcar o rescatar. Registrar una sola decisión y reanudar una vez. Una pausa jamás autoriza una fusión.
+- Reproducir sin inferencia la secuencia de 3.2 con cinco construcciones, dos checks fallidos y tres auditorías rechazadas. Verificar dónde se habría parado y qué llamadas se evitan, sin imputar un ahorro monetario ficticio. Incluir caso que converge a la primera corrección.
+
 ### [P0] 3.3 · Cerrar alcance y decisiones en Discovery [OPEN]
 <!-- key: discovery-contrato-autonomia -->
-**Requiere** 3.2. **Entrada** `core/discovery.py`, `core/backlog.py`, `core/criteria.py` y `tests/test_backlog_discovery_integration.py`.
+**Requiere** 3.2a y 3.2c. **Entrada** `core/discovery.py`, `core/backlog.py`, `core/criteria.py` y `tests/test_backlog_discovery_integration.py`.
 
 Al confirmar, congelar un contrato versionado con resultado esperado, criterios esenciales, decisiones, superficies permitidas, dependencias, destino de entrega y presupuesto. Aprovechar el brief y el desglose existentes.
 - Comprobar equivalencia entre Discovery confirmado, ficha lanzada directamente y encargo local documentado. Conservar clave, versión del encargo y requisitos. Una vía sin contrato confirmado permite trabajo asistido y nunca adquiere permisos implícitos. Si cambia un brief tras encolar, mostrar la diferencia antes de reutilizarlo.
-- Proponer divisiones por resultados comprobables cuando haya entregas independientes. Mantener el vínculo con el encargo para medir su coste y riesgo conjuntos. Evitar fraccionar tareas solo para eludir controles.
+- Proponer divisiones por resultados comprobables cuando haya entregas independientes. Mantener el vínculo con el encargo para medir su coste y riesgo conjuntos. Usar 3.2 como ejemplo de varios contratos (política, entrega y canales). Agrupar cambios inseparables y evitar repetir el pipeline completo por archivo. El conjunto conserva todos sus controles.
 - En SDD y ODD, impedir que una reformulación del plan elimine un criterio esencial o amplíe permisos sin decisión explícita. Si falta evidencia, explicar el hueco y permitir trabajo asistido.
 - Probar que una tarea bien definida llega al Builder sin otra consulta y que una ambigüedad de producto se resuelve antes de gastar un turno de implementación.
+
+### [P0] 3.3b · Revisar correcciones por cambio y auditar el conjunto final [OPEN]
+<!-- key: revision-incremental-y-auditoria-final -->
+**Requiere** 3.3 y 4.1. **Entrada** `core/orchestrator.py`, `core/verification.py` y `core/workflows.py`.
+
+Tras una corrección, comprobar el diff desde la revisión rechazada, las superficies afectadas y las regresiones asociadas. Reutilizar evidencia solo si siguen vigentes sus entradas. Ampliar la revisión si cambia el alcance, el verificador o una dependencia.
+- Exigir una auditoría profunda independiente del conjunto final contra la base y el contrato para automejoras y cambios de alto riesgo. Una auditoría completa ya válida para ese mismo candidato satisface el requisito sin otra llamada. Cualquier crítico nuevo bloquea.
+- Comparar en el banco dos correcciones locales y una interacción peligrosa entre cambios. Comprobar que se detecta el defecto cruzado, que una revisión obsoleta no autoriza entrega y que se reduce el trabajo repetido frente al flujo anterior. Si falta saldo para la revisión final, pausar.
 
 ### [P0] 3.4 · Demostrar cada criterio sobre el candidato verificado [OPEN]
 <!-- key: evidencia-ejecutada-por-criterio -->
@@ -132,23 +178,15 @@ Extender el mismo recibo a Vitest y Playwright con identificador de prueba, nave
 
 ### [P1] 3.5 · Resolver excepciones y reanudar sin supervisión continua [OPEN]
 <!-- key: autonomia-excepciones-presupuesto -->
-**Requiere** 3.1 y 3.3. **Entrada** `core/decision_gate.py`, `core/retry.py`, `core/quota.py` y `tests/test_task_retry.py`.
+**Requiere** 3.3 y 3.5b. **Entrada** `core/decision_gate.py`, `core/retry.py`, `core/quota.py` y `tests/test_task_retry.py`.
 
 Reutilizar Decision Gate, cuotas y recuperación por etapa. Tras Discovery, corregir fallos reproducibles dentro del presupuesto. Detectar reintentos sin progreso mediante la causa y evidencia registrada.
 - Ante una decisión nueva de producto, cambio de alcance, acción irreversible sin permiso o ampliación de presupuesto, pausar en un punto recuperable y notificar por kband o Telegram con opciones, recomendación, coste y consecuencias. Reanudar una sola vez tras responder. El silencio no autoriza cambios.
 - Probar corrección sin consulta, pregunta tras reinicio, respuesta duplicada, cuota agotada y fallo de infraestructura sin reenviar innecesariamente al Builder.
 
-### [P1] 3.5b · Reservar presupuesto y parar antes del siguiente gasto [OPEN]
-<!-- key: presupuesto-acumulado-por-encargo -->
-**Requiere** 3.5. **Entrada** `core/models.py` (BudgetConfig), `core/quota.py`, `core/orchestrator.py` y `adapters/sqlite_store.py`.
-
-Aplicar límites por encargo y mes con reserva separada para experimentos. Incluir Discovery, subtareas, rechazos y reintentos. Si falta precio, exigir límites explícitos de consumo o llamadas. No contratar ni subir de plan automáticamente.
-- Reservar antes de invocar y reconciliar después. Probar dos solicitudes sobre el último saldo, reinicio, respuesta sin consumo y cambio de mes. Una reserva incierta no se libera dos veces ni se interpreta como gasto cero.
-- Mostrar saldo, unidad, motivo de parada y cómo reanudar desde CLI y kband. Verificar con proveedor simulado que no se inicia otra llamada al agotar el límite.
-
 ### [P1] 3.5c · Encadenar fichas autorizadas y retomar desde otra interfaz [OPEN]
 <!-- key: secuencia-backlog-con-prerrequisitos -->
-**Requiere** 3.5b. **Entrada** `core/backlog.py`, `core/worker.py`, `adapters/sqlite_store.py`, `web/src/features/backlog/BacklogLaunchSheet.tsx` y `web/tests/e2e/backlog.spec.ts`.
+**Requiere** 3.5 y 3.3b. **Entrada** `core/backlog.py`, `core/worker.py`, `adapters/sqlite_store.py`, `web/src/features/backlog/BacklogLaunchSheet.tsx` y `web/tests/e2e/backlog.spec.ts`.
 
 Permitir seleccionar una secuencia acotada de fichas por clave, incluso entre fases. Compartir validación entre CLI, API y kband. Previsualizar orden, dependencias, revisión de partida, alcance y tope conjunto. Conservar el lanzamiento individual. No volver a dividir las fases.
 - Declarar dependencias por `source_key` con ida y vuelta Markdown ↔ SQLite y compatibilidad con fichas antiguas. Migrar los requisitos de estos bloques sin inferirlos del texto o del orden visual. Validar ciclos, ausencias y trabajo activo antes de encolar. Admitir entregas de Codex o Antigravity comprobadas en la base sin inventar una tarea ni gasto. Encolar solo la siguiente ficha lista dentro de lo confirmado.
@@ -217,6 +255,7 @@ Aprender con casos internos de Compass y regresiones ejecutables sin una llamada
 **Requiere** Spec 31, independiente del bloque 3. **Entrada** `cli.py`, `core/acceptance_report.py`, `tests/test_acceptance_pipeline.py` y `specs/31-cuota-fail-fast-y-recuperacion-cancelled/`.
 
 Congelar primero cinco casos internos en `evals/factory-bench/`. Partir de cuota dura frente a transitoria, omisión de comprobaciones frontend, aceptación de cola, PWA sin JavaScript y cambios de riesgo por tamaño.
+- Añadir una traza saneada del rescate de 3.2 con controles de rechazo repetido, corrección válida y defecto cruzado. Mantener el banco ejecutable aunque alguna política siga pendiente.
 - Guardar por caso origen, versión base, entrada saneada, resultado esperado independiente y control negativo. Ejecutar contra dos versiones de reglas en entornos desechables sin red, proveedor, credenciales ni cola de producción.
 - Informar por caso detección, regresión, bloqueo erróneo, resultado inconcluso y duración. Repetir con igual entrada debe producir el mismo veredicto. Incorporar el historial de diffs desde Spec 25 para 3.6 sin tratar la clasificación antigua como verdad.
 - Entregar comando reproducible, salida legible y JSON, con fallo detectable en automatización al introducir una regresión de control. Funcionar en un clon sin historial completo usando ejemplos congelados y declarar ausencias.
