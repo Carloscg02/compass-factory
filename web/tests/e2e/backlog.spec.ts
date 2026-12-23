@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
+import { makeDiagnostics } from "../fixtures/retryDiagnostics";
 import { mockApi } from "./helpers/mockApi";
 
 interface MockBacklogItem {
@@ -22,6 +23,80 @@ interface MockBacklogItem {
   task_status: string | null;
   discovery_status: string | null;
 }
+
+test("a failed backlog item opens its linked task without offering a new launch", async ({ page }) => {
+  const item: MockBacklogItem = {
+    item_id: "bl-failed", repo_alias: "alpha", repo_path: "/tmp/repo-alpha",
+    parent_id: null, kind: "feature", title: "Spec recuperable", summary: "",
+    details_md: "", priority: "P2", status: "QUEUED", position: 0,
+    discovery_session_id: "disc-test", task_id: "task-failed-005", source_key: "recover",
+    created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:00Z",
+    task_status: "FAILED", discovery_status: "CONFIRMED",
+  };
+  const diagnostics = makeDiagnostics({ task_id: "task-failed-005" });
+  const controller = await mockApi(page, {
+    "GET /api/backlog": { status: 200, body: { items: [item] } },
+    "GET /api/backlog/bl-failed": {
+      status: 200, body: { item, children: [], linked_task_diagnostics: diagnostics },
+    },
+    "GET /api/tasks/task-failed-005/retry-plan": { status: 200, body: diagnostics },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto("/backlog/bl-failed");
+  await expect(page.getByRole("heading", { name: "Spec recuperable" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Lanzar a fábrica" })).toHaveCount(0);
+  const link = page.getByRole("link", { name: /Ver tarea/ });
+  await expect(link).toHaveAttribute("href", "/tasks/task-failed-005/thread");
+  await expectHealthyView(page, "backlog-failed-linked", guard);
+  await link.click();
+  await expect(page).toHaveURL(/\/tasks\/task-failed-005\/thread$/);
+  await expect(page.getByRole("heading", { name: "Migrar esquema legado" })).toBeVisible();
+  await expectHealthyView(page, "backlog-failed-thread", guard);
+  expect(controller.requests.filter((r) => r.method === "POST" && r.pathname.endsWith("/launch"))).toHaveLength(0);
+});
+
+test("wraps long phase 3 parent link inside mobile and desktop viewports for 3.2a", async ({ page }) => {
+  const phase: MockBacklogItem = {
+    item_id: "bl-phase-3", repo_alias: "alpha", repo_path: "/tmp/repo-alpha",
+    parent_id: null, kind: "phase",
+    title: "Bloque 3 · Autonomía verificable desde Discovery hasta el despliegue",
+    summary: "", details_md: "", priority: "P0", status: "OPEN", position: 0,
+    discovery_session_id: null, task_id: null, source_key: "phase-bloque-3-automerge-y-evals-prod",
+    created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:00Z",
+    task_status: null, discovery_status: null,
+  };
+  const item: MockBacklogItem = {
+    item_id: "bl-32a", repo_alias: "alpha", repo_path: "/tmp/repo-alpha",
+    parent_id: "bl-phase-3", kind: "feature",
+    title: "3.2a · Vincular ficha, Discovery y tarea sin duplicar lanzamientos",
+    summary: "Conserva el vínculo recíproco entre ficha, sesión y tarea.",
+    details_md: "Cobertura de verificación en móvil y escritorio.",
+    priority: "P0", status: "OPEN", position: 1,
+    discovery_session_id: null, task_id: null, source_key: "vinculo-discovery-tarea-backlog",
+    created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:00Z",
+    task_status: null, discovery_status: null,
+  };
+  await mockApi(page, {
+    "GET /api/backlog": { status: 200, body: { items: [phase, item] } },
+    "GET /api/backlog/bl-32a": { status: 200, body: { item, children: [] } },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto("/backlog/bl-32a");
+  await expect(page.getByRole("heading", { name: item.title })).toBeVisible();
+  const detail = page.getByRole("article", { name: item.title });
+  const phaseLink = detail.getByRole("link", { name: phase.title, exact: true });
+  await expect(phaseLink).toBeVisible();
+  const viewport = page.viewportSize()!;
+  const box = await phaseLink.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.width).toBeLessThanOrEqual(viewport.width);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+  if (test.info().project.name === "mobile") {
+    expect(box!.height).toBeGreaterThan(24);
+  }
+  await expectHealthyView(page, "backlog-32a-phase-wrap", guard);
+});
 
 test.describe("Backlog space & Discovery integration", () => {
   for (const theme of ["light", "dark"] as const) {

@@ -413,6 +413,7 @@ export interface ApprovalSummary {
 }
 
 export interface TaskDetailResponse {
+  backlog_item_id?: string | null;
   evidence_stale?: boolean;
   task: TaskRecord;
   step_runs: StepRunRecord[];
@@ -504,6 +505,7 @@ export interface DiscoverySessionRecord {
   latest_brief: string | null;
   created_task_id: string | null;
   backlog_item_id: string | null;
+  backlog_item_kind?: BacklogItemKind | null;
   latest_split: BacklogSplitProposal[];
   total_input_tokens: number;
   total_output_tokens: number;

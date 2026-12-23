@@ -199,4 +199,86 @@ describe("SessionChat Backlog Integration", () => {
       "/backlog/bl-phase-9",
     );
   });
+
+  it("hides factory launch for active phase Discovery sessions (by kind and fallback list)", async () => {
+    const phaseSession: DiscoverySessionRecord = {
+      ...BASE_SESSION,
+      backlog_item_id: "bl-phase-3",
+      backlog_item_kind: "phase",
+    };
+    server.use(
+      http.get("/api/discovery/sessions/disc-b38c6153", () =>
+        HttpResponse.json({ session: phaseSession }),
+      ),
+      http.get("/api/backlog", () => HttpResponse.json({ items: [] })),
+    );
+
+    renderSessionChat();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Guardar en Backlog" })).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Descartar" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Lanzar a fábrica" })).not.toBeInTheDocument();
+    expect(screen.getByText(/Las fases se dividen en specs hijas/i)).toBeInTheDocument();
+  });
+
+  it("hides factory launch for phase Discovery via backlog phases fallback and renders historical CONFIRMED link", async () => {
+    const phaseItem: BacklogItem = {
+      item_id: "bl-phase-fallback",
+      repo_alias: "alpha",
+      repo_path: "/tmp/repo-alpha",
+      parent_id: null,
+      kind: "phase",
+      title: "Bloque 3",
+      summary: "",
+      details_md: "",
+      priority: "P0",
+      status: "IN_DISCOVERY",
+      position: 0,
+      discovery_session_id: "disc-b38c6153",
+      task_id: null,
+      source_key: "phase-3",
+      created_at: "2026-12-12T10:00:00Z",
+      updated_at: "2026-12-12T10:00:00Z",
+      task_status: null,
+      discovery_status: "ACTIVE",
+    };
+    server.use(
+      http.get("/api/discovery/sessions/disc-b38c6153", () =>
+        HttpResponse.json({
+          session: { ...BASE_SESSION, backlog_item_id: "bl-phase-fallback" },
+        }),
+      ),
+      http.get("/api/backlog", () => HttpResponse.json({ items: [phaseItem] })),
+    );
+
+    renderSessionChat();
+    await waitFor(() => {
+      expect(screen.getByText(/Las fases se dividen en specs hijas/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Lanzar a fábrica" })).not.toBeInTheDocument();
+
+    // Historical CONFIRMED session shows task link without launch button
+    server.use(
+      http.get("/api/discovery/sessions/disc-hist", () =>
+        HttpResponse.json({
+          session: {
+            ...BASE_SESSION,
+            session_id: "disc-hist",
+            status: "CONFIRMED",
+            created_task_id: "task-hist-32",
+            backlog_item_id: "bl-phase-fallback",
+          },
+        }),
+      ),
+    );
+    renderSessionChat("disc-hist");
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Ver tarea" })).toHaveAttribute(
+        "href",
+        "/tasks/task-hist-32/thread",
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Lanzar a fábrica" })).not.toBeInTheDocument();
+  });
 });

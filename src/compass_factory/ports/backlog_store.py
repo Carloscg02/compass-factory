@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from compass_factory.core.backlog_link import BacklogLinkRepair
 from compass_factory.core.models import (
     UNSET,
     BacklogItemKind,
     BacklogItemRecord,
     BacklogItemStatus,
     BacklogPriority,
+    TaskRecord,
     _UnsetType,
 )
 
@@ -108,4 +110,12 @@ class BacklogStorePort(Protocol):
         on the latest stored row inside the same write transaction before persisting
         changes. Returns ``(record, changed)``.
         """
+        ...
+
+    def repair_backlog_link(self, item_id: str, *, apply: bool = False) -> BacklogLinkRepair:
+        """Check historical Discovery evidence and optionally restore an unambiguous link."""
+        ...
+
+    def find_backlog_item_for_task(self, task: TaskRecord) -> str | None:
+        """Find the unique item explicitly linked to this task in its repository."""
         ...

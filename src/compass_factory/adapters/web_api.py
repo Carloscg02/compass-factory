@@ -11,7 +11,7 @@ import secrets
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from enum import Enum
@@ -431,8 +431,26 @@ def _serialize_task(task: TaskRecord) -> dict[str, Any]:
     return payload
 
 
-def _serialize_session(session: DiscoverySessionRecord) -> dict[str, Any]:
-    return dict(_to_jsonable(session))
+def _serialize_session(
+    session: DiscoverySessionRecord,
+    *,
+    store: Any | None = None,
+    item_kinds: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    payload = dict(_to_jsonable(session))
+    kind: str | None = None
+    if session.backlog_item_id:
+        if item_kinds is not None:
+            kind = item_kinds.get(session.backlog_item_id)
+        elif store is not None:
+            get_item = getattr(store, "get_backlog_item", None)
+            if callable(get_item):
+                try:
+                    kind = get_item(session.backlog_item_id).kind.value
+                except LookupError:
+                    kind = None
+    payload["backlog_item_kind"] = kind
+    return payload
 
 
 def _authorized_repos(ctx: WebAppContext) -> dict[str, Path]:
@@ -824,7 +842,9 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
             )
         except Exception:
             retry_diagnostics = None
+    find_item = getattr(ctx.store, "find_backlog_item_for_task", None)
     return {
+        "backlog_item_id": find_item(task) if callable(find_item) else None,
         "task": serialized,
         "step_runs": [_to_jsonable(s) for s in step_runs],
         "verification_evidence": serialized["verification_evidence"],
@@ -1505,7 +1525,18 @@ def create_web_app(
                     detail=f"Invalid DiscoveryStatus '{status_filter}'.",
                 ) from exc
         sessions = ctx.discovery_service.list_sessions(status=parsed_status, limit=limit)
-        return {"sessions": [_serialize_session(s) for s in sessions]}
+        item_kinds: dict[str, str] = {}
+        if any(s.backlog_item_id for s in sessions):
+            list_items = getattr(ctx.store, "list_backlog_items", None)
+            if callable(list_items):
+                item_kinds = {
+                    it.item_id: it.kind.value for it in list_items(include_archived=True)
+                }
+        return {
+            "sessions": [
+                _serialize_session(s, item_kinds=item_kinds) for s in sessions
+            ]
+        }
 
     @app.post(
         "/api/discovery/sessions",
@@ -1526,7 +1557,10 @@ def create_web_app(
             )
         except Exception as exc:
             raise _map_domain_error(exc) from exc
-        return {"session": _serialize_session(session), "reply": reply}
+        return {
+            "session": _serialize_session(session, store=ctx.store),
+            "reply": reply,
+        }
 
     @app.get("/api/discovery/sessions/{session_id}", dependencies=[Depends(_authenticate)])
     def get_discovery_session(session_id: str) -> dict[str, Any]:
@@ -1536,7 +1570,7 @@ def create_web_app(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Discovery session '{session_id}' not found.",
             )
-        return {"session": _serialize_session(session)}
+        return {"session": _serialize_session(session, store=ctx.store)}
 
     @app.post(
         "/api/discovery/sessions/{session_id}/messages",
@@ -1562,7 +1596,10 @@ def create_web_app(
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
-            return {"session": _serialize_session(updated), "reply": reply}
+            return {
+                "session": _serialize_session(updated, store=ctx.store),
+                "reply": reply,
+            }
 
     @app.post(
         "/api/discovery/sessions/{session_id}/confirm",
@@ -1596,7 +1633,7 @@ def create_web_app(
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
             return {
-                "session": _serialize_session(completed),
+                "session": _serialize_session(completed, store=ctx.store),
                 "task": _serialize_task(task),
             }
 
@@ -1613,7 +1650,7 @@ def create_web_app(
                 discarded = ctx.discovery_service.discard_session(session_id)
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
-            return {"session": _serialize_session(discarded)}
+            return {"session": _serialize_session(discarded, store=ctx.store)}
 
     @app.post(
         "/api/discovery/sessions/{session_id}/save-backlog",
@@ -1641,7 +1678,7 @@ def create_web_app(
                 raise _map_domain_error(exc) from exc
             return {
                 "item": _serialize_backlog_item(item, backlog_service=backlog_service),
-                "session": _serialize_session(session),
+                "session": _serialize_session(session, store=ctx.store),
             }
 
     @app.post(
@@ -1685,7 +1722,11 @@ def create_web_app(
                     _serialize_backlog_item(item, backlog_service=backlog_service)
                     for item in created
                 ],
-                "session": _serialize_session(updated_session) if updated_session else None,
+                "session": (
+                    _serialize_session(updated_session, store=ctx.store)
+                    if updated_session
+                    else None
+                ),
             }
 
     @app.get("/api/backlog", dependencies=[Depends(_authenticate)])
@@ -1839,7 +1880,7 @@ def create_web_app(
                 raise _map_domain_error(exc) from exc
             return {
                 "item": _serialize_backlog_item(updated_item, backlog_service=backlog_service),
-                "session": _serialize_session(session),
+                "session": _serialize_session(session, store=ctx.store),
                 "reply": reply,
             }
 

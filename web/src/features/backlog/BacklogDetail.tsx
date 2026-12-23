@@ -1,6 +1,6 @@
 import { useState } from "react";
 import Markdown from "react-markdown";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import type { BacklogItem, MetaResponse } from "@/api/types";
 import { labelForStatus, toneForStatus } from "@/domain/status";
 import { formatCostUsd, formatRelativeTime, useNowMs } from "@/features/attention/time";
@@ -88,7 +88,9 @@ export function BacklogDetail({
         const canLaunch =
           item.kind === "feature" &&
           !item.task_id &&
+          item.discovery_status !== "CONFIRMED" &&
           (item.status === "OPEN" || item.status === "IN_DISCOVERY");
+        const canDiscuss = item.discovery_status !== "CONFIRMED";
         const hasRecoverableTask = Boolean(
           item.task_id && (item.task_status === "FAILED" || item.task_status === "CANCELLED"),
         );
@@ -103,7 +105,7 @@ export function BacklogDetail({
         return (
           <article aria-label={item.title} className="flex min-w-0 flex-col">
             {/* Item header */}
-            <div className="flex flex-col gap-2 border-b border-border-subtle px-4 py-4 lg:px-6">
+            <div className="flex min-w-0 flex-col gap-2 border-b border-border-subtle px-4 py-4 lg:px-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <SignalLabel
@@ -129,36 +131,34 @@ export function BacklogDetail({
                 </span>
               </div>
 
-              <h2 className="text-title font-semibold tracking-tight text-text-primary">
+              <h2 className="break-words text-title font-semibold tracking-tight text-text-primary">
                 {item.title}
               </h2>
 
               {item.summary && (
-                <p className="text-body text-text-secondary lg:text-dense">{item.summary}</p>
+                <p className="break-words text-body text-text-secondary lg:text-dense">{item.summary}</p>
               )}
 
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-text-secondary">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-text-secondary">
                 <span>{item.repo_alias}</span>
                 {parentPhase && (
                   <>
                     <MetaSep />
-                    <span>
+                    <span className="min-w-0 max-w-full break-words">
                       Fase:{" "}
-                      <ButtonLink
-                        variant="ghost"
-                        size="sm"
+                      <Link
                         to={`/backlog/${encodeURIComponent(parentPhase.item_id)}`}
-                        className="inline h-auto min-h-0 px-1 py-0 text-meta underline"
+                        className="rounded-control px-1 py-0.5 font-medium text-text-secondary underline underline-offset-2 transition-colors duration-150 ease-kb hover:bg-surface-subtle hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-primary"
                       >
                         {parentPhase.title}
-                      </ButtonLink>
+                      </Link>
                     </span>
                   </>
                 )}
                 {item.source_key && (
                   <>
                     <MetaSep />
-                    <span className="font-mono text-text-muted">{item.source_key}</span>
+                    <span className="min-w-0 break-all font-mono text-text-muted">{item.source_key}</span>
                   </>
                 )}
               </div>
@@ -201,7 +201,7 @@ export function BacklogDetail({
                       >
                         Reintentar tarea
                       </Button>
-                    ) : (
+                    ) : canLaunch ? (
                       <Button
                         variant="primary"
                         size="sm"
@@ -210,26 +210,30 @@ export function BacklogDetail({
                       >
                         Lanzar a fábrica
                       </Button>
+                    ) : null}
+                    {canDiscuss && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        busy={discussMutation.isPending}
+                        onClick={() => void handleDiscuss(item.item_id)}
+                      >
+                        Discutir en Discovery
+                      </Button>
                     )}
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      busy={discussMutation.isPending}
-                      onClick={() => void handleDiscuss(item.item_id)}
-                    >
-                      Discutir en Discovery
-                    </Button>
                   </>
                 ) : (
                   <>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      busy={discussMutation.isPending}
-                      onClick={() => void handleDiscuss(item.item_id)}
-                    >
-                      Discutir y dividir en Discovery
-                    </Button>
+                    {canDiscuss && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        busy={discussMutation.isPending}
+                        onClick={() => void handleDiscuss(item.item_id)}
+                      >
+                        Discutir y dividir en Discovery
+                      </Button>
+                    )}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -262,16 +266,16 @@ export function BacklogDetail({
             </div>
 
             {hasRecoverableTask && linkedDiagnostics && (
-              <div className="flex flex-col gap-2 border-b border-border-subtle px-4 py-4 lg:px-6">
+              <div className="flex min-w-0 flex-col gap-2 border-b border-border-subtle px-4 py-4 lg:px-6">
                 <p
                   className={cn(
-                    "font-mono text-meta font-medium uppercase tracking-wide",
+                    "break-words font-mono text-meta font-medium uppercase tracking-wide",
                     item.task_status === "CANCELLED" ? "text-signal-attention" : "text-signal-fail",
                   )}
                 >
                   // Diagnóstico recuperable de la tarea ({linkedDiagnostics.task_id})
                 </p>
-                <p className="text-dense text-text-secondary">
+                <p className="break-words text-dense text-text-secondary">
                   {linkedDiagnostics.failure_reason}
                 </p>
                 <dl className="grid grid-cols-1 gap-y-1 text-meta text-text-secondary sm:grid-cols-2 sm:gap-x-6">
@@ -289,13 +293,13 @@ export function BacklogDetail({
                   </div>
                   <div>
                     <dt className="inline font-mono text-text-muted">Evidencias: </dt>
-                    <dd className="inline text-text-primary">
+                    <dd className="break-words inline text-text-primary">
                       {linkedDiagnostics.evidence_summary}
                     </dd>
                   </div>
                   <div>
                     <dt className="inline font-mono text-text-muted">Cambios recuperables: </dt>
-                    <dd className="num inline font-mono text-text-primary">
+                    <dd className="num break-words inline font-mono text-text-primary">
                       {linkedDiagnostics.recoverable_changes.branch_name ?? "sin rama"} ·{" "}
                       {linkedDiagnostics.recoverable_changes.changed_files.length} archivo(s) (
                       {linkedDiagnostics.recoverable_changes.untracked_files.length} sin seguimiento)

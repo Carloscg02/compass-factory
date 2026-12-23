@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from compass_factory.core.backlog_link import compose_item_context_brief
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
     format_discovery_invariants_context,
@@ -263,6 +264,22 @@ def _synthesize_title(initial_idea: str, latest_brief: str | None = None) -> str
     return extract_title_from_brief(initial_idea, latest_brief)
 
 
+def compose_discovery_task_brief(
+    session: DiscoverySessionRecord,
+    *,
+    item: BacklogItemRecord | None = None,
+    parent: BacklogItemRecord | None = None,
+    ops_bundle: OperationalContextBundle | None = None,
+) -> str:
+    """Compose the full task brief from backlog context and Discovery session state."""
+    context_brief = _synthesize_context_brief(session, ops_bundle=ops_bundle)
+    if item is not None:
+        current_brief = compose_item_context_brief(item, parent)
+        if current_brief != session.initial_idea.strip():
+            return current_brief + "\n\n" + context_brief
+    return context_brief
+
+
 def _synthesize_context_brief(
     session: DiscoverySessionRecord,
     *,
@@ -272,8 +289,14 @@ def _synthesize_context_brief(
     sections = [f"Initial Idea:\n{session.initial_idea.strip()}"]
     if session.latest_brief and session.latest_brief.strip():
         sections.append(f"Latest Structured Brief:\n{session.latest_brief.strip()}")
-    if session.turns:
-        dialog_lines = [f"[{turn.role}]: {turn.content.strip()}" for turn in session.turns]
+    turns = session.turns
+    if (
+        session.backlog_item_id and turns and turns[0].role == "user"
+        and turns[0].content.strip() == session.initial_idea.strip()
+    ):
+        turns = turns[1:]
+    if turns:
+        dialog_lines = [f"[{turn.role}]: {turn.content.strip()}" for turn in turns]
         sections.append("Discovery Conversation:\n" + "\n".join(dialog_lines))
     if ops_bundle is not None:
         trace_block = format_operational_trace_block(ops_bundle)
@@ -1038,27 +1061,16 @@ class DiscoveryService:
 
         return self._execute_reply(session=session, cleaned_msg=cleaned_msg, config=config)
 
-    def confirm_session(
+    def compose_session_task_brief(
         self,
+        session: DiscoverySessionRecord,
         *,
-        session_id: str,
         config: FactoryConfig,
-        pause_after_spec: bool = False,
-        workflow_name: str | None = None,
-        model_preset: str | None = None,
-        role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
-    ) -> tuple[DiscoverySessionRecord, TaskRecord]:
-        """Synthesize brief and enqueue a pipeline task from an ACTIVE Discovery session."""
-        session = self._store.get_discovery_session(session_id)
-        if session is None:
-            raise LookupError(f"Discovery session '{session_id}' not found.")
-        if session.status != DiscoveryStatus.ACTIVE:
-            raise InvalidStateTransitionError(
-                f"Discovery session '{session_id}' is {session.status.value}, not ACTIVE."
-            )
-
-        title = _synthesize_title(session.initial_idea, session.latest_brief)
-        ops_bundle = self._session_ops_bundles.pop(session_id, None)
+        item: BacklogItemRecord | None = None,
+        parent: BacklogItemRecord | None = None,
+    ) -> str:
+        """Resolve cached/non-probing operational context and compose the full task brief."""
+        ops_bundle = self._session_ops_bundles.get(session.session_id)
         if ops_bundle is None:
             task_text = "\n".join(
                 [
@@ -1073,7 +1085,98 @@ class DiscoveryService:
                 config=config,
                 allow_probes=False,
             )
-        context_brief = _synthesize_context_brief(session, ops_bundle=ops_bundle)
+        return compose_discovery_task_brief(
+            session,
+            item=item,
+            parent=parent,
+            ops_bundle=ops_bundle,
+        )
+
+    def confirm_session(
+        self,
+        *,
+        session_id: str,
+        config: FactoryConfig,
+        pause_after_spec: bool = False,
+        workflow_name: str | None = None,
+        model_preset: str | None = None,
+        role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
+    ) -> tuple[DiscoverySessionRecord, TaskRecord]:
+        """Synthesize brief and enqueue a pipeline task from an ACTIVE Discovery session."""
+        session = self._store.get_discovery_session(session_id)
+        if session is None:
+            raise LookupError(f"Discovery session '{session_id}' not found.")
+        if session.status == DiscoveryStatus.CONFIRMED and session.created_task_id:
+            get_task = getattr(self._store, "get_task", None)
+            task = get_task(session.created_task_id) if callable(get_task) else None
+            if task is None or Path(task.repo_path).resolve() != Path(session.repo_path).resolve():
+                raise InvalidStateTransitionError(
+                    "Confirmed Discovery task is missing or inconsistent."
+                )
+            find_item = getattr(self._store, "find_backlog_item_for_task", None)
+            if session.backlog_item_id:
+                get_item = getattr(self._store, "get_backlog_item", None)
+                item = None
+                if callable(get_item):
+                    try:
+                        item = get_item(session.backlog_item_id)
+                    except LookupError:
+                        item = None
+                if (
+                    item is None
+                    or item.kind != BacklogItemKind.FEATURE
+                    or item.repo_alias != session.repo_alias
+                    or Path(item.repo_path).resolve() != Path(session.repo_path).resolve()
+                    or item.task_id != task.task_id
+                    or item.discovery_session_id != session_id
+                ):
+                    raise InvalidStateTransitionError(
+                        "Confirmed Discovery backlink is inconsistent."
+                    )
+                if callable(find_item):
+                    owner_id = find_item(task)
+                    if owner_id is not None and owner_id != item.item_id:
+                        raise InvalidStateTransitionError(
+                            "Confirmed task belongs to another backlog item."
+                        )
+            elif callable(find_item) and find_item(task) is not None:
+                raise InvalidStateTransitionError(
+                    "Confirmed task belongs to another backlog item."
+                )
+            return session, task
+        if session.status != DiscoveryStatus.ACTIVE:
+            raise InvalidStateTransitionError(
+                f"Discovery session '{session_id}' is {session.status.value}, not ACTIVE."
+            )
+
+        title = _synthesize_title(session.initial_idea, session.latest_brief)
+        item = None
+        parent = None
+        if session.backlog_item_id:
+            get_item = getattr(self._store, "get_backlog_item", None)
+            if not callable(get_item):
+                raise InvalidStateTransitionError("Backlog store is unavailable.")
+            try:
+                item = get_item(session.backlog_item_id)
+            except LookupError as exc:
+                raise InvalidStateTransitionError("Linked backlog item is missing.") from exc
+            if item.kind == BacklogItemKind.PHASE:
+                raise ValueError(
+                    f"Backlog item '{item.item_id}' is a phase and cannot be launched directly; "
+                    "split it into child specs or launch its child features."
+                )
+            if item.parent_id:
+                try:
+                    parent = get_item(item.parent_id)
+                except LookupError:
+                    parent = None
+            title = item.title
+        context_brief = self.compose_session_task_brief(
+            session,
+            config=config,
+            item=item,
+            parent=parent,
+        )
         task = self._orchestrator.enqueue_task(
             repo_path=Path(session.repo_path),
             title=title,
@@ -1083,12 +1186,13 @@ class DiscoveryService:
             workflow_name=workflow_name,
             model_preset=model_preset,
             role_overrides=role_overrides,
+            origin_item=item,
+            origin_session=session,
         )
-        completed = self._store.complete_discovery_session(
-            session_id,
-            DiscoveryStatus.CONFIRMED,
-            created_task_id=task.task_id,
-        )
+        self._session_ops_bundles.pop(session_id, None)
+        completed = self._store.get_discovery_session(session_id)
+        if completed is None:
+            raise LookupError(f"Discovery session '{session_id}' disappeared.")
         return completed, task
 
     def discard_session(self, session_id: str) -> DiscoverySessionRecord:

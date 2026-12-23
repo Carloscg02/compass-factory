@@ -1109,14 +1109,15 @@ Initial discovery details.
     )
     assert confirmed_session.status == DiscoveryStatus.CONFIRMED
     assert confirmed_session.created_task_id == created_task.task_id
+    assert (created_task.context_brief or "").count("Initial discovery details.") == 1
     assert created_task.status == TaskStatus.QUEUED
 
-    # Stale [OPEN] markdown must NOT downgrade IN_DISCOVERY while confirmed task is QUEUED
+    # Stale [OPEN] markdown must NOT downgrade QUEUED while confirmed task is QUEUED
     report_open = svc.import_from_markdown("demo", repo_path)
     assert report_open.updated == 0
     assert report_open.skipped_existing == 1
     after_open = svc.get_item(item.item_id)
-    assert after_open.status == BacklogItemStatus.IN_DISCOVERY
+    assert after_open.status == BacklogItemStatus.QUEUED
 
     # Even if markdown says [DONE] while task is RUNNING, active task protects status
     store.transition_task(created_task.task_id, TaskStatus.RUNNING, current_stage="build")
@@ -1126,7 +1127,7 @@ Initial discovery details.
     )
     report_done_while_running = svc.import_from_markdown("demo", repo_path)
     assert report_done_while_running.updated == 0
-    assert svc.get_item(item.item_id).status == BacklogItemStatus.IN_DISCOVERY
+    assert svc.get_item(item.item_id).status == BacklogItemStatus.QUEUED
 
     # Once task completes, stale [OPEN] still cannot downgrade, while [DONE] promotes to DONE
     store.transition_task(created_task.task_id, TaskStatus.COMPLETED, current_stage="risk_gate")
@@ -1135,14 +1136,14 @@ Initial discovery details.
         encoding="utf-8",
     )
     assert svc.import_from_markdown("demo", repo_path).updated == 0
-    assert svc.get_item(item.item_id).status == BacklogItemStatus.IN_DISCOVERY
+    assert svc.get_item(item.item_id).status == BacklogItemStatus.DONE
 
     backlog_md.write_text(
         backlog_md.read_text(encoding="utf-8").replace("[OPEN]", "[DONE]"),
         encoding="utf-8",
     )
     report_done = svc.import_from_markdown("demo", repo_path)
-    assert report_done.updated == 1
+    assert report_done.updated == 0
     assert svc.get_item(item.item_id).status == BacklogItemStatus.DONE
 
 
@@ -1301,3 +1302,692 @@ Detalle markdown.
     assert updated_ui.title == "Item UI Editado"
     exported = svc.export_to_markdown("kband", repo_path)
     assert "Item UI Editado" in exported.read_text(encoding="utf-8")
+
+
+def test_confirm_links_feature_and_repeats_same_task(tmp_path: Path) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=RunnerRegistry())
+    svc = BacklogService(store=store, orchestrator=orch, discovery_service=discovery)
+    item = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Child", source_key="child")
+    store.create_discovery_session(
+        "discarded", 1, "demo", str(tmp_path), "Old idea", backlog_item_id=item.item_id
+    )
+    store.complete_discovery_session("discarded", DiscoveryStatus.DISCARDED)
+    session = store.create_discovery_session(
+        "disc-test", 1, "demo", str(tmp_path), "Idea", backlog_item_id=item.item_id
+    )
+    store.update_backlog_item(item.item_id, discovery_session_id=session.session_id)
+    confirmed, task = discovery.confirm_session(session_id=session.session_id, config=cfg)
+    assert svc.get_item(item.item_id).task_id == task.task_id
+    assert task.title == "Child"
+    assert item.item_id in (task.context_brief or "")
+    repeated, same = discovery.confirm_session(session_id=session.session_id, config=cfg)
+    assert repeated.created_task_id == confirmed.created_task_id == same.task_id == task.task_id
+
+
+def test_confirm_rolls_back_task_when_backlink_write_fails(tmp_path: Path) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=RunnerRegistry())
+    svc = BacklogService(store=store, orchestrator=orch)
+    item = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Child")
+    session = store.create_discovery_session(
+        "disc-test", 1, "demo", str(tmp_path), "Idea", backlog_item_id=item.item_id
+    )
+    store.update_backlog_item(item.item_id, discovery_session_id=session.session_id)
+    with sqlite3.connect(cfg.db_path) as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_link BEFORE UPDATE OF task_id ON backlog_items "
+            "BEGIN SELECT RAISE(ABORT, 'link failed'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="link failed"):
+        discovery.confirm_session(session_id=session.session_id, config=cfg)
+    assert store.list_tasks() == []
+    assert store.get_discovery_session(session.session_id).status == DiscoveryStatus.ACTIVE
+    assert store.get_backlog_item(item.item_id).task_id is None
+
+
+def test_confirm_and_direct_launch_cannot_duplicate(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from compass_factory.core.discovery import DiscoveryService
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=RunnerRegistry())
+    svc = BacklogService(store=store, orchestrator=orch)
+    item = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Child")
+    session = store.create_discovery_session(
+        "disc-test", 1, "demo", str(tmp_path), "Idea", backlog_item_id=item.item_id
+    )
+    store.update_backlog_item(item.item_id, discovery_session_id=session.session_id)
+    barrier = Barrier(2)
+
+    def launch() -> None:
+        barrier.wait()
+        try:
+            svc.launch_item(item.item_id, config=cfg)
+        except InvalidStateTransitionError:
+            pass
+
+    def confirm() -> None:
+        barrier.wait()
+        discovery.confirm_session(session_id=session.session_id, config=cfg)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(launch), pool.submit(confirm)]
+        for future in futures:
+            future.result()
+    tasks = store.list_tasks()
+    assert len(tasks) == 1
+    assert store.get_backlog_item(item.item_id).task_id == tasks[0].task_id
+    assert store.get_discovery_session(session.session_id).created_task_id == tasks[0].task_id
+
+
+def test_historical_confirmed_session_without_item_task_blocks_launch(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    svc = BacklogService(store=store, orchestrator=orch)
+    item = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Child")
+    session = store.create_discovery_session(
+        "disc-test", 1, "demo", str(tmp_path), "Idea", backlog_item_id=item.item_id
+    )
+    task = orch.enqueue_task(repo_path=tmp_path, title="Child", config=cfg)
+    store.complete_discovery_session(
+        session.session_id, DiscoveryStatus.CONFIRMED, created_task_id=task.task_id
+    )
+    with pytest.raises(InvalidStateTransitionError):
+        svc.launch_item(item.item_id, config=cfg)
+    assert len(store.list_tasks()) == 1
+
+
+def test_failed_discovery_task_survives_import_and_retries_same_id(tmp_path: Path) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=RunnerRegistry())
+    svc = BacklogService(store=store, orchestrator=orch)
+    item = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Child", source_key="child")
+    session = store.create_discovery_session(
+        "disc-test", 1, "demo", str(tmp_path), "Idea", backlog_item_id=item.item_id
+    )
+    store.update_backlog_item(item.item_id, discovery_session_id=session.session_id)
+    _, task = discovery.confirm_session(session_id=session.session_id, config=cfg)
+    store.transition_task(task.task_id, TaskStatus.RUNNING, current_stage="spec")
+    store.transition_task(task.task_id, TaskStatus.FAILED, error="recoverable")
+    backlog_file = tmp_path / "docs" / "brain" / "backlog.md"
+    backlog_file.parent.mkdir(parents=True)
+    backlog_file.write_text(
+        "# Backlog — demo\n\n## Standalone Features\n\n"
+        "### [P1] Child [OPEN]\n<!-- key: child -->\n",
+        encoding="utf-8",
+    )
+    svc.import_from_markdown("demo", tmp_path)
+    svc.import_from_markdown("demo", tmp_path)
+    linked = svc.get_item(item.item_id)
+    assert linked.task_id == task.task_id
+    assert linked.status == BacklogItemStatus.QUEUED
+    retried = orch.retry_task(task.task_id, config=cfg)
+    assert retried.task_id == task.task_id
+    assert retried.status == TaskStatus.QUEUED
+    assert len(store.list_tasks()) == 1
+
+
+def test_confirm_child_preserves_phase_context_options_and_free_session(tmp_path: Path) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=RunnerRegistry())
+    svc = BacklogService(store=store, orchestrator=orch, discovery_service=discovery)
+
+    phase = svc.create_item(
+        repo_alias="demo",
+        repo_path=tmp_path,
+        title="Bloque 3 · Autonomía verificable",
+        kind=BacklogItemKind.PHASE,
+        details_md="Contexto de fase padre.",
+    )
+    child = svc.create_item(
+        repo_alias="demo",
+        repo_path=tmp_path,
+        title="Vincular ficha y tarea",
+        parent_id=phase.item_id,
+        source_key="vinculo-discovery-tarea-backlog",
+        details_md="Detalle base de la ficha.",
+    )
+    session = store.create_discovery_session(
+        "disc-child", 1, "demo", str(tmp_path), "Idea inicial", backlog_item_id=child.item_id
+    )
+    store.append_discovery_turn(
+        session.session_id,
+        "user",
+        "Añadir comprobación idempotente.",
+        latest_brief="Brief confirmado con invariantes.",
+    )
+    store.update_backlog_item(
+        child.item_id,
+        status=BacklogItemStatus.IN_DISCOVERY,
+        discovery_session_id=session.session_id,
+    )
+
+    confirmed, task = discovery.confirm_session(
+        session_id=session.session_id,
+        config=cfg,
+        pause_after_spec=True,
+        workflow_name="sdd",
+        model_preset="balanced",
+        role_overrides={"builder": RoleRoutingConfig(runner="agy", model="pro")},
+    )
+    brief = task.context_brief or ""
+    assert task.title == child.title
+    assert Path(task.repo_path).resolve() == tmp_path.resolve()
+    assert child.item_id in brief
+    assert "vinculo-discovery-tarea-backlog" in brief
+    assert "Bloque 3 · Autonomía verificable" in brief
+    assert "Contexto de fase padre." in brief
+    assert "Brief confirmado con invariantes." in brief
+    assert task.pause_after_spec is True
+    assert task.workflow_name == "sdd"
+    assert task.model_preset == "balanced"
+    assert task.role_overrides_json is not None and "pro" in task.role_overrides_json
+    assert confirmed.created_task_id == task.task_id
+    assert svc.get_item(child.item_id).task_id == task.task_id
+    assert store.find_backlog_item_for_task(task) == child.item_id
+
+    # Free session without backlog origin continues to confirm cleanly.
+    free = store.create_discovery_session("disc-free", 2, "demo", str(tmp_path), "Idea libre")
+    free_confirmed, free_task = discovery.confirm_session(session_id=free.session_id, config=cfg)
+    assert free_confirmed.created_task_id == free_task.task_id
+    assert store.find_backlog_item_for_task(free_task) is None
+
+
+def test_phase_discovery_cannot_be_confirmed_or_launched(tmp_path: Path) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=RunnerRegistry())
+    svc = BacklogService(store=store, orchestrator=orch, discovery_service=discovery)
+
+    phase = svc.create_item(
+        repo_alias="demo",
+        repo_path=tmp_path,
+        title="Bloque 3 · Autonomía verificable desde Discovery hasta el despliegue",
+        kind=BacklogItemKind.PHASE,
+    )
+    session = store.create_discovery_session(
+        "disc-phase", 1, "demo", str(tmp_path), phase.title, backlog_item_id=phase.item_id
+    )
+    store.update_backlog_item(
+        phase.item_id,
+        status=BacklogItemStatus.IN_DISCOVERY,
+        discovery_session_id=session.session_id,
+    )
+
+    with pytest.raises(ValueError, match="phase"):
+        discovery.confirm_session(session_id=session.session_id, config=cfg)
+    with pytest.raises(ValueError, match="phase"):
+        svc.launch_item(phase.item_id, config=cfg)
+    assert store.list_tasks() == []
+    assert store.get_discovery_session(session.session_id).status == DiscoveryStatus.ACTIVE
+
+
+def test_historical_or_foreign_confirmed_session_rejected_on_confirm(tmp_path: Path) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=RunnerRegistry())
+    svc = BacklogService(store=store, orchestrator=orch)
+
+    # 1. Historical confirmed session where item lost task_id link
+    item_unlinked = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Unlinked")
+    task_unlinked = orch.enqueue_task(repo_path=tmp_path, title="Unlinked", config=cfg)
+    s_unlinked = store.create_discovery_session(
+        "disc-unlinked", 1, "demo", str(tmp_path), "Idea", backlog_item_id=item_unlinked.item_id
+    )
+    store.update_backlog_item(
+        item_unlinked.item_id,
+        status=BacklogItemStatus.IN_DISCOVERY,
+        discovery_session_id=s_unlinked.session_id,
+    )
+    store.complete_discovery_session(
+        s_unlinked.session_id, DiscoveryStatus.CONFIRMED, created_task_id=task_unlinked.task_id
+    )
+    with pytest.raises(InvalidStateTransitionError):
+        discovery.confirm_session(session_id=s_unlinked.session_id, config=cfg)
+
+    # 2. Historical confirmed session pointing to a deleted backlog item (not LookupError/404)
+    task_deleted = orch.enqueue_task(repo_path=tmp_path, title="Deleted", config=cfg)
+    s_deleted = store.create_discovery_session(
+        "disc-deleted", 2, "demo", str(tmp_path), "Idea", backlog_item_id="bl-gone"
+    )
+    store.complete_discovery_session(
+        s_deleted.session_id, DiscoveryStatus.CONFIRMED, created_task_id=task_deleted.task_id
+    )
+    with pytest.raises(InvalidStateTransitionError):
+        discovery.confirm_session(session_id=s_deleted.session_id, config=cfg)
+
+    # 3. Historical confirmed phase session
+    phase = svc.create_item(
+        repo_alias="demo", repo_path=tmp_path, title="Phase Hist", kind=BacklogItemKind.PHASE
+    )
+    task_phase = orch.enqueue_task(repo_path=tmp_path, title="Phase Hist", config=cfg)
+    s_phase = store.create_discovery_session(
+        "disc-phase-hist", 3, "demo", str(tmp_path), "Idea", backlog_item_id=phase.item_id
+    )
+    store.update_backlog_item(phase.item_id, discovery_session_id=s_phase.session_id)
+    store.complete_discovery_session(
+        s_phase.session_id, DiscoveryStatus.CONFIRMED, created_task_id=task_phase.task_id
+    )
+    with pytest.raises(InvalidStateTransitionError):
+        discovery.confirm_session(session_id=s_phase.session_id, config=cfg)
+
+    # 4. Foreign task ownership: confirmed free session pointing to a task owned by another item
+    owner = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Owner")
+    owned_task = orch.enqueue_task(repo_path=tmp_path, title="Owned", config=cfg)
+    store.update_backlog_item(owner.item_id, task_id=owned_task.task_id)
+    s_foreign = store.create_discovery_session(
+        "disc-foreign", 4, "demo", str(tmp_path), "Foreign"
+    )
+    store.complete_discovery_session(
+        s_foreign.session_id, DiscoveryStatus.CONFIRMED, created_task_id=owned_task.task_id
+    )
+    with pytest.raises(InvalidStateTransitionError, match="another backlog item"):
+        discovery.confirm_session(session_id=s_foreign.session_id, config=cfg)
+    with pytest.raises(InvalidStateTransitionError, match="another backlog item"):
+        store.create_task(
+            "new-task",
+            str(tmp_path),
+            "Foreign",
+            origin_session=store.get_discovery_session(s_foreign.session_id),
+        )
+    assert len(store.list_tasks()) == 4
+
+
+def test_prune_discarded_session_resets_item_for_launch_and_rediscovery(tmp_path: Path) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    repo_path = tmp_path / "repo"
+    _init_git_repo(repo_path)
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    registry = RunnerRegistry()
+    registry.register("agy", _StubRunner("agy"))
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=registry)
+    svc = BacklogService(store=store, orchestrator=orch, discovery_service=discovery)
+
+    item_launch = svc.create_item(
+        repo_alias="demo", repo_path=repo_path, title="Launch after prune"
+    )
+    item_redisc = svc.create_item(
+        repo_alias="demo", repo_path=repo_path, title="Rediscover item"
+    )
+    for idx, item in enumerate((item_launch, item_redisc), start=1):
+        sid = f"disc-old-{idx}"
+        store.create_discovery_session(
+            sid, idx, "demo", str(repo_path), item.title, backlog_item_id=item.item_id
+        )
+        store.update_backlog_item(
+            item.item_id,
+            status=BacklogItemStatus.IN_DISCOVERY,
+            discovery_session_id=sid,
+        )
+        store.complete_discovery_session(sid, DiscoveryStatus.DISCARDED)
+
+    with sqlite3.connect(cfg.db_path) as conn:
+        conn.execute(
+            "UPDATE discovery_sessions SET updated_at = ?;",
+            ("2026-10-01T00:00:00+00:00",),
+        )
+        conn.commit()
+
+    deleted = store.prune_discovery_sessions(
+        older_than_days=30, now_iso="2026-11-15T00:00:00+00:00"
+    )
+    assert deleted == 2
+    for item in (item_launch, item_redisc):
+        refreshed = svc.get_item(item.item_id)
+        assert refreshed.discovery_session_id is None
+        assert refreshed.status == BacklogItemStatus.OPEN
+
+    launched_item, launched_task = svc.launch_item(item_launch.item_id, config=cfg)
+    assert launched_item.task_id == launched_task.task_id
+    assert launched_item.status == BacklogItemStatus.QUEUED
+
+    redisc_item, redisc_session, reply = svc.start_discovery_from_item(
+        item_redisc.item_id, config=cfg
+    )
+    assert reply == "ok"
+    assert redisc_item.discovery_session_id == redisc_session.session_id
+    assert redisc_session.backlog_item_id == item_redisc.item_id
+    assert redisc_item.status == BacklogItemStatus.IN_DISCOVERY
+
+
+def test_prune_preserves_needed_confirmed_and_clears_completed_backlink(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    svc = BacklogService(store=store, orchestrator=orch)
+
+    # (a) Old CONFIRMED session with FAILED task -> preserved for retry
+    item_failed = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Failed task")
+    t_failed = orch.enqueue_task(repo_path=tmp_path, title="Failed task", config=cfg)
+    store.transition_task(t_failed.task_id, TaskStatus.RUNNING, current_stage="build")
+    store.transition_task(t_failed.task_id, TaskStatus.FAILED, error="boom")
+    store.create_discovery_session(
+        "disc-failed", 1, "demo", str(tmp_path), "Failed", backlog_item_id=item_failed.item_id
+    )
+    store.update_backlog_item(
+        item_failed.item_id, task_id=t_failed.task_id, discovery_session_id="disc-failed"
+    )
+    store.complete_discovery_session(
+        "disc-failed", DiscoveryStatus.CONFIRMED, created_task_id=t_failed.task_id
+    )
+
+    # (b) Old CONFIRMED session with COMPLETED task & unlinked DONE item -> kept for repair-link
+    item_unlinked = svc.create_item(
+        repo_alias="demo",
+        repo_path=tmp_path,
+        title="Unlinked done",
+        status=BacklogItemStatus.DONE,
+    )
+    t_unlinked = orch.enqueue_task(repo_path=tmp_path, title="Unlinked done", config=cfg)
+    store.transition_task(t_unlinked.task_id, TaskStatus.RUNNING, current_stage="risk_gate")
+    store.transition_task(t_unlinked.task_id, TaskStatus.COMPLETED, current_stage="risk_gate")
+    store.create_discovery_session(
+        "disc-unlinked", 2, "demo", str(tmp_path), "Unlinked", backlog_item_id=item_unlinked.item_id
+    )
+    store.update_backlog_item(item_unlinked.item_id, discovery_session_id="disc-unlinked")
+    store.complete_discovery_session(
+        "disc-unlinked", DiscoveryStatus.CONFIRMED, created_task_id=t_unlinked.task_id
+    )
+
+    # (c) Old CONFIRMED session with COMPLETED task & already linked -> pruned, backlink cleared
+    item_done = svc.create_item(
+        repo_alias="demo",
+        repo_path=tmp_path,
+        title="Done linked",
+        status=BacklogItemStatus.DONE,
+    )
+    t_done = orch.enqueue_task(repo_path=tmp_path, title="Done linked", config=cfg)
+    store.transition_task(t_done.task_id, TaskStatus.RUNNING, current_stage="risk_gate")
+    store.transition_task(t_done.task_id, TaskStatus.COMPLETED, current_stage="risk_gate")
+    store.create_discovery_session(
+        "disc-done", 3, "demo", str(tmp_path), "Done", backlog_item_id=item_done.item_id
+    )
+    store.update_backlog_item(
+        item_done.item_id, task_id=t_done.task_id, discovery_session_id="disc-done"
+    )
+    store.complete_discovery_session(
+        "disc-done", DiscoveryStatus.CONFIRMED, created_task_id=t_done.task_id
+    )
+
+    with sqlite3.connect(cfg.db_path) as conn:
+        conn.execute(
+            "UPDATE discovery_sessions SET updated_at = ?;",
+            ("2026-10-01T00:00:00+00:00",),
+        )
+        conn.commit()
+
+    deleted = store.prune_discovery_sessions(
+        older_than_days=30, now_iso="2026-11-15T00:00:00+00:00"
+    )
+    assert deleted == 1
+    assert store.get_discovery_session("disc-failed") is not None
+    assert store.get_discovery_session("disc-unlinked") is not None
+    assert store.get_discovery_session("disc-done") is None
+
+    done_after = svc.get_item(item_done.item_id)
+    assert done_after.discovery_session_id is None
+    assert done_after.task_id == t_done.task_id
+    assert done_after.status == BacklogItemStatus.DONE
+
+    repaired = store.repair_backlog_link(item_unlinked.item_id, apply=True)
+    assert repaired.action == "linked"
+    assert repaired.task_id == t_unlinked.task_id
+    assert svc.get_item(item_unlinked.item_id).status == BacklogItemStatus.DONE
+
+
+def test_direct_launch_consumes_active_discovery_with_full_brief(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    # Deliberately test with discovery_service=None so BacklogService uses pure helper.
+    svc = BacklogService(store=store, orchestrator=orch)
+    item = svc.create_item(
+        repo_alias="demo",
+        repo_path=tmp_path,
+        title="Audit header",
+        source_key="audit-header",
+        details_md="Base requirement from backlog.",
+    )
+    session = store.create_discovery_session(
+        "disc-req", 1, "demo", str(tmp_path), "Initial brief", backlog_item_id=item.item_id
+    )
+    requirement = "Requisito exclusivo de Discovery: exigir cabecera X-Trace-Id"
+    store.append_discovery_turn(
+        session.session_id,
+        "user",
+        requirement,
+        latest_brief=f"Brief actualizado.\n- {requirement}",
+    )
+    store.update_backlog_item(
+        item.item_id,
+        status=BacklogItemStatus.IN_DISCOVERY,
+        discovery_session_id=session.session_id,
+    )
+
+    launched, task = svc.launch_item(item.item_id, config=cfg)
+    assert launched.task_id == task.task_id
+    assert len(store.list_tasks()) == 1
+    assert store.get_discovery_session(session.session_id).status == DiscoveryStatus.CONFIRMED
+    assert store.get_discovery_session(session.session_id).created_task_id == task.task_id
+    assert "Base requirement from backlog." in (task.context_brief or "")
+    assert requirement in (task.context_brief or "")
+
+
+def test_concurrent_confirm_and_launch_separate_stores_keep_single_task_and_brief(
+    tmp_path: Path,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from compass_factory.core.discovery import DiscoveryService
+
+    cfg = _make_config(tmp_path)
+    setup_store = SqliteTaskStore(cfg.db_path)
+    setup_store.initialize()
+    setup_orch = _make_orchestrator(setup_store)
+    setup_svc = BacklogService(store=setup_store, orchestrator=setup_orch)
+    item = setup_svc.create_item(
+        repo_alias="demo", repo_path=tmp_path, title="Race item", details_md="Ficha base."
+    )
+    requirement = "Requisito exclusivo de Discovery: exigir cabecera X-Trace-Id"
+    session = setup_store.create_discovery_session(
+        "disc-race", 1, "demo", str(tmp_path), "Ficha base.", backlog_item_id=item.item_id
+    )
+    setup_store.append_discovery_turn(
+        session.session_id,
+        "user",
+        requirement,
+        latest_brief=f"Acuerdo final: {requirement}",
+    )
+    setup_store.update_backlog_item(
+        item.item_id,
+        status=BacklogItemStatus.IN_DISCOVERY,
+        discovery_session_id=session.session_id,
+    )
+
+    events_path = tmp_path / "events.jsonl"
+    barrier = Barrier(2)
+    launch_outcome: list[str] = []
+
+    def run_launch() -> None:
+        s1 = SqliteTaskStore(cfg.db_path)
+        o1 = _make_orchestrator(s1)
+        svc1 = BacklogService(
+            store=s1, orchestrator=o1, notifier=JsonlFileNotifier(events_path)
+        )
+        barrier.wait()
+        try:
+            svc1.launch_item(item.item_id, config=cfg)
+            launch_outcome.append("launched")
+        except InvalidStateTransitionError:
+            launch_outcome.append("rejected")
+
+    def run_confirm() -> None:
+        s2 = SqliteTaskStore(cfg.db_path)
+        o2 = _make_orchestrator(s2)
+        disc2 = DiscoveryService(store=s2, orchestrator=o2, runner_registry=RunnerRegistry())
+        barrier.wait()
+        disc2.confirm_session(session_id=session.session_id, config=cfg)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(run_launch), pool.submit(run_confirm)]
+        for future in futures:
+            future.result()
+
+    tasks = setup_store.list_tasks()
+    assert len(tasks) == 1
+    assert setup_store.get_backlog_item(item.item_id).task_id == tasks[0].task_id
+    assert setup_store.get_discovery_session(session.session_id).created_task_id == tasks[0].task_id
+    assert requirement in (tasks[0].context_brief or "")
+    events = (
+        [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
+        if events_path.exists()
+        else []
+    )
+    if launch_outcome == ["rejected"]:
+        assert events == []
+    else:
+        assert len(events) == 1
+
+
+def test_start_discovery_blocks_item_with_confirmed_session_and_preserves_repair_link(
+    tmp_path: Path,
+) -> None:
+    from compass_factory.core.discovery import DiscoveryService
+
+    class _CountingRunner(_StubRunner):
+        def __init__(self) -> None:
+            super().__init__("agy")
+            self.calls = 0
+
+        def run(self, request: RunRequest) -> RunResult:
+            self.calls += 1
+            return super().run(request)
+
+    repo_path = tmp_path / "repo"
+    _init_git_repo(repo_path)
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    runner = _CountingRunner()
+    registry = RunnerRegistry()
+    registry.register("agy", runner)
+    discovery = DiscoveryService(store=store, orchestrator=orch, runner_registry=registry)
+    svc = BacklogService(store=store, orchestrator=orch, discovery_service=discovery)
+
+    # Case 1: item points to CONFIRMED session without task_id (3.2 incident shape)
+    item = svc.create_item(
+        repo_alias="demo",
+        repo_path=repo_path,
+        title="Recovered 3.2",
+        status=BacklogItemStatus.IN_DISCOVERY,
+    )
+    task = orch.enqueue_task(repo_path=repo_path, title="Recovered 3.2", config=cfg)
+    store.create_discovery_session(
+        "disc-conf-linked", 1, "demo", str(repo_path), "Idea", backlog_item_id=item.item_id
+    )
+    store.update_backlog_item(item.item_id, discovery_session_id="disc-conf-linked")
+    store.complete_discovery_session(
+        "disc-conf-linked", DiscoveryStatus.CONFIRMED, created_task_id=task.task_id
+    )
+
+    with pytest.raises(InvalidStateTransitionError, match="confirmed Discovery session"):
+        svc.start_discovery_from_item(item.item_id, config=cfg)
+    assert runner.calls == 0
+    assert svc.get_item(item.item_id).discovery_session_id == "disc-conf-linked"
+    assert store.repair_backlog_link(item.item_id, apply=False).action == "would_link"
+
+    # Case 2: one-way historical confirmed session (item.discovery_session_id is None)
+    item_one_way = svc.create_item(repo_alias="demo", repo_path=repo_path, title="One-way hist")
+    task_two = orch.enqueue_task(repo_path=repo_path, title="One-way hist", config=cfg)
+    store.create_discovery_session(
+        "disc-conf-oneway", 2, "demo", str(repo_path), "Idea", backlog_item_id=item_one_way.item_id
+    )
+    store.complete_discovery_session(
+        "disc-conf-oneway", DiscoveryStatus.CONFIRMED, created_task_id=task_two.task_id
+    )
+    with pytest.raises(InvalidStateTransitionError, match="confirmed Discovery session"):
+        svc.start_discovery_from_item(item_one_way.item_id, config=cfg)
+    assert runner.calls == 0
+    assert svc.get_item(item_one_way.item_id).discovery_session_id is None
+
+
+def test_prune_discarded_session_with_cancelled_task_resets_in_discovery_to_open(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    orch = _make_orchestrator(store)
+    svc = BacklogService(store=store, orchestrator=orch)
+
+    item = svc.create_item(repo_alias="demo", repo_path=tmp_path, title="Retry after cancel")
+    cancelled = orch.enqueue_task(repo_path=tmp_path, title="Retry after cancel", config=cfg)
+    store.transition_task(cancelled.task_id, TaskStatus.CANCELLED, error="aborted")
+    store.create_discovery_session(
+        "disc-after-cancel", 1, "demo", str(tmp_path), "Idea", backlog_item_id=item.item_id
+    )
+    store.update_backlog_item(
+        item.item_id,
+        task_id=cancelled.task_id,
+        status=BacklogItemStatus.IN_DISCOVERY,
+        discovery_session_id="disc-after-cancel",
+    )
+    store.complete_discovery_session("disc-after-cancel", DiscoveryStatus.DISCARDED)
+    with sqlite3.connect(cfg.db_path) as conn:
+        conn.execute(
+            "UPDATE discovery_sessions SET updated_at = ?;",
+            ("2026-10-01T00:00:00+00:00",),
+        )
+        conn.commit()
+
+    assert (
+        store.prune_discovery_sessions(older_than_days=30, now_iso="2026-11-15T00:00:00+00:00")
+        == 1
+    )
+    refreshed = svc.get_item(item.item_id)
+    assert refreshed.discovery_session_id is None
+    assert refreshed.status == BacklogItemStatus.OPEN

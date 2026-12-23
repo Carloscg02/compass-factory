@@ -545,8 +545,8 @@ def test_orchestrator_consolidate_resolves_backlog_key_from_confirmed_discovery_
         config=cfg,
         workflow_name="compass-odd",
     )
-    assert item.task_id is None
-    assert "sync-contexto-vivo" not in (task.context_brief or "")
+    assert backlog_svc.get_item(item.item_id).task_id == task.task_id
+    assert "sync-contexto-vivo" in (task.context_brief or "")
 
     final_task = orchestrator.run_task(task.task_id, repo_path, cfg)
     assert final_task.status.value == "COMPLETED", final_task.error

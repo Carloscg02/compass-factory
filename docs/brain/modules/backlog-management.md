@@ -1,7 +1,7 @@
 # Módulo Vertical: `backlog-management` (`Spec 17`)
 
-> **Spec de referencia**: [`specs/17-backlog-management/spec.md`](../../../specs/17-backlog-management/spec.md)  
-> **Estado**: Implementado, verificado (`417 passed` Python, `45 passed` Vitest, `63 passed, 1 skipped` Playwright E2E, `check:tokens` 0 violaciones, `compass check` OK) y auditado en contexto limpio por Neon Medium (`VERDICT: APPROVED`).
+> **Spec de referencia**: [`specs/17-backlog-management/spec.md`](../../../specs/17-backlog-management/spec.md) · Ampliado en [`specs/33-vinculo-discovery-tarea-backlog/spec.md`](../../../specs/33-vinculo-discovery-tarea-backlog/spec.md)  
+> **Estado**: Spec 17 implementada y auditada (`VERDICT: APPROVED`). Spec 33 (`3.2a`) verificada (`768 passed` Python, `114 passed` Vitest, `89 passed, 1 skipped` Playwright E2E, `check:tokens` 0 violaciones, `compass check` OK) y re-auditada en contexto limpio (`VERDICT: APPROVED`) en `codex/33-vinculo-discovery` (fusión pendiente).
 
 ---
 
@@ -16,21 +16,22 @@ Gestión estructurada e híbrida de Backlog multi-repositorio integrada entre SQ
    - **Backlog → Discovery**: `start_discovery_from_item` reutiliza sesiones `ACTIVE` existentes o inicia una nueva inyectando contexto de fase padre + `details_md` (con instrucciones de bloque `---BACKLOG_SPLIT---` si `kind == PHASE`).
    - **Discovery → Backlog**: `save_discovery_to_backlog` guarda el brief refinado de vuelta al ítem vinculado (o crea un ítem nuevo desde una sesión libre) para retomarlo en el futuro.
    - **Desglose asistido**: `parse_discovery_response_full` extrae `---BACKLOG_SPLIT---` con degradación segura ante YAML inválido y `apply_discovery_split` materializa las specs hijas ordenadas bajo la fase padre en 1 toque.
-3. **Lanzamiento Directo a la Fábrica (`launch_item`)**:
-   - Si ya existe una tarea vinculada y no está cancelada, se bloquea el lanzamiento duplicado. El estado del ítem se distingue del de la tarea. Si esta figura en `FAILED`, usa la [recuperación por etapa](task-retry.md) con el mismo identificador.
-   - Compone `context_brief` (fase padre + ítem) y encola vía `SddPipelineOrchestrator.enqueue_task` con selección de workflow (`sdd`/`odd`/etc.), preset de modelo, overrides por rol, `pause_after_spec` y `depends_on_task_id` (con auto-sugerencia de la tarea hermana previa en la PWA).
+3. **Lanzamiento Directo a la Fábrica y Vínculo Atómico (`launch_item`, Spec 33)**:
+   - Si ya existe una tarea vinculada y no está cancelada, o una sesión `CONFIRMED`, se bloquean el lanzamiento duplicado y el inicio de otra sesión Discovery (`start_discovery_from_item`). El estado del ítem se distingue del de la tarea; `FAILED` queda protegido ante importación y usa la [recuperación por etapa](task-retry.md) con el mismo `task_id`.
+   - Compone el encargo completo mediante `core/backlog_link.py` (`compose_item_context_brief` con `Backlog Item ID`, `Source Key` y fase padre) y `compose_discovery_task_brief` cuando consume una sesión `ACTIVE`, encolando atómicamente en `create_task` (`BEGIN IMMEDIATE` con `origin_item`/`origin_session` y `allow_confirmed_reuse=False` en `launch_item`). `find_backlog_item_for_task` resuelve `backlog_item_id` en `GET /api/tasks/{id}`.
+   - Reparación histórica conservadora: `plan_backlog_link` y `factory backlog repair-link <item-id> --db <path> [--apply]` diagnostican en seco con conexión SQLite `mode=ro` (traduciendo `sqlite3.Error` a `blocked`) y solo `--apply` restaura un vínculo recíproco e inequívoco en el mismo repositorio/alias sin inferir por título y conservando `DONE`/`ARCHIVED` e historial.
 4. **Híbrido con `docs/brain/backlog.md`, Refresco Idempotente y CLI *Thin Client***:
    - Parser/render puro `core/backlog_markdown.py` con round-trip determinista e importación read-only idempotente (*anti-path-traversal*, sin escribir nunca en worktrees Git desde `factory serve`).
-   - Ampliado en [`task-3267b81ade`](../../../odd/tasks/task-3267b81ade.md): `BacklogService.import_from_markdown` (`BacklogImportReport.updated`) y `BacklogStorePort.update_backlog_item_from_import` refrescan atómicamente en SQLite `title`, `details_md`, `priority`, `parent_id` y `status` de ítems existentes emparejados por `source_key` (con índice de respaldo por `(repo_path, source_key)` y consolidación de alias del mismo `repo_path`), preservando `item_id` y `task_id` históricos, rechazando colisiones de `repo_path` entre directorios y protegiendo estados con trabajo activo (`QUEUED`, `RUNNING`, `PAUSED_COOLDOWN`, `AWAITING_APPROVAL`), sesiones Discovery `ACTIVE` o tareas `COMPLETED` (anti-oscilación, permitiendo pasar a `DONE` tras `COMPLETED`). `export_to_markdown` valida conflictos de `repo_path`/alias ambiguos, `_resolve_backlog_repo` en `cli.py` prioriza `web.repos` sobre `telegram.repos`, y `scripts/release.py` (`sync`) ejecuta un refresco no fatal tras adelantar `master` ([`deploy/README.md`](../../../deploy/README.md)).
-   - Subcomando `factory backlog list/add/show/remove/import/export`.
+   - Ampliado en [`task-3267b81ade`](../../../odd/tasks/task-3267b81ade.md) y Spec 33: `BacklogService.import_from_markdown` (`BacklogImportReport.updated`) y `BacklogStorePort.update_backlog_item_from_import` refrescan atómicamente en SQLite `title`, `details_md`, `priority`, `parent_id` y `status` emparejados por `source_key`, protegiendo estados con trabajo activo (`QUEUED`, `RUNNING`, `PAUSED_COOLDOWN`, `AWAITING_APPROVAL`, `FAILED`), sesiones Discovery `ACTIVE` o tareas `COMPLETED`; `scripts/release.py` (`sync`) ejecuta un refresco no fatal tras adelantar `master` ([`deploy/README.md`](../../../deploy/README.md)).
+   - Subcomando `factory backlog list/add/show/remove/import/export/repair-link`.
 5. **Control Center API + PWA `kband` (`web/src/features/backlog/*`)**:
-   - Endpoints REST autenticados *fail-closed* (`/api/backlog/*`, `/discuss`, `/launch`, `/import`, `/api/discovery/sessions/{id}/save-backlog`, `/apply-split`), evento SSE `backlog_updated` (filtrado en `TelegramNotifier`) y 4.º espacio `Backlog` en `kband` siguiendo `docs/brain/design.md` (Anti-Carditis, `LaunchConfigFields` compartido y Playwright *Agent Eyes*).
+   - Endpoints REST autenticados *fail-closed* (`/api/backlog/*`, `/discuss`, `/launch`, `/import`, `/api/discovery/sessions/{id}/save-backlog`, `/apply-split`), evento SSE `backlog_updated` (filtrado en `TelegramNotifier`) y 4.º espacio `Backlog` en `kband` siguiendo `docs/brain/design.md`. En Spec 33, `BacklogDetail` oculta `"Lanzar a fábrica"` y `"Discutir en Discovery"` si `discovery_status === "CONFIRMED"`, y renderiza el enlace a la fase padre como `<Link>` inline con ajuste de línea verificado en `375x812`.
 
 ---
 
 ## 2. Corte Vertical (Dominio → Puertos → Adaptadores → Frontend)
-- **Dominio (`src/compass_factory/core/`)**: `models.py`, `backlog.py`, `backlog_markdown.py`, `discovery.py`.
-- **Puertos (`src/compass_factory/ports/`)**: `backlog_store.py` (`BacklogStorePort`, `BacklogItemNotFoundError`), `discovery_store.py`.
+- **Dominio (`src/compass_factory/core/`)**: `models.py`, `backlog.py`, `backlog_link.py`, `backlog_markdown.py`, `discovery.py`.
+- **Puertos (`src/compass_factory/ports/`)**: `backlog_store.py` (`BacklogStorePort`, `BacklogItemNotFoundError`), `discovery_store.py`, `task_store.py`.
 - **Adaptadores y CLI (`src/compass_factory/`)**: `adapters/sqlite_store.py`, `adapters/web_api.py`, `adapters/notifiers.py`, `cli.py`.
 - **Frontend (`web/src/`)**: `shell/spaces.ts`, `router.tsx`, `api/{types,endpoints,keys}.ts`, `realtime/{events,RealtimeProvider}.ts*`, `hooks/{useBacklog,useDiscovery}.ts`, `features/discovery/{LaunchConfigFields,LaunchSheet,SessionChat}.tsx`, `features/backlog/*`.
-- **Tests**: `tests/test_backlog_{store_and_service,discovery_integration,markdown_and_cli}.py`, `tests/test_web_api_backlog.py`, `tests/test_release_controller.py`, `web/tests/unit/{backlog,backlogShellAndRealtime,discovery}.test.tsx`, `web/tests/e2e/backlog.spec.ts`.
+- **Tests**: `tests/test_backlog_{store_and_service,discovery_integration,markdown_and_cli,link_repair}.py`, `tests/test_web_api_backlog.py`, `tests/test_release_controller.py`, `web/tests/unit/{backlog,backlogShellAndRealtime,discovery,TaskRetry}.test.tsx`, `web/tests/e2e/{backlog,discovery}.spec.ts`.

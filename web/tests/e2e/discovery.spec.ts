@@ -274,4 +274,56 @@ test.describe("Discovery space", () => {
     await expect(page.getByText("Sin sesiones de Discovery")).toBeVisible();
     await expectHealthyView(page, "discovery-empty", guard);
   });
+
+  test("hides launch for active phase Discovery and shows task link for historical confirmation", async ({ page }) => {
+    const phaseSession = {
+      session_id: "disc-phase-3",
+      chat_id: 0,
+      repo_alias: "alpha",
+      repo_path: "/tmp/repo-alpha",
+      initial_idea: "Bloque 3 · Autonomía verificable desde Discovery hasta el despliegue",
+      status: "ACTIVE",
+      turns: [
+        { role: "assistant", content: "Propongo dividir esta fase en specs.", created_at: "2026-12-12T10:00:00Z" },
+      ],
+      latest_brief: null,
+      created_task_id: null,
+      backlog_item_id: "bl-phase-3",
+      backlog_item_kind: "phase",
+      latest_split: [],
+      total_input_tokens: 100,
+      total_output_tokens: 50,
+      total_cached_tokens: 0,
+      total_cost_usd: 0.002,
+      created_at: "2026-12-12T10:00:00Z",
+      updated_at: "2026-12-12T10:00:00Z",
+    };
+    const historicalSession = {
+      ...phaseSession,
+      session_id: "disc-hist-32",
+      initial_idea: "Recuperación histórica de 3.2",
+      status: "CONFIRMED",
+      created_task_id: "task-hist-32",
+      backlog_item_id: "bl-hist-32",
+      backlog_item_kind: "feature",
+    };
+    await mockApi(page, {
+      "GET /api/backlog": { status: 200, body: { items: [] } },
+      "GET /api/discovery/sessions/disc-phase-3": { status: 200, body: { session: phaseSession } },
+      "GET /api/discovery/sessions/disc-hist-32": { status: 200, body: { session: historicalSession } },
+    });
+
+    const guard = attachConsoleGuard(page);
+    await page.goto("/discovery/disc-phase-3");
+    await expect(page.getByRole("button", { name: "Guardar en Backlog" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Lanzar a fábrica" })).toHaveCount(0);
+    await expect(page.getByText(/Las fases se dividen en specs hijas/i)).toBeVisible();
+    await expectHealthyView(page, "discovery-phase-no-launch", guard);
+
+    await page.goto("/discovery/disc-hist-32");
+    await expect(page.getByRole("button", { name: "Lanzar a fábrica" })).toHaveCount(0);
+    const taskLink = page.getByRole("link", { name: "Ver tarea" });
+    await expect(taskLink).toHaveAttribute("href", "/tasks/task-hist-32/thread");
+    await expectHealthyView(page, "discovery-historical-confirmed", guard);
+  });
 });

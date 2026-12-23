@@ -76,6 +76,7 @@ export function useConfirmDiscoverySession(sessionId: string) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.discoveryRoot });
       void queryClient.invalidateQueries({ queryKey: queryKeys.discovery(sessionId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
     },
   });
 }
@@ -91,6 +92,7 @@ export function useDiscardDiscoverySession(sessionId: string) {
       );
       void queryClient.invalidateQueries({ queryKey: queryKeys.discoveryRoot });
       void queryClient.invalidateQueries({ queryKey: queryKeys.discovery(sessionId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
     },
   });
 }

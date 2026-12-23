@@ -411,4 +411,34 @@ describe("BacklogView & BacklogDetail", () => {
       expect(router2.state.location.pathname).toBe("/discovery/disc-new-1");
     });
   });
+
+  it("hides Lanzar a fábrica when discovery_status is CONFIRMED even if task_id is missing", async () => {
+    const unlinkedConfirmed = makeItem({
+      item_id: "bl-confirmed-unlinked",
+      title: "3.2a · Ficha sin vínculo",
+      status: "IN_DISCOVERY",
+      task_id: null,
+      task_status: null,
+      discovery_session_id: "disc-hist-32",
+      discovery_status: "CONFIRMED",
+    });
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/backlog", () => HttpResponse.json({ items: [unlinkedConfirmed] })),
+      http.get("/api/backlog/bl-confirmed-unlinked", () =>
+        HttpResponse.json({ item: unlinkedConfirmed, children: [] }),
+      ),
+    );
+
+    renderBacklog("/backlog/bl-confirmed-unlinked");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2, name: "3.2a · Ficha sin vínculo" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Lanzar a fábrica" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discutir en Discovery" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Ver Discovery \(CONFIRMED\)/i })).toHaveAttribute(
+      "href",
+      "/discovery/disc-hist-32",
+    );
+  });
 });
