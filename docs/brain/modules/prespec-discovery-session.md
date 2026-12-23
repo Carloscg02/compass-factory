@@ -42,3 +42,12 @@ Ampliado en [`task-3267b81ade`](../../../odd/tasks/task-3267b81ade.md) con **0 l
 - **Consultas filtradas en `factory.db`**: `TaskStorePort.list_tasks(..., repo_path=..., order_by_updated=...)` y `BacklogStorePort.list_backlog_items(..., order_by_updated=...)` (`adapters/sqlite_store.py`) filtran por repositorio antes de limitar y ordenan por `updated_at DESC`.
 - **Inyección en `build_discovery_prompt`**: `DiscoveryService._build_live_context_block` compone un bloque compacto `live_context` con presupuestos independientes para commits recientes, tareas y backlog (sin truncamientos cruzados), instruyendo a priorizar estos hechos vivos sobre prosa potencialmente obsoleta de `handoff.md` y sin equiparar `COMPLETED` con merge cuando falte confirmación en `git log`.
 - **Cobertura**: `tests/test_consolidate_and_discovery_context.py` y `tests/test_discovery_service.py`.
+
+---
+
+## 5. Vínculo atómico, fases y poda segura (`Spec 33` / `3.2a`)
+Ampliado en [`specs/33-vinculo-discovery-tarea-backlog/spec.md`](../../../specs/33-vinculo-discovery-tarea-backlog/spec.md):
+- **Composición compartida y caché**: `compose_discovery_task_brief` (puro) y `DiscoveryService.compose_session_task_brief` unifican el brief de ficha/fase padre + conversación para `confirm_session` y `BacklogService.launch_item`; `_session_ops_bundles` se conserva hasta confirmar `enqueue_task`.
+- **Idempotencia atómica y fases**: `confirm_session` devuelve la misma tarea si la sesión ya está `CONFIRMED` y verifica propiedad exclusiva (sin reutilizar tarea ajena ni devolver `404` ante ficha borrada), rechaza `PHASE` (`ValueError` / HTTP `400`) y delega la creación + vínculo + transición de sesión a una única transacción `BEGIN IMMEDIATE` en `SqliteTaskStore.create_task`.
+- **API y UI**: `_serialize_session` añade `backlog_item_kind` (lookup en lote `list_backlog_items(include_archived=True)` en el listado, sin N+1 ni escrituras en `GET`). `SessionChat.tsx` oculta `"Lanzar a fábrica"` en sesiones de fase y muestra `"Sesión confirmada sin tarea asociada."` cuando falta `created_task_id`; `useDiscardDiscoverySession` invalida `backlogRoot`.
+- **Poda segura (`prune_discovery_sessions`)**: conserva sesiones `CONFIRMED`/`DISCARDED` antiguas si su tarea no está `COMPLETED` o si existe ficha aún sin enlazar (`repair-link`), limpia `backlog_items.discovery_session_id` al borrar y restablece `IN_DISCOVERY -> OPEN` cuando `task_id IS NULL` o la tarea previa está `CANCELLED`.

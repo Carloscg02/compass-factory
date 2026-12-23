@@ -11,12 +11,12 @@ import type {
   RetryTaskBody,
   TaskDetailResponse,
   TaskRecord,
-  TaskRetryDiagnostics,
 } from "@/api/types";
 import { BacklogView } from "@/features/backlog/BacklogView";
 import { TaskDetailLayout } from "@/features/task/TaskDetailLayout";
 import { ThreadTab } from "@/features/task/ThreadTab";
 import metaFixture from "../fixtures/api/meta.json";
+import { makeDiagnostics } from "../fixtures/retryDiagnostics";
 import { server } from "./msw/server";
 
 const META = metaFixture as unknown as MetaResponse;
@@ -56,93 +56,6 @@ function makeFailedTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
     retry_state_json: null,
     verification_evidence: null,
     pending_decision: null,
-    ...overrides,
-  };
-}
-
-function makeDiagnostics(overrides: Partial<TaskRetryDiagnostics> = {}): TaskRetryDiagnostics {
-  return {
-    task_id: "task-retry-ui-1",
-    task_status: "FAILED",
-    failed_stage: "code_audit",
-    failure_reason: "VERDICT: REQUEST_CHANGES\nFalta test de borde",
-    failure_cause: "audit",
-    previous_attempts: { spec: 1, build: 1, check: 1, code_audit: 1 },
-    total_attempts: 4,
-    total_cost_usd: 0.04,
-    total_tokens: 1950,
-    evidence_summary: "checks=1/1 PASS",
-    evidence_stale: false,
-    checks_passed: true,
-    artifact_paths: [],
-    recoverable_changes: {
-      worktree_path: "/tmp/wt/task-retry-ui-1",
-      branch_name: "factory/task-retry-ui-1",
-      changed_files: ["src/app.py", "draft_notes.py"],
-      untracked_files: ["draft_notes.py"],
-      added_lines: 25,
-      deleted_lines: 3,
-      has_uncommitted_changes: true,
-      spec_files: ["specs/28/spec.md"],
-      has_spec_artifacts: true,
-      pr_url: null,
-    },
-    delivery_effects: {
-      has_commit: false,
-      has_remote_branch: false,
-      pr_url: null,
-      pr_state: "none",
-      pending_delivery: true,
-    },
-    integrity: {
-      worktree_exists: true,
-      branch_exists: true,
-      branch_matches: true,
-      repo_matches: true,
-      has_merge_conflict: false,
-      base_ref_resolvable: true,
-      workflow_available: true,
-      issues: [],
-      recovery_options: [],
-      current_branch: "factory/task-retry-ui-1",
-      base_ref: "abc1234",
-    },
-    recommended_stage: "build",
-    recommended_reason: "La auditoría rechazó el candidato; conviene volver al constructor con el informe.",
-    target_options: [
-      {
-        stage_id: "build",
-        label: "Volver a build con el informe",
-        description: "Reanuda el constructor con el informe de auditoría.",
-        recommended: true,
-        delivery_only: false,
-        clean_audit: false,
-      },
-      {
-        stage_id: "code_audit",
-        label: "Nueva auditoría independiente (code_audit)",
-        description: "Auditor limpio sin informes previos.",
-        recommended: false,
-        delivery_only: false,
-        clean_audit: true,
-      },
-      {
-        stage_id: "spec",
-        label: "Revisar spec",
-        description: "Replantear especificación.",
-        recommended: false,
-        delivery_only: false,
-        clean_audit: false,
-      },
-    ],
-    dependency_met: true,
-    dependency_error: null,
-    can_retry: true,
-    parked: false,
-    parked_at: null,
-    parked_reason: null,
-    current_role_overrides: {},
-    retry_history: [],
     ...overrides,
   };
 }

@@ -93,14 +93,12 @@ Antes de habilitar trabajo autónomo sobre la fábrica, identificar desde config
 - Verificar con una automejora de una línea, una PR mixta y otra con nueva revisión tras aprobar. Registrar decisión, identidad y revisión. El CI/CD puede desplegar la revisión fusionada conforme a la política del entorno.
 - Probar también el reintento solo de entrega, un alias del mismo repo y un destino de identidad incierta. Fallar de forma segura si falta identidad o autorización. Verificar en el adaptador que no se solicita merge automático. El proceso que ejecuta al candidato no debe recibir credenciales capaces de eludir la decisión.
 
-### [P0] 3.2a · Vincular ficha, Discovery y tarea sin duplicar lanzamientos [OPEN]
+### [P0] 3.2a · Vincular ficha, Discovery y tarea sin duplicar lanzamientos [DONE]
 <!-- key: vinculo-discovery-tarea-backlog -->
-**Requiere** 3.2. **Entrada** `core/discovery.py`, `core/backlog.py`, `adapters/sqlite_store.py` y `tests/test_backlog_discovery_integration.py`.
-
-Al confirmar Discovery desde una hija, usar su título, clave, identificador y repositorio. Conservar la fase como contexto. Compartir la vinculación y las transiciones con el lanzamiento directo.
-- Confirmar dos veces, incluso tras caída entre encolado y vinculación o desde dos interfaces. Debe quedar una tarea y la misma referencia consultable en ambos sentidos. Una tarea fallida permite recuperar desde la ficha sin crear otra.
-- Reproducir el incidente de 3.2 con SQLite temporal. La sesión confirmada conoce la tarea y la ficha permanece en `IN_DISCOVERY` sin vínculo. Ofrecer diagnóstico en seco y reparación idempotente solo con relación inequívoca. Preservar el rescate manual y el historial. No deducir por título, relanzar ni cambiar producción durante las pruebas.
-- Verificar importación repetida, sesión sin origen, dos posibles tareas, estado de fallo y acceso desde móvil al detalle correcto.
+Implementado en [Spec 33](../../specs/33-vinculo-discovery-tarea-backlog/spec.md) (`codex/33-vinculo-discovery`, pendiente de aprobación humana de fusión; sin despliegue ni reparación en producción):
+- **Enlace atómico y compartido (`core/backlog_link.py`, `adapters/sqlite_store.py`, `core/discovery.py`, `core/backlog.py`)**: `compose_item_context_brief` y `compose_discovery_task_brief` preservan título, repo, `item_id`, `source_key`, fase padre, `latest_brief` y conversación. `create_task` valida identidad y propiedad exclusiva dentro de `BEGIN IMMEDIATE` (idempotente para `confirm_session`, `allow_confirmed_reuse=False` en `launch_item` para no silenciar opciones ni duplicar eventos `"launched"`). `find_backlog_item_for_task` expone `backlog_item_id` en `GET /api/tasks/{id}`.
+- **Protecciones, poda y reparación**: `FAILED` queda protegido ante importación; `start_discovery_from_item` y `BacklogDetail` bloquean redescubrir fichas con sesión `CONFIRMED` sin enlazar; `PHASE` se bloquea en confirm/API/UI exponiendo `backlog_item_kind` en lote sin N+1; `prune_discovery_sessions` preserva evidencia necesaria para reintento/`repair-link` y limpia referencias colgantes (reseteando `IN_DISCOVERY -> OPEN` cuando `task_id IS NULL` o `CANCELLED`); `factory backlog repair-link` (`mode=ro` en dry-run, `--apply` transaccional e idempotente) restaura solo vínculos inequívocos y captura `sqlite3.Error`.
+- **UI móvil y verificación**: `BacklogDetail` sustituye `ButtonLink` por `<Link>` inline con ajuste de línea verificado con el título real de fase 3 en `375x812` y `1280x800`; `SessionChat` oculta `"Lanzar a fábrica"` en fases y distingue `CONFIRMED` sin tarea; `useDiscardDiscoverySession` invalida `backlogRoot`. Verificado (`768` pytest, `114` Vitest, `89 passed, 1 skipped` Playwright, `ruff`, `typecheck`, `lint`, `check:tokens`, `compass check`) y re-auditado `VERDICT: APPROVED`.
 
 ### [P0] 3.1 · Medir entrega útil, intervención y consumo por tarea [OPEN]
 <!-- key: telemetria-fabrica-y-etiquetado-movil -->

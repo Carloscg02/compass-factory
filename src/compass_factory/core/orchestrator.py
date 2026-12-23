@@ -59,10 +59,12 @@ from compass_factory.core.merge_governance import (
 from compass_factory.core.models import (
     UNSET,
     AcceptanceReceipt,
+    BacklogItemRecord,
     BaseRedReceipt,
     BaseRedStatus,
     CriteriaContract,
     DeliveryEffectsSummary,
+    DiscoverySessionRecord,
     DiscoveryStatus,
     EvidenceArtifact,
     FactoryConfig,
@@ -1054,6 +1056,9 @@ class SddPipelineOrchestrator:
         role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
         source_issue_number: int | None = None,
         source_issue_url: str | None = None,
+        origin_item: BacklogItemRecord | None = None,
+        origin_session: DiscoverySessionRecord | None = None,
+        allow_confirmed_reuse: bool = True,
     ) -> TaskRecord:
         """Create a new task in QUEUED status starting at the first enabled stage."""
         effective_config = self._resolve_task_config(
@@ -1089,6 +1094,19 @@ class SddPipelineOrchestrator:
             role_overrides_json=serialized_overrides,
             source_issue_number=source_issue_number,
             source_issue_url=source_issue_url,
+            **(
+                {
+                    "origin_item": origin_item,
+                    "origin_session": origin_session,
+                    **(
+                        {"allow_confirmed_reuse": allow_confirmed_reuse}
+                        if not allow_confirmed_reuse
+                        else {}
+                    ),
+                }
+                if origin_item is not None or origin_session is not None
+                else {}
+            ),
         )
 
     def _cascade_dependency_failure(self, parent_task_id: str, reason: str) -> list[TaskRecord]:

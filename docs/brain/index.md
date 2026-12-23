@@ -104,6 +104,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **32 · [Aprobación humana para fusionar automejoras](../../specs/32-aprobacion-humana-automejoras/spec.md)** · Política de [entrega protegida](modules/remote-delivery-and-telegram-bot.md) por repositorio y superficie, autorización para la PR y revisión comprobadas, e identificación del operador en CLI, kband y Telegram. [Estabilización antes de reanudar la cola](ejecucion-bloques-3-4.md).
 
+- [x] **33 · [Vínculo ficha, Discovery y tarea](../../specs/33-vinculo-discovery-tarea-backlog/spec.md)** · Ficha `3.2a` (auditada `APPROVED` en rama `codex/33-vinculo-discovery`, fusión pendiente de aprobación): creación atómica e idempotente (`create_task` + `origin_item`/`origin_session`, `allow_confirmed_reuse=False` en lanzamiento directo), `core/backlog_link.py`, reparación conservadora `factory backlog repair-link` (`mode=ro` en dry-run), protección de `FAILED` en importación y de sesiones `CONFIRMED` en `start_discovery_from_item`, bloqueo de fases en Discovery/API/UI, poda segura sin referencias colgantes y ajuste móvil en `BacklogDetail` ([Backlog](modules/backlog-management.md), [Discovery](modules/prespec-discovery-session.md)).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

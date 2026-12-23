@@ -6,10 +6,12 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from compass_factory.core.backlog_link import BacklogLinkRepair, plan_backlog_link
 from compass_factory.core.fsm import (
     DependencyNotMetError,
     DuplicateIssueTaskError,
@@ -526,6 +528,9 @@ class SqliteTaskStore:
         role_overrides_json: str | None = None,
         source_issue_number: int | None = None,
         source_issue_url: str | None = None,
+        origin_item: BacklogItemRecord | None = None,
+        origin_session: DiscoverySessionRecord | None = None,
+        allow_confirmed_reuse: bool = True,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         if source_issue_number is not None and (
@@ -536,6 +541,139 @@ class SqliteTaskStore:
             )
         now = _utc_now_iso()
         with self._connect(write=True) as conn:
+            item = None
+            session = None
+            if origin_session is not None:
+                session = _row_to_discovery_session(
+                    self._require_discovery_row(conn, origin_session.session_id)
+                )
+                if self._normalize_repo_path(session.repo_path) != self._normalize_repo_path(
+                    repo_path
+                ) or session.backlog_item_id != (origin_item.item_id if origin_item else None):
+                    raise InvalidStateTransitionError("Discovery origin identity conflict.")
+                if session.status == DiscoveryStatus.CONFIRMED and session.created_task_id:
+                    if not allow_confirmed_reuse:
+                        raise InvalidStateTransitionError(
+                            "Discovery session was already confirmed."
+                        )
+                    try:
+                        existing = _row_to_task(
+                            self._require_task_row(conn, session.created_task_id)
+                        )
+                    except TaskNotFoundError as exc:
+                        raise InvalidStateTransitionError(
+                            "Confirmed Discovery task is missing."
+                        ) from exc
+                    if self._normalize_repo_path(existing.repo_path) != self._normalize_repo_path(
+                        repo_path
+                    ):
+                        raise InvalidStateTransitionError("Confirmed task repository conflict.")
+                    if origin_item is not None:
+                        try:
+                            linked = _row_to_backlog_item(
+                                self._require_backlog_row(conn, origin_item.item_id)
+                            )
+                        except BacklogItemNotFoundError as exc:
+                            raise InvalidStateTransitionError(
+                                "Confirmed Discovery backlink is missing."
+                            ) from exc
+                        if (
+                            linked.kind != BacklogItemKind.FEATURE
+                            or linked.task_id != existing.task_id
+                            or linked.discovery_session_id != session.session_id
+                            or linked.repo_alias != session.repo_alias
+                            or self._normalize_repo_path(linked.repo_path)
+                            != self._normalize_repo_path(repo_path)
+                        ):
+                            raise InvalidStateTransitionError(
+                                "Confirmed Discovery backlink conflict."
+                            )
+                        other_owner = conn.execute(
+                            "SELECT 1 FROM backlog_items "
+                            "WHERE task_id = ? AND item_id <> ? LIMIT 1;",
+                            (existing.task_id, origin_item.item_id),
+                        ).fetchone()
+                        if other_owner is not None:
+                            raise InvalidStateTransitionError(
+                                "Confirmed task belongs to another backlog item."
+                            )
+                    else:
+                        other_owner = conn.execute(
+                            "SELECT 1 FROM backlog_items WHERE task_id = ? LIMIT 1;",
+                            (existing.task_id,),
+                        ).fetchone()
+                        if other_owner is not None:
+                            raise InvalidStateTransitionError(
+                                "Confirmed task belongs to another backlog item."
+                            )
+                    return existing
+                if session.status != DiscoveryStatus.ACTIVE or session.created_task_id:
+                    raise InvalidStateTransitionError("Discovery session cannot be confirmed.")
+                if session != origin_session:
+                    raise InvalidStateTransitionError("Discovery session changed before enqueue.")
+            if origin_item is not None:
+                item = _row_to_backlog_item(self._require_backlog_row(conn, origin_item.item_id))
+                if (
+                    item != origin_item
+                    or item.kind != BacklogItemKind.FEATURE
+                    or self._normalize_repo_path(item.repo_path)
+                    != self._normalize_repo_path(repo_path)
+                    or item.title != title
+                ):
+                    raise InvalidStateTransitionError(
+                        "Backlog origin identity changed or conflicts."
+                    )
+                if item.status not in {BacklogItemStatus.OPEN, BacklogItemStatus.IN_DISCOVERY}:
+                    raise InvalidStateTransitionError("Backlog item cannot be launched.")
+                if item.task_id:
+                    task_row = conn.execute(
+                        "SELECT * FROM tasks WHERE task_id = ?;", (item.task_id,)
+                    ).fetchone()
+                    if (
+                        task_row is None
+                        or self._normalize_repo_path(str(task_row["repo_path"]))
+                        != self._normalize_repo_path(repo_path)
+                        or str(task_row["status"]) != TaskStatus.CANCELLED.value
+                    ):
+                        raise InvalidStateTransitionError(
+                            "Backlog item already has a task or an invalid link."
+                        )
+                sessions = conn.execute(
+                    "SELECT * FROM discovery_sessions WHERE "
+                    "(backlog_item_id = ? AND (status <> 'DISCARDED' "
+                    "OR created_task_id IS NOT NULL)) "
+                    "OR session_id = ?;",
+                    (item.item_id, item.discovery_session_id),
+                ).fetchall()
+                if len(sessions) > 1:
+                    raise InvalidStateTransitionError(
+                        "Multiple Discovery sessions reference the backlog item."
+                    )
+                if sessions:
+                    linked_session = _row_to_discovery_session(sessions[0])
+                    discarded = (
+                        linked_session.status == DiscoveryStatus.DISCARDED
+                        and not linked_session.created_task_id
+                        and session is None
+                    )
+                    if (
+                        linked_session.backlog_item_id != item.item_id
+                        or item.discovery_session_id not in {None, linked_session.session_id}
+                        or linked_session.repo_alias != item.repo_alias
+                        or self._normalize_repo_path(linked_session.repo_path)
+                        != self._normalize_repo_path(repo_path)
+                        or linked_session.status == DiscoveryStatus.CONFIRMED
+                        or linked_session.created_task_id
+                        or (
+                            not discarded
+                            and (session is None or linked_session.session_id != session.session_id)
+                        )
+                    ):
+                        raise InvalidStateTransitionError("Backlog Discovery link conflicts.")
+                elif item.discovery_session_id or session is not None:
+                    raise InvalidStateTransitionError("Backlog Discovery link is missing.")
+            elif session is not None and session.backlog_item_id:
+                raise InvalidStateTransitionError("Backlog origin is missing.")
             normalized_dep: str | None = None
             if depends_on_task_id is not None:
                 normalized_dep = depends_on_task_id.strip()
@@ -621,6 +759,25 @@ class SqliteTaskStore:
                             "is already enqueued."
                         ) from exc
                 raise
+            if item is not None:
+                conn.execute(
+                    "UPDATE backlog_items SET task_id = ?, "
+                    "discovery_session_id = COALESCE(?, discovery_session_id), "
+                    "status = ?, updated_at = ? WHERE item_id = ?;",
+                    (
+                        task_id,
+                        session.session_id if session else None,
+                        BacklogItemStatus.QUEUED.value,
+                        now,
+                        item.item_id,
+                    ),
+                )
+            if session is not None:
+                conn.execute(
+                    "UPDATE discovery_sessions SET status = ?, created_task_id = ?, "
+                    "updated_at = ? WHERE session_id = ?;",
+                    (DiscoveryStatus.CONFIRMED.value, task_id, now, session.session_id),
+                )
             row = self._require_task_row(conn, task_id)
             return _row_to_task(row)
 
@@ -1547,7 +1704,7 @@ class SqliteTaskStore:
         older_than_days: int = 30,
         now_iso: str | None = None,
     ) -> int:
-        """Delete closed Discovery sessions older than older_than_days, preserving ACTIVE."""
+        """Delete closed Discovery sessions older than older_than_days, preserving active/needed."""
         if older_than_days < 0:
             raise ValueError("older_than_days must be non-negative.")
         if older_than_days == 0:
@@ -1557,20 +1714,77 @@ class SqliteTaskStore:
         with self._connect(write=True) as conn:
             rows = conn.execute(
                 """
-                SELECT session_id, updated_at
+                SELECT session_id, status, created_task_id, backlog_item_id, updated_at
                 FROM discovery_sessions
                 WHERE status IN (?, ?);
                 """,
                 (DiscoveryStatus.CONFIRMED.value, DiscoveryStatus.DISCARDED.value),
             ).fetchall()
-            to_delete = [
-                str(row["session_id"])
-                for row in rows
-                if _parse_iso_utc(str(row["updated_at"])) < cutoff_dt
-            ]
+            to_delete: list[str] = []
+            for row in rows:
+                if _parse_iso_utc(str(row["updated_at"])) >= cutoff_dt:
+                    continue
+                sid = str(row["session_id"])
+                status_val = str(row["status"])
+                created_task_id = (
+                    str(row["created_task_id"]) if row["created_task_id"] is not None else None
+                )
+                backlog_item_id = (
+                    str(row["backlog_item_id"]) if row["backlog_item_id"] is not None else None
+                )
+                if created_task_id is not None:
+                    if status_val == DiscoveryStatus.DISCARDED.value:
+                        continue
+                    task_row = conn.execute(
+                        "SELECT status FROM tasks WHERE task_id = ?;",
+                        (created_task_id,),
+                    ).fetchone()
+                    if (
+                        task_row is not None
+                        and str(task_row["status"]) != TaskStatus.COMPLETED.value
+                    ):
+                        continue
+                    if status_val == DiscoveryStatus.CONFIRMED.value:
+                        unlinked_item = conn.execute(
+                            """
+                            SELECT 1 FROM backlog_items
+                            WHERE (item_id = ? OR discovery_session_id = ?)
+                              AND (task_id IS NULL OR task_id <> ?)
+                            LIMIT 1;
+                            """,
+                            (backlog_item_id, sid, created_task_id),
+                        ).fetchone()
+                        if unlinked_item is not None:
+                            continue
+                to_delete.append(sid)
             if not to_delete:
                 return 0
             placeholders = ", ".join("?" for _ in to_delete)
+            now = _utc_now_iso()
+            conn.execute(
+                f"""
+                UPDATE backlog_items
+                SET discovery_session_id = NULL,
+                    status = CASE
+                        WHEN status = ? AND (
+                            task_id IS NULL OR EXISTS (
+                                SELECT 1 FROM tasks t
+                                WHERE t.task_id = backlog_items.task_id AND t.status = ?
+                            )
+                        ) THEN ?
+                        ELSE status
+                    END,
+                    updated_at = ?
+                WHERE discovery_session_id IN ({placeholders});
+                """,
+                (
+                    BacklogItemStatus.IN_DISCOVERY.value,
+                    TaskStatus.CANCELLED.value,
+                    BacklogItemStatus.OPEN.value,
+                    now,
+                    *to_delete,
+                ),
+            )
             cursor = conn.execute(
                 f"DELETE FROM discovery_sessions WHERE session_id IN ({placeholders});",
                 tuple(to_delete),
@@ -1937,6 +2151,7 @@ class SqliteTaskStore:
             TaskStatus.RUNNING.value,
             TaskStatus.PAUSED_COOLDOWN.value,
             TaskStatus.AWAITING_APPROVAL.value,
+            TaskStatus.FAILED.value,
         }
         task_row = conn.execute(
             "SELECT status FROM tasks WHERE task_id = ?;",
@@ -2111,3 +2326,94 @@ class SqliteTaskStore:
                 tuple(params),
             )
             return _row_to_backlog_item(self._require_backlog_row(conn, item_id)), True
+
+    def repair_backlog_link(self, item_id: str, *, apply: bool = False) -> BacklogLinkRepair:
+        """Take one snapshot. On apply, acquire the writer lock before checking provenance."""
+        if not self._db_path.is_file():
+            raise ValueError("Se necesita una base de datos existente.")
+        try:
+            if not apply:
+                ro_uri = f"{self._db_path.resolve().as_uri()}?mode=ro"
+                conn = sqlite3.connect(ro_uri, uri=True, timeout=30.0, isolation_level=None)
+                conn.row_factory = sqlite3.Row
+                try:
+                    conn.execute("PRAGMA query_only=ON")
+                    conn.execute("BEGIN")
+                    return self._run_repair_backlog_link(conn, item_id, apply=False)
+                finally:
+                    conn.close()
+            with self._connect(write=True) as conn:
+                return self._run_repair_backlog_link(conn, item_id, apply=True)
+        except sqlite3.Error as exc:
+            raise ValueError(f"Base SQLite no válida o esquema incompleto: {exc}") from exc
+
+    def _run_repair_backlog_link(
+        self,
+        conn: sqlite3.Connection,
+        item_id: str,
+        *,
+        apply: bool,
+    ) -> BacklogLinkRepair:
+        item = _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+        if not item.discovery_session_id:
+            raise ValueError("La ficha no conserva un enlace a Discovery.")
+        session = _row_to_discovery_session(
+            self._require_discovery_row(conn, item.discovery_session_id)
+        )
+        if not session.created_task_id:
+            raise ValueError("La sesión no conserva un identificador de tarea.")
+        task = _row_to_task(self._require_task_row(conn, session.created_task_id))
+        paths = (item.repo_path, session.repo_path, task.repo_path)
+        if (
+            not all(Path(p).is_absolute() for p in paths)
+            or len({self._normalize_repo_path(p) for p in paths}) != 1
+        ):
+            raise ValueError("Las referencias no corresponden al mismo repositorio.")
+        plan = plan_backlog_link(item, session, task)
+        conflict = conn.execute(
+            """
+            SELECT 1 FROM discovery_sessions
+            WHERE session_id <> ? AND (
+                created_task_id = ? OR (
+                    backlog_item_id = ?
+                    AND (created_task_id IS NOT NULL OR status IN ('ACTIVE', 'CONFIRMED'))
+                )
+            )
+            UNION ALL
+            SELECT 1 FROM backlog_items
+            WHERE item_id <> ? AND (task_id = ? OR discovery_session_id = ?)
+            LIMIT 1
+            """,
+            (
+                session.session_id,
+                task.task_id,
+                item_id,
+                item_id,
+                task.task_id,
+                session.session_id,
+            ),
+        ).fetchone()
+        if conflict:
+            raise ValueError("Hay otra sesión, tarea o ficha vinculada. Revisar manualmente.")
+        if not apply or plan.action == "unchanged":
+            return plan
+        conn.execute(
+            "UPDATE backlog_items SET task_id = ?, status = ?, updated_at = ? "
+            "WHERE item_id = ?",
+            (task.task_id, plan.item_status.value, _utc_now_iso(), item_id),
+        )
+        return replace(plan, action="linked")
+
+
+    def find_backlog_item_for_task(self, task: TaskRecord) -> str | None:
+        """Return the sole persisted backlink, scoped to the task repository."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT item_id, repo_path FROM backlog_items WHERE task_id = ? LIMIT 2",
+                (task.task_id,),
+            ).fetchall()
+        if len(rows) == 1 and self._normalize_repo_path(
+            rows[0]["repo_path"]
+        ) == self._normalize_repo_path(task.repo_path):
+            return str(rows[0]["item_id"])
+        return None

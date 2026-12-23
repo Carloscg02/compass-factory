@@ -6,6 +6,8 @@ from typing import Protocol
 
 from compass_factory.core.models import (
     UNSET,
+    BacklogItemRecord,
+    DiscoverySessionRecord,
     StepRunInput,
     StepRunRecord,
     TaskRecord,
@@ -37,6 +39,9 @@ class TaskStorePort(Protocol):
         role_overrides_json: str | None = None,
         source_issue_number: int | None = None,
         source_issue_url: str | None = None,
+        origin_item: BacklogItemRecord | None = None,
+        origin_session: DiscoverySessionRecord | None = None,
+        allow_confirmed_reuse: bool = True,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         ...

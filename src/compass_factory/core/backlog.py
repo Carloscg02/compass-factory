@@ -8,13 +8,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from compass_factory.core.backlog_link import compose_item_context_brief
 from compass_factory.core.backlog_markdown import (
     _format_item_body,
     parse_backlog_markdown,
     render_backlog_markdown,
     slugify_source_key,
 )
-from compass_factory.core.discovery import _PHASE_SPLIT_INSTRUCTIONS, extract_title_from_brief
+from compass_factory.core.discovery import (
+    _PHASE_SPLIT_INSTRUCTIONS,
+    compose_discovery_task_brief,
+    extract_title_from_brief,
+)
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import (
     UNSET,
@@ -47,31 +52,6 @@ def _resolve_repo_path_str(repo_path: Path | str) -> str:
     if not raw:
         raise ValueError("repo_path must not be empty.")
     return str(Path(raw).resolve())
-
-
-def compose_item_context_brief(
-    item: BacklogItemRecord,
-    parent: BacklogItemRecord | None = None,
-) -> str:
-    """Compose a Task context_brief from an optional parent phase and the feature item."""
-    sections: list[str] = []
-    if parent is not None:
-        parent_lines = [f"Parent Phase: {parent.title}"]
-        if parent.summary.strip():
-            parent_lines.append(parent.summary.strip())
-        if parent.details_md.strip():
-            parent_lines.append(parent.details_md.strip())
-        sections.append("\n\n".join(parent_lines))
-
-    item_lines = [f"Feature: {item.title}"]
-    if item.source_key:
-        item_lines.append(f"Source Key: {item.source_key}")
-    if item.summary.strip():
-        item_lines.append(item.summary.strip())
-    if item.details_md.strip():
-        item_lines.append(item.details_md.strip())
-    sections.append("\n\n".join(item_lines))
-    return "\n\n---\n\n".join(sections)
 
 
 class BacklogService:
@@ -465,6 +445,36 @@ class BacklogService:
                 parent = None
 
         context_brief = compose_item_context_brief(item, parent=parent)
+        session = None
+        if item.discovery_session_id:
+            get_session = getattr(self._store, "get_discovery_session", None)
+            if (
+                not callable(get_session)
+                or (session := get_session(item.discovery_session_id)) is None
+            ):
+                raise InvalidStateTransitionError("Linked Discovery session is missing.")
+            if session.status == DiscoveryStatus.DISCARDED and not session.created_task_id:
+                session = None
+            elif session.status == DiscoveryStatus.CONFIRMED or session.created_task_id:
+                raise InvalidStateTransitionError(
+                    "Linked Discovery session is already confirmed; "
+                    "repair or retry the existing task instead of launching a duplicate."
+                )
+            elif session.status == DiscoveryStatus.ACTIVE:
+                compose_fn = getattr(self._discovery, "compose_session_task_brief", None)
+                if callable(compose_fn):
+                    context_brief = compose_fn(
+                        session,
+                        config=config,
+                        item=item,
+                        parent=parent,
+                    )
+                else:
+                    context_brief = compose_discovery_task_brief(
+                        session,
+                        item=item,
+                        parent=parent,
+                    )
         task = self._orchestrator.enqueue_task(
             repo_path=Path(item.repo_path),
             title=item.title,
@@ -475,12 +485,11 @@ class BacklogService:
             workflow_name=workflow_name,
             model_preset=model_preset,
             role_overrides=role_overrides,
+            origin_item=item,
+            origin_session=session,
+            allow_confirmed_reuse=False,
         )
-        updated = self._store.update_backlog_item(
-            item.item_id,
-            status=BacklogItemStatus.QUEUED,
-            task_id=task.task_id,
-        )
+        updated = self._store.get_backlog_item(item.item_id)
         self._emit_backlog_event(
             item_id=updated.item_id,
             repo_path=updated.repo_path,
@@ -517,6 +526,14 @@ class BacklogService:
         item = self.get_item(item_id)
         if item.discovery_session_id:
             existing = self._discovery.get_session(item.discovery_session_id)
+            if existing is not None and (
+                existing.status == DiscoveryStatus.CONFIRMED or existing.created_task_id
+            ):
+                raise InvalidStateTransitionError(
+                    f"Backlog item '{item.item_id}' already has confirmed Discovery session "
+                    f"'{existing.session_id}'; inspect, retry, or repair the linked task "
+                    "instead of starting a new Discovery session."
+                )
             if existing is not None and existing.status == DiscoveryStatus.ACTIVE:
                 if existing.backlog_item_id != item.item_id:
                     existing = self._discovery.set_session_backlog_item(
@@ -535,6 +552,17 @@ class BacklogService:
                         break
                 return item, existing, last_reply
 
+        list_sessions_fn = getattr(self._discovery, "list_sessions", None)
+        if callable(list_sessions_fn):
+            confirmed_sessions = list_sessions_fn(status=DiscoveryStatus.CONFIRMED, limit=1000)
+            for sess in confirmed_sessions:
+                if sess.backlog_item_id == item.item_id:
+                    raise InvalidStateTransitionError(
+                        f"Backlog item '{item.item_id}' already has confirmed Discovery session "
+                        f"'{sess.session_id}'; inspect, retry, or repair the linked task "
+                        "instead of starting a new Discovery session."
+                    )
+
         parent: BacklogItemRecord | None = None
         if item.parent_id:
             try:
@@ -542,22 +570,7 @@ class BacklogService:
             except BacklogItemNotFoundError:
                 parent = None
 
-        idea_sections: list[str] = []
-        if parent is not None:
-            parent_block = [f"Parent Phase: {parent.title}"]
-            if parent.summary.strip():
-                parent_block.append(parent.summary.strip())
-            if parent.details_md.strip():
-                parent_block.append(parent.details_md.strip())
-            idea_sections.append("\n\n".join(parent_block))
-
-        item_block = [f"[{item.kind.value.upper()}] {item.title}"]
-        if item.summary.strip():
-            item_block.append(item.summary.strip())
-        if item.details_md.strip():
-            item_block.append(item.details_md.strip())
-        idea_sections.append("\n\n".join(item_block))
-        initial_idea = "\n\n---\n\n".join(idea_sections)
+        initial_idea = compose_item_context_brief(item, parent)
 
         extra_instructions = (
             _PHASE_SPLIT_INSTRUCTIONS if item.kind == BacklogItemKind.PHASE else None

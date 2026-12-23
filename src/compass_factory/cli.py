@@ -2454,6 +2454,39 @@ def backlog_show_command(
         typer.echo(item.details_md)
 
 
+@backlog_app.command("repair-link")
+def backlog_repair_link_command(
+    item_id: Annotated[str, typer.Argument(help="Ficha a contrastar con su sesión de Discovery.")],
+    db: Annotated[Path, typer.Option("--db", help="Base SQLite existente que se va a revisar.")],
+    apply: Annotated[
+        bool, typer.Option("--apply", help="Restaurar solo el vínculo comprobado.")
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Emitir JSON.")] = False,
+) -> None:
+    """Diagnosticar una ficha sin enlazar. Por defecto no modifica la base."""
+    try:
+        # Do not initialize or migrate the database on a diagnostic command.
+        result = SqliteTaskStore(db).repair_backlog_link(item_id, apply=apply)
+    except (LookupError, ValueError) as exc:
+        if json_output:
+            typer.echo(json.dumps({"item_id": item_id, "action": "blocked", "reason": str(exc)}))
+        else:
+            typer.echo(f"Reparación bloqueada. {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if json_output:
+        typer.echo(json.dumps(_to_jsonable(result), indent=2))
+        return
+    message = {
+        "would_link": "Simulación. Usa --apply para restaurar el vínculo.",
+        "linked": "Vínculo restaurado.",
+        "unchanged": "El vínculo ya existe.",
+    }[result.action]
+    typer.echo(
+        f"{result.item_id} [{result.item_status.value}] → {result.session_id} → "
+        f"{result.task_id} [{result.task_status.value}]. {message}"
+    )
+
+
 @backlog_app.command("remove")
 def backlog_remove_command(
     item_id: Annotated[str, typer.Argument(help="Backlog item id (bl-...).")],

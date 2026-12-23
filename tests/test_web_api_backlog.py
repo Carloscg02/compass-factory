@@ -25,6 +25,9 @@ from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES
 from compass_factory.core.models import (
     ArtifactsConfig,
+    BacklogItemKind,
+    BacklogItemStatus,
+    DiscoveryStatus,
     FactoryConfig,
     ModelPresetConfig,
     NotificationEvent,
@@ -339,6 +342,40 @@ def test_backlog_crud_discuss_launch_import_and_sse_event(tmp_path: Path) -> Non
     assert tg_client.messages == []
 
 
+def test_confirmed_backlog_task_remains_available_after_failure(tmp_path: Path) -> None:
+    client, _, events_path = _build_app(tmp_path)
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+    created = client.post(
+        "/api/backlog", headers=headers, json={"repo_alias": "alpha", "title": "Spec vinculada"}
+    )
+    assert created.status_code == 201
+    item_id = created.json()["item"]["item_id"]
+    discussed = client.post(f"/api/backlog/{item_id}/discuss", headers=headers)
+    assert discussed.status_code == 200
+    session_id = discussed.json()["session"]["session_id"]
+    confirm_url = f"/api/discovery/sessions/{session_id}/confirm"
+    first = client.post(confirm_url, headers=headers, json={"pause_after_spec": True})
+    assert first.status_code == 200, first.text
+    task_id = first.json()["task"]["task_id"]
+    repeated = client.post(confirm_url, headers=headers, json={"pause_after_spec": True})
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["task"]["task_id"] == task_id
+
+    store = SqliteTaskStore(events_path.parent / "factory.db")
+    assert [task.task_id for task in store.list_tasks()] == [task_id]
+    store.transition_task(
+        task_id, TaskStatus.FAILED, current_stage="spec", error="Fallo recuperable"
+    )
+    detail = client.get(f"/api/backlog/{item_id}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["item"]["task_id"] == task_id
+    assert detail.json()["item"]["task_status"] == "FAILED"
+    task = client.get(f"/api/tasks/{task_id}", headers=headers)
+    assert task.status_code == 200
+    assert task.json()["task"]["status"] == "FAILED"
+    assert task.json()["backlog_item_id"] == item_id
+
+
 def test_discovery_save_backlog_apply_split_and_discuss_conflict_guard(tmp_path: Path) -> None:
     started = threading.Event()
     release = threading.Event()
@@ -517,3 +554,101 @@ def test_web_api_backlog_import_refreshes_existing_items_and_guards_active_statu
     assert after_by_key["item-activo"]["task_id"] == active_task_id
     assert after_by_key["item-activo"]["title"] == "Item Activo Renombrado"
     assert after_by_key["item-activo"]["status"] == "QUEUED"
+
+
+def test_phase_discovery_exposes_kind_and_rejects_confirm(tmp_path: Path) -> None:
+    client, _, events_path = _build_app(tmp_path)
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+
+    created = client.post(
+        "/api/backlog",
+        headers=headers,
+        json={"repo_alias": "alpha", "title": "Fase 3 · Autonomía", "kind": "phase"},
+    )
+    assert created.status_code == 201, created.text
+    phase_id = created.json()["item"]["item_id"]
+
+    discussed = client.post(f"/api/backlog/{phase_id}/discuss", headers=headers)
+    assert discussed.status_code == 200, discussed.text
+    session = discussed.json()["session"]
+    assert session["backlog_item_kind"] == "phase"
+    session_id = session["session_id"]
+
+    fetched = client.get(f"/api/discovery/sessions/{session_id}", headers=headers)
+    assert fetched.status_code == 200
+    assert fetched.json()["session"]["backlog_item_kind"] == "phase"
+
+    listed = client.get("/api/discovery/sessions", headers=headers)
+    assert listed.status_code == 200
+    listed_match = next(s for s in listed.json()["sessions"] if s["session_id"] == session_id)
+    assert listed_match["backlog_item_kind"] == "phase"
+
+    confirm = client.post(
+        f"/api/discovery/sessions/{session_id}/confirm", headers=headers, json={}
+    )
+    assert confirm.status_code == 400, confirm.text
+    store = SqliteTaskStore(events_path.parent / "factory.db")
+    assert store.list_tasks() == []
+
+
+def test_historical_confirmed_sessions_remain_readable_and_block_confirm(tmp_path: Path) -> None:
+    client, repo_path, events_path = _build_app(tmp_path)
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+    store = SqliteTaskStore(events_path.parent / "factory.db")
+
+    # Historical unlinked feature confirmation
+    item = store.create_backlog_item(
+        "bl-hist-feat",
+        "alpha",
+        str(repo_path),
+        "Hist Feature",
+        status=BacklogItemStatus.IN_DISCOVERY,
+    )
+    t1 = store.create_task("task-hist-1", str(repo_path), "Hist Feature")
+    store.create_discovery_session(
+        "disc-hist-1", 1, "alpha", str(repo_path), "Idea", backlog_item_id=item.item_id
+    )
+    store.update_backlog_item(item.item_id, discovery_session_id="disc-hist-1")
+    store.complete_discovery_session(
+        "disc-hist-1", DiscoveryStatus.CONFIRMED, created_task_id=t1.task_id
+    )
+
+    # Historical phase confirmation
+    phase = store.create_backlog_item(
+        "bl-hist-phase", "alpha", str(repo_path), "Hist Phase", kind=BacklogItemKind.PHASE
+    )
+    t2 = store.create_task("task-hist-2", str(repo_path), "Hist Phase")
+    store.create_discovery_session(
+        "disc-hist-2", 2, "alpha", str(repo_path), "Phase Idea", backlog_item_id=phase.item_id
+    )
+    store.complete_discovery_session(
+        "disc-hist-2", DiscoveryStatus.CONFIRMED, created_task_id=t2.task_id
+    )
+
+    # Historical confirmation with deleted backlog item
+    t3 = store.create_task("task-hist-3", str(repo_path), "Deleted Item")
+    store.create_discovery_session(
+        "disc-hist-3", 3, "alpha", str(repo_path), "Gone Idea", backlog_item_id="bl-deleted"
+    )
+    store.complete_discovery_session(
+        "disc-hist-3", DiscoveryStatus.CONFIRMED, created_task_id=t3.task_id
+    )
+
+    listed = client.get("/api/discovery/sessions?status=CONFIRMED", headers=headers)
+    assert listed.status_code == 200
+    by_id = {s["session_id"]: s for s in listed.json()["sessions"]}
+    assert by_id["disc-hist-1"]["created_task_id"] == "task-hist-1"
+    assert by_id["disc-hist-1"]["backlog_item_kind"] == "feature"
+    assert by_id["disc-hist-2"]["created_task_id"] == "task-hist-2"
+    assert by_id["disc-hist-2"]["backlog_item_kind"] == "phase"
+    assert by_id["disc-hist-3"]["created_task_id"] == "task-hist-3"
+    assert by_id["disc-hist-3"]["backlog_item_kind"] is None
+
+    for sid in ("disc-hist-1", "disc-hist-2", "disc-hist-3"):
+        detail = client.get(f"/api/discovery/sessions/{sid}", headers=headers)
+        assert detail.status_code == 200
+        confirm = client.post(
+            f"/api/discovery/sessions/{sid}/confirm", headers=headers, json={}
+        )
+        assert confirm.status_code == 409, f"{sid}: {confirm.text}"
+    assert len(store.list_tasks()) == 3

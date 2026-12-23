@@ -144,10 +144,19 @@ export function SessionChat({
       }
       errorTitle="No se pudo cargar la sesión"
     >
-      {(session) => (
+      {(session) => {
+        const repoPhases = (backlogItemsQuery.data ?? []).filter((i) => i.kind === "phase");
+        const isPhaseSession =
+          session.backlog_item_kind === "phase" ||
+          Boolean(
+            session.backlog_item_id &&
+              repoPhases.some((phase) => phase.item_id === session.backlog_item_id),
+          );
+
+        return (
         <div className="flex min-w-0 flex-col">
           {/* Session header */}
-          <div className="flex flex-col gap-1 border-b border-border-subtle px-4 py-3 lg:px-6">
+          <div className="flex min-w-0 flex-col gap-1 border-b border-border-subtle px-4 py-3 lg:px-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <SignalLabel tone={discoveryTone(session.status)}>
                 {discoveryLabel(session.status)}
@@ -156,7 +165,7 @@ export function SessionChat({
                 {formatRelativeTime(session.updated_at, now)}
               </span>
             </div>
-            <p className="text-body font-medium text-text-primary lg:text-dense">
+            <p className="break-words text-body font-medium text-text-primary lg:text-dense">
               {session.initial_idea}
             </p>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-text-secondary">
@@ -245,7 +254,6 @@ export function SessionChat({
             const selectedProposals = session.latest_split.filter(
               (_p, idx) => !excludedSplitIdx.has(idx),
             );
-            const repoPhases = (backlogItemsQuery.data ?? []).filter((i) => i.kind === "phase");
             const effectivePhaseId =
               session.backlog_item_id || selectedPhaseId || repoPhases[0]?.item_id || "";
 
@@ -410,23 +418,31 @@ export function SessionChat({
                     >
                       Guardar en Backlog
                     </Button>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => setLaunchOpen(true)}
-                    >
-                      Lanzar a fábrica
-                    </Button>
+                    {isPhaseSession ? (
+                      <span className="text-meta text-text-muted">
+                        Las fases se dividen en specs hijas.
+                      </span>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => setLaunchOpen(true)}
+                      >
+                        Lanzar a fábrica
+                      </Button>
+                    )}
                   </div>
                 </div>
               </form>
 
-              <LaunchSheet
-                open={launchOpen}
-                onClose={() => setLaunchOpen(false)}
-                sessionId={session.session_id}
-                meta={meta}
-              />
+              {!isPhaseSession && (
+                <LaunchSheet
+                  open={launchOpen}
+                  onClose={() => setLaunchOpen(false)}
+                  sessionId={session.session_id}
+                  meta={meta}
+                />
+              )}
 
               <Sheet
                 open={discardOpen}
@@ -478,13 +494,18 @@ export function SessionChat({
                 Ver tarea
               </ButtonLink>
             </div>
+          ) : session.status === "CONFIRMED" ? (
+            <div className="border-t border-border-subtle px-4 py-3 lg:px-6">
+              <p className="text-dense text-text-muted">Sesión confirmada sin tarea asociada.</p>
+            </div>
           ) : (
             <div className="border-t border-border-subtle px-4 py-3 lg:px-6">
               <p className="text-dense text-text-muted">Sesión descartada.</p>
             </div>
           )}
         </div>
-      )}
+        );
+      }}
     </QueryState>
   );
 }
