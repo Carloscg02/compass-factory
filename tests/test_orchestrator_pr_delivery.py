@@ -17,6 +17,7 @@ from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.core.models import (
     DeliveryConfig,
     FactoryConfig,
+    GitSyncConfig,
     NotificationEvent,
     PipelineStageConfig,
     PrDeliveryResult,
@@ -75,7 +76,11 @@ class FakePrDelivery:
         draft: bool,
         auto_merge: bool,
         existing_pr_url: str | None = None,
+        merge_authorization: Any = None,
+        require_explicit_merge_authorization: bool = False,
+        **_governance: object,
     ) -> PrDeliveryResult:
+        _ = (merge_authorization, require_explicit_merge_authorization)
         self.calls.append(
             {
                 "worktree_path": worktree_path,
@@ -111,6 +116,11 @@ def _init_git_repo(repo_path: Path) -> None:
         cwd=repo_path,
         check=True,
         capture_output=True,
+    )
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/org/repo.git"],
+        cwd=repo_path,
+        check=True,
     )
     (repo_path / "AGENTS.md").write_text("# Policy\n", encoding="utf-8")
     (repo_path / "app.py").write_text(
@@ -151,6 +161,7 @@ def _make_config(
         timeouts=TimeoutConfig(agent_timeout_sec=30, command_timeout_sec=30),
         risk_policy=RiskPolicyConfig(auto_merge_low_risk=auto_merge_low_risk),
         delivery=delivery,
+        git_sync=GitSyncConfig(fetch_before_worktree=False, merge_before_push=False),
     )
 
 

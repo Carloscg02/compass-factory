@@ -112,10 +112,19 @@ export function approveTask(
   taskId: string,
   note?: string,
   merge?: boolean,
+  expectedRevision?: string,
+  expectedPrUrl?: string,
 ): Promise<TaskDetailResponse> {
-  const payload: { note?: string; merge?: boolean } = {};
+  const payload: {
+    note?: string;
+    merge?: boolean;
+    expected_revision?: string;
+    expected_pr_url?: string;
+  } = {};
   if (note) payload.note = note;
   if (merge !== undefined) payload.merge = merge;
+  if (expectedRevision) payload.expected_revision = expectedRevision;
+  if (expectedPrUrl) payload.expected_pr_url = expectedPrUrl;
   return request<TaskDetailResponse>(
     `/tasks/${encodeURIComponent(taskId)}/approve`,
     jsonInit("POST", payload),

@@ -49,6 +49,13 @@ from compass_factory.core.fsm import (
     validate_pipeline_stages,
     validate_status_transition,
 )
+from compass_factory.core.merge_governance import (
+    authorize_reviewed_merge,
+    build_merge_governance_receipt,
+    evaluate_merge_governance,
+    extract_pr_repo_slug,
+    validate_merge_authorization,
+)
 from compass_factory.core.models import (
     UNSET,
     AcceptanceReceipt,
@@ -60,11 +67,16 @@ from compass_factory.core.models import (
     EvidenceArtifact,
     FactoryConfig,
     HumanDecisionPrompt,
+    MergeAuthorization,
+    MergeAuthorizationError,
+    MergeGovernanceEvaluation,
+    MergeGovernanceReceipt,
     MergeSyncStatus,
     NotificationEvent,
     OperationalContextBundle,
     PipelineStageConfig,
     RddReviewPlan,
+    RepoIdentity,
     RiskLevel,
     RoleRoutingConfig,
     RunRequest,
@@ -686,10 +698,19 @@ class SddPipelineOrchestrator:
         *,
         decision_options: tuple[str, ...] = (),
         evidence: VerificationEvidence | None = None,
+        candidate_head_sha: str | None = None,
+        merge_governance_required: bool = False,
     ) -> None:
         """Best-effort emission of lifecycle NotificationEvent without aborting transitions."""
         if self._notifier is None:
             return
+        effective_sha = candidate_head_sha
+        effective_gov_req = merge_governance_required
+        if evidence is not None and evidence.merge_governance is not None:
+            if effective_sha is None:
+                effective_sha = evidence.merge_governance.candidate_head_sha
+            if evidence.merge_governance.requires_human_merge_approval:
+                effective_gov_req = True
         event = NotificationEvent(
             event_type=event_type,
             task_id=task.task_id,
@@ -703,11 +724,163 @@ class SddPipelineOrchestrator:
             pr_url=task.pr_url,
             decision_options=decision_options,
             evidence=evidence,
+            candidate_head_sha=effective_sha,
+            merge_governance_required=effective_gov_req,
         )
         try:
             self._notifier.notify(event)
         except Exception:
             pass
+
+    def _evaluate_task_merge_governance(
+        self,
+        *,
+        task: TaskRecord,
+        config: FactoryConfig,
+        worktree_path: Path | None,
+        changed_files: Sequence[str],
+        pr_url: str | None = None,
+        for_merge: bool = False,
+        diff_inspection_failed: bool = False,
+    ) -> tuple[MergeGovernanceEvaluation, RepoIdentity | None]:
+        """Inspect repository identity and evaluate merge governance policy."""
+        repo_path = Path(task.repo_path) if task.repo_path else None
+        repo_identity: RepoIdentity | None = None
+        inspect_fn = getattr(self._worktree_manager, "inspect_repo_identity", None)
+        if callable(inspect_fn) and repo_path is not None:
+            try:
+                repo_identity = inspect_fn(
+                    repo_path,
+                    worktree_path=worktree_path,
+                    remote=config.delivery.remote,
+                    existing_pr_url=pr_url,
+                )
+            except Exception as exc:
+                repo_identity = RepoIdentity(
+                    repo_path=str(repo_path),
+                    worktree_path=str(worktree_path) if worktree_path else None,
+                    remote_name=config.delivery.remote,
+                    identity_issues=(f"inspect_error:{type(exc).__name__}",),
+                )
+        elif repo_path is not None:
+            repo_identity = RepoIdentity(
+                repo_path=str(repo_path),
+                worktree_path=str(worktree_path) if worktree_path else None,
+                remote_name=config.delivery.remote,
+                identity_issues=("missing_inspect_repo_identity",),
+            )
+
+        resolved_protected: tuple[str, ...] = ()
+        resolve_fn = getattr(self._worktree_manager, "resolve_protected_repo_paths", None)
+        if callable(resolve_fn) and config.governance.protected_repos:
+            try:
+                resolved_protected = tuple(resolve_fn(config.governance.protected_repos))
+            except Exception:
+                resolved_protected = ()
+
+        evaluation = evaluate_merge_governance(
+            changed_files=changed_files,
+            governance=config.governance,
+            repo_identity=repo_identity,
+            pr_url=pr_url,
+            for_merge=for_merge,
+            require_remote_identity=config.delivery.enabled,
+            resolved_protected_paths=resolved_protected,
+            diff_inspection_failed=diff_inspection_failed,
+        )
+        return evaluation, repo_identity
+
+    def _inspect_changed_files_for_governance(
+        self,
+        task: TaskRecord,
+        worktree_path: Path | None,
+    ) -> tuple[tuple[str, ...], bool]:
+        """Inspect diff files against base_ref; mark failures so governance fails closed."""
+        if worktree_path is None or not worktree_path.is_dir():
+            return (), True
+        base_ref = task.base_ref
+        if not base_ref or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base_ref):
+            return (), True
+        try:
+            files, _added, _deleted = self._worktree_manager.inspect_diff(
+                worktree_path, base_ref=base_ref
+            )
+            return tuple(files), False
+        except Exception:
+            return (), True
+
+    def _safe_candidate_digest(self, worktree_path: Path | None) -> str | None:
+        if worktree_path is None or not worktree_path.is_dir():
+            return None
+        try:
+            return self._worktree_manager.candidate_digest(worktree_path)
+        except Exception:
+            return None
+
+    def _record_merge_governance_step(
+        self,
+        *,
+        task_id: str,
+        stage_id: str,
+        decision: str,
+        evaluation: MergeGovernanceEvaluation,
+        head_sha: str | None = None,
+        pr_url: str | None = None,
+        approved_by: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        parts = [
+            f"decision={decision}",
+            f"classification={evaluation.classification}",
+            f"repo={evaluation.target_repo_identity}",
+        ]
+        if head_sha:
+            parts.append(f"head_sha={head_sha}")
+        if pr_url:
+            parts.append(f"pr_url={pr_url}")
+        if approved_by:
+            parts.append(f"approved_by={approved_by}")
+        if evaluation.triggered_reasons:
+            parts.append(f"reasons={','.join(evaluation.triggered_reasons)}")
+        self._store.record_step_run(
+            task_id,
+            StepRunInput(
+                stage_id=stage_id,
+                runner="merge_governance",
+                status=decision,
+                summary=" | ".join(parts),
+                error=error,
+            ),
+        )
+
+    def _persist_governance_receipt(
+        self,
+        task_id: str,
+        stage_id: str,
+        receipt: MergeGovernanceReceipt,
+        *,
+        triggered_rules: Sequence[str] = (),
+    ) -> VerificationEvidence:
+        current_task = self._store.get_task(task_id)
+        existing = self._load_task_evidence(current_task)
+        if existing is not None:
+            merged_rules = tuple(
+                dict.fromkeys([*existing.triggered_risk_rules, *triggered_rules])
+            )
+            updated = replace(
+                existing,
+                triggered_risk_rules=merged_rules,
+                merge_governance=receipt,
+            )
+        else:
+            updated = build_verification_evidence(
+                stage_id=stage_id,
+                checks=(),
+                triggered_risk_rules=tuple(dict.fromkeys(triggered_rules)),
+                merge_governance=receipt,
+            )
+        self._save_task_evidence(task_id, updated)
+        return updated
 
     def _append_live_log(
         self,
@@ -1057,7 +1230,7 @@ class SddPipelineOrchestrator:
                 task_id,
                 worktree_path=str(worktree_path),
                 branch_name=branch_name,
-                base_ref=effective_base_ref if task.base_ref is None else None,
+                base_ref=effective_base_ref,
             )
             return self._execute_stage_loop(
                 task=task,
@@ -1084,6 +1257,10 @@ class SddPipelineOrchestrator:
         *,
         merge: bool | None = None,
         config: FactoryConfig | None = None,
+        approved_by: str | None = None,
+        expected_revision: str | None = None,
+        expected_pr_url: str | None = None,
+        allow_revision_prefix: bool = False,
     ) -> TaskRecord:
         """Approve a task paused in AWAITING_APPROVAL to continue or complete."""
         task = self._store.get_task(task_id)
@@ -1116,36 +1293,38 @@ class SddPipelineOrchestrator:
             and prior_steps[-1].status == "paused"
         )
         summary = note.strip() if note and note.strip() else "Approved by human operator"
-        self._store.record_step_run(
-            task_id,
-            StepRunInput(
-                stage_id=task.current_stage,
-                runner="human_governance",
-                status="approved",
-                summary=summary,
-            ),
-        )
-
-        if budget_paused:
-            updated = self._store.transition_task(
-                task_id,
-                TaskStatus.QUEUED,
-                current_stage=task.current_stage,
-                error="",
-            )
-            self._emit_notification(
-                updated,
-                "task_approved",
-                f"Budget extended; resumed at stage '{task.current_stage}'.",
-            )
-            return updated
+        actor = approved_by.strip() if approved_by and approved_by.strip() else None
 
         next_stage: PipelineStageConfig | None = None
         if effective_config is not None:
             validated = validate_pipeline_stages(effective_config.stages)
             next_stage = resolve_next_stage(validated, task.current_stage, StageOutcome.SUCCESS)
 
-        if next_stage is not None:
+        if budget_paused or next_stage is not None:
+            # Intermediate checkpoints never grant merge authorization.
+            self._store.record_step_run(
+                task_id,
+                StepRunInput(
+                    stage_id=task.current_stage,
+                    runner="human_governance",
+                    status="approved",
+                    summary=summary,
+                ),
+            )
+            if budget_paused:
+                updated = self._store.transition_task(
+                    task_id,
+                    TaskStatus.QUEUED,
+                    current_stage=task.current_stage,
+                    error="",
+                )
+                self._emit_notification(
+                    updated,
+                    "task_approved",
+                    f"Budget extended; resumed at stage '{task.current_stage}'.",
+                )
+                return updated
+            assert next_stage is not None
             updated = self._store.transition_task(
                 task_id,
                 TaskStatus.QUEUED,
@@ -1162,6 +1341,90 @@ class SddPipelineOrchestrator:
         pr_url = task.pr_url
         delivery_action: str | None = None
         evidence = self._load_task_evidence(task)
+        prior_gov = evidence.merge_governance if evidence is not None else None
+        worktree_path = Path(task.worktree_path) if task.worktree_path else None
+
+        gov_eval: MergeGovernanceEvaluation | None = None
+        repo_identity: RepoIdentity | None = None
+        changed_files: tuple[str, ...] = ()
+        diff_failed = False
+        if effective_config is not None:
+            changed_files, diff_failed = self._inspect_changed_files_for_governance(
+                task, worktree_path
+            )
+            gov_eval, repo_identity = self._evaluate_task_merge_governance(
+                task=task,
+                config=effective_config,
+                worktree_path=worktree_path,
+                changed_files=changed_files,
+                pr_url=task.pr_url,
+                for_merge=merge is True,
+                diff_inspection_failed=diff_failed,
+            )
+        gov_required = bool(
+            (gov_eval is not None and gov_eval.requires_explicit_merge_approval)
+            or (prior_gov is not None and prior_gov.requires_human_merge_approval)
+        )
+
+        # Inherited defaults never authorize protected targets.
+        should_merge = merge is True or bool(
+            merge is None and not gov_required and effective_config
+            and effective_config.delivery.merge_on_human_approval
+        )
+        pre_head_sha = repo_identity.head_sha if repo_identity else None
+        pre_digest = self._safe_candidate_digest(worktree_path)
+        merge_auth: MergeAuthorization | None = None
+
+        def record_rejection(
+            exc: MergeAuthorizationError,
+            evaluation: MergeGovernanceEvaluation,
+            head_sha: str | None,
+        ) -> None:
+            decision = "blocked" if exc.status_code == 403 else "invalidated"
+            # Preserve the reviewed revision even if the request observed a different HEAD.
+            if prior_gov is not None:
+                self._persist_governance_receipt(
+                    task_id, task.current_stage,
+                    replace(prior_gov, approved_by=actor, decision=decision,
+                            recorded_at=datetime.now(UTC).isoformat()),
+                    triggered_rules=evaluation.triggered_reasons,
+                )
+            self._record_merge_governance_step(
+                task_id=task_id, stage_id=task.current_stage, decision=decision,
+                evaluation=evaluation, head_sha=head_sha, pr_url=task.pr_url,
+                approved_by=actor, error=str(exc),
+            )
+
+        if should_merge and gov_required:
+            if gov_eval is None or effective_config is None:
+                raise MergeAuthorizationError(
+                    "Cannot authorize merge without effective governance configuration.",
+                    reason_code="missing_governance_config",
+                )
+            try:
+                merge_auth = authorize_reviewed_merge(
+                    reviewed=prior_gov, actor=actor, expected_revision=expected_revision,
+                    expected_pr_url=expected_pr_url, allow_revision_prefix=allow_revision_prefix,
+                    evaluation=gov_eval, head_sha=pre_head_sha, digest=pre_digest,
+                    pr_url=task.pr_url, note=summary,
+                )
+            except MergeAuthorizationError as exc:
+                record_rejection(exc, gov_eval, pre_head_sha)
+                raise
+
+        self._store.record_step_run(
+            task_id,
+            StepRunInput(
+                stage_id=task.current_stage,
+                runner="human_governance",
+                status="approved",
+                summary=summary,
+            ),
+        )
+
+        final_gov_eval = gov_eval
+        final_head_sha = pre_head_sha
+        final_digest = pre_digest
         if (
             self._pr_delivery is not None
             and effective_config is not None
@@ -1180,12 +1443,35 @@ class SddPipelineOrchestrator:
             evidence = self._delivery_evidence(
                 task, effective_config, Path(task.worktree_path), pushing=True
             )
-            should_merge = (
-                merge
-                if merge is not None
-                else effective_config.delivery.merge_on_human_approval
+            post_files, post_diff_failed = self._inspect_changed_files_for_governance(
+                task, Path(task.worktree_path)
+            )
+            final_gov_eval, post_identity = self._evaluate_task_merge_governance(
+                task=task,
+                config=effective_config,
+                worktree_path=Path(task.worktree_path),
+                changed_files=post_files,
+                pr_url=task.pr_url,
+                for_merge=should_merge,
+                diff_inspection_failed=post_diff_failed,
+            )
+            final_head_sha = post_identity.head_sha if post_identity is not None else None
+            final_digest = self._safe_candidate_digest(Path(task.worktree_path))
+            post_gov_required = bool(
+                final_gov_eval.requires_explicit_merge_approval or gov_required
             )
             try:
+                if should_merge and post_gov_required:
+                    if not final_gov_eval.identity_verified:
+                        raise MergeAuthorizationError(
+                            "Cannot verify repository identity after git sync.",
+                            reason_code="uncertain_identity",
+                        )
+                    validate_merge_authorization(
+                        merge_auth, current_head_sha=final_head_sha, current_pr_url=task.pr_url,
+                        current_candidate_digest=final_digest,
+                        current_repo_identity=final_gov_eval.target_repo_identity,
+                    )
                 pr_body = (
                     f"Task ID: {task.task_id}\n\nApproved: {summary}\n\n"
                     f"{format_pr_evidence_markdown(evidence)}"
@@ -1199,8 +1485,33 @@ class SddPipelineOrchestrator:
                     draft=False,
                     auto_merge=should_merge,
                     existing_pr_url=task.pr_url,
+                    merge_authorization=merge_auth if post_gov_required else None,
+                    require_explicit_merge_authorization=post_gov_required,
+                    expected_repo_remote=(
+                        post_identity.normalized_remote if post_identity is not None else None
+                    ),
                 )
+                if post_identity is not None and post_identity.normalized_remote:
+                    delivered_slug = extract_pr_repo_slug(res.pr_url)
+                    if delivered_slug != post_identity.normalized_remote:
+                        raise PrDeliveryError(
+                            f"Refusing delivery: PR '{res.pr_url}' "
+                            f"({delivered_slug or 'unparseable'}) does not match verified "
+                            f"repository '{post_identity.normalized_remote}'.",
+                            reason_code="pr_url_remote_mismatch",
+                            status_code=409,
+                        )
+            except MergeAuthorizationError as exc:
+                record_rejection(exc, final_gov_eval, final_head_sha)
+                raise
             except PrDeliveryError as exc:
+                if exc.status_code in {403, 409}:
+                    denial = MergeAuthorizationError(
+                        str(exc), status_code=exc.status_code,
+                        reason_code=exc.reason_code or "merge_authorization_required",
+                    )
+                    record_rejection(denial, final_gov_eval, final_head_sha)
+                    raise denial from exc
                 self._store.record_step_run(
                     task_id,
                     StepRunInput(
@@ -1222,14 +1533,47 @@ class SddPipelineOrchestrator:
                     summary=f"{res.action}: {res.pr_url}",
                 ),
             )
+            gov_required = post_gov_required
 
         else:
             evidence = self._delivery_evidence(
                 task,
                 effective_config,
-                Path(task.worktree_path) if task.worktree_path else None,
+                worktree_path,
                 pushing=False,
             )
+
+        if final_gov_eval is not None and (gov_required or actor is not None):
+            decision_label = "approved_merge" if should_merge else "approved_only"
+            receipt = build_merge_governance_receipt(
+                final_gov_eval,
+                candidate_head_sha=final_head_sha,
+                candidate_digest=final_digest,
+                pr_url=pr_url,
+                approved_by=actor,
+                decision=decision_label,
+            )
+            evidence = self._persist_governance_receipt(
+                task_id,
+                task.current_stage,
+                receipt,
+                triggered_rules=(
+                    final_gov_eval.triggered_reasons
+                    if final_gov_eval.requires_explicit_merge_approval
+                    else ()
+                ),
+            )
+            if gov_required:
+                self._record_merge_governance_step(
+                    task_id=task_id,
+                    stage_id=task.current_stage,
+                    decision=decision_label,
+                    evaluation=final_gov_eval,
+                    head_sha=final_head_sha,
+                    pr_url=pr_url,
+                    approved_by=actor,
+                )
+
         completed = self._store.transition_task(
             task_id,
             TaskStatus.COMPLETED,
@@ -1298,6 +1642,35 @@ class SddPipelineOrchestrator:
             ),
         )
         self._invalidate_evidence(task)
+        existing_fb_ev = self._load_task_evidence(self._store.get_task(task_id))
+        if existing_fb_ev is not None and existing_fb_ev.merge_governance is not None:
+            prior_mg = existing_fb_ev.merge_governance
+            if prior_mg.approved_by is not None or prior_mg.decision in {
+                "approved_merge",
+                "approved_only",
+            }:
+                invalidated_mg = replace(
+                    prior_mg,
+                    approved_by=None,
+                    decision="invalidated",
+                    recorded_at=datetime.now(UTC).isoformat(),
+                )
+                self._save_task_evidence(
+                    task_id, replace(existing_fb_ev, merge_governance=invalidated_mg)
+                )
+                self._store.record_step_run(
+                    task_id,
+                    StepRunInput(
+                        stage_id=task.current_stage,
+                        runner="merge_governance",
+                        status="invalidated",
+                        summary=(
+                            f"decision=invalidated | reason=feedback | "
+                            f"repo={prior_mg.target_repo_identity} | "
+                            f"head_sha={prior_mg.candidate_head_sha or ''}"
+                        ),
+                    ),
+                )
         updated = self._store.transition_task(
             task_id,
             TaskStatus.QUEUED,
@@ -1684,8 +2057,35 @@ class SddPipelineOrchestrator:
                 else:
                     should_invalidate = True
             if should_invalidate:
+                invalidated_ev = replace(existing_ev, evidence_stale=True)
+                if invalidated_ev.merge_governance is not None and (
+                    invalidated_ev.merge_governance.approved_by is not None
+                    or invalidated_ev.merge_governance.decision == "approved_merge"
+                ):
+                    invalidated_ev = replace(
+                        invalidated_ev,
+                        merge_governance=replace(
+                            invalidated_ev.merge_governance,
+                            approved_by=None,
+                            decision="invalidated",
+                            recorded_at=datetime.now(UTC).isoformat(),
+                        ),
+                    )
+                evidence_json_update = serialize_verification_evidence(invalidated_ev)
+            elif existing_ev.merge_governance is not None and (
+                existing_ev.merge_governance.approved_by is not None
+                or existing_ev.merge_governance.decision == "approved_merge"
+            ):
                 evidence_json_update = serialize_verification_evidence(
-                    replace(existing_ev, evidence_stale=True)
+                    replace(
+                        existing_ev,
+                        merge_governance=replace(
+                            existing_ev.merge_governance,
+                            approved_by=None,
+                            decision="invalidated",
+                            recorded_at=datetime.now(UTC).isoformat(),
+                        ),
+                    )
                 )
 
         db_target_stage = task.current_stage if delivery_only else resolved_target
@@ -1912,15 +2312,30 @@ class SddPipelineOrchestrator:
         *,
         base_ref: str | None,
     ) -> tuple[Path, str, str]:
-        fallback_base = base_ref if base_ref is not None else (task.base_ref or "HEAD")
+        # A recovered worktree may already contain candidate commits. Resolving
+        # a symbolic base now could silently omit those commits from inspection.
+        def anchored_base() -> str:
+            # Legacy local-only work has no PR delivery path. Never backfill
+            # such a task with a guessed immutable SHA.
+            if not task.base_ref and not config.delivery.enabled:
+                return "HEAD"
+            if not task.base_ref or not re.fullmatch(
+                r"(?:[0-9a-f]{40}|[0-9a-f]{64})", task.base_ref
+            ):
+                raise RetryIntegrityError(
+                    f"La base de la tarea '{task.task_id}' no está anclada a un SHA; "
+                    "revisa la revisión original antes de continuar."
+                )
+            return task.base_ref
+
         if task.worktree_path:
             existing_path = Path(task.worktree_path)
             if existing_path.is_dir():
-                return existing_path, task.branch_name or f"factory/{task.task_id}", fallback_base
+                return existing_path, task.branch_name or f"factory/{task.task_id}", anchored_base()
 
         for existing_wt in self._worktree_manager.list_worktrees(repo_path):
             if existing_wt.task_id == task.task_id and existing_wt.worktree_path.is_dir():
-                return existing_wt.worktree_path, existing_wt.branch_name, fallback_base
+                return existing_wt.worktree_path, existing_wt.branch_name, anchored_base()
 
         if (
             task.worktree_path is not None
@@ -1949,8 +2364,7 @@ class SddPipelineOrchestrator:
             setup_cmd=config.commands.worktree_setup_cmd,
             setup_timeout_sec=config.timeouts.command_timeout_sec,
         )
-        effective_base_ref = base_ref if base_ref is not None else sync.resolved_sha
-        return created.worktree_path, created.branch_name, effective_base_ref
+        return created.worktree_path, created.branch_name, sync.resolved_sha
 
     def _execute_stage_loop(
         self,
@@ -1999,12 +2413,25 @@ class SddPipelineOrchestrator:
             and retry_state.get("delivery_only") is True
         ):
             ev = self._load_task_evidence(task)
+            retry_files, retry_diff_failed = self._inspect_changed_files_for_governance(
+                task, worktree_path
+            )
+            gov_eval, _repo_id = self._evaluate_task_merge_governance(
+                task=task,
+                config=config,
+                worktree_path=worktree_path,
+                changed_files=retry_files,
+                pr_url=task.pr_url,
+                for_merge=False,
+                diff_inspection_failed=retry_diff_failed,
+            )
             auto_merge = bool(
                 ev is not None
                 and ev.risk_level == RiskLevel.LOW_RISK
                 and config.risk_policy.auto_merge_low_risk
                 and not ev.tampering.flagged
                 and not (ev.criteria is not None and ev.criteria.auto_merge_veto_reason)
+                and gov_eval.auto_merge_allowed
             )
             return self._finalize_completed(
                 task.task_id,
@@ -3223,6 +3650,35 @@ class SddPipelineOrchestrator:
             tampering=tampering,
             criteria=active_criteria,
         )
+        gov_eval, repo_identity = self._evaluate_task_merge_governance(
+            task=task,
+            config=config,
+            worktree_path=worktree_path,
+            changed_files=changed_files,
+            pr_url=task.pr_url,
+            for_merge=False,
+        )
+        combined_rules = tuple(
+            dict.fromkeys(
+                [
+                    *evaluation.triggered_rules,
+                    *(
+                        gov_eval.triggered_reasons
+                        if gov_eval.requires_explicit_merge_approval
+                        else ()
+                    ),
+                ]
+            )
+        )
+        gate_head_sha = repo_identity.head_sha if repo_identity is not None else None
+        gate_digest = self._safe_candidate_digest(worktree_path)
+        gov_receipt = build_merge_governance_receipt(
+            gov_eval,
+            candidate_head_sha=gate_head_sha,
+            candidate_digest=gate_digest,
+            pr_url=task.pr_url,
+            decision="blocked" if gov_eval.requires_explicit_merge_approval else None,
+        )
         merged_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
         if self._artifact_store is not None:
             capture_fn = getattr(self._worktree_manager, "capture_unified_diff", None)
@@ -3245,9 +3701,10 @@ class SddPipelineOrchestrator:
                 prior_evidence,
                 tampering=tampering,
                 risk_level=evaluation.level,
-                triggered_risk_rules=evaluation.triggered_rules,
+                triggered_risk_rules=combined_rules,
                 artifacts=merged_artifacts,
                 criteria=active_criteria,
+                merge_governance=gov_receipt,
             )
         else:
             evidence = build_verification_evidence(
@@ -3255,13 +3712,14 @@ class SddPipelineOrchestrator:
                 checks=(),
                 tampering=tampering,
                 risk_level=evaluation.level,
-                triggered_risk_rules=evaluation.triggered_rules,
+                triggered_risk_rules=combined_rules,
                 artifacts=merged_artifacts,
                 criteria=active_criteria,
+                merge_governance=gov_receipt,
             )
         self._save_task_evidence(task.task_id, evidence)
 
-        rules_text = ", ".join(evaluation.triggered_rules) if evaluation.triggered_rules else "none"
+        rules_text = ", ".join(combined_rules) if combined_rules else "none"
         summary = (
             f"{evaluation.level.value}: {len(evaluation.changed_files)} file(s), "
             f"{evaluation.total_diff_lines} line(s), rules={rules_text}"
@@ -3279,17 +3737,50 @@ class SddPipelineOrchestrator:
                 summary=summary,
             ),
         )
-        if evaluation.level == RiskLevel.HIGH_RISK:
+        if gov_eval.requires_explicit_merge_approval:
+            self._record_merge_governance_step(
+                task_id=task.task_id,
+                stage_id=stage.id,
+                decision="blocked",
+                evaluation=gov_eval,
+                head_sha=gate_head_sha,
+                pr_url=task.pr_url,
+            )
+        must_pause_human = (
+            evaluation.level == RiskLevel.HIGH_RISK
+            or gov_eval.requires_explicit_merge_approval
+        )
+        if must_pause_human:
             if auto_commit:
                 self._worktree_manager.commit_changes(
                     worktree_path, f"factory({task.task_id}): {task.title}"
                 )
+            # Re-inspect after auto_commit so candidate_head_sha matches the commit being pushed.
+            post_commit_files, post_commit_failed = self._inspect_changed_files_for_governance(
+                task, worktree_path
+            )
+            gov_eval, repo_identity = self._evaluate_task_merge_governance(
+                task=task,
+                config=config,
+                worktree_path=worktree_path,
+                changed_files=post_commit_files if post_commit_failed else (
+                    post_commit_files or changed_files
+                ),
+                pr_url=task.pr_url,
+                for_merge=False,
+                diff_inspection_failed=post_commit_failed,
+            )
+            gate_head_sha = repo_identity.head_sha if repo_identity is not None else gate_head_sha
+            gate_digest = self._safe_candidate_digest(worktree_path) or gate_digest
             pr_url = task.pr_url
             notify_msg = f"{summary}\n{format_evidence_compact_summary(evidence)}"
             if (
                 self._pr_delivery is not None
                 and config.delivery.enabled
-                and config.delivery.draft_on_high_risk
+                and (
+                    config.delivery.draft_on_high_risk
+                    or gov_eval.requires_explicit_merge_approval
+                )
                 and task.branch_name
             ):
                 synced, paused_task, sync_err = self._sync_before_push(
@@ -3307,9 +3798,53 @@ class SddPipelineOrchestrator:
                         evidence = self._delivery_evidence(
                             task, config, worktree_path, pushing=True
                         )
+                        post_sync_files, post_sync_failed = (
+                            self._inspect_changed_files_for_governance(task, worktree_path)
+                        )
+                        gov_eval, repo_identity = self._evaluate_task_merge_governance(
+                            task=task,
+                            config=config,
+                            worktree_path=worktree_path,
+                            changed_files=post_sync_files if post_sync_failed else (
+                                post_sync_files or changed_files
+                            ),
+                            pr_url=task.pr_url,
+                            for_merge=False,
+                            diff_inspection_failed=post_sync_failed,
+                        )
+                        gate_head_sha = (
+                            repo_identity.head_sha if repo_identity is not None else gate_head_sha
+                        )
+                        gate_digest = self._safe_candidate_digest(worktree_path) or gate_digest
+                        gov_receipt = build_merge_governance_receipt(
+                            gov_eval,
+                            candidate_head_sha=gate_head_sha,
+                            candidate_digest=gate_digest,
+                            pr_url=task.pr_url,
+                            decision=(
+                                "blocked" if gov_eval.requires_explicit_merge_approval else None
+                            ),
+                        )
+                        evidence = self._persist_governance_receipt(
+                            task.task_id,
+                            stage.id,
+                            gov_receipt,
+                            triggered_rules=(
+                                gov_eval.triggered_reasons
+                                if gov_eval.requires_explicit_merge_approval
+                                else ()
+                            ),
+                        )
                         pr_body = (
                             f"Task ID: {task.task_id}\n\n{summary}\n\n"
                             f"{format_pr_evidence_markdown(evidence)}"
+                        )
+                        draft_flag = (
+                            evaluation.level == RiskLevel.HIGH_RISK
+                            and config.delivery.draft_on_high_risk
+                        ) or (
+                            gov_eval.requires_explicit_merge_approval
+                            and config.delivery.draft_on_high_risk
                         )
                         res = self._pr_delivery.deliver_pr(
                             worktree_path=worktree_path,
@@ -3317,10 +3852,29 @@ class SddPipelineOrchestrator:
                             title=task.title,
                             body=pr_body,
                             delivery_config=config.delivery,
-                            draft=True,
+                            draft=draft_flag,
                             auto_merge=False,
                             existing_pr_url=task.pr_url,
+                            merge_authorization=None,
+                            require_explicit_merge_authorization=(
+                                gov_eval.requires_explicit_merge_approval
+                            ),
+                            expected_repo_remote=(
+                                repo_identity.normalized_remote
+                                if repo_identity is not None
+                                else None
+                            ),
                         )
+                        if repo_identity is not None and repo_identity.normalized_remote:
+                            delivered_slug = extract_pr_repo_slug(res.pr_url)
+                            if delivered_slug != repo_identity.normalized_remote:
+                                raise PrDeliveryError(
+                                    f"Refusing delivery: PR '{res.pr_url}' "
+                                    f"({delivered_slug or 'unparseable'}) does not match verified "
+                                    f"repository '{repo_identity.normalized_remote}'.",
+                                    reason_code="pr_url_remote_mismatch",
+                                    status_code=409,
+                                )
                     except PrDeliveryError as exc:
                         self._store.record_step_run(
                             task.task_id,
@@ -3343,6 +3897,21 @@ class SddPipelineOrchestrator:
                                 summary=f"{res.action}: {res.pr_url}",
                             ),
                         )
+            gov_receipt = build_merge_governance_receipt(
+                gov_eval,
+                candidate_head_sha=gate_head_sha,
+                candidate_digest=gate_digest,
+                pr_url=pr_url,
+                decision="blocked" if gov_eval.requires_explicit_merge_approval else None,
+            )
+            evidence = self._persist_governance_receipt(
+                task.task_id,
+                stage.id,
+                gov_receipt,
+                triggered_rules=(
+                    gov_eval.triggered_reasons if gov_eval.requires_explicit_merge_approval else ()
+                ),
+            )
 
             awaiting = self._store.transition_task(
                 task.task_id,
@@ -3355,9 +3924,11 @@ class SddPipelineOrchestrator:
                 "task_awaiting_approval",
                 notify_msg,
                 evidence=evidence,
+                candidate_head_sha=gate_head_sha,
+                merge_governance_required=gov_eval.requires_explicit_merge_approval,
             )
             return awaiting, False
-        return None, evaluation.auto_merge_allowed
+        return None, evaluation.auto_merge_allowed and gov_eval.auto_merge_allowed
 
     def _run_enabled_command_checks(
         self,
@@ -3750,6 +4321,43 @@ class SddPipelineOrchestrator:
                     or reviewed.candidate != evidence.acceptance.candidate
                 ):
                     auto_merge = False
+                post_files, post_diff_failed = self._inspect_changed_files_for_governance(
+                    current_task, worktree_path
+                )
+                gov_eval, repo_identity = self._evaluate_task_merge_governance(
+                    task=current_task,
+                    config=config,
+                    worktree_path=worktree_path,
+                    changed_files=post_files,
+                    pr_url=current_task.pr_url,
+                    for_merge=False,
+                    diff_inspection_failed=post_diff_failed,
+                )
+                final_head_sha = repo_identity.head_sha if repo_identity is not None else None
+                final_digest = self._safe_candidate_digest(worktree_path)
+                if gov_eval.requires_explicit_merge_approval:
+                    auto_merge = False
+                    gov_receipt = build_merge_governance_receipt(
+                        gov_eval,
+                        candidate_head_sha=final_head_sha,
+                        candidate_digest=final_digest,
+                        pr_url=current_task.pr_url,
+                        decision="blocked",
+                    )
+                    evidence = self._persist_governance_receipt(
+                        task_id,
+                        stage_id,
+                        gov_receipt,
+                        triggered_rules=gov_eval.triggered_reasons,
+                    )
+                    self._record_merge_governance_step(
+                        task_id=task_id,
+                        stage_id=stage_id,
+                        decision="blocked",
+                        evaluation=gov_eval,
+                        head_sha=final_head_sha,
+                        pr_url=current_task.pr_url,
+                    )
                 pr_body = (
                     f"Task ID: {task_id}\n\nCompleted via compass-factory.\n\n"
                     f"{format_pr_evidence_markdown(evidence)}"
@@ -3760,10 +4368,30 @@ class SddPipelineOrchestrator:
                     title=title,
                     body=pr_body,
                     delivery_config=config.delivery,
-                    draft=False,
+                    draft=(
+                        gov_eval.requires_explicit_merge_approval
+                        and config.delivery.draft_on_high_risk
+                    ),
                     auto_merge=auto_merge,
                     existing_pr_url=current_task.pr_url,
+                    merge_authorization=None,
+                    require_explicit_merge_authorization=(
+                        gov_eval.requires_explicit_merge_approval
+                    ),
+                    expected_repo_remote=(
+                        repo_identity.normalized_remote if repo_identity is not None else None
+                    ),
                 )
+                if repo_identity is not None and repo_identity.normalized_remote:
+                    delivered_slug = extract_pr_repo_slug(res.pr_url)
+                    if delivered_slug != repo_identity.normalized_remote:
+                        raise PrDeliveryError(
+                            f"Refusing delivery: PR '{res.pr_url}' "
+                            f"({delivered_slug or 'unparseable'}) does not match verified "
+                            f"repository '{repo_identity.normalized_remote}'.",
+                            reason_code="pr_url_remote_mismatch",
+                            status_code=409,
+                        )
             except PrDeliveryError as exc:
                 err_msg = f"PR delivery failed: {exc}"
                 self._store.record_step_run(
@@ -3786,6 +4414,39 @@ class SddPipelineOrchestrator:
                     summary=f"{res.action}: {res.pr_url}",
                 ),
             )
+            if gov_eval.requires_explicit_merge_approval:
+                gov_receipt = build_merge_governance_receipt(
+                    gov_eval,
+                    candidate_head_sha=final_head_sha,
+                    candidate_digest=final_digest,
+                    pr_url=pr_url,
+                    decision="blocked",
+                )
+                evidence = self._persist_governance_receipt(
+                    task_id,
+                    stage_id,
+                    gov_receipt,
+                    triggered_rules=gov_eval.triggered_reasons,
+                )
+                awaiting = self._store.transition_task(
+                    task_id,
+                    TaskStatus.AWAITING_APPROVAL,
+                    current_stage=stage_id,
+                    pr_url=pr_url,
+                )
+                self._emit_notification(
+                    awaiting,
+                    "task_awaiting_approval",
+                    (
+                        f"Merge requires explicit human authorization "
+                        f"({gov_eval.classification}).\n"
+                        f"{format_evidence_compact_summary(evidence)}"
+                    ),
+                    evidence=evidence,
+                    candidate_head_sha=final_head_sha,
+                    merge_governance_required=True,
+                )
+                return awaiting
 
         elif current_task:
             evidence = self._delivery_evidence(current_task, config, worktree_path, pushing=False)

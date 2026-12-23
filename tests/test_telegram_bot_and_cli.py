@@ -101,7 +101,11 @@ class FakePrDelivery:
         draft: bool,
         auto_merge: bool,
         existing_pr_url: str | None = None,
+        merge_authorization: Any = None,
+        require_explicit_merge_authorization: bool = False,
+        **_governance: object,
     ) -> PrDeliveryResult:
+        _ = (merge_authorization, require_explicit_merge_authorization)
         self.calls.append(
             {
                 "worktree_path": worktree_path,
@@ -575,7 +579,8 @@ telegram:
             encoding="utf-8",
         )
 
-        # 1. factory run --pr --json
+        # 1. factory run --pr --json: local bare remote is unnormalizable, so merge governance
+        #    must fail closed and pause in AWAITING_APPROVAL after opening the PR.
         run_res = runner.invoke(
             app,
             [
@@ -592,7 +597,7 @@ telegram:
         )
         assert run_res.exit_code == 0, run_res.output
         payload = json.loads(run_res.output)
-        assert payload["status"] == "COMPLETED"
+        assert payload["status"] == "AWAITING_APPROVAL"
         assert payload["pr_url"] == "https://github.com/org/repo/pull/505"
 
         # 2. factory telegram --once --json enqueues a task via /run demo
@@ -645,7 +650,8 @@ telegram:
         )
         assert worker_res.exit_code == 0, worker_res.output
         worker_summary = json.loads(worker_res.output)
-        assert worker_summary["completed_tasks"] == 1
+        assert worker_summary["processed_tasks"] == 1
+        assert worker_summary["awaiting_approval_tasks"] == 1
         assert any(path.endswith("/sendMessage") for path, _ in requests)
         assert events_file.is_file()
         assert len(events_file.read_text(encoding="utf-8").splitlines()) >= 1

@@ -170,6 +170,137 @@ class TimeoutConfig:
     command_timeout_sec: int = 300
 
 
+DEFAULT_PROTECTED_GOVERNANCE_SURFACES: tuple[str, ...] = (
+    # políticas
+    "AGENTS.md",
+    "CLAUDE.md",
+    "factory.yaml",
+    ".compass/",
+    ".agents/",
+    "docs/brain/architecture.md",
+    "docs/brain/decisions/",
+    "docs/brain/operations/",
+    # verificadores
+    "evals/",
+    "pytest.ini",
+    "pyproject.toml",
+    "ruff.toml",
+    ".ruff.toml",
+    "tox.ini",
+    "playwright.config.ts",
+    "playwright.config.js",
+    "vitest.config.ts",
+    "eslint.config.js",
+    "eslint.config.mjs",
+    # workflows / CI / despliegue
+    ".github/",
+    ".gitlab-ci.yml",
+    "workflows/",
+    "deploy/",
+    "scripts/release.py",
+    # hooks / permisos
+    ".githooks/",
+    ".husky/",
+    ".pre-commit-config.yaml",
+    "CODEOWNERS",
+    "SECURITY.md",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class GovernanceConfig:
+    """Global-only merge governance configuration for protected repos and surfaces."""
+
+    protected_repos: tuple[str, ...] = ()
+    protected_surfaces: tuple[str, ...] = DEFAULT_PROTECTED_GOVERNANCE_SURFACES
+    require_verified_repo_identity: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class RepoIdentity:
+    """Verified repository and worktree identity snapshot without mutating Git."""
+
+    repo_path: str
+    worktree_path: str | None = None
+    git_common_dir: str | None = None
+    worktree_common_dir: str | None = None
+    remote_name: str = "origin"
+    remote_url: str | None = None
+    normalized_remote: str | None = None
+    pr_url_remote: str | None = None
+    head_sha: str | None = None
+    is_dirty: bool = False
+    package_markers: tuple[str, ...] = ()
+    runtime_repo_match: bool = False
+    identity_issues: tuple[str, ...] = ()
+
+    @property
+    def canonical_id(self) -> str:
+        """Return stable repository identifier favoring normalized remote over local path."""
+        return self.normalized_remote or self.git_common_dir or self.repo_path
+
+
+@dataclass(frozen=True, slots=True)
+class MergeAuthorization:
+    """Explicit human authorization bound to a specific PR and candidate HEAD SHA."""
+
+    approved_by: str
+    head_sha: str
+    pr_url: str | None = None
+    repo_identity: str = ""
+    candidate_digest: str | None = None
+    note: str = ""
+    approved_at: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MergeGovernanceReceipt:
+    """Auditable merge governance receipt persisted in VerificationEvidence."""
+
+    classification: str
+    requires_human_merge_approval: bool
+    target_repo_identity: str
+    candidate_head_sha: str | None = None
+    candidate_digest: str | None = None
+    pr_url: str | None = None
+    triggered_reasons: tuple[str, ...] = ()
+    identity_verified: bool = True
+    approved_by: str | None = None
+    decision: str | None = None
+    recorded_at: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MergeGovernanceEvaluation:
+    """Pure evaluation result determining whether merge requires explicit human approval."""
+
+    classification: str
+    protected: bool
+    identity_verified: bool
+    requires_explicit_merge_approval: bool
+    auto_merge_allowed: bool
+    target_repo_identity: str
+    triggered_reasons: tuple[str, ...] = ()
+    matched_surfaces: tuple[str, ...] = ()
+    matched_repos: tuple[str, ...] = ()
+    uncertainty_reasons: tuple[str, ...] = ()
+
+
+class MergeAuthorizationError(PermissionError):
+    """Raised when a protected or uncertain-identity merge lacks valid human authorization."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 409,
+        reason_code: str = "merge_authorization_required",
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.reason_code = reason_code
+
+
 @dataclass(frozen=True, slots=True)
 class BudgetConfig:
     """Token budget circuit breaker and cooldown retry cap per task."""
@@ -739,6 +870,7 @@ class FactoryConfig:
     acceptance: AcceptanceConfig = field(default_factory=AcceptanceConfig)
     operational_context: OperationalContextConfig = field(default_factory=OperationalContextConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
+    governance: GovernanceConfig = field(default_factory=GovernanceConfig)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1235,6 +1367,7 @@ class VerificationEvidence:
     operational_context: OperationalContextReceipt | None = None
     criteria: CriteriaContract | None = None
     base_red: BaseRedReceipt | None = None
+    merge_governance: MergeGovernanceReceipt | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1305,6 +1438,8 @@ class NotificationEvent:
     pr_url: str | None = None
     decision_options: tuple[str, ...] = ()
     evidence: VerificationEvidence | None = None
+    candidate_head_sha: str | None = None
+    merge_governance_required: bool = False
 
 
 @dataclass(frozen=True, slots=True)

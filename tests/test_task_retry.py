@@ -701,6 +701,7 @@ def test_orchestrator_sdd_audit_retry_preserves_untracked_budget_overrides_and_c
 
 
 def test_orchestrator_delivery_retry_idempotent_hygiene_and_backlog_decoupled(tmp_path) -> None:
+    import subprocess
     import sys
     from datetime import UTC, datetime, timedelta
     from pathlib import Path
@@ -714,6 +715,7 @@ def test_orchestrator_delivery_retry_idempotent_hygiene_and_backlog_decoupled(tm
         BacklogItemStatus,
         DeliveryConfig,
         FactoryConfig,
+        GitSyncConfig,
         PrDeliveryResult,
         RiskPolicyConfig,
         RunRequest,
@@ -728,6 +730,11 @@ def test_orchestrator_delivery_retry_idempotent_hygiene_and_backlog_decoupled(tm
 
     repo = tmp_path / "repo"
     base_sha = _init_git_repo_for_orch(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
     stages = (
         PipelineStageConfig(
             id="explore",
@@ -761,9 +768,8 @@ def test_orchestrator_delivery_retry_idempotent_hygiene_and_backlog_decoupled(tm
         stages=stages,
         timeouts=TimeoutConfig(agent_timeout_sec=30, command_timeout_sec=30),
         risk_policy=RiskPolicyConfig(auto_merge_low_risk=True),
-        delivery=DeliveryConfig(enabled=True, merge_before_push=False)
-        if False
-        else DeliveryConfig(enabled=True),
+        delivery=DeliveryConfig(enabled=True),
+        git_sync=GitSyncConfig(fetch_before_worktree=False, merge_before_push=False),
     )
 
     exec_counts = {"explore": 0, "implement": 0}
@@ -1098,6 +1104,7 @@ def test_orchestrator_missing_worktree_recovery_and_already_merged_pr_idempotenc
     from compass_factory.core.models import (
         DeliveryConfig,
         FactoryConfig,
+        GitSyncConfig,
         PrDeliveryResult,
         RiskPolicyConfig,
         RunRequest,
@@ -1111,6 +1118,11 @@ def test_orchestrator_missing_worktree_recovery_and_already_merged_pr_idempotenc
 
     repo = tmp_path / "repo"
     base_sha = _init_git_repo_for_orch(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
     stages = (
         PipelineStageConfig(id="build", kind=StageKind.AGENT, role="builder"),
         PipelineStageConfig(id="risk_gate", kind=StageKind.GATE, read_only=True),
@@ -1125,6 +1137,7 @@ def test_orchestrator_missing_worktree_recovery_and_already_merged_pr_idempotenc
         timeouts=TimeoutConfig(agent_timeout_sec=30, command_timeout_sec=30),
         risk_policy=RiskPolicyConfig(auto_merge_low_risk=True),
         delivery=DeliveryConfig(enabled=True),
+        git_sync=GitSyncConfig(fetch_before_worktree=False, merge_before_push=False),
     )
 
     class _Builder:

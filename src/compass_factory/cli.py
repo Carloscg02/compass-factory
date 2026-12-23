@@ -63,6 +63,7 @@ from compass_factory.core.models import (
     BacklogPriority,
     FactoryConfig,
     IssueSyncReport,
+    MergeAuthorizationError,
     PruneReport,
     RoleRoutingConfig,
     StageCheckReport,
@@ -1005,6 +1006,20 @@ def approve_command(
             help="Override delivery.merge_on_human_approval for final PR approval.",
         ),
     ] = None,
+    revision: Annotated[
+        str | None,
+        typer.Option(
+            "--revision",
+            help="Expected candidate HEAD SHA authorized for merge.",
+        ),
+    ] = None,
+    approved_by: Annotated[
+        str | None,
+        typer.Option(
+            "--approved-by",
+            help="Verify the effective account (cli:<current-user>).",
+        ),
+    ] = None,
     events_file: Annotated[
         Path | None,
         typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
@@ -1019,13 +1034,30 @@ def approve_command(
     store, orchestrator = _build_orchestrator(
         cfg, events_file=events_file, global_config=global_config
     )
+    # Resolve the effective OS account independently of CLI flags and environment labels.
     try:
-        updated = orchestrator.approve_task(task_id, note=note, config=cfg, merge=merge)
+        import pwd
+
+        effective_actor = f"cli:{pwd.getpwuid(os.geteuid()).pw_name}"
+    except (ImportError, KeyError, OSError):
+        effective_actor = None
+    if approved_by is not None and approved_by != effective_actor:
+        raise typer.BadParameter("--approved-by must match the effective CLI account")
+    try:
+        updated = orchestrator.approve_task(
+            task_id,
+            note=note,
+            config=cfg,
+            merge=merge,
+            approved_by=effective_actor,
+            expected_revision=revision,
+        )
     except (
         LookupError,
         TaskNotFoundError,
         InvalidStateTransitionError,
         InvalidPipelineConfigError,
+        MergeAuthorizationError,
         PrDeliveryError,
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)

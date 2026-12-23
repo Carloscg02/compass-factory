@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,20 @@ class FakeChecker:
         )
 
 
+class _NormalizedRemoteWorktreeManager(GitWorktreeManager):
+    """GitWorktreeManager whose local bare origin is represented as github.com/org/repo."""
+
+    def inspect_repo_identity(self, repo_path: Path, **kwargs: Any) -> Any:
+        identity = super().inspect_repo_identity(repo_path, **kwargs)
+        issues = tuple(i for i in identity.identity_issues if i != "unnormalizable_remote")
+        return replace(
+            identity,
+            remote_url="https://github.com/org/repo.git",
+            normalized_remote="github.com/org/repo",
+            identity_issues=issues,
+        )
+
+
 class FakePrDelivery:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -93,7 +108,11 @@ class FakePrDelivery:
         draft: bool,
         auto_merge: bool,
         existing_pr_url: str | None = None,
+        merge_authorization: Any = None,
+        require_explicit_merge_authorization: bool = False,
+        **_governance: object,
     ) -> PrDeliveryResult:
+        _ = (merge_authorization, require_explicit_merge_authorization)
         self.calls.append(
             {
                 "worktree_path": worktree_path,
@@ -213,7 +232,7 @@ def test_new_task_branches_from_updated_origin_main_and_merges_cleanly_before_pu
     cfg = _make_config(tmp_path, delivery_enabled=True)
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
-    wt_mgr = GitWorktreeManager(cfg.worktree_base_dir)
+    wt_mgr = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
     checker = FakeChecker(passed=True)
     pr_delivery = FakePrDelivery()
 
@@ -261,7 +280,7 @@ def test_conflict_resolved_by_role_and_verified_by_command_stage_before_push(
     )
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
-    wt_mgr = GitWorktreeManager(cfg.worktree_base_dir)
+    wt_mgr = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
     checker = FakeChecker(passed=True)
     pr_delivery = FakePrDelivery()
 
@@ -309,7 +328,7 @@ def test_conflict_zero_attempts_or_check_failure_aborts_merge_without_push(
     )
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
-    wt_mgr = GitWorktreeManager(cfg.worktree_base_dir)
+    wt_mgr = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
     checker = FakeChecker(passed=True)
     pr_delivery = FakePrDelivery()
 
@@ -374,7 +393,7 @@ def test_conflict_resolver_cooldown_pauses_in_finalize_and_preserves_approval_in
     )
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
-    wt_mgr = GitWorktreeManager(cfg.worktree_base_dir)
+    wt_mgr = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
     checker = FakeChecker(passed=True)
     pr_delivery = FakePrDelivery()
     notifier = FakeNotifier()
@@ -427,7 +446,7 @@ def test_conflict_resolver_cooldown_in_finalize_pauses_task_and_auto_prune_remov
     )
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
-    wt_mgr = GitWorktreeManager(cfg.worktree_base_dir)
+    wt_mgr = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
     checker = FakeChecker(passed=True)
     pr_delivery = FakePrDelivery()
     notifier = FakeNotifier()
@@ -502,7 +521,7 @@ def test_conflict_check_failure_aborts_merge_and_high_risk_gate_records_warning(
     )
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
-    wt_mgr = GitWorktreeManager(cfg.worktree_base_dir)
+    wt_mgr = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
     pr_delivery = FakePrDelivery()
     notifier = FakeNotifier()
 
@@ -566,3 +585,117 @@ def test_conflict_check_failure_aborts_merge_and_high_risk_gate_records_warning(
         s.stage_id == "git_sync" and s.status == "failure"
         for s in store.list_step_runs(task.task_id)
     )
+
+
+def test_explicit_head_remains_anchored_after_commit_and_delivery_retry(tmp_path: Path) -> None:
+    _, local, _ = _init_bare_and_clones(tmp_path)
+    base_sha = _git(local, "rev-parse", "HEAD")
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    manager = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
+
+    class FlakyDelivery(FakePrDelivery):
+        def deliver_pr(self, **kwargs: Any) -> PrDeliveryResult:
+            if not self.calls:
+                self.calls.append({})
+                raise PrDeliveryError("temporary delivery failure")
+            return super().deliver_pr(**kwargs)
+
+    def build(req: RunRequest, _count: int) -> RunResult:
+        (req.workspace_dir / "shared.txt").write_text("candidate change\n", encoding="utf-8")
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="built", runner="agy")
+
+    registry = RunnerRegistry()
+    registry.register("agy", FakeAgentRunner("agy", build))
+    delivery = FlakyDelivery()
+    orch = SddPipelineOrchestrator(store, manager, registry, FakeChecker(), pr_delivery=delivery)
+    task = orch.enqueue_task(local, "Retry delivery", cfg, task_id="task-head-anchor")
+    failed = orch.run_task(task.task_id, local, cfg, base_ref="HEAD")
+    assert failed.status == TaskStatus.FAILED
+    assert failed.base_ref == base_sha
+    assert failed.worktree_path is not None
+    worktree = Path(failed.worktree_path)
+    assert _git(worktree, "rev-parse", "HEAD") != base_sha
+    cfg = replace(
+        cfg,
+        governance=replace(cfg.governance, protected_surfaces=("shared.txt",)),
+        risk_policy=replace(cfg.risk_policy, auto_merge_low_risk=True),
+    )
+    orch.retry_task(task.task_id, target_stage="delivery", config=cfg)
+    completed = orch.run_task(task.task_id, local, cfg)
+    assert completed.status == TaskStatus.AWAITING_APPROVAL
+    assert delivery.calls[-1]["auto_merge"] is False
+    assert completed.base_ref == base_sha
+    assert "shared.txt" in {
+        item.path for item in manager.inspect_diff_details(worktree, base_ref=completed.base_ref)
+    }
+
+
+def test_legacy_symbolic_base_cannot_resume_after_commit(tmp_path: Path) -> None:
+    import sqlite3
+
+    _, local, _ = _init_bare_and_clones(tmp_path)
+    cfg = _make_config(tmp_path)
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    manager = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
+
+    class FailedDelivery(FakePrDelivery):
+        def deliver_pr(self, **kwargs: Any) -> PrDeliveryResult:
+            raise PrDeliveryError("temporary delivery failure")
+
+    def build(req: RunRequest, _count: int) -> RunResult:
+        (req.workspace_dir / "shared.txt").write_text("candidate change\n", encoding="utf-8")
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="built", runner="agy")
+
+    registry = RunnerRegistry()
+    registry.register("agy", FakeAgentRunner("agy", build))
+    orch = SddPipelineOrchestrator(
+        store, manager, registry, FakeChecker(), pr_delivery=FailedDelivery()
+    )
+    task = orch.enqueue_task(local, "Legacy delivery", cfg, task_id="task-legacy-head")
+    failed = orch.run_task(task.task_id, local, cfg, base_ref="HEAD")
+    assert failed.status == TaskStatus.FAILED
+    # Simulate a task persisted by the previous version.
+    with sqlite3.connect(cfg.db_path) as conn:
+        conn.execute("UPDATE tasks SET base_ref = 'HEAD' WHERE task_id = ?", (task.task_id,))
+    orch.retry_task(task.task_id, target_stage="delivery", config=cfg)
+    resumed = orch.run_task(task.task_id, local, cfg)
+    assert resumed.status == TaskStatus.FAILED
+    assert "SHA" in (resumed.error or "")
+
+
+def test_legacy_symbolic_base_blocks_implicit_merge_on_approval(tmp_path: Path) -> None:
+    import sqlite3
+
+    _, local, _ = _init_bare_and_clones(tmp_path)
+    cfg = _make_config(tmp_path, with_risk_gate=True)
+    cfg = replace(
+        cfg,
+        risk_policy=RiskPolicyConfig(protected_paths=("shared.txt",), max_diff_lines=500),
+        delivery=replace(cfg.delivery, merge_on_human_approval=True),
+    )
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+    manager = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
+    delivery = FakePrDelivery()
+
+    def build(req: RunRequest, _count: int) -> RunResult:
+        (req.workspace_dir / "shared.txt").write_text("candidate change\n", encoding="utf-8")
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="built", runner="agy")
+
+    registry = RunnerRegistry()
+    registry.register("agy", FakeAgentRunner("agy", build))
+    orch = SddPipelineOrchestrator(store, manager, registry, FakeChecker(), pr_delivery=delivery)
+    task = orch.enqueue_task(local, "Legacy approval", cfg, task_id="task-legacy-approval")
+    awaiting = orch.run_task(task.task_id, local, cfg, base_ref="HEAD")
+    assert awaiting.status == TaskStatus.AWAITING_APPROVAL
+    assert awaiting.worktree_path
+    wt = Path(awaiting.worktree_path)
+    assert _git(wt, "rev-parse", "HEAD") != awaiting.base_ref
+    with sqlite3.connect(cfg.db_path) as conn:
+        conn.execute("UPDATE tasks SET base_ref = 'HEAD' WHERE task_id = ?", (task.task_id,))
+    orch.approve_task(task.task_id, config=cfg)
+    assert delivery.calls
+    assert not any(call["auto_merge"] for call in delivery.calls)

@@ -12,6 +12,7 @@ from compass_factory.core.models import (
     GitSyncResult,
     MergeSyncResult,
     RecentCommitsResult,
+    RepoIdentity,
     WorktreeInfo,
     WorktreeInspection,
     WorktreeSnapshot,
@@ -217,4 +218,14 @@ class WorktreeManagerPort(Protocol):
         commit_ref: str,
     ) -> tuple[str, str | None]:
         """Verify commit_ref resolves to a Git commit SHA and optional browse URL."""
+        ...
+
+    def inspect_repo_identity(
+        self,
+        repo_path: Path,
+        worktree_path: Path | None = None,
+        remote: str = "origin",
+        existing_pr_url: str | None = None,
+    ) -> RepoIdentity:
+        """Resolve canonical repository/worktree identity and markers without mutating Git."""
         ...

@@ -57,11 +57,15 @@ export function useApproveTask() {
       taskId,
       note,
       merge,
+      expectedRevision,
+      expectedPrUrl,
     }: {
       taskId: string;
       note?: string;
       merge?: boolean;
-    }) => approveTask(taskId, note, merge),
+      expectedRevision?: string;
+      expectedPrUrl?: string;
+    }) => approveTask(taskId, note, merge, expectedRevision, expectedPrUrl),
     onSuccess: (_data, { taskId }) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
       void queryClient.invalidateQueries({ queryKey: queryKeys.task(taskId) });

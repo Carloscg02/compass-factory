@@ -47,6 +47,7 @@ from compass_factory.core.models import (
     DiscoveryStatus,
     EvidenceArtifact,
     FactoryConfig,
+    MergeAuthorizationError,
     RoleRoutingConfig,
     TaskRecord,
     TaskStatus,
@@ -156,6 +157,8 @@ class _CreateTaskBody(BaseModel):
 class _ApproveBody(BaseModel):
     note: str | None = None
     merge: bool | None = None
+    expected_revision: str | None = None
+    expected_pr_url: str | None = None
 
 
 class _DecideBody(BaseModel):
@@ -713,6 +716,8 @@ def _map_domain_error(exc: Exception) -> HTTPException:
         return exc
     if isinstance(exc, (UnknownRoleError, UnknownRunnerError)):
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if isinstance(exc, MergeAuthorizationError):
+        return HTTPException(status_code=exc.status_code, detail=str(exc))
     if isinstance(exc, (ArtifactSecurityError, LiveLogSecurityError)):
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     if isinstance(exc, (ArtifactNotFoundError, LookupError, FileNotFoundError)):
@@ -720,6 +725,8 @@ def _map_domain_error(exc: Exception) -> HTTPException:
     if isinstance(exc, (InvalidStateTransitionError, RetryIntegrityError)):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, PrDeliveryError):
+        if exc.status_code in {status.HTTP_403_FORBIDDEN, status.HTTP_409_CONFLICT}:
+            return HTTPException(status_code=exc.status_code, detail=str(exc))
         return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
     if isinstance(exc, (ValueError, WorktreeError, WorkflowLoadError, ConfigLoadError)):
         return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -826,6 +833,11 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         "evidence_stale": stale,
         "retry_diagnostics": retry_diagnostics,
         "approval_summary": approval_summary,
+        "merge_governance": (
+            serialized["verification_evidence"].get("merge_governance")
+            if isinstance(serialized.get("verification_evidence"), dict)
+            else None
+        ),
     }
 
 
@@ -1257,6 +1269,9 @@ def create_web_app(
                     note=body.note,
                     config=repo_cfg,
                     merge=body.merge,
+                    approved_by="web:operator",
+                    expected_revision=body.expected_revision,
+                    expected_pr_url=body.expected_pr_url,
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc

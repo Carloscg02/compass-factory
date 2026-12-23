@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -19,6 +20,67 @@ from compass_factory.core.quota import COOLDOWN_SIGNAL_RE, is_hard_quota_exhaust
 
 DEFAULT_COOLDOWN_SEC = 900
 DEFAULT_MAX_QUOTA_STREAM_HITS = 4
+
+SECRET_ENV_DENYLIST: frozenset[str] = frozenset(
+    {
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GH_HOST",
+        "GH_CONFIG_DIR",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "SSH_AUTH_SOCK",
+        "GIT_SSH_COMMAND",
+        "GIT_SSH",
+        "COMPASS_WEB_TOKEN",
+        "COMPASS_TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_BOT_TOKEN",
+        "GITLAB_TOKEN",
+        "GL_TOKEN",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    }
+)
+_DENIED_ENV_PREFIXES: tuple[str, ...] = (
+    "GIT_CONFIG_KEY_",
+    "GIT_CONFIG_VALUE_",
+)
+_ISOLATED_GH_CONFIG_LOCK = threading.Lock()
+_ISOLATED_GH_CONFIG_DIR: tempfile.TemporaryDirectory[str] | None = None
+
+
+def is_denied_env_key(key: str) -> bool:
+    """Return True if an environment variable name can leak or bypass merge governance."""
+    upper = key.strip().upper()
+    if not upper:
+        return False
+    return upper in SECRET_ENV_DENYLIST or upper.startswith(_DENIED_ENV_PREFIXES)
+
+
+def _get_isolated_gh_config_dir() -> str:
+    """Return a lazily created empty directory used to isolate gh CLI config in child processes."""
+    global _ISOLATED_GH_CONFIG_DIR
+    with _ISOLATED_GH_CONFIG_LOCK:
+        if _ISOLATED_GH_CONFIG_DIR is None or not Path(_ISOLATED_GH_CONFIG_DIR.name).is_dir():
+            isolated = tempfile.TemporaryDirectory(prefix="compass-isolated-gh-")
+            os.chmod(isolated.name, 0o500)
+            _ISOLATED_GH_CONFIG_DIR = isolated
+        return _ISOLATED_GH_CONFIG_DIR.name
+
+
+def sanitize_subprocess_env(
+    env: dict[str, str],
+    *,
+    isolate_gh_config: bool = True,
+) -> dict[str, str]:
+    """Strip governance-bypassing credentials/git-config vars and disable interactive prompts."""
+    cleaned = {key: value for key, value in env.items() if not is_denied_env_key(key)}
+    cleaned["GIT_TERMINAL_PROMPT"] = "0"
+    if isolate_gh_config:
+        cleaned["GH_CONFIG_DIR"] = _get_isolated_gh_config_dir()
+    return cleaned
 
 _COOLDOWN_SIGNAL_RE = COOLDOWN_SIGNAL_RE
 
@@ -53,10 +115,11 @@ def _build_execution_env(
     cwd: Path,
     env_overrides: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Build subprocess environment ensuring worktree .venv and user CLI bins are in PATH."""
+    """Build sanitized subprocess env ensuring worktree .venv and user CLI bins are in PATH."""
     env = os.environ.copy()
     if env_overrides:
         env.update(env_overrides)
+    env = sanitize_subprocess_env(env, isolate_gh_config=True)
 
     current_path = env.get("PATH", "")
     path_parts = [part for part in current_path.split(os.pathsep) if part]

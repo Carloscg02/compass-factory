@@ -12,6 +12,7 @@ import yaml
 
 from compass_factory.adapters.docker_runner import (
     SECRET_ENV_DENYLIST,
+    is_denied_env_key,
     is_forbidden_mount_path,
     is_valid_seccomp_profile,
 )
@@ -33,6 +34,7 @@ from compass_factory.core.models import (
     DockerRunnerConfig,
     FactoryConfig,
     GitSyncConfig,
+    GovernanceConfig,
     InstallationOperationalFact,
     IssueTriggerConfig,
     ModelPresetConfig,
@@ -569,7 +571,7 @@ def _validate_common_container_config(
                 raise ConfigLoadError(
                     f"'{section}.extra_mounts.{label}' must be a non-empty absolute path."
                 )
-            if is_forbidden_mount_path(raw_path):
+            if is_forbidden_mount_path(raw_path, check_host_fs=(label == "source")):
                 raise ConfigLoadError(
                     f"Forbidden docker mount path '{raw_path}' in {section}.extra_mounts.{label}."
                 )
@@ -578,7 +580,7 @@ def _validate_common_container_config(
         stripped = env_name.strip()
         if not stripped:
             raise ConfigLoadError(f"'{section}.env_passthrough' entries must be non-empty strings.")
-        if stripped.upper() in SECRET_ENV_DENYLIST:
+        if stripped.upper() in SECRET_ENV_DENYLIST or is_denied_env_key(stripped):
             raise ConfigLoadError(
                 f"Forbidden secret variable '{stripped}' in {section}.env_passthrough."
             )
@@ -607,7 +609,7 @@ def _validate_verify_docker_config(config: VerifyDockerConfig) -> None:
         raise ConfigLoadError(
             "'verify_docker.artifacts_container_dir' must be a non-empty absolute path."
         )
-    if is_forbidden_mount_path(config.artifacts_container_dir):
+    if is_forbidden_mount_path(config.artifacts_container_dir, check_host_fs=False):
         raise ConfigLoadError(
             f"Forbidden path '{config.artifacts_container_dir}' in "
             "'verify_docker.artifacts_container_dir'."
@@ -1541,6 +1543,76 @@ def _parse_budget(base: BudgetConfig, raw_value: Any) -> BudgetConfig:
     )
 
 
+def _parse_governance(
+    base: GovernanceConfig,
+    raw_value: Any,
+    *,
+    global_layer: bool,
+) -> GovernanceConfig:
+    if not global_layer:
+        raise ConfigLoadError(
+            "'governance' is trusted global configuration and cannot be defined in repo "
+            "factory.yaml."
+        )
+    if not isinstance(raw_value, dict):
+        raise ConfigLoadError("'governance' must be a mapping.")
+    allowed = {"protected_repos", "protected_surfaces", "require_verified_repo_identity"}
+    unknown = set(raw_value.keys()) - allowed
+    if unknown:
+        raise ConfigLoadError(
+            f"Unknown keys in 'governance': {', '.join(sorted(unknown))}."
+        )
+
+    protected_repos = base.protected_repos
+    if "protected_repos" in raw_value and raw_value["protected_repos"] is not None:
+        raw_repos = raw_value["protected_repos"]
+        if isinstance(raw_repos, (str, bytes)) or not isinstance(raw_repos, (list, tuple)):
+            raise ConfigLoadError("'governance.protected_repos' must be a list of strings.")
+        parsed_repos: list[str] = []
+        for entry in raw_repos:
+            if not isinstance(entry, str) or isinstance(entry, bool) or not entry.strip():
+                raise ConfigLoadError(
+                    "Entries in 'governance.protected_repos' must be non-empty strings."
+                )
+            parsed_repos.append(entry.strip())
+        protected_repos = tuple(parsed_repos)
+
+    protected_surfaces = base.protected_surfaces
+    if "protected_surfaces" in raw_value and raw_value["protected_surfaces"] is not None:
+        raw_surfaces = raw_value["protected_surfaces"]
+        if isinstance(raw_surfaces, (str, bytes)) or not isinstance(
+            raw_surfaces, (list, tuple)
+        ):
+            raise ConfigLoadError("'governance.protected_surfaces' must be a list of strings.")
+        parsed_surfaces: list[str] = list(base.protected_surfaces)
+        seen = set(parsed_surfaces)
+        for entry in raw_surfaces:
+            if not isinstance(entry, str) or isinstance(entry, bool) or not entry.strip():
+                raise ConfigLoadError(
+                    "Entries in 'governance.protected_surfaces' must be non-empty strings."
+                )
+            cleaned = entry.strip()
+            if cleaned not in seen:
+                seen.add(cleaned)
+                parsed_surfaces.append(cleaned)
+        protected_surfaces = tuple(parsed_surfaces)
+
+    require_verified = base.require_verified_repo_identity
+    if "require_verified_repo_identity" in raw_value:
+        raw_req = raw_value["require_verified_repo_identity"]
+        if not isinstance(raw_req, bool):
+            raise ConfigLoadError(
+                "'governance.require_verified_repo_identity' must be a boolean."
+            )
+        require_verified = raw_req
+
+    return GovernanceConfig(
+        protected_repos=protected_repos,
+        protected_surfaces=protected_surfaces,
+        require_verified_repo_identity=require_verified,
+    )
+
+
 def _apply_yaml_layer(
     config: FactoryConfig,
     data: dict[str, Any],
@@ -1737,6 +1809,19 @@ def _apply_yaml_layer(
         if "budget" in data and data["budget"] is not None
         else config.budget
     )
+    governance = config.governance
+    if "governance" in data:
+        if not global_layer:
+            raise ConfigLoadError(
+                "'governance' is trusted global configuration and cannot be defined in repo "
+                "factory.yaml."
+            )
+        if data["governance"] is not None:
+            governance = _parse_governance(
+                config.governance,
+                data["governance"],
+                global_layer=global_layer,
+            )
     updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -1762,6 +1847,7 @@ def _apply_yaml_layer(
         acceptance=acceptance,
         operational_context=operational_context,
         budget=budget,
+        governance=governance,
     )
     if defer_stages:
         return updated_config, explicit_stages, override_patches

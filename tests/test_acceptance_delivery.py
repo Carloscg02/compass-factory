@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_orchestrator_git_sync import _git, _init_bare_and_clones, _make_config
+from test_orchestrator_git_sync import (
+    _git,
+    _init_bare_and_clones,
+    _make_config,
+    _NormalizedRemoteWorktreeManager,
+)
 from test_orchestrator_pr_delivery import FakeAgentRunner, FakePrDelivery
 
 from compass_factory.adapters.config_loader import CascadeConfigLoader
@@ -51,7 +56,7 @@ def _orchestrator(
     return (
         SddPipelineOrchestrator(
             store,
-            GitWorktreeManager(config.worktree_base_dir),
+            _NormalizedRemoteWorktreeManager(config.worktree_base_dir),
             registry,
             SubprocessChecker(),
             pr_delivery=delivery,

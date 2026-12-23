@@ -178,6 +178,20 @@ export interface BaseRedEvidence {
   error_excerpt: string | null;
 }
 
+export interface MergeGovernanceReceipt {
+  classification: string;
+  requires_human_merge_approval: boolean;
+  target_repo_identity: string;
+  candidate_head_sha: string | null;
+  candidate_digest: string | null;
+  pr_url: string | null;
+  triggered_reasons: string[];
+  identity_verified: boolean;
+  approved_by: string | null;
+  decision: string | null;
+  recorded_at: string;
+}
+
 export interface VerificationEvidence {
   missing_captures?: string[];
   candidate_digest?: string | null;
@@ -194,6 +208,7 @@ export interface VerificationEvidence {
   recorded_at: string;
   acceptance?: AcceptanceEvidence | null;
   base_red?: BaseRedEvidence | null;
+  merge_governance?: MergeGovernanceReceipt | null;
 }
 
 export interface TaskRecord {
@@ -406,6 +421,7 @@ export interface TaskDetailResponse {
   artifacts: ArtifactItem[];
   retry_diagnostics?: TaskRetryDiagnostics | null;
   approval_summary?: ApprovalSummary | null;
+  merge_governance?: MergeGovernanceReceipt | null;
 }
 
 export interface TaskListResponse {

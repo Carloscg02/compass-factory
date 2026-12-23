@@ -296,3 +296,41 @@ def test_verify_docker_rejects_invalid_and_insecure_values(
 
     with pytest.raises(ConfigLoadError):
         load_factory_config(repo)
+
+
+def test_verify_docker_container_paths_do_not_scan_host_filesystem(tmp_path: Path) -> None:
+    """Container target and artifacts_container_dir must not fail due to host directory size."""
+    large_host_dir = tmp_path / "host-web-node-modules"
+    large_host_dir.mkdir()
+    for idx in range(1030):
+        (large_host_dir / f"pkg_{idx}").write_text("ok", encoding="utf-8")
+
+    safe_source = tmp_path / "safe-source"
+    safe_source.mkdir()
+    (safe_source / "marker.txt").write_text("ok", encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "factory.yaml").write_text(
+        f"""
+verify_docker:
+  enabled: true
+  image: "compass-verify:1.0"
+  artifacts_container_dir: "{large_host_dir}"
+  extra_mounts:
+    - source: "{safe_source}"
+      target: "{large_host_dir}"
+      read_only: true
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_factory_config(repo)
+    assert cfg.verify_docker.artifacts_container_dir == str(large_host_dir)
+    assert cfg.verify_docker.extra_mounts == (
+        DockerMountSpec(
+            source=str(safe_source),
+            target=str(large_host_dir),
+            read_only=True,
+        ),
+    )

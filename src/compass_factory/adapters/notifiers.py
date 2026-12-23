@@ -126,6 +126,20 @@ class TelegramNotifier:
             summary_line = format_evidence_compact_summary(event.evidence)
             if summary_line not in msg:
                 lines.append(f"🧪 {summary_line}")
+        effective_sha = event.candidate_head_sha or (
+            event.evidence.merge_governance.candidate_head_sha
+            if event.evidence is not None and event.evidence.merge_governance is not None
+            else None
+        )
+        effective_gov = event.merge_governance_required or (
+            event.evidence is not None
+            and event.evidence.merge_governance is not None
+            and event.evidence.merge_governance.requires_human_merge_approval
+        )
+        if effective_gov or effective_sha:
+            rev_label = effective_sha[:12] if effective_sha else "sin revisión"
+            prefix = "🔒 Gobernanza protegida · rev" if effective_gov else "🔀 rev"
+            lines.append(f"{prefix}: {rev_label}")
         if event.pr_url:
             lines.append(f"🔗 {event.pr_url}")
         lines.append(f"🆔 {event.task_id} · 💰 ${event.total_cost_usd:.4f}")
@@ -174,10 +188,21 @@ class TelegramNotifier:
                     ),
                 )
                 if event.pr_url:
+                    effective_sha = event.candidate_head_sha or (
+                        event.evidence.merge_governance.candidate_head_sha
+                        if event.evidence is not None
+                        and event.evidence.merge_governance is not None
+                        else None
+                    )
+                    merge_cb = (
+                        f"approve_merge:{event.task_id}:{effective_sha[:12]}"
+                        if effective_sha
+                        else f"approve_merge:{event.task_id}"
+                    )
                     row1 = (
                         TelegramInlineButton(
                             text="🚀 Aprobar y mergear",
-                            callback_data=f"approve_merge:{event.task_id}",
+                            callback_data=merge_cb,
                         ),
                         TelegramInlineButton(
                             text="⏸️ Solo PR",

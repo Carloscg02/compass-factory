@@ -628,6 +628,9 @@ class TelegramBotService:
         *,
         note: str | None = None,
         merge: bool | None = None,
+        approved_by: str | None = None,
+        expected_revision: str | None = None,
+        allow_revision_prefix: bool = False,
     ) -> tuple[TaskRecord, str]:
         """Approve a task, sync linked backlog state if complete, and format reply."""
         before_delivery_count = sum(
@@ -636,7 +639,15 @@ class TelegramBotService:
             if run.runner == "pr_delivery" and run.summary
         )
         cfg = self._resolve_task_config(task_id)
-        updated = self._orchestrator.approve_task(task_id, note=note, config=cfg, merge=merge)
+        updated = self._orchestrator.approve_task(
+            task_id,
+            note=note,
+            config=cfg,
+            merge=merge,
+            approved_by=approved_by,
+            expected_revision=expected_revision,
+            allow_revision_prefix=allow_revision_prefix,
+        )
         if updated.status == TaskStatus.COMPLETED and hasattr(self._store, "list_backlog_items"):
             BacklogService(store=self._store, orchestrator=self._orchestrator).sync_task_status(
                 updated.task_id
@@ -656,31 +667,56 @@ class TelegramBotService:
             msg += f"\nDelivery: {delivery_runs[-1].summary}"
         return updated, msg
 
-    def _cmd_approve(self, arg: str, *, default_merge: bool | None = None) -> str:
+    def _cmd_approve(
+        self,
+        arg: str,
+        *,
+        default_merge: bool | None = None,
+        chat_id: int | None = None,
+    ) -> str:
         stripped = arg.strip()
         if not stripped:
             usage = (
-                "/approve_merge <task_id> [note]"
+                "/approve_merge <task_id> [--revision <sha>] [note]"
                 if default_merge is True
-                else "/approve <task_id> [--merge|--no-merge] [note]"
+                else "/approve <task_id> [--merge|--no-merge] [--revision <sha>] [note]"
             )
             raise ValueError(f"Usage: {usage}")
         parts = stripped.split(None, 1)
         task_id = parts[0]
         rest = parts[1].strip() if len(parts) > 1 else ""
         merge = default_merge
-        if rest:
+        expected_revision: str | None = None
+        while rest:
             opt_parts = rest.split(None, 1)
-            if opt_parts[0] == "--merge":
+            token = opt_parts[0]
+            remaining = opt_parts[1].strip() if len(opt_parts) > 1 else ""
+            if token == "--merge":
                 merge = True
-                rest = opt_parts[1].strip() if len(opt_parts) > 1 else ""
-            elif opt_parts[0] == "--no-merge":
+                rest = remaining
+            elif token == "--no-merge":
                 if default_merge is True:
                     raise ValueError("--no-merge cannot be combined with /approve_merge.")
                 merge = False
-                rest = opt_parts[1].strip() if len(opt_parts) > 1 else ""
+                rest = remaining
+            elif token == "--revision":
+                rev_parts = remaining.split(None, 1)
+                if not rev_parts or not rev_parts[0].strip():
+                    raise ValueError("--revision requires a commit SHA value.")
+                expected_revision = rev_parts[0].strip()
+                rest = rev_parts[1].strip() if len(rev_parts) > 1 else ""
+            else:
+                break
         note = rest or None
-        _, msg = self._complete_approval(task_id, note=note, merge=merge)
+        actor = f"telegram:{chat_id}" if chat_id is not None else "telegram:operator"
+        _, msg = self._complete_approval(
+            task_id,
+            note=note,
+            merge=merge,
+            approved_by=actor,
+            expected_revision=expected_revision,
+            allow_revision_prefix=bool(expected_revision and len(expected_revision) < 40),
+        )
         return msg
 
     def _cmd_feedback(self, arg: str) -> str:
@@ -810,9 +846,9 @@ class TelegramBotService:
         if cmd == "/discard":
             return self._cmd_discard(chat_id), _NO_KEYBOARD
         if cmd == "/approve":
-            return self._cmd_approve(arg), _NO_KEYBOARD
+            return self._cmd_approve(arg, chat_id=chat_id), _NO_KEYBOARD
         if cmd == "/approve_merge":
-            return self._cmd_approve(arg, default_merge=True), _NO_KEYBOARD
+            return self._cmd_approve(arg, default_merge=True, chat_id=chat_id), _NO_KEYBOARD
         if cmd == "/decide":
             return self._cmd_decide(arg), _NO_KEYBOARD
         if cmd == "/feedback":
@@ -999,16 +1035,28 @@ class TelegramBotService:
             )
             return
         if action in {"approve", "approve_merge", "approve_only"}:
+            expected_revision: str | None = None
+            target_task_id = task_id
+            if action == "approve_merge" and ":" in task_id:
+                sub = task_id.split(":", 1)
+                target_task_id = sub[0].strip()
+                expected_revision = sub[1].strip() or None
             merge_flag = (
                 True if action == "approve_merge" else False if action == "approve_only" else None
             )
-            _updated, msg = self._complete_approval(task_id, merge=merge_flag)
+            _updated, msg = self._complete_approval(
+                target_task_id,
+                merge=merge_flag,
+                approved_by=f"telegram:{update.chat_id}",
+                expected_revision=expected_revision,
+                allow_revision_prefix=bool(expected_revision),
+            )
             ack = (
-                f"Approved & merging {task_id}"
+                f"Approved & merging {target_task_id}"
                 if action == "approve_merge"
-                else f"Approved (PR only) {task_id}"
+                else f"Approved (PR only) {target_task_id}"
                 if action == "approve_only"
-                else f"Approved {task_id}"
+                else f"Approved {target_task_id}"
             )
             self._safe_answer_callback(callback_id, ack)
             self._client.send_message(update.chat_id, msg)

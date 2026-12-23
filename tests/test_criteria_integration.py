@@ -60,6 +60,7 @@ class _RecordingPrDelivery:
         draft: bool,
         auto_merge: bool,
         existing_pr_url: str | None = None,
+        **_governance: object,
     ) -> PrDeliveryResult:
         self.calls.append(
             {
@@ -267,6 +268,11 @@ def test_discovery_injects_active_invariants_with_zero_extra_llm_calls(tmp_path:
 def test_sdd_pipeline_refines_propagates_and_checks_auto_merge(tmp_path: Path) -> None:
     repo = tmp_path / "repo_auto"
     _init_git_repo(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://example.invalid/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
     acceptance = AcceptanceConfig(
         mode="shadow",
         scenarios=(
@@ -373,6 +379,11 @@ def test_sdd_pipeline_refines_propagates_and_checks_auto_merge(tmp_path: Path) -
 def test_sdd_vetoes_auto_merge_when_essential_manual_only_remains(tmp_path: Path) -> None:
     repo = tmp_path / "repo_veto"
     _init_git_repo(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://example.invalid/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
     config = _make_config(
         tmp_path / "veto",
         repo,
@@ -552,6 +563,11 @@ def test_sdd_clean_auditor_after_request_changes_and_validation_issue_veto(tmp_p
     # 1) Clean re-audit isolation after REQUEST_CHANGES + repair + validation_issues veto
     repo = tmp_path / "repo_reaudit"
     _init_git_repo(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://example.invalid/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
     config = _make_config(
         tmp_path / "reaudit",
         repo,

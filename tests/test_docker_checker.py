@@ -150,6 +150,8 @@ def test_docker_checker_hardened_flags_worktree_artifacts_and_filtering(
 
     staging_dir = tmp_path / "artifacts-staging"
     staging_dir.mkdir()
+    node_modules_cache = tmp_path / "web-node-modules"
+    node_modules_cache.mkdir()
 
     for secret_key in SECRET_ENV_DENYLIST:
         monkeypatch.setenv(secret_key, f"secret-{secret_key}")
@@ -201,7 +203,7 @@ def test_docker_checker_hardened_flags_worktree_artifacts_and_filtering(
             DockerMountSpec(source="/opt/app/.env.prod", target="/mnt/env"),
             DockerMountSpec(source="relative/src", target="/mnt/rel"),
             DockerMountSpec(
-                source="/opt/web-node-modules",
+                source=str(node_modules_cache),
                 target="/opt/web-node-modules",
                 read_only=True,
             ),
@@ -245,7 +247,7 @@ def test_docker_checker_hardened_flags_worktree_artifacts_and_filtering(
     assert f"{workspace}:/workspace:rw" in mount_args
     assert f"{main_git.resolve()}:{main_git.resolve()}:ro" in mount_args
     assert f"{staging_dir}:/compass-artifacts:rw" in mount_args
-    assert "/opt/web-node-modules:/opt/web-node-modules:ro" in mount_args
+    assert f"{node_modules_cache}:/opt/web-node-modules:ro" in mount_args
     assert all("/opt/session" not in m for m in mount_args)
     assert all("docker.sock" not in m and ".env" not in m for m in mount_args)
     assert all("relative/src" not in m for m in mount_args)
@@ -340,3 +342,85 @@ def test_docker_checker_timeout_cleanup_and_failure_summary(
     assert rm_cmd == ["docker", "rm", "-f", container_name]
     assert calls[1]["timeout_sec"] == 9
     assert calls[1]["env_overrides"] == {"DOCKER_HOST": "unix:///run/user/1002/docker.sock"}
+
+
+def test_docker_checker_artifacts_container_dir_does_not_scan_host_fs(tmp_path: Path) -> None:
+    """Container target artifacts_container_dir must not be rejected due to host fs contents."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    large_host_dir = tmp_path / "host-artifacts-dir"
+    large_host_dir.mkdir()
+    for idx in range(1030):
+        (large_host_dir / f"entry_{idx}").write_text("ok", encoding="utf-8")
+
+    checker = DockerChecker()
+    cfg = VerifyDockerConfig(
+        enabled=True,
+        image="verify:test",
+        artifacts_container_dir=str(large_host_dir),
+    )
+    cmd = checker.build_docker_command(
+        workspace_dir=workspace,
+        resolved_cmd="pytest",
+        container_name="test-artifacts",
+        config=cfg,
+        extra_env={"COMPASS_ARTIFACTS_DIR": str(staging)},
+    )
+    assert f"{staging}:{large_host_dir}:rw" in cmd
+    assert f"COMPASS_ARTIFACTS_DIR={large_host_dir}" in cmd
+
+
+def test_real_git_worktree_mount_survives_large_object_store(tmp_path: Path) -> None:
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+        check=True,
+    )
+    workspace = tmp_path / "worktree"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(workspace)], check=True
+    )
+    objects = repo / ".git" / "objects" / "ab"
+    objects.mkdir(exist_ok=True)
+    for index in range(1100):
+        (objects / f"{index:038x}").write_bytes(b"synthetic object")
+
+    checker = DockerChecker()
+    config = VerifyDockerConfig(enabled=True)
+    cmd = checker.build_docker_command(workspace, "git status", "test", config)
+    common = (repo / ".git").resolve()
+    assert f"{common}:{common}:ro" in cmd
+
+    (common / ".git-credentials").write_text("synthetic", encoding="utf-8")
+    cmd = checker.build_docker_command(workspace, "git status", "test", config)
+    assert f"{common}:{common}:ro" not in cmd
+
+
+@pytest.mark.parametrize(
+    "secret", [".git-credentials", ".netrc", ".ssh/key", ".config/gh/hosts.yml"]
+)
+def test_workspace_mount_rejects_credential_stores(tmp_path: Path, secret: str) -> None:
+    path = tmp_path / "nested" / secret
+    path.parent.mkdir(parents=True)
+    path.write_text("synthetic", encoding="utf-8")
+    with pytest.raises(ValueError, match="workspace"):
+        DockerChecker().build_docker_command(tmp_path, "git status", "test", VerifyDockerConfig())

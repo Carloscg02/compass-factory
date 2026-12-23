@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -10,12 +11,20 @@ import signal
 import stat
 import subprocess
 import tempfile
+import tomllib
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from compass_factory.adapters.file_digest import cached_digest
+from compass_factory.adapters.runner_common import sanitize_subprocess_env
 from compass_factory.core.acceptance_gate import digest_entries
+from compass_factory.core.merge_governance import (
+    PROTECTED_PACKAGE_MARKERS,
+    extract_pr_repo_slug,
+    normalize_package_marker,
+    normalize_repo_remote,
+)
 from compass_factory.core.models import (
     FastForwardSyncResult,
     FastForwardSyncStatus,
@@ -24,6 +33,7 @@ from compass_factory.core.models import (
     MergeSyncResult,
     MergeSyncStatus,
     RecentCommitsResult,
+    RepoIdentity,
     WorktreeInfo,
     WorktreeInspection,
     WorktreeSnapshot,
@@ -142,11 +152,13 @@ def _ensure_git_repo(repo_path: Path) -> Path:
 
 
 def _run_setup_command(setup_cmd: str, cwd: Path, timeout_sec: int) -> None:
-    """Execute setup_cmd in cwd with process-group cleanup on timeout."""
+    """Execute setup_cmd in cwd with sanitized env and process-group cleanup on timeout."""
+    env = sanitize_subprocess_env(os.environ.copy(), isolate_gh_config=True)
     proc = subprocess.Popen(
         setup_cmd,
         shell=True,
         cwd=cwd,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -249,7 +261,7 @@ def inspect_worktree_diff(
     """Inspect tracked diff against base_ref plus untracked non-ignored files."""
     resolved_wt = _ensure_git_repo(worktree_path)
 
-    diff_proc = _run_git(resolved_wt, ["diff", "--numstat", "--no-renames", base_ref])
+    diff_proc = _run_git(resolved_wt, ["diff", "--numstat", "-z", "--no-renames", base_ref])
     if diff_proc.returncode != 0:
         detail = diff_proc.stderr.strip() or diff_proc.stdout.strip()
         raise WorktreeError(f"Failed to inspect git diff against {base_ref}: {detail}")
@@ -258,10 +270,10 @@ def inspect_worktree_diff(
     added_lines = 0
     deleted_lines = 0
 
-    for line in diff_proc.stdout.splitlines():
-        if not line.strip():
+    for entry in diff_proc.stdout.split("\0"):
+        if not entry:
             continue
-        parts = line.split("\t", 2)
+        parts = entry.split("\t", 2)
         if len(parts) != 3:
             continue
         raw_add, raw_del, rel_path = parts
@@ -1664,3 +1676,256 @@ class GitWorktreeManager:
             else None
         )
         return full_sha, commit_url
+
+    def inspect_repo_identity(
+        self,
+        repo_path: Path,
+        worktree_path: Path | None = None,
+        remote: str = "origin",
+        existing_pr_url: str | None = None,
+    ) -> RepoIdentity:
+        """Resolve canonical repository/worktree identity and markers without mutating Git."""
+        issues: list[str] = []
+        raw_repo_str = str(repo_path)
+        try:
+            resolved_repo = repo_path.resolve()
+        except OSError:
+            return RepoIdentity(
+                repo_path=raw_repo_str,
+                worktree_path=str(worktree_path) if worktree_path else None,
+                remote_name=remote,
+                pr_url_remote=extract_pr_repo_slug(existing_pr_url),
+                identity_issues=("unresolvable_repo_path",),
+            )
+
+        if not resolved_repo.is_dir():
+            return RepoIdentity(
+                repo_path=str(resolved_repo),
+                worktree_path=str(worktree_path) if worktree_path else None,
+                remote_name=remote,
+                pr_url_remote=extract_pr_repo_slug(existing_pr_url),
+                identity_issues=("repo_path_missing",),
+            )
+
+        git_common_dir = _resolve_git_common_dir_path(resolved_repo)
+        if git_common_dir is None:
+            issues.append("missing_git_common_dir")
+
+        worktree_common_dir: str | None = None
+        resolved_wt: Path | None = None
+        if worktree_path is not None:
+            try:
+                resolved_wt = worktree_path.resolve()
+            except OSError:
+                issues.append("unresolvable_worktree_path")
+            else:
+                if not resolved_wt.is_dir():
+                    issues.append("worktree_path_missing")
+                else:
+                    wt_common = _resolve_git_common_dir_path(resolved_wt)
+                    if wt_common is None:
+                        issues.append("missing_worktree_common_dir")
+                    else:
+                        worktree_common_dir = wt_common
+                        if git_common_dir and wt_common != git_common_dir:
+                            issues.append("worktree_repo_mismatch")
+
+        remote_url: str | None = None
+        normalized_remote: str | None = None
+        if git_common_dir is not None:
+            fetch_proc = _run_git(resolved_repo, ["remote", "get-url", "--all", remote])
+            push_proc = _run_git(
+                resolved_repo, ["remote", "get-url", "--push", "--all", remote]
+            )
+            fetch_urls = (
+                [line.strip() for line in fetch_proc.stdout.splitlines() if line.strip()]
+                if fetch_proc.returncode == 0
+                else []
+            )
+            push_urls = (
+                [line.strip() for line in push_proc.stdout.splitlines() if line.strip()]
+                if push_proc.returncode == 0
+                else []
+            )
+            combined_urls = list(dict.fromkeys([*fetch_urls, *push_urls]))
+            if combined_urls:
+                norm_set = {normalize_repo_remote(u) for u in combined_urls}
+                fetch_norms = {normalize_repo_remote(u) for u in fetch_urls}
+                push_norms = {normalize_repo_remote(u) for u in push_urls}
+                if len(norm_set) > 1:
+                    remote_url = "; ".join(combined_urls)
+                    normalized_remote = None
+                    issues.append("ambiguous_remote_url")
+                    if fetch_norms and push_norms and fetch_norms != push_norms:
+                        issues.append("push_remote_mismatch")
+                elif None in norm_set:
+                    remote_url = combined_urls[0] if len(combined_urls) == 1 else "; ".join(
+                        combined_urls
+                    )
+                    normalized_remote = None
+                    issues.append("unnormalizable_remote")
+                else:
+                    remote_url = combined_urls[0]
+                    normalized_remote = next(iter(norm_set))
+
+        pr_url_remote = extract_pr_repo_slug(existing_pr_url)
+        if pr_url_remote and normalized_remote and pr_url_remote != normalized_remote:
+            issues.append("pr_url_remote_mismatch")
+
+        head_target = (
+            resolved_wt if (resolved_wt is not None and resolved_wt.is_dir()) else resolved_repo
+        )
+        head_sha: str | None = None
+        is_dirty = False
+        if _resolve_git_common_dir_path(head_target) is not None:
+            sha_proc = _run_git(head_target, ["rev-parse", "HEAD"])
+            if sha_proc.returncode == 0:
+                candidate_sha = sha_proc.stdout.strip()
+                if candidate_sha:
+                    head_sha = candidate_sha
+            status_proc = _run_git(head_target, ["status", "--porcelain"])
+            if status_proc.returncode == 0:
+                is_dirty = bool(status_proc.stdout.strip())
+
+        markers = _detect_package_markers(head_target)
+        if not markers and resolved_repo != head_target:
+            markers = _detect_package_markers(resolved_repo)
+
+        runtime_common = _detect_runtime_repo_common_dir()
+        runtime_match = bool(
+            runtime_common is not None
+            and git_common_dir is not None
+            and runtime_common == git_common_dir
+        )
+
+        return RepoIdentity(
+            repo_path=str(resolved_repo),
+            worktree_path=str(resolved_wt) if resolved_wt is not None else None,
+            git_common_dir=git_common_dir,
+            worktree_common_dir=worktree_common_dir,
+            remote_name=remote,
+            remote_url=remote_url,
+            normalized_remote=normalized_remote,
+            pr_url_remote=pr_url_remote,
+            head_sha=head_sha,
+            is_dirty=is_dirty,
+            package_markers=markers,
+            runtime_repo_match=runtime_match,
+            identity_issues=tuple(dict.fromkeys(issues)),
+        )
+
+    def resolve_protected_repo_paths(self, entries: Sequence[str]) -> tuple[str, ...]:
+        """Resolve local protected_repos entries following symlinks and Git common dirs."""
+        return resolve_protected_repo_paths(entries)
+
+
+def _resolve_git_common_dir_path(target_dir: Path) -> str | None:
+    """Resolve canonical git common dir for target_dir."""
+    proc = _run_git(target_dir, ["rev-parse", "--git-common-dir"])
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.strip()
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = target_dir / candidate
+    try:
+        return str(candidate.resolve())
+    except OSError:
+        return str(candidate)
+
+
+def _detect_package_markers(repo_dir: Path) -> tuple[str, ...]:
+    """Read package name markers from pyproject.toml or package.json without executing code."""
+    markers: list[str] = []
+    pyproject = repo_dir / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            data = {}
+        project_tbl = data.get("project") if isinstance(data, dict) else None
+        if isinstance(project_tbl, dict):
+            raw_name = project_tbl.get("name")
+            norm_name = normalize_package_marker(raw_name if isinstance(raw_name, str) else None)
+            if norm_name in PROTECTED_PACKAGE_MARKERS and norm_name not in markers:
+                markers.append(norm_name)
+
+    package_json = repo_dir / "package.json"
+    if package_json.is_file():
+        try:
+            data = json.loads(package_json.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        if isinstance(data, dict):
+            raw_name = data.get("name")
+            if isinstance(raw_name, str):
+                short = raw_name.rsplit("/", 1)[-1]
+                norm_name = normalize_package_marker(short)
+                if norm_name in PROTECTED_PACKAGE_MARKERS and norm_name not in markers:
+                    markers.append(norm_name)
+    return tuple(markers)
+
+
+def _detect_runtime_repo_common_dir() -> str | None:
+    """Return canonical git common dir of the running compass_factory package if in a repo."""
+    try:
+        pkg_root = Path(__file__).resolve().parents[2]
+    except (IndexError, OSError):
+        return None
+    if not pkg_root.is_dir():
+        return None
+    return _resolve_git_common_dir_path(pkg_root)
+
+
+def _collect_repo_remote_slugs(repo_dir: Path) -> tuple[str, ...]:
+    """Return normalized fetch/push remote slugs configured on a local protected repo."""
+    if _resolve_git_common_dir_path(repo_dir) is None:
+        return ()
+    remotes_proc = _run_git(repo_dir, ["remote"])
+    if remotes_proc.returncode != 0:
+        return ()
+    slugs: list[str] = []
+    seen: set[str] = set()
+    for remote_name in remotes_proc.stdout.splitlines():
+        name = remote_name.strip()
+        if not name:
+            continue
+        for args in (
+            ["remote", "get-url", "--all", name],
+            ["remote", "get-url", "--push", "--all", name],
+        ):
+            proc = _run_git(repo_dir, args)
+            if proc.returncode != 0:
+                continue
+            for raw_url in proc.stdout.splitlines():
+                slug = normalize_repo_remote(raw_url.strip())
+                if slug and slug not in seen:
+                    seen.add(slug)
+                    slugs.append(slug)
+    return tuple(slugs)
+
+
+def resolve_protected_repo_paths(entries: Sequence[str]) -> tuple[str, ...]:
+    """Resolve local path entries in governance.protected_repos (paths, common dirs, remotes)."""
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for raw in entries:
+        cleaned = raw.strip()
+        if not cleaned or normalize_repo_remote(cleaned) is not None:
+            continue
+        candidate = Path(cleaned)
+        try:
+            real_path = candidate.resolve()
+        except OSError:
+            real_path = candidate
+        for token in (
+            str(real_path),
+            _resolve_git_common_dir_path(real_path),
+            *_collect_repo_remote_slugs(real_path),
+        ):
+            if token and token not in seen:
+                seen.add(token)
+                resolved.append(token)
+    return tuple(resolved)

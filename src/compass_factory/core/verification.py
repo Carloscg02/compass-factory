@@ -23,6 +23,7 @@ from compass_factory.core.models import (
     CriteriaContract,
     EvidenceArtifact,
     FileDiffDetail,
+    MergeGovernanceReceipt,
     OperationalContextReceipt,
     RiskLevel,
     StepRunRecord,
@@ -199,6 +200,7 @@ def build_verification_evidence(
     operational_context: OperationalContextReceipt | None = None,
     criteria: CriteriaContract | None = None,
     base_red: BaseRedReceipt | None = None,
+    merge_governance: MergeGovernanceReceipt | None = None,
 ) -> VerificationEvidence:
     """Construct a VerificationEvidence record from check outcomes and tampering analysis."""
     normalized_checks: list[CheckEvidenceItem] = []
@@ -231,6 +233,7 @@ def build_verification_evidence(
         operational_context=operational_context,
         criteria=criteria,
         base_red=base_red,
+        merge_governance=merge_governance,
     )
 
 
@@ -323,6 +326,21 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
             "duration_sec": br.duration_sec,
             "reason": br.reason,
             "error_excerpt": br.error_excerpt,
+        }
+    if evidence.merge_governance is not None:
+        mg = evidence.merge_governance
+        result["merge_governance"] = {
+            "classification": mg.classification,
+            "requires_human_merge_approval": mg.requires_human_merge_approval,
+            "target_repo_identity": mg.target_repo_identity,
+            "candidate_head_sha": mg.candidate_head_sha,
+            "candidate_digest": mg.candidate_digest,
+            "pr_url": mg.pr_url,
+            "triggered_reasons": list(mg.triggered_reasons),
+            "identity_verified": mg.identity_verified,
+            "approved_by": mg.approved_by,
+            "decision": mg.decision,
+            "recorded_at": mg.recorded_at,
         }
     return result
 
@@ -477,6 +495,37 @@ def _deserialize_base_red(raw: Any) -> BaseRedReceipt | None:
     )
 
 
+def _deserialize_merge_governance(raw: Any) -> MergeGovernanceReceipt | None:
+    if not isinstance(raw, dict):
+        return None
+    classification = _safe_str(raw.get("classification")).strip()
+    if not classification:
+        return None
+    raw_head = raw.get("candidate_head_sha")
+    head_sha = str(raw_head) if isinstance(raw_head, str) and raw_head.strip() else None
+    raw_digest = raw.get("candidate_digest")
+    digest = str(raw_digest) if isinstance(raw_digest, str) and raw_digest.strip() else None
+    raw_pr = raw.get("pr_url")
+    pr_url = str(raw_pr) if isinstance(raw_pr, str) and raw_pr.strip() else None
+    raw_actor = raw.get("approved_by")
+    approved_by = str(raw_actor) if isinstance(raw_actor, str) and raw_actor.strip() else None
+    raw_decision = raw.get("decision")
+    decision = str(raw_decision) if isinstance(raw_decision, str) and raw_decision.strip() else None
+    return MergeGovernanceReceipt(
+        classification=classification,
+        requires_human_merge_approval=bool(raw.get("requires_human_merge_approval", True)),
+        target_repo_identity=_safe_str(raw.get("target_repo_identity")),
+        candidate_head_sha=head_sha,
+        candidate_digest=digest,
+        pr_url=pr_url,
+        triggered_reasons=_as_str_tuple(raw.get("triggered_reasons")),
+        identity_verified=bool(raw.get("identity_verified", True)),
+        approved_by=approved_by,
+        decision=decision,
+        recorded_at=_safe_str(raw.get("recorded_at")),
+    )
+
+
 def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvidence | None:
     """Deserialize VerificationEvidence from JSON, returning None on missing or corrupt input."""
     if raw_json is None or not raw_json.strip():
@@ -573,6 +622,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         operational_context=_deserialize_operational_context(data.get("operational_context")),
         criteria=_deserialize_criteria_contract(data.get("criteria")),
         base_red=_deserialize_base_red(data.get("base_red")),
+        merge_governance=_deserialize_merge_governance(data.get("merge_governance")),
     )
 
 
@@ -794,6 +844,24 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
         if contract.auto_merge_veto_reason:
             lines.append(f"- **Auto-Merge Veto**: `{contract.auto_merge_veto_reason}`")
 
+    if evidence.merge_governance is not None:
+        mg = evidence.merge_governance
+        lines.extend(["", "### Merge Governance", ""])
+        lines.append(f"- **Classification**: `{mg.classification}`")
+        lines.append(f"- **Repository Identity**: `{mg.target_repo_identity}`")
+        if mg.candidate_head_sha:
+            lines.append(f"- **Candidate HEAD SHA**: `{mg.candidate_head_sha}`")
+        lines.append(
+            f"- **Human Merge Authorization Required**: `{mg.requires_human_merge_approval}`"
+        )
+        if mg.approved_by:
+            lines.append(f"- **Approved By**: `{mg.approved_by}`")
+        if mg.decision:
+            lines.append(f"- **Decision**: `{mg.decision}`")
+        if mg.triggered_reasons:
+            reasons_md = ", ".join(f"`{r}`" for r in mg.triggered_reasons)
+            lines.append(f"- **Reasons**: {reasons_md}")
+
     return "\n".join(lines)
 
 
@@ -852,6 +920,10 @@ def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> st
         parts.append(crit_part)
     if evidence.base_red is not None:
         parts.append(f"base_red={evidence.base_red.status.value}")
+    if evidence.merge_governance is not None:
+        mg = evidence.merge_governance
+        sha_short = f"@{mg.candidate_head_sha[:12]}" if mg.candidate_head_sha else ""
+        parts.append(f"governance={mg.classification}{sha_short}")
     return " | ".join(parts)
 
 
@@ -1083,6 +1155,43 @@ def explain_risk_rule(rule: str) -> ExplainedRiskRule:
             code=raw,
             label="Contrato de criterios",
             explanation="El contrato de criterios tiene incidencias pendientes de revisión humana.",
+        )
+
+    if raw.startswith("governance:protected_repo:"):
+        target = raw[len("governance:protected_repo:") :].strip() or raw
+        return ExplainedRiskRule(
+            code=raw,
+            label="Repositorio protegido",
+            explanation=(
+                f"El repositorio ({target}) es de fábrica o arnés; exige autorización humana "
+                "explícita para esta revisión antes de fusionar."
+            ),
+        )
+
+    if raw.startswith("governance:protected_surface:"):
+        rest = raw[len("governance:protected_surface:") :]
+        parts = rest.split(":", 1)
+        if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+            expl = (
+                f"Modifica la superficie de gobernanza {parts[1].strip()} "
+                f"(regla {parts[0].strip()}); exige autorización humana explícita para fusionar."
+            )
+        else:
+            expl = (
+                f"Modifica la superficie de gobernanza {rest}; exige autorización humana "
+                "explícita para fusionar."
+            )
+        return ExplainedRiskRule(code=raw, label="Superficie de gobernanza", explanation=expl)
+
+    if raw.startswith("governance:uncertain_identity:"):
+        reason = raw[len("governance:uncertain_identity:") :].strip() or "unknown"
+        return ExplainedRiskRule(
+            code=raw,
+            label="Identidad incierta",
+            explanation=(
+                f"No se pudo verificar con certeza la identidad del destino ({reason}); "
+                "auto-merge y fusión quedan bloqueados de forma segura."
+            ),
         )
 
     return ExplainedRiskRule(

@@ -89,7 +89,11 @@ describe("AttentionBlock", () => {
     await user.click(mergeBtn);
 
     await waitFor(() => expect(capturedBodies).toHaveLength(1));
-    expect(capturedBodies[0]).toEqual({ note: "Merge now", merge: true });
+    expect(capturedBodies[0]).toEqual({
+      note: "Merge now",
+      merge: true,
+      expected_pr_url: "https://github.com/org/repo/pull/42",
+    });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.backlogRoot });
 
     await user.click(soloBtn);
@@ -755,5 +759,102 @@ describe("AttentionBlock", () => {
     phase = "recovered";
     await user.click(screen.getByRole("button", { name: "Reintentar" }));
     expect(await screen.findByText("Nuevo candidato verificado tras reintento.")).toBeVisible();
+  });
+
+  it("shows merge governance notice, sends expected_revision/expected_pr_url, keeps Solo aprobar non-merging, and recovers from 409", async () => {
+    const user = userEvent.setup();
+    const headSha = "deadbeefcafebabe1234567890abcdef12345678";
+    const prUrl = "https://github.com/org/compass-factory/pull/32";
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    let forceConflict = true;
+
+    server.use(
+      http.get(`/api/tasks/${BASE_TASK.task_id}`, () =>
+        HttpResponse.json({
+          ...BASE_DETAIL,
+          evidence_stale: false,
+          task: { ...BASE_TASK, current_stage: "risk_gate", pr_url: prUrl },
+          merge_governance: {
+            classification: "protected_repo",
+            requires_human_merge_approval: true,
+            target_repo_identity: "github.com/org/compass-factory",
+            candidate_head_sha: headSha,
+            candidate_digest: "ab".repeat(32),
+            pr_url: prUrl,
+            triggered_reasons: ["governance:protected_repo:github.com/org/compass-factory"],
+            identity_verified: true,
+            approved_by: null,
+            decision: "blocked",
+            recorded_at: "2026-12-22T12:00:00+00:00",
+          },
+        }),
+      ),
+      http.post(`/api/tasks/${BASE_TASK.task_id}/approve`, async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        capturedBodies.push(body);
+        if (forceConflict && body.merge === true) {
+          forceConflict = false;
+          return HttpResponse.json(
+            { detail: "Merge authorization invalidated: revision changed." },
+            { status: 409 },
+          );
+        }
+        return HttpResponse.json({
+          ...BASE_DETAIL,
+          task: { ...BASE_TASK, status: "COMPLETED", pr_url: prUrl },
+        });
+      }),
+    );
+
+    renderAttention({ current_stage: "risk_gate", pr_url: prUrl });
+
+    expect(await screen.findByText("Repositorio protegido (fábrica/arnés)")).toBeVisible();
+    expect(screen.getByText("deadbeefcafe")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Aprobar y mergear" }));
+    await waitFor(() => expect(capturedBodies).toHaveLength(1));
+    expect(capturedBodies[0]).toEqual({
+      merge: true,
+      expected_revision: headSha,
+      expected_pr_url: prUrl,
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("revision changed");
+    expect(screen.getByRole("button", { name: "Recargar revisión" })).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Recargar revisión" }));
+    await user.click(screen.getByRole("button", { name: "Solo aprobar" }));
+    await waitFor(() => expect(capturedBodies).toHaveLength(2));
+    expect(capturedBodies[1]).toEqual({ merge: false });
+  });
+
+  it("blocks Aprobar y mergear when repository identity is unverified", async () => {
+    const prUrl = "https://github.com/org/unknown/pull/7";
+    server.use(
+      http.get(`/api/tasks/${BASE_TASK.task_id}`, () =>
+        HttpResponse.json({
+          ...BASE_DETAIL,
+          evidence_stale: false,
+          task: { ...BASE_TASK, current_stage: "risk_gate", pr_url: prUrl },
+          merge_governance: {
+            classification: "uncertain_identity",
+            requires_human_merge_approval: true,
+            target_repo_identity: "unknown",
+            candidate_head_sha: null,
+            candidate_digest: null,
+            pr_url: prUrl,
+            triggered_reasons: ["governance:uncertain_identity:pr_url_remote_mismatch"],
+            identity_verified: false,
+            approved_by: null,
+            decision: "blocked",
+            recorded_at: "2026-12-22T12:00:00+00:00",
+          },
+        }),
+      ),
+    );
+
+    renderAttention({ current_stage: "risk_gate", pr_url: prUrl });
+    expect(await screen.findByText("Identidad del repositorio no verificada")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Aprobar y mergear" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Solo aprobar" })).toBeEnabled();
   });
 });

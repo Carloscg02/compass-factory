@@ -1,9 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
+import { ApiError } from "@/api/client";
 import { artifactUrl } from "@/api/endpoints";
+import { queryKeys } from "@/api/keys";
 import type {
   ApprovalSummary,
   ArtifactItem,
+  MergeGovernanceReceipt,
   TaskDetailResponse,
   TaskRecord,
   VerificationEvidence,
@@ -87,6 +91,74 @@ function auditTone(status: string): SignalTone {
   if (status === "changes_requested") return "fail";
   if (status === "escalated") return "attention";
   return "idle";
+}
+
+function governanceLabel(receipt: MergeGovernanceReceipt): string {
+  if (!receipt.identity_verified || receipt.classification === "uncertain_identity") {
+    return "Identidad del repositorio no verificada";
+  }
+  if (receipt.classification === "protected_repo") {
+    return "Repositorio protegido (fábrica/arnés)";
+  }
+  if (receipt.classification === "protected_surface") {
+    return "Superficie de gobernanza protegida";
+  }
+  return "Gobernanza verificada";
+}
+
+function governanceTone(receipt: MergeGovernanceReceipt): SignalTone {
+  if (!receipt.identity_verified || receipt.classification === "uncertain_identity") {
+    return "fail";
+  }
+  if (receipt.requires_human_merge_approval) {
+    return "attention";
+  }
+  return "pass";
+}
+
+function MergeGovernanceNotice({ receipt }: { receipt: MergeGovernanceReceipt }) {
+  const shortSha = receipt.candidate_head_sha
+    ? receipt.candidate_head_sha.slice(0, 12)
+    : null;
+  const tone = governanceTone(receipt);
+  return (
+    <div
+      aria-label="Gobernanza de fusión"
+      className="border-b border-border-subtle px-4 py-2.5 lg:px-6"
+    >
+      <p className="font-mono text-meta uppercase text-text-muted">Gobernanza de fusión</p>
+      <div className="mt-1 flex min-w-0 items-center gap-2">
+        <SignalGlyph tone={tone} className="shrink-0" />
+        <p className="text-dense font-medium text-text-primary">{governanceLabel(receipt)}</p>
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-text-secondary">
+        <span>
+          Revisión candidata:{" "}
+          <span
+            className="font-mono text-text-primary"
+            title={receipt.candidate_head_sha ?? undefined}
+          >
+            {shortSha ?? "sin confirmar"}
+          </span>
+        </span>
+        {receipt.target_repo_identity && (
+          <>
+            <MetaSep />
+            <span className="font-mono wrap-anywhere text-text-muted">
+              {receipt.target_repo_identity}
+            </span>
+          </>
+        )}
+      </div>
+      {receipt.requires_human_merge_approval && (
+        <p className="mt-1 text-meta text-text-secondary">
+          {!receipt.identity_verified
+            ? "Fusión bloqueada hasta verificar la identidad del destino."
+            : "Exige aprobación humana expresa para esta revisión; «Solo aprobar» no fusiona."}
+        </p>
+      )}
+    </div>
+  );
 }
 
 type RiskGateBriefingProps = {
@@ -317,6 +389,7 @@ export function AttentionBlock({
 }: AttentionBlockProps) {
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [note, setNote] = useState("");
+  const queryClient = useQueryClient();
   const decideMutation = useDecideTask();
   const approveMutation = useApproveTask();
 
@@ -333,6 +406,17 @@ export function AttentionBlock({
   const detailQuery = useTask(task.task_id, { enabled: isRiskGate && !detail });
   const hasDetailError = !detail && detailQuery.isError;
   const resolvedDetail = detail ?? (detailQuery.isError ? null : (detailQuery.data ?? null));
+  const mergeGovernance =
+    resolvedDetail?.merge_governance ??
+    resolvedDetail?.verification_evidence?.merge_governance ??
+    task.verification_evidence?.merge_governance ??
+    null;
+  const expectedRevision = mergeGovernance?.candidate_head_sha ?? undefined;
+  const expectedPrUrl = mergeGovernance?.pr_url ?? task.pr_url ?? undefined;
+  const isRevisionConflict =
+    approveMutation.isError &&
+    approveMutation.error instanceof ApiError &&
+    approveMutation.error.status === 409;
 
   const header = showHeaderLink ? (
     <div className="flex min-w-0 items-baseline justify-between gap-3 px-4 pt-3 pb-1 lg:px-6">
@@ -412,6 +496,10 @@ export function AttentionBlock({
   return (
     <article aria-label={`Aprobación pendiente: ${task.title}`} className="min-w-0">
       {header}
+      {mergeGovernance &&
+        (mergeGovernance.requires_human_merge_approval || !mergeGovernance.identity_verified) && (
+          <MergeGovernanceNotice receipt={mergeGovernance} />
+        )}
       {isRiskGate ? (
         hasDetailError ? (
           <ErrorState
@@ -447,9 +535,22 @@ export function AttentionBlock({
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 border-b border-border-subtle px-4 py-3 lg:px-6">
         {approveMutation.isError && (
-          <p role="alert" className="mr-auto text-meta text-signal-fail">
-            {errorMessage(approveMutation.error)}
-          </p>
+          <div role="alert" className="mr-auto flex min-w-0 flex-wrap items-center gap-2">
+            <p className="text-meta text-signal-fail">{errorMessage(approveMutation.error)}</p>
+            {isRevisionConflict && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  approveMutation.reset();
+                  void queryClient.invalidateQueries({ queryKey: queryKeys.task(task.task_id) });
+                  void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
+                }}
+              >
+                Recargar revisión
+              </Button>
+            )}
+          </div>
         )}
         <ButtonLink
           to={`/tasks/${encodeURIComponent(task.task_id)}/thread?compose=feedback`}
@@ -478,13 +579,18 @@ export function AttentionBlock({
             <Button
               variant="primary"
               size="sm"
-              disabled={approveMutation.isPending}
+              disabled={
+                approveMutation.isPending ||
+                Boolean(mergeGovernance && !mergeGovernance.identity_verified)
+              }
               busy={approveMutation.isPending && approveMutation.variables?.merge === true}
               onClick={() =>
                 approveMutation.mutate({
                   taskId: task.task_id,
                   note: note.trim() || undefined,
                   merge: true,
+                  expectedRevision,
+                  expectedPrUrl,
                 })
               }
             >

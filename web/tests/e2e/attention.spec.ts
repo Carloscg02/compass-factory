@@ -613,4 +613,141 @@ test.describe("Atención space", () => {
     await expect(card.getByText("Candidato aprobado por el Auditor")).toHaveCount(0);
     await expectHealthyView(page, "attention-risk-gate-stale", guard);
   });
+
+  test("renders protected merge governance notice, candidate SHA, and recoverable 409 state", async ({
+    page,
+  }) => {
+    const guard = attachConsoleGuard(page);
+    const headSha = "deadbeefcafebabe1234567890abcdef12345678";
+    const prUrl = "https://github.com/org/compass-factory/pull/32";
+    const approvePayloads: Array<Record<string, unknown>> = [];
+
+    const taskRecord = {
+      task_id: "task-gov-32",
+      repo_path: "/tmp/synth-factory",
+      title: "Proteger fusión de automejoras",
+      status: "AWAITING_APPROVAL",
+      current_stage: "risk_gate",
+      paused_from_stage: null,
+      retry_after: null,
+      worktree_path: "/tmp/synth-wt-32",
+      branch_name: "factory/task-gov-32",
+      error: null,
+      total_input_tokens: 100,
+      total_output_tokens: 50,
+      total_cached_tokens: 0,
+      total_cost_usd: 0.01,
+      created_at: "2026-12-22T12:00:00+00:00",
+      updated_at: "2026-12-22T12:05:00+00:00",
+      pr_url: prUrl,
+      context_brief: null,
+      pause_after_spec: false,
+      pending_decision_json: null,
+      depends_on_task_id: null,
+      workflow_name: "sdd",
+      model_preset: null,
+      role_overrides_json: null,
+      verification_evidence_json: null,
+      source_issue_number: null,
+      source_issue_url: null,
+      verification_evidence: null,
+      pending_decision: null,
+    };
+
+    const govReceipt = {
+      classification: "protected_repo",
+      requires_human_merge_approval: true,
+      target_repo_identity: "github.com/org/compass-factory",
+      candidate_head_sha: headSha,
+      candidate_digest: "ab".repeat(32),
+      pr_url: prUrl,
+      triggered_reasons: ["governance:protected_repo:github.com/org/compass-factory"],
+      identity_verified: true,
+      approved_by: null,
+      decision: "blocked",
+      recorded_at: "2026-12-22T12:05:00+00:00",
+    };
+
+    await mockApi(page, {
+      "GET /api/tasks": () => ({ status: 200, body: { tasks: [taskRecord] } }),
+      "GET /api/tasks/task-gov-32": () => ({
+        status: 200,
+        body: {
+          task: taskRecord,
+          step_runs: [],
+          verification_evidence: {
+            stage_id: "check",
+            attempt: 1,
+            candidate_digest: "ab".repeat(32),
+            checks: [{ command: "pytest -q", passed: true, exit_code: 0, duration_sec: 1.0, error_excerpt: null }],
+            all_checks_passed: true,
+            tampering: {
+              flagged: false,
+              deleted_test_files: [],
+              modified_test_files: [],
+              added_skip_markers: [],
+              modified_check_configs: [],
+              reasons: [],
+            },
+            risk_level: "high_risk",
+            triggered_risk_rules: govReceipt.triggered_reasons,
+            exception_summary: null,
+            artifacts: [],
+            recorded_at: "2026-12-22T12:05:00+00:00",
+            evidence_stale: false,
+            merge_governance: govReceipt,
+          },
+          pending_decision: null,
+          artifacts: [],
+          evidence_stale: false,
+          merge_governance: govReceipt,
+          approval_summary: {
+            change_summary: "Cambio mínimo en gobernanza de fusión.",
+            change_summary_missing: false,
+            risk_level: "high_risk",
+            risk_label: "Riesgo alto · requiere revisión humana",
+            risk_rules: [
+              {
+                code: govReceipt.triggered_reasons[0],
+                label: "Repositorio protegido",
+                explanation: "El repositorio es de fábrica o arnés; exige autorización humana explícita para esta revisión antes de fusionar.",
+              },
+            ],
+            checks: {
+              total: 1,
+              passed_count: 1,
+              failed_count: 0,
+              passed_commands: ["pytest -q"],
+              failed_commands: [],
+              summary: "1/1 comprobación superada",
+            },
+            tampering_flagged: false,
+            tampering_audit: null,
+          },
+        },
+      }),
+      "POST /api/tasks/task-gov-32/approve": (req) => {
+        approvePayloads.push((req.bodyJson ?? {}) as Record<string, unknown>);
+        return {
+          status: 409,
+          body: { detail: "Merge authorization invalidated: revision changed." },
+        };
+      },
+    });
+
+    await page.goto("/");
+    const card = page.getByRole("article", { name: "Aprobación pendiente: Proteger fusión de automejoras" });
+    await expect(card.getByText("Repositorio protegido (fábrica/arnés)")).toBeVisible();
+    await expect(card.getByText("deadbeefcafe")).toBeVisible();
+    await expectHealthyView(page, "attention-merge-governance", guard);
+    await captureMobileEvidence(page, "merge-governance");
+
+    await card.getByRole("button", { name: "Aprobar y mergear" }).click();
+    await expect(card.getByRole("alert")).toContainText("revision changed");
+    expect(approvePayloads[0]).toEqual({
+      merge: true,
+      expected_revision: headSha,
+      expected_pr_url: prUrl,
+    });
+  });
 });

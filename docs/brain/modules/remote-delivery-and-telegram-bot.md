@@ -5,6 +5,27 @@
 
 ---
 
+## Entrega protegida · [Spec 32](../../../specs/32-aprobacion-humana-automejoras/spec.md)
+
+Esta política prevalece sobre las opciones generales de entrega descritas en la Spec 05. Configurar `governance` solo en el YAML global del operador. Registrar los dos remotos reales normalizados (host, organización y nombre) y comprobarlos de nuevo si se renombran los repositorios. El siguiente ejemplo usa nombres ficticios.
+
+```yaml
+governance:
+  protected_repos:
+    - github.com/organizacion/compass-factory
+    - github.com/organizacion/compass-harness
+  protected_surfaces:
+    - infra/permisos/
+  require_verified_repo_identity: true
+```
+
+- El núcleo combina esta lista con los marcadores de paquete, el repositorio de ejecución y las rutas de gobernanza predeterminadas. Un solo archivo protegido afecta a toda la PR. Si la identidad es incierta, comprobar remoto de lectura y escritura, worktree y PR antes de regenerar la evidencia.
+- La base se conserva como SHA. Una tarea antigua con base simbólica y entrega remota requiere recuperar su base original. No sustituirla por el HEAD posterior a la implementación.
+- Comprobar PR, SHA y evidencia en kband o `factory status <id> --json`. Para fusionar usar la acción expresa en la tarjeta, el botón de Telegram ligado a la revisión o `factory approve <id> --merge --revision <sha-completo>` en una cuenta de operador. El parámetro opcional `--approved-by` comprueba la cuenta efectiva. La API y la PWA pueden enviar `expected_revision` y `expected_pr_url`. Las aprobaciones intermedias y «Solo aprobar» dejan la fusión sin autorizar.
+- Si cambia la revisión, recuperar la evidencia vigente y revisar de nuevo. GitHub verifica la cabecera de la PR y recibe `--match-head-commit` sin programar una fusión futura. Los checks pendientes requieren volver a comprobar el estado de la PR.
+- El filtrado de entorno y montajes reduce la exposición de credenciales. Mantener el acceso a la cuenta de operador, al servicio web, al chat autorizado y a los secretos de entrega fuera del alcance del candidato. Una etiqueta de actor no autentica por sí sola a una persona. Usar aislamiento de procesos y cuentas para ejecutar código ajeno.
+
+
 ## 1. Capacidad Funcional
 Entrega remota segura en GitHub (`git push` sin `--force` restringido a ramas `factory/*` + `gh pr create` / `gh pr ready` / `gh pr merge` bajo política `auto_merge_low_risk`) y control bidireccional por Telegram Bot API con cero dependencias externas nuevas (`urllib` + Long Polling), operando en dos procesos desacoplados sobre el mismo `factory.db` SQLite WAL: `factory worker --telegram-notify` (alertas push con botones inline y enlace `pr_url`) y `factory telegram` (gobernanza remota con whitelist `allowed_chat_ids` *fail-closed*).
 

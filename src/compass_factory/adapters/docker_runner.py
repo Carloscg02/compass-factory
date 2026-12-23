@@ -10,8 +10,10 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from compass_factory.adapters.runner_common import (
+    SECRET_ENV_DENYLIST,
     CliAgentRunnerProtocol,
     execute_subprocess,
+    is_denied_env_key,
     normalize_subprocess_outcome,
 )
 from compass_factory.core.models import (
@@ -23,22 +25,116 @@ from compass_factory.core.models import (
     VerifyDockerConfig,
 )
 
-SECRET_ENV_DENYLIST: frozenset[str] = frozenset(
+__all__ = ["SECRET_ENV_DENYLIST", "is_denied_env_key", "is_forbidden_mount_path"]
+
+_FORBIDDEN_MOUNT_BASENAMES: frozenset[str] = frozenset(
     {
-        "COMPASS_TELEGRAM_BOT_TOKEN",
-        "TELEGRAM_BOT_TOKEN",
-        "GH_TOKEN",
-        "GITHUB_TOKEN",
+        "docker.sock",
+        ".env",
+        "hosts.yml",
+        ".git-credentials",
+        ".netrc",
+        ".ssh",
     }
 )
 
 
-def is_forbidden_mount_path(path_value: str) -> bool:
-    """Return True if a mount path references docker.sock or any .env file."""
-    for part in PurePosixPath(path_value).parts:
-        lowered = part.lower()
-        if lowered == "docker.sock" or lowered == ".env" or lowered.startswith(".env."):
+_FORBIDDEN_RELATIVE_STORES: tuple[tuple[str, ...], ...] = (
+    (".ssh",),
+    (".netrc",),
+    (".git-credentials",),
+    (".config", "gh"),
+    (".config", "gh", "hosts.yml"),
+    ("gh", "hosts.yml"),
+    ("hosts.yml",),
+    ("docker.sock",),
+)
+_MAX_MOUNT_SCAN_DEPTH = 4
+_MAX_MOUNT_SCAN_ENTRIES = 1024
+
+
+def _has_forbidden_mount_components(path_value: str) -> bool:
+    parts = [part.lower() for part in PurePosixPath(path_value.replace("\\", "/")).parts]
+    for idx, lowered in enumerate(parts):
+        if lowered in _FORBIDDEN_MOUNT_BASENAMES or lowered.startswith(".env."):
             return True
+        if lowered == ".config" and idx + 1 < len(parts) and parts[idx + 1] == "gh":
+            return True
+    return False
+
+
+def _is_forbidden_entry_name(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in _FORBIDDEN_MOUNT_BASENAMES
+
+
+def _contains_credential_store(root_dir: Path, *, full_scan: bool = False) -> bool:
+    """Return True if a host directory contains credential stores or symlinks to them."""
+    for rel_parts in _FORBIDDEN_RELATIVE_STORES:
+        candidate = root_dir.joinpath(*rel_parts)
+        if candidate.exists() or candidate.is_symlink():
+            return True
+    if root_dir.name.lower() == ".config":
+        gh_child = root_dir / "gh"
+        if gh_child.exists() or gh_child.is_symlink():
+            return True
+
+    def _on_walk_error(exc: OSError) -> None:
+        raise exc
+
+    entries_seen = 0
+    root_depth = len(root_dir.parts)
+    try:
+        for current_root, dirnames, filenames in os.walk(
+            root_dir, followlinks=False, onerror=_on_walk_error
+        ):
+            current_path = Path(current_root)
+            depth = len(current_path.parts) - root_depth
+            if not full_scan and depth >= _MAX_MOUNT_SCAN_DEPTH and dirnames:
+                return True
+
+            lower_dirs = {d.lower() for d in dirnames}
+            if current_path.name.lower() == ".config" and "gh" in lower_dirs:
+                return True
+
+            for name in (*dirnames, *filenames):
+                entries_seen += 1
+                if _is_forbidden_entry_name(name):
+                    return True
+                entry_path = current_path / name
+                if entry_path.is_symlink():
+                    try:
+                        resolved_target = os.path.realpath(entry_path)
+                    except OSError:
+                        return True
+                    if _has_forbidden_mount_components(resolved_target):
+                        return True
+                if not full_scan and entries_seen >= _MAX_MOUNT_SCAN_ENTRIES:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def is_forbidden_mount_path(
+    path_value: str, *, check_host_fs: bool = True, full_scan: bool = False
+) -> bool:
+    """Return True if a mount path references or resolves to docker.sock, .env, or credentials."""
+    if _has_forbidden_mount_components(path_value):
+        return True
+    if not check_host_fs:
+        return False
+
+    try:
+        resolved = os.path.realpath(path_value)
+    except OSError:
+        return True
+    if _has_forbidden_mount_components(resolved):
+        return True
+
+    resolved_path = Path(resolved)
+    if resolved_path.is_dir() and _contains_credential_store(resolved_path, full_scan=full_scan):
+        return True
     return False
 
 
@@ -141,7 +237,7 @@ def collect_container_env(
     for raw_name in env_passthrough:
         key = raw_name.strip()
         upper = key.upper()
-        if not key or upper in SECRET_ENV_DENYLIST or upper in denied_upper:
+        if not key or is_denied_env_key(key) or upper in denied_upper:
             continue
         if key in os.environ:
             env_map[key] = os.environ[key]
@@ -150,7 +246,7 @@ def collect_container_env(
         for raw_key, value in extra_env.items():
             key = raw_key.strip()
             upper = key.upper()
-            if not key or upper in SECRET_ENV_DENYLIST or upper in denied_upper:
+            if not key or is_denied_env_key(key) or upper in denied_upper:
                 continue
             env_map[key] = value
 
@@ -173,12 +269,16 @@ def append_valid_extra_mounts(
             or not target
             or not PurePosixPath(source).is_absolute()
             or not PurePosixPath(target).is_absolute()
-            or is_forbidden_mount_path(source)
-            or is_forbidden_mount_path(target)
+            or is_forbidden_mount_path(source, check_host_fs=True)
+            or is_forbidden_mount_path(target, check_host_fs=False)
         ):
             continue
         mount_mode = "ro" if mount.read_only else "rw"
         cmd.extend(["-v", f"{source}:{target}:{mount_mode}"])
+
+
+class UnsafeWorkspaceError(ValueError):
+    """The candidate workspace cannot be mounted safely."""
 
 
 def build_hardened_container_prefix(
@@ -194,6 +294,8 @@ def build_hardened_container_prefix(
 ) -> list[str]:
     """Build hardened `docker run` flags, workspace mount, git worktree mount, and extra_mounts."""
     host_workspace = resolve_host_workspace(workspace_dir)
+    if is_forbidden_mount_path(host_workspace, full_scan=True):
+        raise UnsafeWorkspaceError("Refusing Docker workspace with unsafe or unreadable paths")
     cmd = [binary, "run"]
     if config.remove_container:
         cmd.append("--rm")
@@ -234,7 +336,9 @@ def build_hardened_container_prefix(
     )
 
     common_git_dir = resolve_git_common_dir(workspace_dir)
-    if common_git_dir is not None and not is_forbidden_mount_path(str(common_git_dir)):
+    if common_git_dir is not None and not is_forbidden_mount_path(
+        str(common_git_dir), full_scan=True
+    ):
         cmd.extend(["-v", f"{common_git_dir}:{common_git_dir}:{git_common_mode}"])
 
     append_valid_extra_mounts(cmd, config.extra_mounts, runner)
@@ -353,7 +457,7 @@ class DockerAgentRunner:
         container_name = f"compass-turn-{uuid.uuid4().hex[:12]}"
         try:
             cmd = self.build_docker_command(request, container_name=container_name)
-        except RootlessDockerRequiredError as exc:
+        except (RootlessDockerRequiredError, UnsafeWorkspaceError) as exc:
             return RunResult(
                 status=RunStatus.ERROR,
                 exit_code=125,

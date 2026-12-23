@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from compass_factory.adapters.docker_runner import (
+    UnsafeWorkspaceError,
     build_hardened_container_prefix,
     collect_container_env,
     is_forbidden_mount_path,
@@ -80,7 +81,7 @@ class DockerChecker:
                     else str((workspace_dir / candidate).resolve())
                 )
                 if not is_forbidden_mount_path(host_artifacts) and not is_forbidden_mount_path(
-                    config.artifacts_container_dir
+                    config.artifacts_container_dir, check_host_fs=False
                 ):
                     cmd.extend(
                         ["-v", f"{host_artifacts}:{config.artifacts_container_dir}:rw"]
@@ -140,13 +141,26 @@ class DockerChecker:
                 continue
 
             container_name = f"compass-verify-{uuid.uuid4().hex[:12]}"
-            cmd = self.build_docker_command(
-                workspace_dir=workspace_dir,
-                resolved_cmd=resolved_cmd,
-                container_name=container_name,
-                config=effective_cfg,
-                extra_env=extra_env,
-            )
+            try:
+                cmd = self.build_docker_command(
+                    workspace_dir=workspace_dir,
+                    resolved_cmd=resolved_cmd,
+                    container_name=container_name,
+                    config=effective_cfg,
+                    extra_env=extra_env,
+                )
+            except UnsafeWorkspaceError as exc:
+                results.append(
+                    CommandCheckResult(
+                        command=resolved_cmd,
+                        exit_code=125,
+                        stdout="",
+                        stderr=str(exc),
+                        duration_sec=0.0,
+                        passed=False,
+                    )
+                )
+                break
             outcome = execute_subprocess(
                 cmd=cmd,
                 cwd=workspace_dir,

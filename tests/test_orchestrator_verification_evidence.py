@@ -24,6 +24,7 @@ from compass_factory.cli import app
 from compass_factory.core.models import (
     DeliveryConfig,
     FactoryConfig,
+    GitSyncConfig,
     NotificationEvent,
     PipelineStageConfig,
     PrDeliveryResult,
@@ -74,6 +75,7 @@ class FakePrDelivery:
         draft: bool,
         auto_merge: bool,
         existing_pr_url: str | None = None,
+        **_governance: object,
     ) -> PrDeliveryResult:
         self.calls.append(
             {
@@ -209,6 +211,7 @@ def _make_config(
         stages=stages,
         timeouts=TimeoutConfig(agent_timeout_sec=30, command_timeout_sec=30),
         risk_policy=RiskPolicyConfig(auto_merge_low_risk=auto_merge_low_risk),
+        git_sync=GitSyncConfig(fetch_before_worktree=False, merge_before_push=False),
         delivery=DeliveryConfig(enabled=delivery_enabled, draft_on_high_risk=True),
     )
 
@@ -404,6 +407,11 @@ def test_clean_tdd_addition_auto_merges_with_pr_evidence_and_resumes_evidence_ac
 ) -> None:
     repo = tmp_path / "repo"
     _init_git_repo(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
     pr_delivery = FakePrDelivery(pr_url="https://github.com/org/repo/pull/99")
     cfg = _make_config(
         tmp_path,
