@@ -108,7 +108,7 @@ Implementado en [Spec 34](../../specs/34-importacion-conserva-ediciones/spec.md)
 - **Reconciliación 3 vías atómica (`BEGIN IMMEDIATE`)**: añade columnas nullable `import_base_title`, `import_base_details_md` e `import_base_priority` con migración idempotente (`PRAGMA table_info(backlog_items)` + `ALTER TABLE`). `reconcile_import_fields` decide campo a campo sin pre-filtrar con lecturas previas (y `parent_id` solo se actualiza si `current.kind == BacklogItemKind.FEATURE`): actualiza base si coinciden, aplica cambios solo de Markdown, conserva ediciones solo de `kband` (incluyendo Discovery `ACTIVE`) y conserva `kband` avisando conflicto cuando cambian ambos y difieren o falta base en fichas pre-migración.
 - **Aviso no bloqueante y preservación**: `BacklogImportReport` añade `conflicted` y `conflicts`; CLI (`exit 0`, compatible con `scripts/release.py`), REST (`HTTP 200`, ocultando `import_base_*` en ítems) y PWA (`BacklogView`, moviendo `"Importar backlog.md"` a la barra envolvente de filtros para evitar overflow en `375px`) muestran recuento, clave y campos. Mantiene intactas las protecciones de estado, `parent_id`, alias, `_format_item_body` y exportación. Verificado (`793` pytest tras fix menor `4c8b038`; frontend en `c7316be`: `115` Vitest, `91 passed, 1 skipped` Playwright, `ruff`, `typecheck`, `lint`, `check:tokens`, `compass check`) y auditado `VERDICT: APPROVED`.
 
-### [P0] 3.1 · Medir entrega útil, intervención y consumo por tarea [OPEN]
+### [P0] 3.1 · Medir entrega útil, intervención y consumo por tarea [DONE]
 <!-- key: telemetria-fabrica-y-etiquetado-movil -->
 **Requiere** Spec 31, sin dependencias nuevas. **Entrada** `core/acceptance_report.py`, `cli.py`, `adapters/sqlite_store.py` y `tests/test_acceptance_report.py`.
 

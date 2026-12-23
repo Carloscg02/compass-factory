@@ -11,8 +11,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from compass_factory import __version__
 from compass_factory.core.backlog_import import reconcile_import_fields
 from compass_factory.core.backlog_link import BacklogLinkRepair, plan_backlog_link
+from compass_factory.core.delivery_report import observation
 from compass_factory.core.fsm import (
     DependencyNotMetError,
     DuplicateIssueTaskError,
@@ -86,6 +88,21 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
 ON tasks (status, created_at);
+
+CREATE TABLE IF NOT EXISTS delivery_events (
+    task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    source TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    revision TEXT,
+    value TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_events_identity
+ON delivery_events (
+    task_id, kind, source, observed_at,
+    (revision IS NULL), COALESCE(revision, ''), (value IS NULL), COALESCE(value, '')
+);
 
 CREATE TABLE IF NOT EXISTS step_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -209,17 +226,21 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         total_cost_usd=float(row["total_cost_usd"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
-        pr_url=str(row["pr_url"]) if row["pr_url"] is not None else None,
-        context_brief=str(row["context_brief"]) if row["context_brief"] is not None else None,
-        pause_after_spec=bool(row["pause_after_spec"]),
+        pr_url=str(row["pr_url"]) if "pr_url" in row.keys() and row["pr_url"] is not None else None,
+        context_brief=str(row["context_brief"])
+        if "context_brief" in row.keys() and row["context_brief"] is not None
+        else None,
+        pause_after_spec=bool(row["pause_after_spec"])
+        if "pause_after_spec" in row.keys()
+        else False,
         pending_decision_json=(
             str(row["pending_decision_json"])
-            if row["pending_decision_json"] is not None
+            if "pending_decision_json" in row.keys() and row["pending_decision_json"] is not None
             else None
         ),
         depends_on_task_id=(
             str(row["depends_on_task_id"])
-            if row["depends_on_task_id"] is not None
+            if "depends_on_task_id" in row.keys() and row["depends_on_task_id"] is not None
             else None
         ),
         workflow_name=(
@@ -545,6 +566,101 @@ class SqliteTaskStore:
             if "import_base_priority" not in backlog_columns:
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_priority TEXT;")
 
+    def record_delivery_event(
+        self,
+        task_id: str,
+        *,
+        kind: str,
+        source: str,
+        observed_at: str,
+        revision: str | None = None,
+        value: str | None = None,
+    ) -> bool:
+        """Append an observation once without changing the task."""
+        with self._connect(write=True) as conn:
+            self._require_task_row(conn, task_id)
+            event = observation(kind, source, observed_at, revision, value)
+            cursor = conn.execute(
+                "INSERT INTO delivery_events "
+                "(task_id, kind, source, observed_at, revision, value) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (task_id, kind, source, event["observed_at"], event["revision"], value),
+            )
+            return cursor.rowcount == 1
+
+    def delivery_records(
+        self, repo_path: str | None = None
+    ) -> list[tuple[TaskRecord, list[StepRunRecord], list[DiscoverySessionRecord], list[dict]]]:
+        """Read tasks and their evidence from one read-only SQLite snapshot."""
+        uri = f"{self._db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=30.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            tables = {
+                row["name"]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            where = ""
+            params: tuple[str, ...] = ()
+            if repo_path is not None:
+                raw = repo_path.strip()
+                resolved = self._normalize_repo_path(raw)
+                where = " WHERE rtrim(t.repo_path, '/') IN (?, ?)"
+                params = (raw.rstrip("/"), resolved.rstrip("/"))
+            tasks = [
+                _row_to_task(row)
+                for row in conn.execute(
+                    f"SELECT t.* FROM tasks t{where} ORDER BY t.created_at, t.task_id", params
+                )
+            ]
+            steps: dict[str, list[StepRunRecord]] = {}
+            sessions: dict[str, list[DiscoverySessionRecord]] = {}
+            events: dict[str, list[dict]] = {}
+            if "step_runs" in tables:
+                for row in conn.execute(
+                    f"SELECT s.* FROM step_runs s JOIN tasks t ON t.task_id = s.task_id"
+                    f"{where} ORDER BY s.id",
+                    params,
+                ):
+                    step = _row_to_step_run(row)
+                    steps.setdefault(step.task_id, []).append(step)
+            if "discovery_sessions" in tables:
+                for row in conn.execute(
+                    f"SELECT s.* FROM discovery_sessions s "
+                    f"JOIN tasks t ON t.task_id = s.created_task_id{where} "
+                    "ORDER BY s.created_at, s.session_id",
+                    params,
+                ):
+                    session = _row_to_discovery_session(row)
+                    if session.created_task_id is not None:
+                        sessions.setdefault(session.created_task_id, []).append(session)
+            if "delivery_events" in tables:
+                for row in conn.execute(
+                    f"SELECT e.* FROM delivery_events e JOIN tasks t ON t.task_id = e.task_id"
+                    f"{where} ORDER BY julianday(e.observed_at), e.observed_at, "
+                    "e.kind, e.source, e.revision, e.value",
+                    params,
+                ):
+                    events.setdefault(str(row["task_id"]), []).append(
+                        {
+                            key: row[key]
+                            for key in ("kind", "source", "observed_at", "revision", "value")
+                        }
+                    )
+            return [
+                (
+                    task,
+                    steps.get(task.task_id, []),
+                    sessions.get(task.task_id, []),
+                    events.get(task.task_id, []),
+                )
+                for task in tasks
+            ]
+        finally:
+            conn.close()
+
     def create_task(
         self,
         task_id: str,
@@ -791,6 +907,11 @@ class SqliteTaskStore:
                             "is already enqueued."
                         ) from exc
                 raise
+            conn.execute(
+                "INSERT INTO delivery_events (task_id, kind, source, observed_at, value) "
+                "VALUES (?, 'version', 'factory', ?, ?)",
+                (task_id, now, __version__),
+            )
             if item is not None:
                 conn.execute(
                     "UPDATE backlog_items SET task_id = ?, "

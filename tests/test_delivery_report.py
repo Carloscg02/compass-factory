@@ -1,0 +1,250 @@
+"""Public CLI and SQLite contract for useful delivery accounting."""
+
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from compass_factory.adapters.sqlite_store import SqliteTaskStore
+from compass_factory.cli import app
+from compass_factory.core.models import DiscoveryStatus, StepRunInput, TaskStatus
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "factory.db"
+    store = SqliteTaskStore(path)
+    store.initialize()
+    return path, store
+
+
+def report(path: Path, *args):
+    result = CliRunner().invoke(app, ["evals-report", "--db", str(path), "--json", *args])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)["delivery"]
+
+
+def observe(path, task, kind, *args):
+    return CliRunner().invoke(
+        app,
+        [
+            "evals-observe",
+            task,
+            kind,
+            "--db",
+            str(path),
+            "--source",
+            "operator",
+            "--at",
+            "2026-12-23T12:00:00Z",
+            *args,
+        ],
+    )
+
+
+def test_pending_ci_and_completed_do_not_prove_delivery(db, tmp_path):
+    path, store = db
+    repo = str(tmp_path.resolve())
+    store.create_task("pending", repo, "private")
+    store.transition_task("pending", TaskStatus.RUNNING)
+    store.record_step_run(
+        "pending",
+        StepRunInput(
+            stage_id="delivery",
+            runner="pr_delivery",
+            summary="pr_auto_merge_enabled: https://x/pr/1",
+        ),
+    )
+    store.transition_task("pending", TaskStatus.COMPLETED)
+    store.create_task("other", "/other", "private")
+    data = report(path, "--repo", repo)
+    (task,) = data["tasks"]
+    assert task["execution"] == "COMPLETED"
+    assert task["delivery"] == "merge_requested"
+    assert task["intervention"] == "unknown"
+    assert not task["useful"]
+    (cohort,) = data["cohorts"]
+    assert cohort["per_delivery"] is None
+    assert "private" not in json.dumps(data)
+
+
+def test_retry_and_failed_cost_included_once_with_stage_models(db):
+    path, store = db
+    for task in ("retry", "failed"):
+        store.create_task(task, "/repo", "private", model_preset="fast")
+        store.transition_task(task, TaskStatus.RUNNING)
+        store.record_step_run(
+            task,
+            StepRunInput(
+                stage_id="build",
+                runner="codex",
+                model="small",
+                input_tokens=10,
+                output_tokens=3,
+                cached_tokens=2,
+                cost_usd=1,
+                status="failure",
+            ),
+        )
+    store.transition_task("failed", TaskStatus.FAILED)
+    store.record_step_run(
+        "retry",
+        StepRunInput(
+            stage_id="build",
+            runner="codex",
+            model="large",
+            attempt=2,
+            cost_usd=2,
+        ),
+    )
+    for action in ("pr_merged", "already_merged"):
+        store.record_step_run(
+            "retry",
+            StepRunInput(
+                stage_id="delivery",
+                runner="pr_delivery",
+                summary=f"{action}: https://x/pr/1",
+            ),
+        )
+    store.transition_task("retry", TaskStatus.COMPLETED)
+    store.create_discovery_session("d", 3, "demo", "/repo", "secret")
+    store.append_discovery_turn("d", "assistant", "secret", input_tokens=8, cost_usd=1)
+    store.complete_discovery_session("d", DiscoveryStatus.CONFIRMED, created_task_id="retry")
+    store.record_step_run(
+        "retry",
+        StepRunInput(
+            stage_id="delivery",
+            runner="merge_governance",
+            status="approved_merge",
+            summary="head_sha=" + "a" * 40,
+        ),
+    )
+    data = report(path)
+    (cohort,) = data["cohorts"]
+    assert cohort["useful"] == cohort["autonomous"] == 1
+    assert cohort["per_delivery"]["cost_usd"] == 5
+    assert cohort["per_delivery"]["input_tokens"] == 28
+    assert cohort["preset"] == "fast" and cohort["workflow"] == "sdd"
+    assert {r["model"]: r["calls"] for r in cohort["stages"] if r["stage_id"] == "build"} == {
+        "small": 2,
+        "large": 1,
+    }
+    task = next(t for t in data["tasks"] if t["task_id"] == "retry")
+    assert task["approval"] and task["discovery"]["input_tokens"] == 8
+    assert task["usage"]["calls"] == 2
+    assert "secret" not in json.dumps(data)
+    store.record_step_run(
+        "retry",
+        StepRunInput(
+            stage_id="build",
+            runner="human_governance",
+            status="retry",
+        ),
+    )
+    assert report(path)["cohorts"][0]["autonomous"] == 0
+
+
+def test_rescued_execution_and_external_revision_remain_distinct(db):
+    path, store = db
+    task = "task-b78432e682"
+    store.create_task(task, "/repo", "3.2")
+    store.transition_task(task, TaskStatus.RUNNING)
+    store.record_step_run(
+        task,
+        StepRunInput(
+            stage_id="build",
+            runner="agy",
+            model="helium",
+            input_tokens=100,
+        ),
+    )
+    store.transition_task(task, TaskStatus.FAILED)
+    assert observe(path, task, "deployed").exit_code != 0
+    assert observe(path, task, "rescued").exit_code == 0
+    revision = "83d78d14a432af73f3d6ad57fcf73c9ece9ca9f8"
+    for _ in range(2):
+        assert observe(path, task, "deployed", "--revision", revision).exit_code == 0
+    data = report(path)
+    assert data == report(path)
+    (item,) = data["tasks"]
+    assert item["execution"] == "FAILED"
+    assert item["intervention"] == "rescued"
+    (deployed,) = [e for e in item["events"] if e["kind"] == "deployed"]
+    assert deployed["revision"] == revision and deployed["source"] == "operator"
+    assert deployed["observed_at"].startswith("2026-12-23")
+    (cohort,) = data["cohorts"]
+    assert cohort["useful"] == 1 and cohort["autonomous"] == 0
+    assert cohort["per_delivery"]["cost_usd"] is None
+    assert observe(path, task, "billing", "--value", "subscription").exit_code == 0
+    assert report(path)["tasks"][0]["usage"]["cost_kind"] == "subscription"
+    text = CliRunner().invoke(app, ["evals-report", "--db", str(path)])
+    assert text.exit_code == 0 and task in text.output and "rescued" in text.output
+
+
+def test_historical_totals_without_steps_are_not_lost_or_treated_as_calls(db):
+    import sqlite3
+
+    path, store = db
+    store.create_task("old", "/repo", "private")
+    with sqlite3.connect(path) as con:
+        con.execute("DELETE FROM delivery_events")
+        con.execute("UPDATE tasks SET total_input_tokens=90, total_cost_usd=2.5")
+    data = report(path)
+    (task,) = data["tasks"]
+    assert task["version"] is None and task["intervention"] == "unknown"
+    assert task["usage"]["calls"] == 0
+    assert task["usage"]["input_tokens"] == 90
+    assert task["usage"]["detail_incomplete"]
+    assert data["cohorts"][0]["totals"]["known_cost_usd"] == 2.5
+
+
+def test_human_checkpoint_and_approval_are_different(db):
+    path, store = db
+    store.create_task("t", "/repo", "private")
+    store.record_step_run(
+        "t",
+        StepRunInput(
+            stage_id="spec",
+            runner="human_governance",
+            status="approved",
+        ),
+    )
+    (task,) = report(path)["tasks"]
+    assert not task["approval"] and task["intervention"] == "assisted"
+    assert observe(path, "t", "approval", "--revision", "b" * 40).exit_code == 0
+    (task,) = report(path)["tasks"]
+    assert task["approval"] and not task["useful"] and task["intervention"] == "assisted"
+
+
+def test_invalid_observations_do_not_create_delivery(db):
+    path, store = db
+    store.create_task("t", "/repo", "private")
+    for kind, args in [
+        ("merged", ["--revision", "short"]),
+        ("billing", ["--value", "free"]),
+        ("not_an_event", []),
+    ]:
+        assert observe(path, "t", kind, *args).exit_code != 0
+    assert not report(path)["tasks"][0]["useful"]
+
+
+def test_incomplete_legacy_discovery_is_not_evidence_of_autonomy_or_free_usage(db):
+    import sqlite3
+
+    path, store = db
+    store.create_task("legacy", "/repo", "private")
+    store.create_discovery_session("d", 3, "demo", "/repo", "secret")
+    store.append_discovery_turn("d", "assistant", "secret", input_tokens=8)
+    store.complete_discovery_session("d", DiscoveryStatus.CONFIRMED, created_task_id="legacy")
+    store.transition_task("legacy", TaskStatus.RUNNING)
+    store.record_step_run("legacy", StepRunInput(stage_id="spec", runner="agy", model="x"))
+    store.transition_task("legacy", TaskStatus.COMPLETED)
+    with sqlite3.connect(path) as con:
+        con.execute("DELETE FROM delivery_events")
+    assert observe(path, "legacy", "merged", "--revision", "c" * 40).exit_code == 0
+    data = report(path)
+    assert data["tasks"][0]["intervention"] == "unknown"
+    assert data["cohorts"][0]["per_delivery"]["cost_usd"] is None
+    assert observe(path, "legacy", "billing", "--value", "zeros_verified").exit_code == 0
+    assert report(path)["cohorts"][0]["per_delivery"]["cost_usd"] == 0

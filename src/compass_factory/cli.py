@@ -47,6 +47,7 @@ from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     format_decision_for_notification,
 )
+from compass_factory.core.delivery_report import observation, summarize_delivery
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import (
     DependencyNotMetError,
@@ -467,8 +468,11 @@ def evals_report_command(
     json_output: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Summarize pipeline observations by suite without rerunning evaluations."""
-    runs = SqliteTaskStore(db).iter_acceptance_runs(str(repo.resolve()) if repo else None)
-    report = summarize_acceptance(runs)
+    records = SqliteTaskStore(db).delivery_records(str(repo.resolve()) if repo else None)
+    runs = (run for _, steps, _, _ in records for run in steps if run.runner == "acceptance")
+    report = summarize_acceptance(sorted(runs, key=lambda run: run.id))
+    delivery = summarize_delivery(records)
+    report["delivery"] = delivery
     if json_output:
         typer.echo(json.dumps(report, indent=2))
         return
@@ -487,6 +491,47 @@ def evals_report_command(
             typer.echo("  {id} · pass {pass} · fail {fail} · error {error}".format(**item))
     if report["invalid_rows"]:
         typer.echo(f"Ignored malformed observations: {report['invalid_rows']}", err=True)
+    for task in delivery["tasks"]:
+        usage = task["usage"]
+        typer.echo(
+            f"{task['task_id']} · {task['execution']} · {task['delivery'] or 'unconfirmed'}"
+            f" · {task['intervention']} · {usage['calls']} agent calls"
+            f" · in {usage['input_tokens']} · cache {usage['cached_tokens']}"
+            f" · out {usage['output_tokens']} · {usage['duration_sec']:.1f}s"
+            f" · {usage['cost_kind']} · quota {usage['quota']}"
+        )
+    for cohort in delivery["cohorts"]:
+        ratio = cohort["per_delivery"]
+        price = ratio["cost_usd"] if ratio else None
+        typer.echo(
+            f"{cohort['repo']} · {cohort['workflow']} · {cohort['version'] or '?'}"
+            f" · {cohort['preset'] or '?'} · {cohort['useful']}/{cohort['tasks']} useful"
+            f" · {cohort['autonomous']} autonomous"
+            f" · USD per delivery {price if price is not None else 'n/a'}"
+        )
+
+
+@app.command("evals-observe")
+def evals_observe_command(
+    task_id: str,
+    kind: str,
+    source: Annotated[str, typer.Option("--source")],
+    at: Annotated[str, typer.Option("--at", help="ISO timestamp including UTC offset.")],
+    db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
+    revision: Annotated[str | None, typer.Option("--revision")] = None,
+    value: Annotated[str | None, typer.Option("--value")] = None,
+) -> None:
+    """Record pr_opened, merge_requested, merged, deployed, assisted, rescued,
+    approval, billing or version evidence without changing execution state.
+    """
+    try:
+        event = observation(kind, source, at, revision, value)
+        store = SqliteTaskStore(db)
+        store.initialize()
+        created = store.record_delivery_event(task_id, **event)
+    except (ValueError, TaskNotFoundError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo("Recorded" if created else "Already recorded")
 
 
 @app.command("config")
