@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 
 from compass_factory.core.backlog_link import compose_item_context_brief
 from compass_factory.core.backlog_markdown import (
-    _format_item_body,
     parse_backlog_markdown,
     render_backlog_markdown,
     slugify_source_key,
@@ -23,6 +22,7 @@ from compass_factory.core.discovery import (
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import (
     UNSET,
+    BacklogImportConflict,
     BacklogImportReport,
     BacklogItemKind,
     BacklogItemRecord,
@@ -235,6 +235,9 @@ class BacklogService:
         discovery_session_id: str | None = None,
         task_id: str | None = None,
         source_key: str | None = None,
+        import_base_title: str | None = None,
+        import_base_details_md: str | None = None,
+        import_base_priority: BacklogPriority | None = None,
     ) -> BacklogItemRecord:
         """Create and persist a validated backlog phase or feature."""
         cleaned_alias = repo_alias.strip()
@@ -270,6 +273,9 @@ class BacklogService:
             discovery_session_id=discovery_session_id,
             task_id=task_id,
             source_key=source_key,
+            import_base_title=import_base_title,
+            import_base_details_md=import_base_details_md,
+            import_base_priority=import_base_priority,
         )
         self._emit_backlog_event(
             item_id=created.item_id,
@@ -812,6 +818,7 @@ class BacklogService:
 
         phase_map: dict[str, str] = {}
         changed_items: list[BacklogItemRecord] = []
+        conflicts: list[BacklogImportConflict] = []
         created_count = 0
         updated_count = 0
         skipped_count = 0
@@ -847,53 +854,47 @@ class BacklogService:
                             target_parent_id = parent_item.item_id
                             phase_map[entry.parent_source_key] = parent_item.item_id
 
-                next_repo_alias: str | _UnsetType = (
-                    cleaned_alias if existing.repo_alias != cleaned_alias else UNSET
-                )
-                next_title: str | _UnsetType = (
-                    entry.title if entry.title != existing.title else UNSET
-                )
-                existing_body = _format_item_body(existing)
-                next_details: str | _UnsetType = (
-                    entry.details_md
-                    if entry.details_md != existing.details_md and entry.details_md != existing_body
-                    else UNSET
-                )
-                next_priority: BacklogPriority | _UnsetType = (
-                    entry.priority if entry.priority != existing.priority else UNSET
-                )
                 next_parent_id: str | None | _UnsetType = (
                     target_parent_id
                     if existing.kind == BacklogItemKind.FEATURE
-                    and target_parent_id != existing.parent_id
                     else UNSET
                 )
-                if not isinstance(next_parent_id, _UnsetType):
+                if (
+                    not isinstance(next_parent_id, _UnsetType)
+                    and next_parent_id != existing.parent_id
+                ):
                     self._validate_hierarchy(
                         item_id=existing.item_id,
                         repo_alias=cleaned_alias,
                         kind=existing.kind,
                         parent_id=next_parent_id,
                     )
-                next_status: BacklogItemStatus | _UnsetType = (
-                    entry.status if entry.status != existing.status else UNSET
-                )
 
-                updated_item, changed = self._store.update_backlog_item_from_import(
+                result = self._store.update_backlog_item_from_import(
                     existing.item_id,
                     expected_repo_path=resolved_repo_str,
-                    repo_alias=next_repo_alias,
-                    title=next_title,
-                    details_md=next_details,
-                    priority=next_priority,
+                    repo_alias=cleaned_alias,
+                    title=entry.title,
+                    details_md=entry.details_md,
+                    priority=entry.priority,
                     parent_id=next_parent_id,
-                    status=next_status,
+                    status=entry.status,
                 )
-                if not changed:
+                updated_item = result.item
+                by_repo_path_and_key[entry.source_key] = updated_item
+                if result.conflict_fields:
+                    conflicts.append(
+                        BacklogImportConflict(
+                            item_id=updated_item.item_id,
+                            source_key=updated_item.source_key or entry.source_key,
+                            title=updated_item.title,
+                            fields=result.conflict_fields,
+                        )
+                    )
+                if not result.changed:
                     skipped_count += 1
                     continue
 
-                by_repo_path_and_key[entry.source_key] = updated_item
                 self._emit_backlog_event(
                     item_id=updated_item.item_id,
                     repo_path=updated_item.repo_path,
@@ -926,6 +927,9 @@ class BacklogService:
                 status=entry.status,
                 position=entry.position,
                 source_key=entry.source_key,
+                import_base_title=entry.title,
+                import_base_details_md=entry.details_md,
+                import_base_priority=entry.priority,
             )
             created_count += 1
             changed_items.append(created)
@@ -975,6 +979,8 @@ class BacklogService:
             skipped_existing=skipped_count,
             items=tuple(changed_items),
             updated=updated_count,
+            conflicts=tuple(conflicts),
+            conflicted=len(conflicts),
         )
 
     def export_to_markdown(

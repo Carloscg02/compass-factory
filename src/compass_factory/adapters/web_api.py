@@ -867,6 +867,9 @@ def _serialize_backlog_item(
     backlog_service: BacklogService,
 ) -> dict[str, Any]:
     payload = dict(_to_jsonable(item))
+    payload.pop("import_base_title", None)
+    payload.pop("import_base_details_md", None)
+    payload.pop("import_base_priority", None)
     task_status = backlog_service.get_linked_task_status(item.task_id)
     discovery_status = backlog_service.get_linked_discovery_status(item.discovery_session_id)
     payload["task_status"] = task_status.value if task_status is not None else None

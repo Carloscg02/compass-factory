@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from compass_factory.core.backlog_import import reconcile_import_fields
 from compass_factory.core.backlog_link import BacklogLinkRepair, plan_backlog_link
 from compass_factory.core.fsm import (
     DependencyNotMetError,
@@ -21,6 +22,7 @@ from compass_factory.core.fsm import (
 )
 from compass_factory.core.models import (
     UNSET,
+    BacklogImportItemResult,
     BacklogItemKind,
     BacklogItemRecord,
     BacklogItemStatus,
@@ -147,7 +149,10 @@ CREATE TABLE IF NOT EXISTS backlog_items (
     task_id TEXT,
     source_key TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    import_base_title TEXT,
+    import_base_details_md TEXT,
+    import_base_priority TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_backlog_repo_status
@@ -369,6 +374,10 @@ def _row_to_discovery_session(row: sqlite3.Row) -> DiscoverySessionRecord:
 
 def _row_to_backlog_item(row: sqlite3.Row) -> BacklogItemRecord:
     """Convert a SQLite row into a BacklogItemRecord."""
+    keys = set(row.keys())
+    raw_base_prio = (
+        row["import_base_priority"] if "import_base_priority" in keys else None
+    )
     return BacklogItemRecord(
         item_id=str(row["item_id"]),
         repo_alias=str(row["repo_alias"]),
@@ -388,6 +397,19 @@ def _row_to_backlog_item(row: sqlite3.Row) -> BacklogItemRecord:
         source_key=str(row["source_key"]) if row["source_key"] is not None else None,
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        import_base_title=(
+            str(row["import_base_title"])
+            if "import_base_title" in keys and row["import_base_title"] is not None
+            else None
+        ),
+        import_base_details_md=(
+            str(row["import_base_details_md"])
+            if "import_base_details_md" in keys and row["import_base_details_md"] is not None
+            else None
+        ),
+        import_base_priority=(
+            BacklogPriority(str(raw_base_prio)) if raw_base_prio is not None else None
+        ),
     )
 
 
@@ -512,6 +534,16 @@ class SqliteTaskStore:
                 conn.execute("ALTER TABLE discovery_sessions ADD COLUMN backlog_item_id TEXT;")
             if "latest_split_json" not in disc_columns:
                 conn.execute("ALTER TABLE discovery_sessions ADD COLUMN latest_split_json TEXT;")
+            backlog_columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(backlog_items);").fetchall()
+            }
+            if "import_base_title" not in backlog_columns:
+                conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_title TEXT;")
+            if "import_base_details_md" not in backlog_columns:
+                conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_details_md TEXT;")
+            if "import_base_priority" not in backlog_columns:
+                conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_priority TEXT;")
 
     def create_task(
         self,
@@ -1943,6 +1975,9 @@ class SqliteTaskStore:
         discovery_session_id: str | None = None,
         task_id: str | None = None,
         source_key: str | None = None,
+        import_base_title: str | None = None,
+        import_base_details_md: str | None = None,
+        import_base_priority: BacklogPriority | None = None,
     ) -> BacklogItemRecord:
         """Insert a new backlog item."""
         now = _utc_now_iso()
@@ -1952,8 +1987,9 @@ class SqliteTaskStore:
                 INSERT INTO backlog_items (
                     item_id, repo_alias, repo_path, parent_id, kind, title,
                     summary, details_md, priority, status, position,
-                    discovery_session_id, task_id, source_key, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    discovery_session_id, task_id, source_key, created_at, updated_at,
+                    import_base_title, import_base_details_md, import_base_priority
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     item_id,
@@ -1972,6 +2008,9 @@ class SqliteTaskStore:
                     source_key,
                     now,
                     now,
+                    import_base_title,
+                    import_base_details_md,
+                    import_base_priority.value if import_base_priority is not None else None,
                 ),
             )
             return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
@@ -2236,8 +2275,8 @@ class SqliteTaskStore:
         priority: BacklogPriority | _UnsetType = UNSET,
         parent_id: str | None | _UnsetType = UNSET,
         status: BacklogItemStatus | _UnsetType = UNSET,
-    ) -> tuple[BacklogItemRecord, bool]:
-        """Atomically refresh an imported backlog item inside one write transaction."""
+    ) -> BacklogImportItemResult:
+        """Atomically reconcile an imported backlog item inside one write transaction."""
         now = _utc_now_iso()
         expected_norm = self._normalize_repo_path(expected_repo_path)
 
@@ -2249,8 +2288,10 @@ class SqliteTaskStore:
                     f"belongs to '{current.repo_path}', not '{expected_repo_path}'."
                 )
 
-            updates: list[str] = []
-            params: list[Any] = []
+            field_updates: list[str] = []
+            field_params: list[Any] = []
+            base_updates: list[str] = []
+            base_params: list[Any] = []
 
             if not isinstance(repo_alias, _UnsetType):
                 cleaned_alias = repo_alias.strip()
@@ -2280,52 +2321,74 @@ class SqliteTaskStore:
                                 f"Duplicate backlog source_key '{current.source_key}' already "
                                 f"exists under alias '{cleaned_alias}'."
                             )
-                    updates.append("repo_alias = ?")
-                    params.append(cleaned_alias)
+                    field_updates.append("repo_alias = ?")
+                    field_params.append(cleaned_alias)
 
-            if not isinstance(title, _UnsetType):
-                cleaned_title = title.strip()
-                if not cleaned_title:
-                    raise ValueError("Backlog item title must not be empty.")
-                if cleaned_title != current.title:
-                    updates.append("title = ?")
-                    params.append(cleaned_title)
+            reconciled = reconcile_import_fields(
+                current,
+                title=title,
+                details_md=details_md,
+                priority=priority,
+            )
+            if reconciled.title_update is not None:
+                field_updates.append("title = ?")
+                field_params.append(reconciled.title_update)
+            if reconciled.details_md_update is not None:
+                field_updates.append("details_md = ?")
+                field_params.append(reconciled.details_md_update)
+            if reconciled.priority_update is not None:
+                field_updates.append("priority = ?")
+                field_params.append(reconciled.priority_update.value)
 
-            if not isinstance(details_md, _UnsetType) and details_md != current.details_md:
-                updates.append("details_md = ?")
-                params.append(details_md)
+            if not isinstance(reconciled.base_title_update, _UnsetType):
+                base_updates.append("import_base_title = ?")
+                base_params.append(reconciled.base_title_update)
+            if not isinstance(reconciled.base_details_md_update, _UnsetType):
+                base_updates.append("import_base_details_md = ?")
+                base_params.append(reconciled.base_details_md_update)
+            if not isinstance(reconciled.base_priority_update, _UnsetType):
+                base_updates.append("import_base_priority = ?")
+                base_params.append(reconciled.base_priority_update.value)
 
-            if not isinstance(priority, _UnsetType) and priority != current.priority:
-                updates.append("priority = ?")
-                params.append(BacklogPriority(priority).value)
-
-            if not isinstance(parent_id, _UnsetType):
+            if not isinstance(parent_id, _UnsetType) and current.kind == BacklogItemKind.FEATURE:
                 norm_parent = parent_id.strip() if isinstance(parent_id, str) else None
                 if norm_parent == "":
                     norm_parent = None
                 if norm_parent != current.parent_id:
-                    updates.append("parent_id = ?")
-                    params.append(norm_parent)
+                    field_updates.append("parent_id = ?")
+                    field_params.append(norm_parent)
 
             if not isinstance(status, _UnsetType):
                 target_status = BacklogItemStatus(status)
                 if target_status != current.status and not self._is_import_status_protected(
                     conn, current, target_status
                 ):
-                    updates.append("status = ?")
-                    params.append(target_status.value)
+                    field_updates.append("status = ?")
+                    field_params.append(target_status.value)
 
-            if not updates:
-                return current, False
+            if not field_updates and not base_updates:
+                return BacklogImportItemResult(
+                    item=current,
+                    changed=False,
+                    conflict_fields=reconciled.conflict_fields,
+                )
 
-            updates.append("updated_at = ?")
-            params.append(now)
-            params.append(item_id)
+            all_updates = [*field_updates, *base_updates]
+            all_params = [*field_params, *base_params]
+            changed = bool(field_updates)
+            if changed:
+                all_updates.append("updated_at = ?")
+                all_params.append(now)
+            all_params.append(item_id)
             conn.execute(
-                f"UPDATE backlog_items SET {', '.join(updates)} WHERE item_id = ?;",
-                tuple(params),
+                f"UPDATE backlog_items SET {', '.join(all_updates)} WHERE item_id = ?;",
+                tuple(all_params),
             )
-            return _row_to_backlog_item(self._require_backlog_row(conn, item_id)), True
+            return BacklogImportItemResult(
+                item=_row_to_backlog_item(self._require_backlog_row(conn, item_id)),
+                changed=changed,
+                conflict_fields=reconciled.conflict_fields,
+            )
 
     def repair_backlog_link(self, item_id: str, *, apply: bool = False) -> BacklogLinkRepair:
         """Take one snapshot. On apply, acquire the writer lock before checking provenance."""

@@ -441,4 +441,54 @@ describe("BacklogView & BacklogDetail", () => {
       "/discovery/disc-hist-32",
     );
   });
+
+  it("displays import conflicts with keys, fields, and links to detail", async () => {
+    const item = makeItem({
+      item_id: "bl-conflict-1",
+      source_key: "importacion-conserva-ediciones",
+      title: "Conservar ediciones locales",
+      details_md: "Texto local de kband.",
+    });
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/backlog", () => HttpResponse.json({ items: [item] })),
+      http.get("/api/backlog/bl-conflict-1", () => HttpResponse.json({ item, children: [] })),
+      http.post("/api/backlog/import", () =>
+        HttpResponse.json({
+          repo_alias: "alpha",
+          file_path: "docs/brain/backlog.md",
+          scanned: 1,
+          created: 0,
+          updated: 0,
+          skipped_existing: 1,
+          conflicted: 1,
+          conflicts: [
+            {
+              item_id: "bl-conflict-1",
+              source_key: "importacion-conserva-ediciones",
+              title: "Conservar ediciones locales",
+              fields: ["title", "details_md"],
+            },
+          ],
+          items: [],
+        }),
+      ),
+    );
+
+    const user = userEvent.setup();
+    renderBacklog("/backlog");
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: "alpha" })).toBeInTheDocument();
+    });
+    await user.selectOptions(screen.getByLabelText("Filtrar por repositorio"), "alpha");
+    await user.click(screen.getByRole("button", { name: /Importar backlog\.md/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/1 con conflicto/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/title, details_md/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "importacion-conserva-ediciones" })).toHaveAttribute(
+      "href",
+      "/backlog/bl-conflict-1",
+    );
+  });
 });

@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { ArrowLeft, Download, Plus } from "lucide-react";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
+import type { BacklogImportConflict } from "@/api/types";
 import { useBacklogItems, useImportBacklogMarkdown } from "@/hooks/useBacklog";
 import { useMeta } from "@/hooks/useMeta";
 import { ViewHeader } from "@/shell/AppShell";
 import { Button, IconButton } from "@/ui/Button";
 import { Segmented, type SegmentedOption } from "@/ui/Segmented";
 import { EmptyState, QueryState, SkeletonRows, errorMessage } from "@/ui/States";
+import { SignalLabel } from "@/ui/Status";
 import { cn } from "@/ui/cn";
 import { BacklogDetail } from "./BacklogDetail";
 import { BacklogItemSheet } from "./BacklogItemSheet";
@@ -28,6 +30,7 @@ export function BacklogView() {
   const [statusFilter, setStatusFilter] = useState<BacklogStatusFilter>("all");
   const [newOpen, setNewOpen] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importConflicts, setImportConflicts] = useState<BacklogImportConflict[]>([]);
   const [importError, setImportError] = useState<string | null>(null);
 
   const backlogQuery = useBacklogItems({
@@ -46,12 +49,20 @@ export function BacklogView() {
   async function handleImport() {
     if (!repoFilter) return;
     setImportNotice(null);
+    setImportConflicts([]);
     setImportError(null);
     try {
       const report = await importMutation.mutateAsync({ repo_alias: repoFilter });
-      setImportNotice(
-        `Importación (${report.repo_alias}): ${report.created} creados, ${report.skipped_existing} existentes.`,
-      );
+      const conflicts = report.conflicts ?? [];
+      const conflictedCount = report.conflicted ?? conflicts.length;
+      const parts = [
+        `${report.created} creados`,
+        ...(typeof report.updated === "number" ? [`${report.updated} actualizados`] : []),
+        `${report.skipped_existing} existentes`,
+        ...(conflictedCount > 0 ? [`${conflictedCount} con conflicto`] : []),
+      ];
+      setImportNotice(`Importación (${report.repo_alias}): ${parts.join(", ")}.`);
+      setImportConflicts(conflicts);
     } catch (err) {
       setImportError(errorMessage(err));
     }
@@ -74,17 +85,6 @@ export function BacklogView() {
         }
         actions={
           <div className={cn("flex items-center gap-2", itemId && "hidden lg:flex")}>
-            {repoFilter && (
-              <Button
-                variant="secondary"
-                size="sm"
-                busy={importMutation.isPending}
-                onClick={() => void handleImport()}
-              >
-                <Download aria-hidden="true" className="size-4" strokeWidth={1.5} />
-                Importar backlog.md
-              </Button>
-            )}
             <Button variant="secondary" size="sm" onClick={() => setNewOpen(true)}>
               <Plus aria-hidden="true" className="size-4" strokeWidth={1.5} />
               Nueva idea
@@ -108,28 +108,67 @@ export function BacklogView() {
           options={STATUS_OPTIONS}
         />
 
-        <select
-          aria-label="Filtrar por repositorio"
-          value={repoFilter}
-          onChange={(event) => {
-            setRepoFilter(event.target.value);
-            setImportNotice(null);
-            setImportError(null);
-          }}
-          className="min-h-9 rounded-control border border-border-strong bg-surface-subtle px-2.5 text-meta text-text-primary lg:min-h-7"
-        >
-          <option value="">Todos los repos</option>
-          {repos.map((repo) => (
-            <option key={repo.alias} value={repo.alias}>
-              {repo.alias}
-            </option>
-          ))}
-        </select>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <select
+            aria-label="Filtrar por repositorio"
+            value={repoFilter}
+            onChange={(event) => {
+              setRepoFilter(event.target.value);
+              setImportNotice(null);
+              setImportConflicts([]);
+              setImportError(null);
+            }}
+            className="min-h-9 rounded-control border border-border-strong bg-surface-subtle px-2.5 text-meta text-text-primary lg:min-h-7"
+          >
+            <option value="">Todos los repos</option>
+            {repos.map((repo) => (
+              <option key={repo.alias} value={repo.alias}>
+                {repo.alias}
+              </option>
+            ))}
+          </select>
+          {repoFilter && (
+            <Button
+              variant="secondary"
+              size="sm"
+              busy={importMutation.isPending}
+              onClick={() => void handleImport()}
+            >
+              <Download aria-hidden="true" className="size-4" strokeWidth={1.5} />
+              Importar backlog.md
+            </Button>
+          )}
+        </div>
       </div>
 
       {(importNotice || importError) && (
-        <div className="border-b border-border-subtle bg-surface-subtle px-4 py-2 text-meta lg:px-6">
-          {importNotice && <p className="text-text-secondary">{importNotice}</p>}
+        <div className="flex min-w-0 flex-col gap-2 border-b border-border-subtle bg-surface-subtle px-4 py-2 text-meta lg:px-6">
+          {importNotice && <p className="break-words text-text-secondary">{importNotice}</p>}
+          {importConflicts.length > 0 && (
+            <div role="status" className="flex min-w-0 flex-col gap-1">
+              <SignalLabel tone="attention" className="min-w-0 max-w-full break-words">
+                <span className="num">{importConflicts.length}</span> ficha(s) con conflicto (se conserva kband)
+              </SignalLabel>
+              <ul className="flex min-w-0 flex-col gap-1 pl-1">
+                {importConflicts.map((conflict) => (
+                  <li key={conflict.item_id} className="min-w-0 break-words text-text-secondary">
+                    <Link
+                      to={`/backlog/${encodeURIComponent(conflict.item_id)}`}
+                      className="font-mono text-text-primary underline underline-offset-2 transition-colors duration-150 ease-kb hover:text-text-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-primary"
+                    >
+                      {conflict.source_key}
+                    </Link>
+                    {" · "}
+                    <span className="break-words">{conflict.title}</span>
+                    {" · "}
+                    <span className="font-mono text-text-muted">
+                      {conflict.fields.join(", ")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {importError && (
             <p role="alert" className="text-signal-fail">
               {importError}

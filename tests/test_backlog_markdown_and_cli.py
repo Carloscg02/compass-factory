@@ -669,3 +669,63 @@ def test_cli_backlog_import_prefers_web_repos_over_telegram_repos_on_shared_alia
     report = json.loads(res.output)
     assert report["repo_alias"] == "shared"
     assert report["created"] == 1
+
+
+def test_cli_backlog_import_reports_conflicts_without_failing(tmp_path: Path) -> None:
+    repo_path = tmp_path / "repo-cli-conflict"
+    (repo_path / "docs" / "brain").mkdir(parents=True)
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.write_text(
+        "# Backlog — demo\n\n## Standalone Features\n\n"
+        "### [P2] Ficha Base [OPEN]\n<!-- key: ficha-cli -->\nDetalle base.\n",
+        encoding="utf-8",
+    )
+    cfg_path = tmp_path / "global.yaml"
+    cfg_path.write_text(f"web:\n  repos:\n    demo: {repo_path}\n", encoding="utf-8")
+    db_path = tmp_path / "factory.db"
+    runner = CliRunner()
+
+    res_first = runner.invoke(
+        app,
+        [
+            "backlog", "import", "--repo", "demo",
+            "--db", str(db_path), "--global-config", str(cfg_path),
+        ],
+    )
+    assert res_first.exit_code == 0, res_first.output
+
+    store = SqliteTaskStore(db_path)
+    item = store.find_backlog_item_by_source_key("demo", "ficha-cli")
+    assert item is not None
+    store.update_backlog_item(item.item_id, details_md="Detalle kband CLI.")
+    backlog_md.write_text(
+        "# Backlog — demo\n\n## Standalone Features\n\n"
+        "### [P2] Ficha Base [OPEN]\n<!-- key: ficha-cli -->\nDetalle markdown CLI.\n",
+        encoding="utf-8",
+    )
+
+    res_text = runner.invoke(
+        app,
+        [
+            "backlog", "import", "--repo", "demo",
+            "--db", str(db_path), "--global-config", str(cfg_path),
+        ],
+    )
+    assert res_text.exit_code == 0, res_text.output
+    assert "conflicts=1" in res_text.output
+    assert "ficha-cli" in res_text.output
+    assert "details_md" in res_text.output
+
+    res_json = runner.invoke(
+        app,
+        [
+            "backlog", "import", "--repo", "demo", "--db", str(db_path),
+            "--global-config", str(cfg_path), "--json",
+        ],
+    )
+    assert res_json.exit_code == 0, res_json.output
+    payload = json.loads(res_json.output)
+    assert payload["conflicted"] == 1
+    assert payload["conflicts"][0]["source_key"] == "ficha-cli"
+    assert payload["conflicts"][0]["fields"] == ["details_md"]
+    assert store.get_backlog_item(item.item_id).details_md == "Detalle kband CLI."

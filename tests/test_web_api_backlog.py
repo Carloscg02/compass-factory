@@ -652,3 +652,55 @@ def test_historical_confirmed_sessions_remain_readable_and_block_confirm(tmp_pat
         )
         assert confirm.status_code == 409, f"{sid}: {confirm.text}"
     assert len(store.list_tasks()) == 3
+
+
+def test_api_backlog_import_reports_conflicts_and_hides_internal_base_fields(
+    tmp_path: Path,
+) -> None:
+    client, repo_path, _ = _build_app(tmp_path)
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+    backlog_md = repo_path / "docs" / "brain" / "backlog.md"
+    backlog_md.parent.mkdir(parents=True, exist_ok=True)
+    backlog_md.write_text(
+        "# Backlog — alpha\n\n## Standalone Features\n\n"
+        "### [P2] API Conflict Base [OPEN]\n<!-- key: api-conflict -->\nBase text.\n",
+        encoding="utf-8",
+    )
+
+    first = client.post("/api/backlog/import", headers=headers, json={"repo_alias": "alpha"})
+    assert first.status_code == 200, first.text
+    item = first.json()["items"][0]
+    assert "import_base_title" not in item
+    assert "import_base_details_md" not in item
+    assert "import_base_priority" not in item
+    item_id = item["item_id"]
+
+    patched = client.patch(
+        f"/api/backlog/{item_id}",
+        headers=headers,
+        json={"details_md": "Local kband text."},
+    )
+    assert patched.status_code == 200, patched.text
+    backlog_md.write_text(
+        "# Backlog — alpha\n\n## Standalone Features\n\n"
+        "### [P2] API Conflict Base [OPEN]\n<!-- key: api-conflict -->\nMarkdown changed text.\n",
+        encoding="utf-8",
+    )
+
+    second = client.post("/api/backlog/import", headers=headers, json={"repo_alias": "alpha"})
+    assert second.status_code == 200, second.text
+    payload = second.json()
+    assert payload["updated"] == 0
+    assert payload["conflicted"] == 1
+    assert payload["conflicts"] == [
+        {
+            "item_id": item_id,
+            "source_key": "api-conflict",
+            "title": "API Conflict Base",
+            "fields": ["details_md"],
+        }
+    ]
+    detail = client.get(f"/api/backlog/{item_id}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["item"]["details_md"] == "Local kband text."
+    assert "import_base_details_md" not in detail.json()["item"]

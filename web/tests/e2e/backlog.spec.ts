@@ -98,6 +98,54 @@ test("wraps long phase 3 parent link inside mobile and desktop viewports for 3.2
   await expectHealthyView(page, "backlog-32a-phase-wrap", guard);
 });
 
+test("shows import conflicts without blocking navigation in mobile and desktop", async ({ page }) => {
+  const item: MockBacklogItem = {
+    item_id: "bl-conflict-e2e", repo_alias: "alpha", repo_path: "/tmp/repo-alpha",
+    parent_id: null, kind: "feature", title: "Conservar ediciones locales",
+    summary: "", details_md: "Texto local de kband.", priority: "P0", status: "OPEN", position: 0,
+    discovery_session_id: null, task_id: null, source_key: "importacion-conserva-ediciones",
+    created_at: "2026-12-12T10:00:00Z", updated_at: "2026-12-12T10:00:00Z",
+    task_status: null, discovery_status: null,
+  };
+  await mockApi(page, {
+    "GET /api/backlog": { status: 200, body: { items: [item] } },
+    "GET /api/backlog/bl-conflict-e2e": { status: 200, body: { item, children: [] } },
+    "POST /api/backlog/import": {
+      status: 200,
+      body: {
+        repo_alias: "alpha",
+        file_path: "docs/brain/backlog.md",
+        scanned: 1,
+        created: 0,
+        updated: 0,
+        skipped_existing: 1,
+        conflicted: 1,
+        conflicts: [
+          {
+            item_id: "bl-conflict-e2e",
+            source_key: "importacion-conserva-ediciones",
+            title: "Conservar ediciones locales",
+            fields: ["title", "details_md"],
+          },
+        ],
+        items: [],
+      },
+    },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto("/backlog");
+  await page.getByLabel("Filtrar por repositorio").selectOption("alpha");
+  await page.getByRole("button", { name: /Importar backlog\.md/i }).click();
+  await expect(page.getByText(/1 con conflicto/i)).toBeVisible();
+  const conflictLink = page.getByRole("link", { name: "importacion-conserva-ediciones" });
+  await expect(conflictLink).toBeVisible();
+  await expect(page.getByText("title, details_md")).toBeVisible();
+  await expectHealthyView(page, "backlog-import-conflicts", guard);
+  await conflictLink.click();
+  await expect(page).toHaveURL(/\/backlog\/bl-conflict-e2e$/);
+  await expectHealthyView(page, "backlog-import-conflict-detail", guard);
+});
+
 test.describe("Backlog space & Discovery integration", () => {
   for (const theme of ["light", "dark"] as const) {
     test(`creates phase/feature, discusses in Discovery, saves back and launches to factory in ${theme}`, async ({
