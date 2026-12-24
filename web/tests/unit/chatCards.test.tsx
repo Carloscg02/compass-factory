@@ -28,7 +28,7 @@ const THREAD: ChatThread = {
 const FREE = { ...THREAD, title: "Charla", about: null };
 const DRAFT = "d".repeat(32);
 const item = (pos: number, fields: Partial<ChatItem>): ChatItem => ({
-  id: `item-${pos}`, pos, rev: pos, kind: "text", body: "", status: "done", client_id: null, data: {}, ...fields,
+  id: `item-${pos}`, pos, rev: pos, kind: "text", body: "", status: "done", client_id: null, thread_id: "a".repeat(32), data: {}, ...fields,
 });
 const talk = [item(1, { kind: "user", body: "hola" }), item(2, { body: "Dime." }), item(3, { kind: "end", data: { reason: "end_turn" } })];
 const proposal = (data: ChatItem["data"]) =>
@@ -224,7 +224,7 @@ describe("chat and backlog", () => {
   it("saves the phase it shows, never one that is gone or not loaded yet", async () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
-    localStorage.setItem(`kband.chat.review.${DRAFT}`, JSON.stringify({ parent_id: "bl-borrada" }));
+    localStorage.setItem(`kband.chat.review.${"a".repeat(32)}.${DRAFT}`, JSON.stringify({ parent_id: "bl-borrada" }));
     serve([...talk, proposal({ mode: "create", card: CARD })], FREE);
     server.use(
       http.get("/api/backlog", async () => {
@@ -465,6 +465,7 @@ describe("chat and backlog", () => {
   });
 
   it("keeps a correction that was pending when the proposal was saved from another screen", async () => {
+    // Kept by the version before, which did not write the thread.
     localStorage.setItem(`kband.chat.review.${DRAFT}`, JSON.stringify({ details_md: "- uno\n- mía" }));
     serve([...talk, proposal({ mode: "create", card: CARD, saved: { item_id: "bl-1", title: "Cola" } })], FREE);
     const first = open(`/chat/${THREAD.id}`);
@@ -477,7 +478,7 @@ describe("chat and backlog", () => {
     await waitFor(() => expect(saves).toEqual([{ ...CARD, details_md: "- uno\n- mía", base_rev: "r1" }]));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Revisar corrección" })).toBeNull());
     first.unmount();
-    localStorage.setItem(`kband.chat.review.${DRAFT}`, JSON.stringify({ details_md: "- otra" }));
+    localStorage.setItem(`kband.chat.review.${"a".repeat(32)}.${DRAFT}`, JSON.stringify({ details_md: "- otra" }));
     open(`/chat/${THREAD.id}`);
     await click("Revisar corrección");
     await click("Descartar"); // …and it can be dropped on purpose.
@@ -495,7 +496,7 @@ describe("chat and backlog", () => {
   });
 
   it("never brings back a deleted item by retrying its note", async () => {
-    localStorage.setItem(`kband.chat.review.${DRAFT}`, JSON.stringify({ unnoted: "n1" }));
+    localStorage.setItem(`kband.chat.review.${"a".repeat(32)}.${DRAFT}`, JSON.stringify({ unnoted: "n1" }));
     serve([...talk, proposal({ mode: "create", card: CARD })], FREE);
     server.use(
       http.post(`/api/chat/threads/${THREAD.id}/drafts/${DRAFT}/save`, async ({ request }) => {

@@ -14,7 +14,7 @@ export function DraftRow({ item, onReview }: { item: ChatItem; onReview: (draft:
   const [open, setOpen] = useState(false);
   const { mode, card, saved } = item.data;
   // Saved from another screen, or by an answer that got lost, while it was being corrected here.
-  const pending = Boolean(useLocal(reviewName(item.id)));
+  const pending = Boolean(useLocal(reviewName(item)));
   const [before, ...rest] = item.body.split(/^<<<FICHA[ \t]*$/m);
   // What the agent says after the item is often the warning that matters most.
   const after = rest[0]?.split(/^FICHA>>>[ \t]*$/m)[1]?.trim();

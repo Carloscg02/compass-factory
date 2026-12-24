@@ -1,6 +1,6 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`)
 
-> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md) y [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md)
+> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md) y [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md)
 
 Chat en vivo y de solo lectura sobre un repositorio, con hilos propios de kband e independiente del agente. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
 
@@ -51,6 +51,14 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **Nunca impide enviar el mensaje**: lo que no se pueda leer se dice al agente y en el hilo, para que un estado anterior no pase por actual.
 - **Un hilo trata de una ficha o de una tarea** (`about` con `item_id` o `task_id`; `thread_items.kind`).
 - Un servicio de chat anterior a la spec 50 ignora el estado y no tiene hilos de tareas. **Instalar primero el servicio y después desplegar kband.**
+
+## Buscar, renombrar y borrar
+- **La búsqueda lee los mensajes en otra conexión y otro hilo de ejecución**, sin índice: 10 MB tardan medio segundo y no frenan una respuesta. Va por `POST` para que lo buscado no quede en el registro de accesos.
+- **Borrar es de verdad**: hilo, mensajes, espacio libre del archivo y WAL. `secure_delete` va siempre puesto: una respuesta que crece deja copias de sí misma en el archivo. Si una búsqueda está leyendo el WAL, se vacía a los pocos segundos. La sesión del agente pasa a `leftovers` y se borra después; no empieza ninguna con respuestas en marcha. Si falla, espera al siguiente arranque u otro borrado.
+- **También se borran las sesiones que un hilo dejó de usar**: guardan la conversación igual.
+- **`counter` conserva la revisión más alta borrada**: al repetir números, una pantalla dormida se saltaría mensajes.
+- **Un hilo que responde no se borra** (409). Las fichas guardadas desde un hilo no dependen de él.
+- El navegador no dice por qué se rechazó un canal en vivo: tras un corte, la página pregunta si el hilo sigue existiendo.
 
 ## Pendiente
 - **Las llamadas del chat no cuentan en el [presupuesto](call-budget.md) de la 3.5b.** Resolverlo antes de conectar un agente de pago.

@@ -7,15 +7,19 @@ there is no event journal to prune and applying the same answer twice is harmles
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
+import unicodedata
 import uuid
 from collections.abc import Collection, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
 from compass_factory.ports.chat import Row, StoreError
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
@@ -38,6 +42,12 @@ CREATE TABLE IF NOT EXISTS thread_items (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_about ON thread_items (thread_id) WHERE relation='about';
 CREATE INDEX IF NOT EXISTS threads_of_item ON thread_items (item_id);
+-- Sessions the agent still keeps and no thread uses any more.
+CREATE TABLE IF NOT EXISTS leftovers (
+  agent TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (agent, session_id)
+);
+-- The highest revision of what was deleted: using it again would make clients skip changes.
+CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK (id=1), rev INTEGER NOT NULL);
 """
 
 _THREADS = (
@@ -47,23 +57,65 @@ _THREADS = (
 # What a thread can be about, and how its identifier is called outside.
 _ABOUT = {"card": "item_id", "task": "task_id"}
 _THREAD_FIELDS = frozenset({"session_id", "status"})
+_FOUND = 50
+
+
+def _fold(text: str) -> str:
+    """Without capitals or accents."""
+    if text.isascii():
+        return text.lower()
+    plain = unicodedata.normalize("NFD", text)
+    return "".join(char for char in plain if not unicodedata.combining(char)).casefold()
+
+
+def _excerpt(text: str, word: str) -> list[str]:
+    """What comes before, the word as it was written, and what comes after."""
+    start, folded = _fold(text).find(word), 0
+    marks = [len(text), len(text)]
+    for index, char in enumerate(text):
+        # Folding changes lengths, so the place is found letter by letter.
+        if folded <= start:
+            marks[0] = index
+        if folded >= start + len(word) and _fold(char):  # A loose accent belongs to its letter.
+            marks[1] = index
+            break
+        folded += len(_fold(char))
+    begin, end = marks
+    before, after = text[max(0, begin - 40) : begin], text[end : end + 120]
+    before = ("…" if begin > 40 else "") + " ".join(f"{before}|".split())[:-1]
+    after = " ".join(f"|{after}".split())[1:] + ("…" if end + 120 < len(text) else "")
+    return [before, " ".join(text[begin:end].split()), after]
 
 
 class SqliteChatStore:
     """Single-process store: the chat service is its only writer."""
 
     def __init__(self, path: Path) -> None:
+        self._path = path
         self._db = sqlite3.connect(path, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
+        # Always, not only while deleting: an answer that grows leaves copies of itself behind.
+        self._db.execute("PRAGMA secure_delete=ON")
         self._db.executescript(SCHEMA)
+        self._compact()
+        self._untrimmed = True
         self._migrate()
         self._rev: int = self._db.execute(
             "SELECT max(coalesce((SELECT max(rev) FROM items),0),"
-            "coalesce((SELECT max(rev) FROM threads),0))"
+            "coalesce((SELECT max(rev) FROM threads),0),coalesce((SELECT rev FROM counter),0))"
         ).fetchone()[0]
         self._saved_rev = self._rev
+
+    def _compact(self) -> None:
+        """Once: what was left behind before ``secure_delete``. If it fails, at the next start."""
+        if self._db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            try:
+                self._db.execute("VACUUM")
+                self._db.execute("PRAGMA user_version=1")
+            except sqlite3.Error:
+                log.exception("the chat database could not be compacted")
 
     def _migrate(self) -> None:
         # Until spec 50 a thread could only be about a backlog item.
@@ -158,11 +210,87 @@ class SqliteChatStore:
         if not fields.keys() <= _THREAD_FIELDS:
             raise ValueError("unknown thread field")
         sets = ",".join(f"{name}=?" for name in fields)
-        self._write(
-            f"UPDATE threads SET {sets},rev=?,updated_at=? WHERE id=?",
-            (*fields.values(), self._next(), time.time(), thread_id),
-        )
+        with self.transaction():
+            if "session_id" in fields:
+                self._leave_session(thread_id, fields["session_id"])
+            self._write(
+                f"UPDATE threads SET {sets},rev=?,updated_at=? WHERE id=?",
+                (*fields.values(), self._next(), time.time(), thread_id),
+            )
         return self._thread(thread_id)
+
+    def rename(self, thread_id: str, title: str) -> Row:
+        """It is not activity: the thread keeps its place in the list."""
+        self._write("UPDATE threads SET title=?,rev=? WHERE id=?", (title, self._next(), thread_id))
+        return self._thread(thread_id)
+
+    def delete_thread(self, thread_id: str) -> None:
+        """Remove a thread and what was said. The text stays in the journal until ``trim``."""
+        with self.transaction():
+            self._leave_session(thread_id, None)
+            for table, column in [
+                ("thread_items", "thread_id"),
+                ("items", "thread_id"),
+                ("threads", "id"),
+            ]:
+                self._write(f"DELETE FROM {table} WHERE {column}=?", (thread_id,))
+            self._write("INSERT OR REPLACE INTO counter (id,rev) VALUES (1,?)", (self._next(),))
+        self._untrimmed = True
+
+    def trim(self) -> bool:
+        """Empty the journal after a deletion. False while a search is still reading it."""
+        if self._untrimmed:
+            self._db.execute("PRAGMA busy_timeout=0")  # Waiting here would stop every answer.
+            try:
+                row = self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                self._untrimmed = bool(row[0])
+            finally:
+                self._db.execute("PRAGMA busy_timeout=5000")
+        return not self._untrimmed
+
+    def _leave_session(self, thread_id: str, new: str | None) -> None:
+        self._write(
+            "INSERT OR IGNORE INTO leftovers SELECT agent,session_id FROM threads"
+            " WHERE id=? AND session_id IS NOT NULL AND session_id IS NOT ?",
+            (thread_id, new),
+        )
+
+    def leftovers(self) -> list[tuple[str, str]]:
+        return [tuple(row) for row in self._db.execute("SELECT agent,session_id FROM leftovers")]
+
+    def drop_leftover(self, agent: str, session_id: str) -> None:
+        self._write("DELETE FROM leftovers WHERE agent=? AND session_id=?", (agent, session_id))
+
+    def search(self, text: str) -> list[Row]:
+        """The newest threads that hold every word, each with ``match``: where, or None if only
+        its title does. Safe from any thread: it reads through its own connection."""
+        words = set(_fold(text).split())
+        found: list[Row] = []
+        with closing(sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            for row in db.execute(f"{_THREADS} ORDER BY t.updated_at DESC"):
+                thread = self._with_about(row)
+                title = _fold(f"{thread['title']} {(thread['about'] or {}).get('title', '')}")
+                seen = {word for word in words if word in title}
+                best: set[str] = set()
+                for (body,) in db.execute(
+                    "SELECT body FROM items WHERE thread_id=? AND kind IN ('user','text','draft')"
+                    " ORDER BY pos DESC",
+                    (thread["id"],),
+                ):
+                    folded = _fold(body)
+                    here = {word for word in words if word in folded}
+                    if len(here) > len(best):
+                        best, source = here, body
+                    if best == words:
+                        break
+                    seen |= here
+                if words and seen | best == words:
+                    match = _excerpt(source, max(best, key=len)) if best else None
+                    found.append({**thread, "match": match})
+                    if len(found) == _FOUND:
+                        break
+        return found
 
     def add_item(
         self,

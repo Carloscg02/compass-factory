@@ -1,10 +1,12 @@
 import {
   forwardRef,
   useId,
+  useRef,
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Search, X } from "lucide-react";
+import { IconButton } from "./Button";
 import { cn } from "./cn";
 
 const CONTROL =
@@ -89,6 +91,52 @@ export const TextArea = forwardRef<
     </FieldShell>
   );
 });
+
+/** Alone at the top of a list: its label is only read aloud. */
+export function SearchField({
+  label,
+  value,
+  onValue,
+  className,
+  ...rest
+}: { label: string; value: string; onValue: (value: string) => void } & Omit<
+  ComponentPropsWithoutRef<"input">,
+  "type" | "value" | "onChange"
+>) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div className={cn("relative min-w-0", className)}>
+      <Search
+        aria-hidden="true"
+        strokeWidth={1.5}
+        className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-text-muted"
+      />
+      <input
+        type="search"
+        aria-label={label}
+        enterKeyHint="search"
+        autoComplete="off"
+        className={cn(CONTROL, "min-h-touch pr-11 pl-9 lg:min-h-9 [&::-webkit-search-cancel-button]:hidden")}
+        {...rest}
+        ref={input}
+        value={value}
+        onChange={(event) => onValue(event.target.value)}
+      />
+      {value && (
+        <IconButton
+          label="Borrar la búsqueda"
+          className="absolute top-1/2 right-0 -translate-y-1/2"
+          onClick={() => {
+            onValue("");
+            input.current?.focus();
+          }}
+        >
+          <X aria-hidden="true" className="size-4" strokeWidth={1.5} />
+        </IconButton>
+      )}
+    </div>
+  );
+}
 
 export type SelectOption = { value: string; label: string };
 

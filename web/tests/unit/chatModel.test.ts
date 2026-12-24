@@ -3,7 +3,7 @@ import { append, blocks, lastRequest, upsert } from "@/features/chat/model";
 import type { ChatItem } from "@/features/chat/types";
 
 const item = (id: string, pos: number, rev: number, body = ""): ChatItem => ({
-  id, pos, rev, body, kind: "text", status: "open", client_id: null, data: {},
+  id, pos, rev, body, kind: "text", status: "open", client_id: null, thread_id: "a".repeat(32), data: {},
 });
 
 describe("chat model", () => {

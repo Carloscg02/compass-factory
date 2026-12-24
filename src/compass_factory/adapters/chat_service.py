@@ -17,6 +17,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -74,6 +75,14 @@ class _Draft(BaseModel):
     card: _Card | None = None
     base_rev: str = Field("", max_length=64)
     context: str = Field("", max_length=MAX_CONTEXT)
+
+
+class _Search(BaseModel):
+    text: str = Field(max_length=200)
+
+
+class _Name(BaseModel):
+    title: str = Field(max_length=80)
 
 
 class _Saved(BaseModel):
@@ -142,6 +151,11 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
 
     app = FastAPI(title="kband chat", lifespan=lifespan, docs_url=None, openapi_url=None)
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, exc: RequestValidationError) -> Response:
+        # The usual answer repeats what was sent, and half an emoji cannot even be written back.
+        return JSONResponse({"detail": "Lo que has escrito no es válido."}, 422)
+
     @app.middleware("http")
     async def guard(request: Request, call_next: Any) -> Response:
         given = request.headers.get("authorization", "").encode()
@@ -168,6 +182,11 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
     @app.post("/api/threads", status_code=201)
     async def new_thread(body: _NewThread, engine: _Engine) -> Row:
         return _open(engine, body)
+
+    @app.post("/api/search")
+    async def search(body: _Search, engine: _Engine) -> list[Row]:
+        # Apart from the loop: reading every message must not hold back an answer.
+        return [_public(t) for t in await asyncio.to_thread(engine.store.search, body.text)]
 
     @app.get("/api/cards/{item_id}/threads")
     async def card_threads(item_id: _ItemId, engine: _Engine) -> list[Row]:
@@ -209,6 +228,20 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
         items = engine.store.page(thread["id"], before=before, limit=limit)
         more = bool(items) and items[0]["pos"] > 1
         return {"thread": _public(thread), "items": items, "more": more, "rev": engine.store.rev}
+
+    @app.patch("/api/threads/{thread_id}")
+    async def rename(body: _Name, thread: _Thread, engine: _Engine) -> Row:
+        title = "".join(c for c in " ".join(body.title.split()) if c >= " ")
+        if not any(c.isprintable() and c != " " for c in title):
+            raise HTTPException(422, "Escribe un nombre.")
+        return _public(engine.rename(thread["id"], title))
+
+    @app.delete("/api/threads/{thread_id}", status_code=204)
+    async def delete(thread: _Thread, engine: _Engine) -> None:
+        try:
+            await engine.delete(thread["id"])
+        except Busy as exc:
+            raise HTTPException(409, "Este hilo está respondiendo. Detenlo para borrarlo.") from exc
 
     @app.post("/api/threads/{thread_id}/messages", status_code=202)
     async def send(body: _Message, thread: _Thread, engine: _Engine) -> Row:
@@ -303,7 +336,8 @@ async def stream(engine: ChatEngine, thread_id: str, since: int) -> AsyncIterato
             since = 0  # From a database that was replaced by an older copy: start again.
         backlog = engine.store.changed_since(thread_id, since)
         thread = engine.store.thread(thread_id)
-        assert thread is not None
+        if thread is None:
+            return  # Deleted just now: the page asks and is told.
         # Ids stay at `since` until the whole backlog is out: a cut halfway replays it all.
         yield "".join(_frame("item", since, item) for item in backlog) + _frame(
             "thread", rev, _public(thread)

@@ -29,7 +29,7 @@ const UNNOTED = "La ficha está guardada, pero no se ha podido anotar en el hilo
 
 /** What the person corrects survives closing the sheet, a failed save and a reload. */
 function useReviewed(draft: ChatItem, card: Card) {
-  const name = reviewName(draft.id);
+  const name = reviewName(draft);
   const [reviewed, setReviewed] = useState<Reviewed>(() => {
     try {
       return { ...card, ...(JSON.parse(readLocal(name)) as Partial<Reviewed> | null) };
@@ -91,7 +91,7 @@ function Discard({ draft, onClose, disabled }: { draft: ChatItem; onClose: () =>
       variant="ghost"
       disabled={disabled}
       onClick={() => {
-        writeLocal(reviewName(draft.id), "");
+        writeLocal(reviewName(draft), "");
         onClose();
       }}
     >

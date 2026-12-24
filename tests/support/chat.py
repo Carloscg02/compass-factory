@@ -45,7 +45,10 @@ def fake_agents(state_dir: Path, start_delay: float = 0) -> dict[str, ChatAgent]
         env = {"FAKE_STATE": str(state_dir), "FAKE_START_DELAY": str(start_delay)}
         return Launch([sys.executable, "-I", str(FAKE_AGENT)], str(repo), env)
 
-    return {"fake": ChatAgent("fake", "Simulado", launch)}
+    async def forget(session_id: str) -> None:
+        (state_dir / f"fake-{session_id}.json").unlink(missing_ok=True)
+
+    return {"fake": ChatAgent("fake", "Simulado", launch, forget)}
 
 
 def build_engine(tmp_path: Path, limits: ChatLimits = FAST) -> ChatEngine:

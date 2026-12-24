@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from compass_factory.adapters import chat_agents
 from compass_factory.adapters.chat_agents import jail, opencode_agent, prepare_opencode
 
 needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
@@ -136,3 +138,39 @@ def test_the_agent_dies_with_the_service(tmp_path):
     last = (home / "latido").read_text()
     time.sleep(0.4)
     assert (home / "latido").read_text() == last
+
+
+@needs_bwrap
+@pytest.mark.parametrize(
+    ("ending", "fails"),
+    [
+        ("exit 0", False),
+        ("echo 'Error: Session not found: s' >&2; exit 1", False),
+        ("exit 1", True),
+    ],
+)
+def test_opencode_is_asked_to_forget_a_session_in_the_same_jail(tmp_path, ending, fails):
+    binary, home = tmp_path / "agente", tmp_path / "home"
+    binary.write_text(f'#!/bin/sh\necho "$@" > ~/pedido; ls /repo >> ~/pedido\n{ending}\n')
+    binary.chmod(0o755)
+    agent = opencode_agent(binary, home, tmp_path / "no")
+    if fails:
+        with pytest.raises(RuntimeError):
+            asyncio.run(agent.forget("ses_1"))
+    else:
+        asyncio.run(agent.forget("ses_1"))
+    assert (home / "pedido").read_text() == "session delete ses_1\n"
+    with pytest.raises(ValueError):
+        asyncio.run(agent.forget("--help"))
+
+
+@needs_bwrap
+def test_an_opencode_that_does_not_end_is_not_waited_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_agents, "_FORGET_TIMEOUT", 0.5)
+    binary = tmp_path / "agente"
+    binary.write_text("#!/bin/sh\nsleep 30\n")
+    binary.chmod(0o755)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        asyncio.run(opencode_agent(binary, tmp_path / "home", tmp_path / "no").forget("ses_1"))
+    assert time.monotonic() - started < 10

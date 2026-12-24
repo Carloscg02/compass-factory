@@ -17,7 +17,7 @@ const THREAD: ChatThread = {
   updated_at: Date.now() / 1000, about: { task_id: "task-1", title: "Avisos" },
 };
 const item = (pos: number, fields: Partial<ChatItem>): ChatItem => ({
-  id: `item-${pos}`, pos, rev: pos, kind: "text", body: "", status: "done", client_id: null, data: {}, ...fields,
+  id: `item-${pos}`, pos, rev: pos, kind: "text", body: "", status: "done", client_id: null, thread_id: "a".repeat(32), data: {}, ...fields,
 });
 
 let sent: Record<string, unknown>[];

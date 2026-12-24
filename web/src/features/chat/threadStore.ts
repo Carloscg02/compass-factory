@@ -1,4 +1,5 @@
 import { EventStream, type EventStreamStatus } from "@/realtime/eventStream";
+import { ApiError } from "@/api/client";
 import { chatApi, chatErrorMessage } from "./api";
 import { readLocal, writeLocal } from "./localText";
 import { append, upsert } from "./model";
@@ -15,7 +16,8 @@ export interface Outgoing {
 const REQUEST: Record<DraftMode, string> = { create: "Crear ficha", update: "Actualizar ficha" };
 
 export interface ThreadState {
-  phase: "loading" | "error" | "ready";
+  /** `gone`: it was deleted, here or on another screen. */
+  phase: "loading" | "error" | "ready" | "gone";
   error: string | null;
   thread: ChatThread | null;
   items: ChatItem[];
@@ -36,6 +38,8 @@ const INITIAL: ThreadState = {
   outgoing: null,
   connection: "connecting",
 };
+
+const isGone = (error: unknown) => error instanceof ApiError && error.status === 404;
 
 /**
  * One open thread: loads it, follows it live and catches up after any cut.
@@ -111,6 +115,7 @@ export class ThreadStore {
     window.addEventListener("pageshow", wake);
     this.watchdog = setInterval(() => {
       if (Date.now() - this.heardAt > SILENCE_MS) wake();
+      if (this.state.connection === "reconnecting") void this.check();
     }, 5000);
     return () => {
       this.stopped = true;
@@ -133,7 +138,10 @@ export class ThreadStore {
 
   private reconnect(): void {
     this.heardAt = Date.now();
-    if (this.stream) this.stream.reconnectNow();
+    if (this.stream) {
+      this.stream.reconnectNow();
+      void this.check();
+    }
     else if (this.state.phase === "error") void this.load();
   }
 
@@ -150,16 +158,37 @@ export class ThreadStore {
       this.open(page.rev);
     } catch (error) {
       if (this.stopped) return;
-      this.set({ phase: "error", error: chatErrorMessage(error) });
+      if (isGone(error)) this.leave();
+      else this.set({ phase: "error", error: chatErrorMessage(error) });
       this.onFailure();
     }
   };
+
+  /** Nothing else will come: a deleted thread is not waited for. */
+  private leave(): void {
+    this.stream?.close();
+    this.stream = null;
+    this.dropQueue();
+    this.set({ phase: "gone", items: [], thread: null });
+  }
+
+  /** The browser hides why a stream was refused, so after a cut it has to be asked. */
+  private async check(): Promise<void> {
+    try {
+      await chatApi.page(this.id, 0);
+    } catch (error) {
+      if (!this.stopped && isGone(error)) {
+        this.leave();
+        this.onFailure();
+      }
+    }
+  }
 
   private open(rev: number): void {
     this.heardAt = Date.now();
     this.stream = new EventStream({
       url: chatApi.eventsUrl(this.id),
-      eventNames: ["item", "delta", "thread", "ping"],
+      eventNames: ["item", "delta", "thread", "ping", "deleted"],
       buildResumeUrl: (base, last) => `${base}?since=${last ?? rev}`,
       onStatusChange: (connection) => {
         if (!this.stopped) this.set({ connection });
@@ -167,6 +196,11 @@ export class ThreadStore {
       onEvent: ({ type, data }) => {
         this.heardAt = Date.now();
         if (type === "ping") return;
+        if (type === "deleted") {
+          this.leave();
+          this.onFailure();
+          return;
+        }
         this.queue.push({ type, data });
         if (this.frame) return;
         // One render per frame, however many pieces arrive. Hidden pages get no frames.

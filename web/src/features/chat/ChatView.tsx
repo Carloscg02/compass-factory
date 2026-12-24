@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Plus } from "lucide-react";
-import { useCallback } from "react";
+import { ArrowLeft, Pencil, Plus } from "lucide-react";
+import { useCallback, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ViewHeader } from "@/shell/AppShell";
 import { Button, IconButton } from "@/ui/Button";
@@ -9,7 +9,9 @@ import { EmptyState } from "@/ui/States";
 import { chatKeys, useChatEnabled, useChatThreads } from "./api";
 import { NewThread } from "./NewThread";
 import { ThreadList } from "./ThreadList";
+import { ThreadOptions } from "./ThreadOptions";
 import { ThreadView } from "./ThreadView";
+import type { ChatThread } from "./types";
 import { useVisibleArea } from "./useVisibleArea";
 
 const NEW = "nuevo";
@@ -37,7 +39,16 @@ function Chat() {
   const threads = useChatThreads();
   const area = useVisibleArea();
   const isNew = threadId === NEW;
-  const thread = threads.data?.find((item) => item.id === threadId);
+  const [opened, setOpened] = useState<ChatThread | null>(null);
+  const [managing, setManaging] = useState(false);
+  const [shown, setShown] = useState(threadId);
+  if (shown !== threadId) {
+    // The options of one thread must not open over another.
+    setShown(threadId);
+    setManaging(false);
+  }
+  // The list may not have an old thread, and knows less than the thread itself.
+  const thread = opened?.id === threadId ? opened : threads.data?.find((item) => item.id === threadId);
   const title = isNew ? "Hilo nuevo" : threadId ? (thread?.title ?? "Hilo") : "Chat";
 
   const refreshList = useCallback(() => {
@@ -66,13 +77,20 @@ function Chat() {
           ) : undefined
         }
         actions={
-          // Hidden through a wrapper: the display class of the button itself would win.
-          <span className={cn(threadId && "hidden lg:block")}>
-            <Button size="sm" onClick={() => navigate(`/chat/${NEW}`)}>
-              <Plus aria-hidden="true" className="size-4" strokeWidth={1.5} />
-              Hilo nuevo
-            </Button>
-          </span>
+          <>
+            {thread && opened === thread && (
+              <IconButton label="Opciones del hilo" onClick={() => setManaging(true)}>
+                <Pencil aria-hidden="true" className="size-5" strokeWidth={1.5} />
+              </IconButton>
+            )}
+            {/* Hidden through a wrapper: the display class of the button itself would win. */}
+            <span className={cn(threadId && "hidden lg:block")}>
+              <Button size="sm" onClick={() => navigate(`/chat/${NEW}`)}>
+                <Plus aria-hidden="true" className="size-4" strokeWidth={1.5} />
+                Hilo nuevo
+              </Button>
+            </span>
+          </>
         }
       />
       <div className="flex min-h-0 min-w-0 flex-1">
@@ -89,12 +107,24 @@ function Chat() {
           {isNew ? (
             <NewThread />
           ) : threadId ? (
-            <ThreadView key={threadId} id={threadId} onChanged={refreshList} />
+            <ThreadView key={threadId} id={threadId} onThread={setOpened} onChanged={refreshList} />
           ) : (
             <EmptyState title="Elige un hilo" description="O empieza uno nuevo para preguntar sobre un repositorio." />
           )}
         </div>
       </div>
+      {managing && thread && (
+        <ThreadOptions
+          key={thread.id}
+          thread={thread}
+          onClose={() => setManaging(false)}
+          onRenamed={setOpened}
+          onDeleted={() => {
+            setManaging(false);
+            void navigate("/chat", { replace: true });
+          }}
+        />
+      )}
     </div>
   );
 }

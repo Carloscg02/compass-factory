@@ -24,7 +24,9 @@ _ROUTES = {
         r"meta|threads|threads/[0-9a-f]{32}(/events)?|cards/[A-Za-z0-9_-]{1,64}/threads"
     ),
     # New threads and messages go through ``chat_state``.
-    "POST": re.compile(r"threads/[0-9a-f]{32}/cancel"),
+    "POST": re.compile(r"search|threads/[0-9a-f]{32}/cancel"),
+    "PATCH": re.compile(r"threads/[0-9a-f]{32}"),
+    "DELETE": re.compile(r"threads/[0-9a-f]{32}"),
 }
 # The service pings its streams every 15 s: longer silence means it is gone.
 _TIMEOUT = httpx.Timeout(10, read=45)
@@ -58,13 +60,13 @@ def build_chat_router(link: ChatLink | None, authenticate: Callable[..., Any]) -
     async def status() -> dict[str, bool]:
         return {"enabled": link is not None}
 
-    @router.api_route("/{path:path}", methods=["GET", "POST"])
+    @router.api_route("/{path:path}", methods=list(_ROUTES))
     async def relay(path: str, request: Request) -> Response:
         if link is None or not _ROUTES[request.method].fullmatch(path):
             raise HTTPException(404, "No existe.")
         headers = {"Authorization": f"Bearer {link.token}"}
         body = b""
-        if request.method == "POST":
+        if request.method in ("POST", "PATCH"):
             # Other content types can be sent from a foreign page without asking permission.
             if request.headers.get("content-type", "").split(";")[0] != "application/json":
                 raise HTTPException(415, "Se esperaba JSON.")

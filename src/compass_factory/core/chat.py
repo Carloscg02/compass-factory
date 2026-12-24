@@ -11,7 +11,7 @@ import hashlib
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,6 +69,8 @@ class ChatAgent:
     name: str
     label: str
     launch: Callable[[Path], Launch]
+    # Makes the agent delete its own copy of a session.
+    forget: Callable[[str], Awaitable[None]] | None = None
 
 
 Connect = Callable[[Launch, UpdateHandler, PermissionHandler], AgentProcessPort]
@@ -188,6 +190,9 @@ class ChatEngine:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._closing: set[asyncio.Future[Any]] = set()
         self._janitor: asyncio.Task[Any] | None = None
+        # Whether to try again to delete the sessions nobody uses.
+        self._sweep = True
+        self._sweeping: asyncio.Task[None] | None = None
 
     # -- lifecycle ---------------------------------------------------------------------------
 
@@ -196,8 +201,9 @@ class ChatEngine:
         self._janitor = asyncio.create_task(self._tidy())
 
     async def stop(self) -> None:
-        if self._janitor:
-            self._janitor.cancel()
+        for task in (self._janitor, self._sweeping):
+            if task:
+                task.cancel()
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
@@ -214,12 +220,32 @@ class ChatEngine:
                 # Turns that ended but could not be saved as such, for example with a full disk.
                 for thread_id in self.store.recover("failed", set(self._turns)):
                     self.hub.close(thread_id)
+                self.store.trim()
             except Exception:
                 log.exception("threads could not be tidied; it will be tried again")
             limit = time.monotonic() - self.limits.idle_close
             for thread_id, session in list(self._sessions.items()):
                 if thread_id not in self._turns and session.used_at < limit:
                     await self.release(thread_id)
+            # An agent that is ending still has its session open.
+            quiet = not self._turns and not self._closing
+            if self._sweep and quiet and (not self._sweeping or self._sweeping.done()):
+                self._sweep = False
+                self._sweeping = asyncio.create_task(self._forget_leftovers())
+
+    async def _forget_leftovers(self) -> None:
+        """What fails waits for the next deletion or start: each try costs a whole process."""
+        for name, session_id in self.store.leftovers():
+            if self._turns:
+                self._sweep = True  # An answer goes first: later.
+                return
+            forget = self.agents[name].forget if name in self.agents else None
+            try:
+                if forget:
+                    await forget(session_id)
+                    self.store.drop_leftover(name, session_id)
+            except Exception:
+                log.exception("a session of %s could not be deleted", name)
 
     async def release(self, thread_id: str) -> None:
         """End the agent process of a thread. The thread itself is untouched."""
@@ -388,6 +414,25 @@ class ChatEngine:
         turn.cancel.set()
         return True
 
+    def rename(self, thread_id: str, title: str) -> Row:
+        thread = self.store.rename(thread_id, title)
+        self._publish_thread(thread)
+        return thread
+
+    async def delete(self, thread_id: str) -> None:
+        """Remove a thread for good. Its session in the agent goes later, by ``_tidy``."""
+        if thread_id in self._turns:
+            raise Busy
+        self.store.delete_thread(thread_id)
+        self.hub.publish(thread_id, {"event": "deleted", "rev": self.store.rev, "data": {}})
+        self.hub.close(thread_id)
+        self._sweep = True
+        try:
+            self.store.trim()
+        except Exception:
+            log.exception("the journal could not be emptied; it will be tried again")
+        await self.release(thread_id)
+
     # -- a turn ------------------------------------------------------------------------------
 
     async def _run(self, thread_id: str, turn: Turn, text: str, history: str) -> None:
@@ -399,6 +444,7 @@ class ChatEngine:
                 reason = "cancelled"
                 # The agent never saw this message. A new session will get the whole history.
                 self._update_thread(thread_id, session_id=None)
+                self._sweep = True
                 return
             parts = [text]
             if turn.state:
@@ -566,6 +612,7 @@ class ChatEngine:
             self._publish_item(note)
         thread = self.store.thread(thread_id)
         if thread and thread["session_id"] != session.session_id:
+            self._sweep = self._sweep or thread["session_id"] is not None
             self._update_thread(thread_id, session_id=session.session_id)
 
     def _finish(self, thread_id: str, turn: Turn, reason: str, detail: str, secs: float) -> None:

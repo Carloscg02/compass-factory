@@ -11,16 +11,17 @@ import {
 import { ApiError } from "@/api/client";
 import { useBacklogItem } from "@/hooks/useBacklog";
 import { useTask } from "@/hooks/useTaskDetail";
-import { Button } from "@/ui/Button";
-import { ErrorState, SkeletonBar } from "@/ui/States";
+import { Button, ButtonLink } from "@/ui/Button";
+import { EmptyState, ErrorState, SkeletonBar } from "@/ui/States";
 import { TelemetryGlyph } from "@/ui/Status";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
 import { Composer } from "./Composer";
 import { DraftSheet } from "./DraftSheet";
 import { MessageRow, UserBubble, Waiting } from "./MessageRow";
 import { lastRequest } from "./model";
+import { forgetThread, readLocal, writeLocal } from "./localText";
 import { ThreadStore } from "./threadStore";
-import type { ChatItem, DraftMode } from "./types";
+import type { ChatItem, ChatThread, DraftMode } from "./types";
 import { useDraft } from "./useDraft";
 
 /** Closer than this to the end counts as reading the end. */
@@ -39,9 +40,12 @@ function LoadingThread() {
 
 export function ThreadView({
   id,
+  onThread,
   onChanged,
 }: {
   id: string;
+  /** What is known of the open thread right now. Null when it no longer exists. */
+  onThread: (thread: ChatThread | null) => void;
   /** The thread changed state, or the connection did: the list may be out of date. */
   onChanged: () => void;
 }) {
@@ -62,6 +66,10 @@ export function ThreadView({
   useEffect(() => {
     onChanged();
   }, [running, live, onChanged]);
+
+  useEffect(() => {
+    if (thread || phase === "gone") onThread(thread);
+  }, [thread, phase, onThread]);
 
   const toEnd = useCallback(() => {
     const el = scroller.current;
@@ -138,6 +146,37 @@ export function ThreadView({
   // Before the first answer there is nothing to write an item from.
   const answered = items.some((item) => item.kind === "text" || item.kind === "draft");
   const [reviewing, setReviewing] = useState<ChatItem | null>(null);
+
+  if (phase === "gone") {
+    const unsent = [outgoing && !outgoing.draft ? outgoing.text : "", draft].filter(Boolean).join("\n\n");
+    return (
+      <EmptyState
+        title="Este hilo ya no existe"
+        description={
+          unsent
+            ? "Puede que se borrara desde otra pantalla. Lo que estabas escribiendo sigue aquí."
+            : "Puede que se borrara desde aquí o desde otra pantalla."
+        }
+        action={
+          <div className="flex flex-wrap gap-2">
+            {unsent && (
+              <ButtonLink
+                to="/chat/nuevo"
+                variant="primary"
+                onClick={() => {
+                  writeLocal("draft.new", [readLocal("draft.new"), unsent].filter(Boolean).join("\n\n"));
+                  forgetThread(id);
+                }}
+              >
+                Seguir en un hilo nuevo
+              </ButtonLink>
+            )}
+            <ButtonLink to="/chat">Ver los hilos</ButtonLink>
+          </div>
+        }
+      />
+    );
+  }
 
   return (
     <>

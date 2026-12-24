@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -14,6 +16,7 @@ from compass_factory.core.chat import ChatAgent, Launch
 REPO_IN_JAIL = "/repo"
 HOME_IN_JAIL = "/home/agent"
 CONFIG_IN_JAIL = "/run/config"
+_FORGET_TIMEOUT = 60
 _SYSTEM_PATHS = ("/usr", "/etc", "/bin", "/lib", "/lib64", "/sbin")
 _READ_ONLY_POLICY = {
     "*": "deny",
@@ -66,13 +69,35 @@ def jail(
 
 
 def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
-    def launch(repo: Path) -> Launch:
+    def command(args: list[str], repo: Path) -> list[str]:
         ready = prepared if (prepared / "package.json").is_file() else None
-        argv = jail(binary, ["acp"], repo=repo, home=home, prepared=ready)
-        return Launch(argv, REPO_IN_JAIL, {})
+        return jail(binary, args, repo=repo, home=home, prepared=ready)
+
+    def launch(repo: Path) -> Launch:
+        return Launch(command(["acp"], repo), REPO_IN_JAIL, {})
+
+    async def forget(session_id: str) -> None:
+        if session_id.startswith("-"):
+            raise ValueError("not a session but an option")
+        with tempfile.TemporaryDirectory() as nothing:
+            process = await asyncio.create_subprocess_exec(
+                *command(["session", "delete", session_id], Path(nothing)),
+                env={},
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                _, output = await asyncio.wait_for(process.communicate(), _FORGET_TIMEOUT)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+        if process.returncode and b"Session not found" not in output:
+            raise RuntimeError(f"opencode ended with code {process.returncode}")
 
     home.mkdir(parents=True, exist_ok=True)
-    return ChatAgent("opencode", "opencode", launch)
+    return ChatAgent("opencode", "opencode", launch, forget)
 
 
 def find_opencode() -> Path | None:

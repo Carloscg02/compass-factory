@@ -23,6 +23,7 @@ export interface ChatItem {
   body: string;
   status: ItemStatus;
   client_id: string | null;
+  thread_id: string;
   data: {
     reason?: string;
     /** In a note about the state of the projects, when it was read. */
@@ -57,6 +58,11 @@ export interface ChatThread {
   updated_at: number;
   /** The backlog item or the task it discusses. */
   about: { item_id: string; title: string } | { task_id: string; title: string } | null;
+}
+
+/** `match` is the text before, the word found and the text after; null if only the title has it. */
+export interface FoundThread extends ChatThread {
+  match: [string, string, string] | null;
 }
 
 /** A piece of streamed text. `offset` counts UTF-16 units, like JavaScript strings. */

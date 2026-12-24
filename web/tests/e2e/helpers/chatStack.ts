@@ -123,6 +123,14 @@ export class ChatStack {
     return { status: page.thread.status, items: page.items };
   }
 
+  /** Straight to the service: a deletion made elsewhere while this page has no connection. */
+  async remove(id: string): Promise<void> {
+    await fetch(`http://127.0.0.1:${this.chatPort}/api/threads/${id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+  }
+
   /** Tasks in every state and some items, as if the factory had been working. */
   seedTasks(): void {
     const script = path.join(ROOT, "tests", "support", "chat_tasks.py");

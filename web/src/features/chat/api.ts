@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ApiError, request } from "@/api/client";
 import type {
   Card,
@@ -7,6 +7,7 @@ import type {
   ChatPage,
   ChatThread,
   DraftMode,
+  FoundThread,
   NewChatThread,
   SavedDraft,
 } from "./types";
@@ -36,6 +37,9 @@ export const chatApi = {
     request<ChatPage>(`${thread(id)}${before === undefined ? "" : `?before=${before}`}`),
   send: (id: string, clientId: string, text: string) =>
     ask<ChatItem>(`${thread(id)}/messages`, { client_id: clientId, text }),
+  rename: (id: string, title: string) =>
+    request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ title }) }),
+  remove: (id: string) => request<void>(thread(id), { method: "DELETE" }),
   cancel: (id: string) => post<unknown>(`${thread(id)}/cancel`, {}),
   eventsUrl: (id: string) => `/api${thread(id)}/events`,
 };
@@ -44,6 +48,7 @@ export const chatKeys = {
   status: ["chat", "status"] as const,
   meta: ["chat", "meta"] as const,
   threads: ["chat", "threads"] as const,
+  search: (text: string) => ["chat", "threads", "search", text] as const,
   ofCard: (itemId: string) => ["chat", "threads", "card", itemId] as const,
   ofTask: (taskId: string) => ["chat", "threads", "task", taskId] as const,
 };
@@ -73,6 +78,16 @@ export function useChatThreads() {
     refetchOnWindowFocus: true,
     refetchInterval: ({ state }) =>
       state.data?.some((item) => item.status === "running") ? 5000 : false,
+  });
+}
+
+/** The threads that hold every word of `text`. While another search arrives, the last one stays. */
+export function useThreadSearch(text: string) {
+  return useQuery({
+    queryKey: chatKeys.search(text),
+    queryFn: () => post<FoundThread[]>("/chat/search", { text }),
+    enabled: text !== "",
+    placeholderData: keepPreviousData,
   });
 }
 

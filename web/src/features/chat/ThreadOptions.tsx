@@ -1,0 +1,124 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { ApiError } from "@/api/client";
+import { Button } from "@/ui/Button";
+import { TextField } from "@/ui/Field";
+import { Sheet } from "@/ui/Sheet";
+import { chatApi, chatErrorMessage, chatKeys } from "./api";
+import { forgetThread } from "./localText";
+import type { ChatThread } from "./types";
+
+const MAX_TITLE = 80;
+
+/** Rename or delete the open thread. */
+export function ThreadOptions({
+  thread,
+  onClose,
+  onRenamed,
+  onDeleted,
+}: {
+  thread: ChatThread;
+  onClose: () => void;
+  onRenamed: (thread: ChatThread) => void;
+  onDeleted: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const refresh = () => queryClient.invalidateQueries({ queryKey: chatKeys.threads });
+  // Another screen may rename it meanwhile: only what was changed here is saved.
+  const [before] = useState(thread.title);
+  const [title, setTitle] = useState(before);
+  const [confirming, setConfirming] = useState(false);
+  const name = title.trim();
+  const running = thread.status === "running";
+
+  const rename = useMutation({
+    mutationFn: () => chatApi.rename(thread.id, name),
+    onSuccess: (renamed) => {
+      onRenamed(renamed);
+      void refresh();
+      onClose();
+    },
+  });
+  const remove = useMutation({
+    mutationFn: () =>
+      chatApi.remove(thread.id).catch((error: unknown) => {
+        // Already gone: a repeated tap, or another screen was faster.
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+      }),
+    onSuccess: () => {
+      forgetThread(thread.id);
+      onDeleted();
+      void refresh();
+    },
+  });
+
+  if (confirming) {
+    return (
+      <Sheet
+        open
+        onClose={() => setConfirming(false)}
+        title="¿Borrar este hilo?"
+        footer={
+          <>
+            <Button autoFocus onClick={() => setConfirming(false)}>
+              Cancelar
+            </Button>
+            <Button variant="danger" busy={remove.isPending} disabled={running} onClick={() => remove.mutate()}>
+              Borrar
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3 px-4 py-4 text-body lg:px-6 lg:text-dense">
+          <p className="font-medium break-words">{thread.title}</p>
+          <p className="text-text-secondary">
+            Se borran sus mensajes y lo que el agente guarda de él. No se puede deshacer. Las fichas que guardaste desde
+            aquí siguen en el backlog.
+          </p>
+          {running && <p className="text-text-secondary">Está respondiendo: detén la respuesta para poder borrarlo.</p>}
+          {remove.error && (
+            <p role="alert" className="text-signal-fail">
+              {chatErrorMessage(remove.error)}
+            </p>
+          )}
+        </div>
+      </Sheet>
+    );
+  }
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title="Opciones del hilo"
+      footer={
+        <>
+          <Button variant="danger" className="mr-auto" onClick={() => setConfirming(true)}>
+            Borrar hilo
+          </Button>
+          <Button form="thread-name" type="submit" variant="primary" busy={rename.isPending} disabled={!name}>
+            Guardar
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="thread-name"
+        className="px-4 py-4 lg:px-6"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (name === before) onClose();
+          else if (name) rename.mutate();
+        }}
+      >
+        <TextField
+          label="Nombre"
+          value={title}
+          maxLength={MAX_TITLE}
+          onChange={(event) => setTitle(event.target.value)}
+          error={rename.error && chatErrorMessage(rename.error)}
+        />
+      </form>
+    </Sheet>
+  );
+}
