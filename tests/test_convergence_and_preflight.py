@@ -48,6 +48,19 @@ class _ScriptedRunner:
         return self._handler(request)
 
 
+def _assert_same_audit_scope(prompts: list[str]) -> None:
+    scope_lines = [
+        [line for line in prompt.splitlines() if line.startswith("Audit scope:")]
+        for prompt in prompts
+    ]
+    assert all(len(lines) == 1 for lines in scope_lines)
+    assert len({lines[0] for lines in scope_lines}) == 1
+    assert all(
+        not any(word in lines[0].lower() for word in ("verdict", "request_changes", "prior", "fix"))
+        for lines in scope_lines
+    )
+
+
 def _init_git_repo(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
@@ -224,11 +237,9 @@ def test_reaudit_convergence_context_and_retry_note_injected_for_auditor(tmp_pat
     assert failed.status == TaskStatus.FAILED
     assert len(audit_prompts) == 3
 
-    # Attempt 1 had no convergence block; Attempt 2 did (without leaking prior auditor prose)
-    assert "Re-Audit Convergence Policy" not in audit_prompts[0]
-    assert "Re-Audit Convergence Policy (Attempt 2):" in audit_prompts[1]
-    assert "after 1 prior REQUEST_CHANGES" in audit_prompts[1]
-    assert "Falta test de regresión concreto" not in audit_prompts[1]
+    _assert_same_audit_scope(audit_prompts)
+    assert all("after 1 prior REQUEST_CHANGES" not in prompt for prompt in audit_prompts)
+    assert all("Falta test de regresión concreto" not in prompt for prompt in audit_prompts)
 
     # Retry from build with an explicit operator scope note -> Auditor MUST see it too
     retried = orch.retry_task(
@@ -710,8 +721,6 @@ def test_convergence_custom_audit_stage_and_ignores_runner_errors(tmp_path: Path
     assert done.status == TaskStatus.COMPLETED
     assert len(audit_prompts) == 3
 
-    # Attempt 2 followed only a runner ERROR/timeout, so it MUST NOT trigger convergence count
-    assert "Re-Audit Convergence Policy" not in audit_prompts[1]
-    # Attempt 3 followed 1 real REQUEST_CHANGES on custom stage 'security_audit' -> triggers!
-    assert "Re-Audit Convergence Policy (Attempt 3):" in audit_prompts[2]
-    assert "after 1 prior REQUEST_CHANGES" in audit_prompts[2]
+    _assert_same_audit_scope(audit_prompts)
+    assert all("Subprocess timed out after 30s" not in prompt for prompt in audit_prompts)
+    assert all("Falta validar input" not in prompt for prompt in audit_prompts)

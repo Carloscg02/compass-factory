@@ -240,6 +240,8 @@ def propose_retry_targets(
             else planner_stage
         ) or planner_stage
         target_audit = current_stage or audit_stage
+        if (task.error or "").startswith("Auditoría inconclusa:"):
+            target_builder = None
 
         if target_builder is not None:
             recommended_stage = target_builder.id

@@ -36,9 +36,8 @@ def public_criteria(policy: AcceptanceConfig, *, auditor: bool) -> str:
             [
                 "Distinguish a demonstrated defect from an improvement. Non-blocking warnings "
                 "or suggestions alone should end in VERDICT: APPROVED.",
-                "For REQUEST_CHANGES cite a concrete reproduction or consequence on its own line: "
-                "BLOCKER: <scenario-id> <evidence> or BLOCKER: RISK <evidence> for a material "
-                "risk outside the suite. Passing scenarios do not rule out other defects.",
+                "For REQUEST_CHANGES cite the scenario ID or RISK in criterion and include "
+                "the concrete reproduction. Passing scenarios do not rule out other defects.",
             ]
         )
     return "\n".join(lines)
@@ -60,9 +59,11 @@ def needs_operator(
     steps: list[StepRunRecord],
     stage_id: str,
     allow_repair: bool,
+    *,
+    structured_blocker: bool = False,
 ) -> bool:
     """One grounded repair per review stage and human-feedback cycle."""
-    if not allow_repair or not has_blocker(output, policy):
+    if not allow_repair or not (structured_blocker or has_blocker(output, policy)):
         return True
     # Called after recording the current rejection. Never inject prior reviews.
     for step in reversed(steps[:-1]):

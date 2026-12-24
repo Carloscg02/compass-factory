@@ -117,6 +117,10 @@ class TaskStorePort(CallLedger, Protocol):
         """List recorded stage executions for a task in chronological order."""
         ...
 
+    def list_audit_reports(self, task_id: str) -> list[dict]:
+        """List persisted audit reports with their authoritative step metadata."""
+        ...
+
     def update_task_progress(
         self,
         task_id: str,

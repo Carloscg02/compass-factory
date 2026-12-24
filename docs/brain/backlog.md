@@ -129,7 +129,7 @@ Priorizar el límite por encargo antes de ampliar la autonomía. Hoy `max_task_t
 - Reservar antes de invocar y reconciliar después. Probar dos solicitudes sobre el último saldo, reinicio, respuesta sin consumo y cambio de mes. Una reserva incierta no se libera dos veces ni se interpreta como gasto cero.
 - Mostrar saldo, unidad, motivo de parada y cómo reanudar desde CLI y kband. Verificar con proveedor simulado que no se inicia otra llamada al agotar el límite.
 
-### [P0] 3.2b · Conservar hallazgos de auditoría y pruebas de corrección [OPEN]
+### [P0] 3.2b · Conservar hallazgos de auditoría y pruebas de corrección [DONE]
 <!-- key: hallazgos-auditoria-verificables -->
 **Requiere** 3.1. **Entrada** `core/orchestrator.py`, `core/verification.py`, `core/models.py` y `tests/test_task_retry.py`.
 
