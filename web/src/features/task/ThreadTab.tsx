@@ -285,7 +285,7 @@ export function ThreadTab() {
                     {hasDetail && (
                       <div className="px-4 pb-3 pl-10 lg:px-6 lg:pl-12">
                         {run.summary && (
-                          <p className="text-dense text-text-secondary">{run.summary}</p>
+                          <p className="wrap-anywhere text-dense text-text-secondary">{run.summary}</p>
                         )}
                         {run.error && (
                           <p className="mt-1 break-words font-mono text-mono text-signal-fail">
