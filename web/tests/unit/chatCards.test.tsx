@@ -405,7 +405,7 @@ describe("chat and backlog", () => {
       }),
     );
     const router = open("/chat/nuevo?ficha=bl-1");
-    await screen.findByRole("link", { name: /Cola/ });
+    await screen.findByRole("link", { name: /Cola.*Abierta/ });
     await userEvent.click(await screen.findByRole("button", { name: "Enviar" }));
     await screen.findByRole("alert");
     await userEvent.click(screen.getByRole("button", { name: "Enviar" }));

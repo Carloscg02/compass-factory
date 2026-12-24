@@ -41,6 +41,8 @@ export const chatApi = {
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ title }) }),
   remove: (id: string) => request<void>(thread(id), { method: "DELETE" }),
   cancel: (id: string) => post<unknown>(`${thread(id)}/cancel`, {}),
+  device: (endpoint: string, wanted: { enabled: boolean; test?: boolean }) =>
+    post<void>("/chat/devices", { endpoint, contact: window.location.origin, ...wanted }),
   eventsUrl: (id: string) => `/api${thread(id)}/events`,
 };
 
@@ -48,6 +50,7 @@ export const chatKeys = {
   status: ["chat", "status"] as const,
   meta: ["chat", "meta"] as const,
   threads: ["chat", "threads"] as const,
+  notices: (key: string) => ["chat", "notices", key] as const,
   search: (text: string) => ["chat", "threads", "search", text] as const,
   ofCard: (itemId: string) => ["chat", "threads", "card", itemId] as const,
   ofTask: (taskId: string) => ["chat", "threads", "task", taskId] as const,

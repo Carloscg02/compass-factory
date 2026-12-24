@@ -83,6 +83,8 @@ export interface ChatPage {
 export interface ChatMeta {
   agents: { name: string; label: string }[];
   repos: string[];
+  /** The key its notices are signed with. An older service has none. */
+  push_key?: string | null;
 }
 
 export interface NewChatThread {

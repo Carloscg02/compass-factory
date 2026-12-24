@@ -1,6 +1,6 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`)
 
-> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md) y [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md)
+> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md) y [52 · avisos](../../../specs/52-avisos-del-chat/spec.md)
 
 Chat en vivo y de solo lectura sobre un repositorio, con hilos propios de kband e independiente del agente. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
 
@@ -59,6 +59,15 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **`counter` conserva la revisión más alta borrada**: al repetir números, una pantalla dormida se saltaría mensajes.
 - **Un hilo que responde no se borra** (409). Las fichas guardadas desde un hilo no dependen de él.
 - El navegador no dice por qué se rechazó un canal en vivo: tras un corte, la página pregunta si el hilo sigue existiendo.
+
+## Avisos en el móvil
+- **El aviso viaja vacío** y el móvil pregunta a kband qué enseñar. Nada de la conversación pasa por Apple, Google o Mozilla, y no hace falta cifrar: solo firmar, con el `openssl` del sistema (`web_push.py`).
+- **Siempre se enseña algo**: Safari retira el permiso a quien recibe un aviso y calla. Sin conexión o sin sesión sale un texto general.
+- **«Nadie mira» es ningún canal en vivo abierto**. Por eso la página cierra el suyo al ocultarse.
+- **Solo se llama a los servicios de avisos conocidos** (`SERVICES`): la dirección la manda el navegador.
+- **`push-sw.js` lleva su huella en la dirección**: con el mismo nombre, una caché intermedia serviría el antiguo.
+- **`push-key.pem` está en los datos del chat**. Si se pierde, cada dispositivo tiene que activar los avisos otra vez.
+- Un aviso real a un teléfono solo se puede probar con kband publicado.
 
 ## Pendiente
 - **Las llamadas del chat no cuentan en el [presupuesto](call-budget.md) de la 3.5b.** Resolverlo antes de conectar un agente de pago.

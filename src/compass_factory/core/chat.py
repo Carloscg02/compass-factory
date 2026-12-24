@@ -11,7 +11,7 @@ import hashlib
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -185,6 +185,8 @@ class ChatEngine:
         self._connect = connect
         self.limits = limits or ChatLimits()
         self.hub = Hub()
+        # Called with the thread, and whether it went well, when nobody was looking at it.
+        self.on_unseen: Callable[[Row, bool], Awaitable[None]] | None = None
         self._sessions: dict[str, Session] = {}
         self._turns: dict[str, Turn] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -399,13 +401,16 @@ class ChatEngine:
         """Start the turn of a message that is already saved."""
         thread_id = item["thread_id"]
         turn = self._turns[thread_id] = Turn(draft=draft, state=state)
-        task = asyncio.create_task(self._run(thread_id, turn, prompt, history))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._spawn(self._run(thread_id, turn, prompt, history))
         self._publish_item(item)
         thread = self.store.thread(thread_id)
         if thread:
             self._publish_thread(thread)
+
+    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def cancel(self, thread_id: str) -> bool:
         turn = self._turns.get(thread_id)
@@ -637,6 +642,9 @@ class ChatEngine:
             thread = self.store.update_thread(thread_id, status="idle")
         self._publish_item(end)
         self._publish_thread(thread)
+        stopped = reason in ("cancelled", "server_restart")
+        if self.on_unseen and not stopped and not self.hub.listeners(thread_id):
+            self._spawn(self.on_unseen(thread, ok))
 
     def _propose(self, turn: Turn) -> bool:
         """Turn the last answer that holds a whole item into the proposal."""

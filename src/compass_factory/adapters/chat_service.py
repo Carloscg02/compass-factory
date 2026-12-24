@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
+import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -23,8 +25,11 @@ from pydantic import BaseModel, Field
 
 from compass_factory.adapters.acp_process import AcpProcess
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
+from compass_factory.adapters.web_push import WebPush, known_service
 from compass_factory.core.chat import Busy, ChatAgent, ChatEngine, ChatLimits, NoCapacity
 from compass_factory.ports.chat import Row
+
+log = logging.getLogger(__name__)
 
 KEEPALIVE = 15.0
 MIN_TOKEN = 32
@@ -85,6 +90,17 @@ class _Name(BaseModel):
     title: str = Field(max_length=80)
 
 
+class _Woken(BaseModel):
+    endpoint: str = Field(max_length=2_000)
+
+
+class _Device(_Woken):
+    # Apple wants somebody to write to: the address of this kband.
+    contact: str = Field(max_length=300, pattern=r"^https?://[^\s]+$")
+    enabled: bool = True
+    test: bool = False
+
+
 class _Saved(BaseModel):
     item_id: str = Field(pattern=ITEM_ID)
     title: str = Field(max_length=500)
@@ -134,8 +150,13 @@ def build_chat_engine(
     )
 
 
-def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
-    """Build the service. ``build`` runs inside the server loop, where SQLite is used."""
+def create_chat_app(
+    build: Callable[[], ChatEngine], token: str, push_key: Path | None = None
+) -> FastAPI:
+    """Build the service. ``build`` runs inside the server loop, where SQLite is used.
+
+    ``push_key`` is the file with the key that signs the notices; without it there are none.
+    """
     if len(token) < MIN_TOKEN:
         raise ValueError(f"the chat token needs at least {MIN_TOKEN} characters")
     expected = f"Bearer {token}".encode()
@@ -144,7 +165,13 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = build()
         await engine.start()
-        app.state.engine = engine
+        app.state.engine, app.state.push = engine, None
+        if push_key:
+            try:
+                app.state.push = WebPush(push_key, engine.store)
+                engine.on_unseen = app.state.push.answered
+            except (OSError, subprocess.SubprocessError):
+                log.exception("this system cannot sign notices; the chat works without them")
         yield
         await engine.stop()
         engine.store.close()
@@ -173,7 +200,22 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
             "agents": [{"name": a.name, "label": a.label} for a in engine.agents.values()],
             "repos": sorted(engine.repos),
             "now": time.time(),
+            "push_key": app.state.push.public_key if app.state.push else None,
         }
+
+    @app.post("/api/devices", status_code=204)
+    async def device(body: _Device) -> None:
+        push = app.state.push
+        if push is None or not known_service(body.endpoint):
+            raise HTTPException(422, "Los avisos no están disponibles en este navegador.")
+        if not body.enabled:
+            push.disable(body.endpoint)
+        elif not await push.enable(body.endpoint, body.contact, body.test):
+            raise HTTPException(422, "El servicio de avisos de este dispositivo no los acepta.")
+
+    @app.post("/api/notices")
+    async def notices(body: _Woken) -> list[Row]:
+        return app.state.push.take(body.endpoint) if app.state.push else []
 
     @app.get("/api/threads")
     async def threads(engine: _Engine) -> list[Row]:

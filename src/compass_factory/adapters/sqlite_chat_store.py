@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS leftovers (
 );
 -- The highest revision of what was deleted: using it again would make clients skip changes.
 CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK (id=1), rev INTEGER NOT NULL);
+-- Where to tell the person that an answer is ready.
+CREATE TABLE IF NOT EXISTS devices (
+  endpoint TEXT PRIMARY KEY, contact TEXT NOT NULL, seen_at REAL NOT NULL
+);
 """
 
 _THREADS = (
@@ -58,6 +62,7 @@ _THREADS = (
 _ABOUT = {"card": "item_id", "task": "task_id"}
 _THREAD_FIELDS = frozenset({"session_id", "status"})
 _FOUND = 50
+_DEVICES = 20
 
 
 def _fold(text: str) -> str:
@@ -260,6 +265,25 @@ class SqliteChatStore:
 
     def drop_leftover(self, agent: str, session_id: str) -> None:
         self._write("DELETE FROM leftovers WHERE agent=? AND session_id=?", (agent, session_id))
+
+    def devices(self) -> list[tuple[str, str]]:
+        """The address of each one, and the contact its service was given."""
+        return [tuple(row) for row in self._db.execute("SELECT endpoint,contact FROM devices")]
+
+    def add_device(self, endpoint: str, contact: str) -> None:
+        with self.transaction():
+            self._write(
+                "INSERT OR REPLACE INTO devices (endpoint,contact,seen_at) VALUES (?,?,?)",
+                (endpoint, contact, time.time()),
+            )
+            self._write(
+                "DELETE FROM devices WHERE endpoint NOT IN"
+                " (SELECT endpoint FROM devices ORDER BY seen_at DESC LIMIT ?)",
+                (_DEVICES,),
+            )
+
+    def drop_device(self, endpoint: str) -> None:
+        self._write("DELETE FROM devices WHERE endpoint=?", (endpoint,))
 
     def search(self, text: str) -> list[Row]:
         """The newest threads that hold every word, each with ``match``: where, or None if only

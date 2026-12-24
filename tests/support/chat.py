@@ -195,7 +195,7 @@ def serve(app: Any):
 
 
 @contextmanager
-def chat_world(tmp_path: Path, monkeypatch: Any, limits: ChatLimits = FAST):
+def chat_world(tmp_path: Path, monkeypatch: Any, limits: ChatLimits = FAST, push: bool = False):
     """kband with the repository `demo`, its chat service, and a session."""
     engines = []
 
@@ -213,7 +213,8 @@ def chat_world(tmp_path: Path, monkeypatch: Any, limits: ChatLimits = FAST):
         f"web:\n  repos:\n    demo: {repo}\n    solo-kband: {repo}\n"
         "budget:\n  max_order_calls: 6\n  max_month_calls: 30\n"
     )
-    with serve(create_chat_app(build, TOKEN)) as chat_url:
+    push_key = tmp_path / "push-key.pem" if push else None
+    with serve(create_chat_app(build, TOKEN, push_key)) as chat_url:
         extra = ["--global-config", str(config)]
         app, _ = build_kband(tmp_path, monkeypatch, chat_url, extra=extra)
         with serve(app) as url, session(url) as http:

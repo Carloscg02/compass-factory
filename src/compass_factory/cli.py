@@ -2945,7 +2945,9 @@ def chat_serve_command(
     limits = ChatLimits(max_live=max_live, idle_close=idle_close, silence_timeout=silence)
     uvicorn.run(
         chat_service.create_chat_app(
-            lambda: chat_service.build_chat_engine(data_dir, agents, repos, limits), token
+            lambda: chat_service.build_chat_engine(data_dir, agents, repos, limits),
+            token,
+            data_dir / "push-key.pem",
         ),
         host=host,
         port=port,

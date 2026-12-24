@@ -8,6 +8,7 @@ import { cn } from "@/ui/cn";
 import { EmptyState } from "@/ui/States";
 import { chatKeys, useChatEnabled, useChatThreads } from "./api";
 import { NewThread } from "./NewThread";
+import { Notices } from "./Notices";
 import { ThreadList } from "./ThreadList";
 import { ThreadOptions } from "./ThreadOptions";
 import { ThreadView } from "./ThreadView";
@@ -84,7 +85,8 @@ function Chat() {
               </IconButton>
             )}
             {/* Hidden through a wrapper: the display class of the button itself would win. */}
-            <span className={cn(threadId && "hidden lg:block")}>
+            <span className={cn("flex items-center gap-1", threadId && "hidden lg:flex")}>
+              <Notices />
               <Button size="sm" onClick={() => navigate(`/chat/${NEW}`)}>
                 <Plus aria-hidden="true" className="size-4" strokeWidth={1.5} />
                 Hilo nuevo

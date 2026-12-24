@@ -58,6 +58,8 @@ export class ThreadStore {
   private watchdog: ReturnType<typeof setInterval> | undefined;
   private heardAt = Date.now();
   private stopped = true;
+  /** Nobody is looking, and the service has to know it: it sends a notice when the answer ends. */
+  private paused = false;
   private loadingOlder = false;
 
   /** `onFailure` lets the page react to what any request can reveal, like an expired session. */
@@ -109,6 +111,7 @@ export class ThreadStore {
     void this.load();
     const wake = () => {
       if (document.visibilityState === "visible") this.reconnect();
+      else this.pause();
     };
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("online", wake);
@@ -136,10 +139,19 @@ export class ThreadStore {
     this.queue = [];
   }
 
+  private pause(): void {
+    if (!this.stream) return;
+    this.paused = true;
+    this.stream.close();
+  }
+
+  /** The stream goes on from the last revision it saw. */
   private reconnect(): void {
     this.heardAt = Date.now();
     if (this.stream) {
-      this.stream.reconnectNow();
+      if (this.paused) this.stream.start();
+      else this.stream.reconnectNow();
+      this.paused = false;
       void this.check();
     }
     else if (this.state.phase === "error") void this.load();
@@ -208,7 +220,8 @@ export class ThreadStore {
         this.timer = setTimeout(this.drain, 250);
       },
     });
-    this.stream.start();
+    this.paused = document.visibilityState !== "visible";
+    if (!this.paused) this.stream.start();
   }
 
   private drain = (): void => {

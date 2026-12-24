@@ -1,8 +1,14 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import { defineConfig } from 'vitest/config';
+
+// Its content goes in the address: otherwise a cache in between could keep an old one.
+const pushWorker = readFileSync(new URL('./public/push-sw.js', import.meta.url));
+const pushVersion = createHash('sha256').update(pushWorker).digest('hex').slice(0, 12);
 
 export default defineConfig({
   plugins: [
@@ -49,6 +55,8 @@ export default defineConfig({
         ],
       },
       workbox: {
+        importScripts: [`/push-sw.js?v=${pushVersion}`],
+        globIgnores: ['push-sw.js'],
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         ignoreURLParametersMatching: [/^v$/],
         navigateFallback: '/index.html',
