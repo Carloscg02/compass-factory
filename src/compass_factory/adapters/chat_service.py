@@ -36,6 +36,8 @@ LOOPBACK = frozenset({"127.0.0.1", "::1"})
 class _State(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_CONTEXT)
     at: str = Field(max_length=100)
+    # The text only says that it could not be read.
+    unread: bool = False
 
 
 class _Message(BaseModel):

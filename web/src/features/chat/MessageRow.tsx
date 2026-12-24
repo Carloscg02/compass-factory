@@ -142,7 +142,9 @@ export const MessageRow = memo(function MessageRow({
     content = (
       <p className="text-meta text-text-muted" title={item.data.at}>
         {item.data.reason === "state"
-          ? `Ha leído el estado de tus proyectos a las ${item.data.at?.split(" ")[0]}.`
+          ? item.data.unread
+            ? "No se pudo leer el estado de tus proyectos. El agente lo sabe."
+            : `Ha leído el estado de tus proyectos a las ${item.data.at?.split(" ")[0]}.`
           : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}
       </p>
     );

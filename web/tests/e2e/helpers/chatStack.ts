@@ -10,13 +10,24 @@ const ROOT = path.resolve(process.cwd(), "..");
 const BIN = path.join(ROOT, ".venv", "bin");
 const TOKEN = "chat-token-de-prueba-0123456789abcdef";
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as net.AddressInfo;
-      probe.close(() => resolve(port));
-    });
+const canListen = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const probe = net.createServer().once("error", () => resolve(false));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
   });
+
+let nextPort = 0;
+
+/**
+ * A port from a range of this worker, below those the system hands out by itself: otherwise the
+ * servers of another worker could take it before ours starts.
+ */
+async function freePort(): Promise<number> {
+  const first = 20_000 + Number(process.env.TEST_PARALLEL_INDEX ?? 0) * 100;
+  for (;;) {
+    const port = first + (nextPort++ % 100);
+    if (await canListen(port)) return port;
+  }
 }
 
 async function kill(child: ChildProcess | undefined): Promise<void> {

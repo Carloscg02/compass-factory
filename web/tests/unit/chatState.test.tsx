@@ -100,10 +100,11 @@ describe("the chat knows the projects", () => {
         time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     ]);
+    await screen.findByRole("heading", { level: 1, name: THREAD.title });
     await router.navigate("/chat/nuevo");
-    expect(await field()).toHaveValue("a medias");
     // The next thread starts with the same choices.
-    expect(screen.getByLabelText("Repositorio")).toHaveValue("otro");
+    expect(await screen.findByLabelText("Repositorio")).toHaveValue("otro");
+    expect(await field()).toHaveValue("a medias");
   });
 
   it("keeps a usual question that could not be sent", async () => {
@@ -151,6 +152,37 @@ describe("the chat knows the projects", () => {
     open("/tasks/task-1");
     await waitFor(() => expect(asked).toBeGreaterThan(0));
     expect(screen.queryByRole("link", { name: "Preguntar en el chat" })).toBeNull();
+  });
+
+  it("offers nothing when the chat service is older and knows nothing of tasks", async () => {
+    serve();
+    let asked = 0;
+    server.use(
+      http.get("/api/chat/tasks/task-1/threads", () => {
+        asked += 1;
+        return HttpResponse.json({ detail: "Not Found" }, { status: 404 });
+      }),
+    );
+    open("/tasks/task-1");
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Preguntar en el chat" })).toBeNull());
+  });
+
+  it("sends the hours of this browser with every message, and says what could not be read", async () => {
+    const unread = item(1, { kind: "note", data: { reason: "state", at: "10:32 del jueves", unread: true } });
+    serve({ items: [unread] });
+    server.use(
+      http.post(`/api/chat/threads/${THREAD.id}/messages`, async ({ request }) => {
+        sent.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json(item(2, { kind: "user", client_id: sent[0].client_id as string }));
+      }),
+    );
+    open(`/chat/${THREAD.id}`);
+    expect(await screen.findByText(/^No se pudo leer el estado/)).toBeVisible();
+    await userEvent.type(await field(), "hola");
+    await userEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].time_zone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
   });
 
   it("explains a task that is gone or whose repository the chat cannot read", async () => {

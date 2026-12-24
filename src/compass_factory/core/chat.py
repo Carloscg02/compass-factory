@@ -50,8 +50,9 @@ def u16len(text: str) -> int:
     return len(text) + sum(1 for ch in text if ord(ch) > 0xFFFF)
 
 
-def _mark(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
+def _mark(session_id: str, text: str) -> str:
+    """What an agent was told, and in which session: another one knows nothing of it."""
+    return hashlib.sha256(f"{session_id}\n{text}".encode()).hexdigest()[:16]
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,8 +150,9 @@ class Turn:
     # Set when the answer has to be a proposal: what goes with every piece of it.
     draft: Row | None = None
     answers: list[str] = field(default_factory=list)
-    # What kband knew about the projects when the message was sent: text and at.
+    # What kband knew about the projects when the message was sent: text, at and unread.
     state: Row | None = None
+    state_mark: str = ""
     # The note that says the agent has been given it.
     state_note: str | None = None
 
@@ -399,7 +401,9 @@ class ChatEngine:
                 self._update_thread(thread_id, session_id=None)
                 return
             parts = [text]
-            if turn.state and not self._knows(thread_id, session, turn.state):
+            if turn.state:
+                turn.state_mark = _mark(session.session_id, turn.state["text"])
+            if turn.state and not self._knows(thread_id, turn.state_mark):
                 parts.insert(0, f"Estado de kband a las {turn.state['at']}.\n{turn.state['text']}")
             else:
                 turn.state = None
@@ -504,7 +508,8 @@ class ChatEngine:
         # Remembered only now: a session that never received the history must not be resumed.
         self._remember(thread_id, session)
         if turn.state:
-            data = {"reason": "state", "at": turn.state["at"]}
+            unread = {"unread": True} if turn.state.get("unread") else {}
+            data = {"reason": "state", "at": turn.state["at"], **unread}
             note = self.store.add_item(thread_id, "note", data=data)
             turn.state_note = note["id"]
             self._publish_item(note)
@@ -548,10 +553,10 @@ class ChatEngine:
         stop_reason = result.get("stopReason")
         return stop_reason if stop_reason in _STOP_REASONS else "end_turn"
 
-    def _knows(self, thread_id: str, session: Session, state: Row) -> bool:
-        """Whether the agent still has this same state from an earlier message."""
-        note = None if session.fresh else self.store.last_note(thread_id, "state")
-        return note is not None and note["data"].get("seen") == _mark(state["text"])
+    def _knows(self, thread_id: str, mark: str) -> bool:
+        """Whether the last state this agent was told is this one."""
+        note = self.store.last_note(thread_id, "state")
+        return note is not None and note["data"].get("seen") == mark
 
     def _remember(self, thread_id: str, session: Session) -> None:
         session.fresh = False
@@ -568,7 +573,7 @@ class ChatEngine:
         if turn.state and turn.state_note and ok:
             # Only now: after a broken turn nobody knows whether the agent kept it.
             note = self.store.item(turn.state_note)
-            data = {**note["data"], "seen": _mark(turn.state["text"])}
+            data = {**note["data"], "seen": turn.state_mark}
             self._publish_item(self.store.update_item(note["id"], data=data))
         self._close_text(thread_id, turn, "done" if ok else "interrupted")
         for item_id in turn.tools.values():

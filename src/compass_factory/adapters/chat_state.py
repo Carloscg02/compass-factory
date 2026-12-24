@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from compass_factory.adapters.chat_proxy import ChatLink, ask_service
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.call_budget import balance
+from compass_factory.core.chat import clean
 from compass_factory.core.chat_draft import MAX_TITLE
 from compass_factory.core.models import FactoryConfig, TaskRecord, TaskRetryDiagnostics, TaskStatus
 from compass_factory.core.project_state import project_state, task_state
@@ -30,6 +31,7 @@ log = logging.getLogger(__name__)
 ThreadId = Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")]
 ClientId = Annotated[str, Field(min_length=8, max_length=64)]
 _TaskId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+_MAX_TEXT = 60_000  # A guard: every part is already bounded.
 _DAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
 
@@ -72,55 +74,58 @@ class StateSource:
                 return name
         return path.name
 
-    def read(self, zone_name: str = "UTC", task_id: str | None = None) -> dict[str, str] | None:
-        """The state to send, or None when it could not be prepared."""
-        try:
-            zone = _zone(zone_name)
-            text = self._projects(zone)
-            task = self.store.get_task(task_id) if task_id else None
-            if task is not None:
-                text = f"{text}\n\n{self._task(task, zone)}"
-            now = datetime.now(zone)
-            at = f"{now:%H:%M} del {_DAYS[now.weekday()]} {now:%d-%m-%Y}"
-            return {"text": text, "at": at}
-        except Exception:
-            log.exception("the state of the projects could not be read")
-            return None
+    def read(self, zone_name: str = "UTC", task_id: str | None = None) -> dict[str, Any]:
+        """The state to send. What cannot be read is said: an older one must not look current."""
+        zone = _zone(zone_name)
+        projects = _attempt(lambda: self._projects(zone), None)
+        text = projects or (
+            "kband no ha podido leer ahora el estado de los proyectos. Si tienes uno anterior,"
+            " puede haber cambiado: dilo si te preguntan por él."
+        )
+        if task_id:
+            unread = "kband no ha podido leer ahora la tarea de la que trata esta conversación."
+            text += "\n\n" + _attempt(lambda: self._task(task_id, zone), unread)
+        now = datetime.now(zone)
+        at = f"{now:%H:%M} del {_DAYS[now.weekday()]} {now:%d-%m-%Y}"
+        return {"text": clean(text)[:_MAX_TEXT], "at": at, "unread": projects is None}
 
     def _projects(self, zone: tzinfo) -> str:
         tasks = [
             task
             for status in TaskStatus
             if status != TaskStatus.CANCELLED
-            for task in self.store.list_tasks(status, limit=200, order_by_updated=True)
+            for task in self.store.list_tasks(status, limit=100_000, order_by_updated=True)
         ]
         items = self.backlog.list_items()
         return project_state(tasks, items, self._calls(""), self.alias, zone)
 
     def _calls(self, owner: str) -> dict[str, Any] | None:
-        try:
-            return balance(self.store, owner, self.config.budget)
-        except Exception:
-            log.exception("the call balance could not be read")
-            return None
+        return _attempt(lambda: balance(self.store, owner, self.config.budget), None)
 
-    def _task(self, task: TaskRecord, zone: tzinfo) -> str:
-        recovery = None
-        if task.status in (TaskStatus.FAILED, TaskStatus.CANCELLED):
-            try:
-                recovery = self.diagnose(task)
-            except Exception:
-                log.exception("the recovery of a task could not be diagnosed")
+    def _task(self, task_id: str, zone: tzinfo) -> str:
+        task = self.store.get_task(task_id)
+        if task is None:
+            return "La tarea de la que trata esta conversación ya no existe en kband."
+        ended = task.status in (TaskStatus.FAILED, TaskStatus.CANCELLED)
         return task_state(
             task,
-            self.store.list_step_runs(task.task_id),
-            self.store.list_audit_reports(task.task_id),
-            recovery,
-            self._calls(task.task_id),
-            self.diff(task),
+            self.store.list_step_runs(task_id),
+            _attempt(lambda: self.store.list_audit_reports(task_id), []),
+            _attempt(lambda: self.diagnose(task), None) if ended else None,
+            self._calls(task_id),
+            _attempt(lambda: self.diff(task), None),
             self.alias(task.repo_path),
             zone,
         )
+
+
+def _attempt[T](read: Callable[[], T], otherwise: T) -> T:
+    """Nothing about the state may stop a message."""
+    try:
+        return read()
+    except Exception:
+        log.exception("part of the state for the chat could not be read")
+        return otherwise
 
 
 def _zone(name: str) -> tzinfo:

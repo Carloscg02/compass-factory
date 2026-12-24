@@ -6,6 +6,7 @@ import json
 import sqlite3
 import uuid
 from dataclasses import replace
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -33,7 +34,7 @@ from compass_factory.core.models import (
     TaskRecord,
     TaskStatus,
 )
-from compass_factory.core.project_state import MAX_STATE, project_state
+from compass_factory.core.project_state import MAX_STATE, project_state, task_state
 
 API = "/api/chat"
 AT = "2026-12-24T09:32:00+00:00"
@@ -108,7 +109,8 @@ def test_the_state_has_what_a_person_would_ask_about():
         ],
         [
             item(1),
-            item(2, "P0", details_md="Texto.\n\n**Requiere** 3.2b y 3.5b. **Entrada** `x.py`."),
+            item(2, "P0", details_md="Texto.\n\n**Requiere** 3.2b, Ficha 1 y Spec 31. **Entrada**"),
+            item(6, title="3.2b · Hallazgos", status=BacklogItemStatus.DONE),
             item(3, status=BacklogItemStatus.DONE),
             item(4, kind=BacklogItemKind.PHASE),
             item(5, "P1", status=BacklogItemStatus.IN_DISCOVERY),
@@ -128,11 +130,12 @@ def test_the_state_has_what_a_person_would_ask_about():
         "con PR: https://example.com/pr/7",
         "quedan 12 llamadas",
         "abiertas del backlog, por prioridad: 3",
-        "P0 [Ficha 2](/backlog/bl-2) · demo · requiere: 3.2b y 3.5b",
+        "P0 [Ficha 2](/backlog/bl-2) · demo · requiere: 3.2b (hecho), Ficha 1 (pendiente),"
+        " Spec 31 (no consta si está hecho)",
         "[Ficha 5](/backlog/bl-5) · demo · se está hablando en Discovery",
     ):
         assert expected in text, expected
-    assert text.index("Ficha 2") < text.index("Ficha 5") < text.index("Ficha 1")
+    assert text.index("[Ficha 2]") < text.index("[Ficha 5]") < text.index("[Ficha 1]")
     assert "Ficha 3" not in text and "Ficha 4" not in text
 
 
@@ -150,6 +153,19 @@ def test_nothing_is_presented_as_more_than_it_is():
     )
     broken = task(3, TaskStatus.AWAITING_APPROVAL, pending_decision_json="{")
     assert "no se puede leer" in state([broken])
+
+
+def test_what_an_item_requires_is_looked_up_in_its_own_project():
+    needs = "**Requiere** Copiar y pegar."
+    others = [
+        item(2, title="Copiar", repo_alias="otro", status=BacklogItemStatus.DONE),
+        item(3, title="pegar", status=BacklogItemStatus.QUEUED),
+    ]
+    all_items = [item(1, details_md=needs), *others]
+    assert "requiere: Copiar (no consta si está hecho), pegar (pendiente)" in state([], all_items)
+    # A whole name wins over its pieces, and a finished task counts.
+    done = task(1, TaskStatus.COMPLETED, title="Copiar y pegar")
+    assert "requiere: Copiar y pegar (hecho)" in state([done], all_items)
 
 
 def test_it_always_fits_and_says_what_is_missing():
@@ -179,6 +195,18 @@ def test_it_always_fits_and_says_what_is_missing():
 
 def test_secrets_and_odd_titles_do_not_get_through():
     secret = "ghp_" + "a1B2" * 10
+    pull = f"https://example.com/{secret}"
+    others = [
+        "DB_PASSWORD=hunter2hunter2",
+        "AWS_SECRET_ACCESS_KEY: 'hunter2hunter2'",
+        "postgres://app:hunter2hunter2@db/x",
+        "-----BEGIN RSA PRIVATE KEY-----\nhunter2hunter2",
+        "/home/hunter2/x",
+    ]
+    for hidden in others:
+        assert "hunter2" not in state([task(1, TaskStatus.FAILED, error=hidden)]), hidden
+    assert "ghp_" not in state([task(1, TaskStatus.COMPLETED, pr_url=pull)])
+    assert "KEY = os.environ" in state([task(1, TaskStatus.FAILED, error="KEY = os.environ")])
     text = state(
         [
             task(1, TaskStatus.FAILED, title="Lista [rota](x)", error=f"{'x' * 240} {secret}"),
@@ -225,6 +253,8 @@ async def test_the_state_goes_once_and_again_when_it_changes(tmp_path):
         items = engine.store.page(tid, limit=200)
         notes = [i for i in items if i["kind"] == "note"]
         assert [n["data"]["at"] for n in notes] == ["10:32 del jueves"] * 2
+        # Back to how it was: the last thing it was told is what counts.
+        assert (await talk(engine, tid, "recuerda", told())).count("ESTADO-1") == 2
 
 
 @async_test
@@ -258,6 +288,29 @@ async def test_an_agent_that_lost_its_memory_gets_it_again(tmp_path):
         history, state, question = prompts(tmp_path)
         assert "historial" in history and "ESTADO-1" not in history
         assert "ESTADO-1" in state and question == "pregunta"
+
+
+@async_test
+@pytest.mark.parametrize("way", ["draft", "without-state", "stopped-then-draft"])
+async def test_a_new_session_that_was_not_told_is_told_later(tmp_path, way):
+    async with running_engine(tmp_path) as engine:
+        tid = engine.open_thread("fake", "demo", new_id(), "hola", state=told())["id"]
+        await idle(engine, tid)
+        await engine.release(tid)
+        if way == "stopped-then-draft":
+            engine.send(tid, new_id(), "esto no llega", told())
+            engine.cancel(tid)
+            await idle(engine, tid)
+        else:
+            for memory in tmp_path.glob("fake-*.json"):
+                memory.unlink()
+        # The first thing the new session gets carries no state.
+        if way == "without-state":
+            await talk(engine, tid, "hola", None)
+        else:
+            engine.draft(tid, new_id(), "create")
+            await idle(engine, tid)
+        assert "ESTADO-1" in await talk(engine, tid, "recuerda", told())
 
 
 @async_test
@@ -426,13 +479,87 @@ def test_the_message_goes_even_if_the_state_cannot_be_read(world, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(chat_state, "project_state", broken)
         page = start(world.http, repo="demo")
-        assert [i["kind"] for i in page["items"]] == ["user", "text", "end"]
+        # The agent is told so: what it knew before must not look current.
+        assert "no ha podido leer ahora el estado" in bodies(page["items"])[0]
+        assert page["items"][1]["data"]["unread"] is True
+        # And the task is still there.
+        seen = bodies(start(world.http, f"tasks/{tid}/threads")["items"])[0]
+        assert "no ha podido leer ahora el estado" in seen and "ENCARGO" in seen
+    for part in ("list_step_runs", "list_audit_reports", "diff"):
+        with monkeypatch.context() as patch:
+            if part == "diff":
+                patch.setattr("compass_factory.adapters.web_api._read_task_diff", broken)
+            else:
+                patch.setattr(SqliteTaskStore, part, broken)
+            seen = bodies(start(world.http, f"tasks/{tid}/threads")["items"])[0]
+            assert "Se detuvieron y esperan que alguien las mire: 1" in seen, part
+            assert ("ENCARGO" in seen) == (part != "list_step_runs"), part
+    with monkeypatch.context() as patch:
+        odd = {"scenario": "x", "evidence": "y", "location": "\ud800" + "z" * 200_000}
+        patch.setattr(SqliteTaskStore, "list_audit_reports", lambda *_: [{"open": [odd]}])
+        assert "zzz" in bodies(start(world.http, f"tasks/{tid}/threads")["items"])[0]
     with monkeypatch.context() as patch:
         patch.setattr(chat_state, "balance", broken)
         patch.setattr(chat_state.StateSource, "alias", lambda *_: "demo")
         seen = bodies(start(world.http, f"tasks/{tid}/threads", time_zone="Marte/Norte")["items"])
         assert "No se sabe cuántas llamadas" in seen[0]
         assert "a este encargo: no se sabe" in seen[0]
+
+
+def test_hours_totals_and_details_are_the_real_ones(world, monkeypatch):
+    http = world.http
+    for number in range(205):
+        world.store.create_task(f"task-c{number:09}", str(world.repo), f"En cola {number}", "spec")
+    tid = "task-00000000aa"
+    world.store.create_task(tid, str(world.repo), "Avisos", "implement")
+    world.store.transition_task(tid, TaskStatus.RUNNING)
+    for number in range(15):
+        world.store.record_step_run(tid, StepRunInput("check", summary=f"Vuelta {number}."))
+    pull = "https://example.com/pull/7"
+    world.store.transition_task(tid, TaskStatus.CANCELLED, "deliver", "Cancelada", pr_url=pull)
+    leak = "+DB_PASSWORD=hunter2hunter2"
+    monkeypatch.setattr(
+        "compass_factory.adapters.web_api._read_task_diff", lambda *_: (leak, "worktree")
+    )
+    asked = []
+    balance = chat_state.balance
+    monkeypatch.setattr(
+        chat_state, "balance", lambda *args: asked.append(args[1]) or balance(*args)
+    )
+    monkeypatch.setattr(SqliteTaskStore, "get_task", _at_noon(SqliteTaskStore.get_task))
+    seen = bodies(start(http, f"tasks/{tid}/threads", time_zone="Asia/Tokyo")["items"])[0]
+    assert "En cola: 205" in seen and "y 199 más" in seen
+    assert "Último cambio: 24-12 21:00" in seen
+    assert "Vuelta 14." in seen and "Vuelta 1." not in seen
+    assert f"PR: {pull}. Que exista no significa que esté fusionado." in seen
+    assert "Cómo recuperarla, según kband" in seen
+    assert "+DB_PASSWORD=" in seen and "hunter2" not in seen
+    assert asked == ["", tid]
+
+
+def _at_noon(get_task):
+    def read(store, task_id):
+        found = get_task(store, task_id)
+        return found and replace(found, updated_at="2026-12-24T12:00:00+00:00")
+
+    return read
+
+
+def test_a_task_that_is_gone_is_said(world, monkeypatch):
+    tid = start(world.http, f"tasks/{fail(world)}/threads")["thread"]["id"]
+    monkeypatch.setattr(SqliteTaskStore, "get_task", lambda *_: None)
+    assert "ya no existe en kband" in say(world.http, tid)
+
+
+@pytest.mark.parametrize("can_retry", [True, False])
+def test_how_to_recover_is_only_explained_if_it_can_be_done(can_retry):
+    integrity = SimpleNamespace(issues=[])
+    recovery = SimpleNamespace(
+        can_retry=can_retry, recommended_reason="Motivo", dependency_error=None, integrity=integrity
+    )
+    text = task_state(task(1, TaskStatus.FAILED), [], [], recovery, MONTH, None, "demo")
+    assert f"Se puede reintentar: {'sí' if can_retry else 'no'}." in text
+    assert ("Se hace con «Reintentar tarea»" in text) == can_retry
 
 
 def test_the_page_cannot_write_the_state(world):
@@ -442,8 +569,8 @@ def test_the_page_cannot_write_the_state(world):
     assert "FALSO" not in say(world.http, page["thread"]["id"], state=forged)
 
 
-def test_the_previous_chat_service_still_works_with_this_kband(world, monkeypatch):
-    """It ignores what it does not know: the conversation goes on without the state."""
+def test_a_chat_service_that_ignores_the_state_still_works(world, monkeypatch):
+    """As the previous version does with what it does not know."""
     from compass_factory.adapters import chat_service
 
     monkeypatch.setattr(chat_service, "_state", lambda _body: None)

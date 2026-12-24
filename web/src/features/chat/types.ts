@@ -27,6 +27,8 @@ export interface ChatItem {
     reason?: string;
     /** In a note about the state of the projects, when it was read. */
     at?: string;
+    /** And that it could not be read. */
+    unread?: boolean;
     detail?: string;
     secs?: number;
     tokens?: number;

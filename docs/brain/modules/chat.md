@@ -43,11 +43,12 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 
 ## El estado de los proyectos
 - **kband lo calcula y lo adjunta; el agente no lo pide.** No gasta llamadas y un modelo pequeño no tiene que saber usar herramientas. Los mensajes nuevos pasan por `chat_state.py`, no por el reenvío genérico: el navegador no puede escribirlo.
-- **Solo viaja si el agente no lo conoce.** La nota `state` del hilo guarda su huella, y solo si el turno terminó bien. La hora va aparte, para que no cuente como cambio.
+- **Solo viaja si el agente no lo conoce.** La nota `state` del hilo guarda la huella del texto y de la sesión del agente, y solo si el turno terminó bien: una sesión nueva no sabe nada, aunque su primer mensaje no llevara estado. La hora va aparte, para que no cuente como cambio.
 - **Su texto no se guarda en `chat.db`**, solo la hora a la que se leyó. Puede llevar errores y cambios de código.
-- **Se borran secretos antes de recortar**: medio secreto ya no se reconoce como tal.
+- **Se tapan los secretos reconocibles antes de recortar**: claves conocidas, variables `…PASSWORD=`, `…TOKEN=`, `…KEY=`, contraseñas en direcciones y claves privadas. No es una garantía: un secreto con otra forma pasaría.
+- **Los requisitos de una ficha se resuelven en kband** (hecho, pendiente o no consta), por el título o el número con que empieza.
 - **Tope de 7.500 caracteres** para el conjunto, con turnos entre apartados: una lista larga no tapa las demás. El detalle de una tarea va aparte y también acotado.
-- **Nunca impide enviar el mensaje**: si algo falla al prepararlo, se anota y el mensaje sale sin él.
+- **Nunca impide enviar el mensaje**: lo que no se pueda leer se dice al agente y en el hilo, para que un estado anterior no pase por actual.
 - **Un hilo trata de una ficha o de una tarea** (`about` con `item_id` o `task_id`; `thread_items.kind`).
 - Un servicio de chat anterior a la spec 50 ignora el estado y no tiene hilos de tareas. **Instalar primero el servicio y después desplegar kband.**
 

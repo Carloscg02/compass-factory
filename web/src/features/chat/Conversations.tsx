@@ -41,9 +41,10 @@ export function Conversations({ threads, newThread }: { threads: ChatThread[]; n
 /** The way from a task to the chat. Nothing where there is no chat. */
 export function TaskConversations({ taskId }: { taskId: string }) {
   const enabled = useChatEnabled() === true;
-  const threads = useTaskThreads(taskId, enabled).data;
+  const { data: threads, isError } = useTaskThreads(taskId, enabled);
   const newThread = `/chat/nuevo?tarea=${encodeURIComponent(taskId)}`;
-  if (!enabled) return null;
+  // An older chat service knows nothing of tasks, and one that is down cannot answer.
+  if (!enabled || isError) return null;
   if (threads && threads.length > 0) return <Conversations threads={threads} newThread={newThread} />;
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3 lg:px-6">

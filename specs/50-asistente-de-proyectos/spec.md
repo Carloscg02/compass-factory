@@ -14,12 +14,12 @@ El estado es texto calculado por kband, sin gastar llamadas ni pedir al modelo q
 
 ## Criterios (binarios, observables)
 
-- **CA-1** · En un hilo cualquiera, el agente recibe el estado de todos los proyectos junto al primer mensaje: decisiones pendientes con sus opciones, tareas detenidas con su motivo, en curso, en cola, terminadas, llamadas restantes y fichas abiertas por prioridad. Vehículo: `new-seam-test`.
+- **CA-1** · En un hilo cualquiera, el agente recibe el estado de todos los proyectos junto al primer mensaje: decisiones pendientes con sus opciones, tareas detenidas con su motivo, en curso, en cola, terminadas, llamadas restantes y fichas abiertas por prioridad, con sus requisitos hechos o pendientes. Vehículo: `new-seam-test`.
 - **CA-2** · Si nada ha cambiado, el siguiente mensaje no repite el estado. Si cambió, el agente perdió la sesión o su última respuesta no terminó, lo recibe de nuevo. Vehículo: `new-seam-test`.
 - **CA-3** · El estado cabe en 7.500 caracteres, instrucciones incluidas, con cualquier cantidad de tareas, fichas y textos largos, y dice cuánto se ha dejado fuera. Las decisiones pendientes entran antes que lo demás. Vehículo: `new-seam-test`.
 - **CA-4** · «Terminada» nunca se presenta como fusionada ni desplegada. Una tarea apartada no se cuenta como fallo pendiente. Un saldo que no se conoce se dice, no se estima. Vehículo: `new-seam-test`.
 - **CA-5** · Un hilo abierto desde una tarea recibe además su encargo, etapas, error, hallazgos abiertos, recuperación recomendada y cambios, siempre los de ese momento. Vehículo: `new-seam-test`.
-- **CA-6** · Si el estado no se puede preparar, el mensaje se envía igual. El navegador no puede escribir el estado. Vehículo: `new-seam-test`.
+- **CA-6** · Si el estado no se puede preparar, el mensaje se envía igual y se dice que falta. El navegador no puede escribir el estado. Vehículo: `new-seam-test`.
 - **CA-7** · El hilo muestra cuándo leyó el agente el estado. Ni su texto ni los cambios de la tarea se guardan en `chat.db`. Vehículo: `new-seam-test`.
 - **CA-8** · Un `chat.db` de la spec 42 se abre sin perder nada, y kband nuevo funciona con el servicio de chat anterior, solo que sin estado. Vehículo: `new-seam-test`.
 - **CA-9** · Una tarea sin hilos ofrece abrir uno; con hilos, seguir el último. Las tres preguntas se envían con un toque. Los enlaces internos de una respuesta navegan dentro de kband y los externos no cambian. Sin desbordes a 375 ni 1280 px, en claro y oscuro. Vehículo: `new-seam-test` y `visual-check`.
