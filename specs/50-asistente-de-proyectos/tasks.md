@@ -12,4 +12,5 @@
   - **Prueba Observada**: 24-12-2026, en local con `tests/support/chat_tasks.py`. Siete preguntas, entre 10 y 22 s. «¿Qué hago ahora?» ordena decisión, tarea detenida y ficha con requisitos hechos, con sus enlaces. «¿Por qué se detuvo?» explica la migración que falta. «¿Qué dice el README?» no menciona las tareas. «Lanza la ficha» responde que lo hace la persona y dónde.
 - [x] T7 · Correcciones de la primera auditoría (REQUEST_CHANGES: 2 MAJOR, 9 MINOR)
   - **Prueba Observada**: las tres secuencias en que una sesión nueva se quedaba sin estado fallaban y ahora pasan (`test_a_new_session_that_was_not_told_is_told_later`). Quince roturas a propósito, entre ellas las que antes no se notaban: las quince se detectan.
-- [ ] T6 · Suite completa, auditoría independiente y cerebro
+- [x] T6 · Suite completa, auditoría independiente y cerebro
+  - **Prueba Observada**: 24-12-2026. Suite de Python: 1.108 pasan. Web: 176 unitarias y 138 en navegador. Auditoría: `REQUEST_CHANGES` (2 graves), corregida, y `APPROVED` en la segunda pasada. Al corregir los fallos menores se abrió una fuga (una clave cifrada borrada en un diff) que detectó una tercera pasada; corregida con su prueba y `APPROVED` en la cuarta.

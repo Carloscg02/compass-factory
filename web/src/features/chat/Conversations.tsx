@@ -44,7 +44,7 @@ export function TaskConversations({ taskId }: { taskId: string }) {
   const { data: threads, isError } = useTaskThreads(taskId, enabled);
   const newThread = `/chat/nuevo?tarea=${encodeURIComponent(taskId)}`;
   // An older chat service knows nothing of tasks, and one that is down cannot answer.
-  if (!enabled || isError) return null;
+  if (!enabled || (isError && !threads)) return null;
   if (threads && threads.length > 0) return <Conversations threads={threads} newThread={newThread} />;
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3 lg:px-6">

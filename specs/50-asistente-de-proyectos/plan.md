@@ -12,7 +12,7 @@
 `web_api.py` solo monta el router. El reenvío genérico deja de aceptar `POST threads` y `messages`: ahora pasan por kband.
 
 ## Datos
-- Mensaje al servicio: `state = {text, at}`. `text` se compara por huella, junto con la sesión del agente; `at` es la hora para la persona y el agente, y no cuenta como cambio.
+- Mensaje al servicio: `state = {text, at, unread}`; `unread` dice que no se pudo leer. `text` se compara por huella, junto con la sesión del agente; `at` es la hora para la persona y el agente, y no cuenta como cambio.
 - Nota `state` en el hilo: `{reason, at, seen}`, con `unread` si no se pudo leer. `seen` es la huella y solo se escribe si el turno terminó bien; así un turno roto, o un reinicio a mitad, hace que se repita.
 - `thread_items.kind` (`card` por defecto, `task`): migración con `ALTER TABLE` si falta la columna. `about` es `{item_id, title}` o `{task_id, title}`.
 

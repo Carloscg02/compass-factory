@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 import uuid
 from dataclasses import replace
 from types import SimpleNamespace
@@ -166,6 +167,19 @@ def test_what_an_item_requires_is_looked_up_in_its_own_project():
     # A whole name wins over its pieces, and a finished task counts.
     done = task(1, TaskStatus.COMPLETED, title="Copiar y pegar")
     assert "requiere: Copiar y pegar (hecho)" in state([done], all_items)
+    # Not that of another project. And once done, an attempt that failed changes nothing.
+    away = replace(done, repo_path="/srv/otro")
+    assert "Copiar (no consta" in state([away], all_items)
+    failed = task(2, TaskStatus.FAILED, title="Copiar y pegar")
+    for both in ([done, failed], [failed, done]):
+        assert "requiere: Copiar y pegar (hecho)" in state(both, all_items)
+    # Two items with the same number that disagree.
+    twins = [
+        item(1, details_md="**Requiere** 3.1."),
+        item(2, title="3.1 · Una", status=BacklogItemStatus.DONE),
+        item(3, title="3.1 · Otra"),
+    ]
+    assert "requiere: 3.1 (no consta" in state([], twins)
 
 
 def test_it_always_fits_and_says_what_is_missing():
@@ -202,11 +216,21 @@ def test_secrets_and_odd_titles_do_not_get_through():
         "postgres://app:hunter2hunter2@db/x",
         "-----BEGIN RSA PRIVATE KEY-----\nhunter2hunter2",
         "/home/hunter2/x",
+        "PRIMARY_KEY_SECRET=hunter2hunter2",
+        "DB_PASSWORD='hunter2[abc'",
     ]
     for hidden in others:
         assert "hunter2" not in state([task(1, TaskStatus.FAILED, error=hidden)]), hidden
     assert "ghp_" not in state([task(1, TaskStatus.COMPLETED, pr_url=pull)])
-    assert "KEY = os.environ" in state([task(1, TaskStatus.FAILED, error="KEY = os.environ")])
+    code = [
+        'OPENAI_API_KEY = os.environ["X"]',
+        "MAX_TOKENS = 120_000",
+        "PRIMARY_KEY = item_identifier",
+        "+OPENAI_KEY = read(path)",
+        "TOKEN=$(cat token)",
+    ]
+    for plain in code:
+        assert plain in task_text(plain), plain
     text = state(
         [
             task(1, TaskStatus.FAILED, title="Lista [rota](x)", error=f"{'x' * 240} {secret}"),
@@ -216,6 +240,49 @@ def test_secrets_and_odd_titles_do_not_get_through():
     assert "ghp_" not in text
     assert "[Lista (rota)(x)](/tasks/task-0000000001)" in text
     assert "[dos líneas](/tasks/" in text
+
+
+def task_text(diff: str) -> str:
+    return task_state(task(1, TaskStatus.FAILED), [], [], None, MONTH, diff, "demo")
+
+
+def test_a_key_in_a_diff_does_not_take_the_rest_with_it():
+    body = "\n+".join(["MIIEow" + "a1B2c3" * 9] * 5)
+    encrypted = "Proc-Type: 4,ENCRYPTED\n+DEK-Info: AES-256-CBC,a1B2\n+\n+" + body
+    windows, quoted = encrypted.replace("\n", "\r\n"), body.replace("+", "+> ")
+    for cut in (body, encrypted, windows, quoted, body.replace("\n+", "\\n")):
+        diff = f"+-----BEGIN RSA PRIVATE KEY-----\n+{cut}\n+def after(value):\n+    return 1"
+        text = task_text(diff)
+        assert "a1B2" not in text and "Proc-Type" not in text, text
+        assert "+def after(value):" in text
+
+
+@pytest.mark.parametrize("mark", ["+", "-", " "])
+def test_a_whole_key_goes_whatever_the_diff_does_with_it(mark):
+    body = [
+        "Proc-Type: 4,ENCRYPTED",
+        "DEK-Info: AES-256-CBC,a1B2",
+        "",
+        *["MIIE" + "a1B2" * 15] * 25,
+    ]
+    key = ["-----BEGIN RSA PRIVATE KEY-----", *body, "a1B2==", "-----END RSA PRIVATE KEY-----"]
+    text = task_text("\n".join(mark + line for line in [*key, "def after():"]))
+    assert "a1B2" not in text and "DEK" not in text, text
+    assert f"{mark}def after():" in text
+
+
+def test_a_number_is_only_harmless_when_it_counts_tokens():
+    assert "12345678" not in task_text("DB_PASSWORD=12345678")
+
+
+@pytest.mark.parametrize(
+    "piece", ["KEY", "a-", "KEY ", "x://", "a://:", "-----BEGIN PRIVATE KEY-----", "TOKEN_", "A: "]
+)
+def test_no_text_keeps_kband_waiting(piece):
+    huge = piece * (400_000 // len(piece))
+    start = time.process_time()
+    task_text(huge)
+    assert time.process_time() - start < 2
 
 
 # -- when the agent gets it ----------------------------------------------------------------------
