@@ -13,6 +13,7 @@ RUNNER = "review_breaker"
 DEFAULT_REJECTIONS = 2
 MAX_CORRECTIONS = 5
 _CHECKERS = frozenset({"subprocess_checker", "docker_checker"})
+_ACCEPTED = frozenset({"success", "skipped_passive"})
 _FAILED_CHECK = re.compile(
     r"^(?:Command `(.+)` failed \(exit_code=-?\d+\):|- \[FAIL\] (\S+) · .*)$", re.M
 )
@@ -104,6 +105,23 @@ def is_new_rejection(
     """False when the same build was only reviewed again."""
     rejected = _rejections(steps, stages)
     return bool(rejected) and rejected[-1].id == steps[-1].id
+
+
+def awaits_correction(
+    steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
+) -> bool:
+    """Some review rejected the work and neither it nor a new plan has settled that since."""
+    open_reviews: dict[str, bool] = {}
+    by_id = {stage.id: stage for stage in stages}
+    for step in steps:
+        stage = by_id.get(step.stage_id)
+        if rejects_candidate(step, stage):
+            open_reviews[step.stage_id] = True
+        elif is_review_stage(stage) and step.status in _ACCEPTED:
+            open_reviews[step.stage_id] = False
+        elif step.role and step.status == "success" and stage and is_decision_gate_stage(stage):
+            open_reviews.clear()
+    return any(open_reviews.values())
 
 
 def _causes(step: StepRunRecord) -> set[str]:
@@ -240,11 +258,19 @@ def reviews_block_merge(
             if step.stage_id == stage.id
             and (step.runner in _CHECKERS if stage.kind == StageKind.COMMAND else step.role)
         ]
-        if not runs or steps[runs[-1]].status not in {"success", "skipped_passive"}:
+        if not runs or steps[runs[-1]].status not in _ACCEPTED:
             return True
         earlier = {item.id: item for item in enabled[:position]}
-        if any(_builds(step, earlier.get(step.stage_id)) for step in steps[runs[-1] + 1 :]):
-            return True
+        builders = [i for i, item in enumerate(enabled[:position]) if _is_build_stage(item)]
+        rebuilding = {item.id for item in enabled[: builders[-1] + 1]} if builders else set()
+        for step in steps[runs[-1] + 1 :]:
+            # A build that was ordered counts even if its worker died before recording it.
+            ordered = step.runner == "human_governance" and (
+                step.status == "feedback"
+                or (step.status == "retry" and step.stage_id in rebuilding)
+            )
+            if ordered or _builds(step, earlier.get(step.stage_id)):
+                return True
     return False
 
 

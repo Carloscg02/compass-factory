@@ -10,4 +10,6 @@
   - **Prueba Observada**: `web/tests/e2e/review-pause.spec.ts` pasa a 375 y 1280 px sin desbordamiento ni errores de consola. Se revisó además la captura móvil.
 - [x] T5 · Correcciones de la primera auditoría.
   - **Prueba Observada**: la auditoría pidió cambios. El diagnóstico fallaba si el workflow de la pausa dejaba de existir, saltar una revisión sin respuesta permitía la fusión automática y la prueba de ese veto no podía fallar. Hay pruebas nuevas para cada caso y las tres mutaciones que sobrevivían ahora se detectan.
-- [ ] T6 · Segunda auditoría y consolidación.
+- [x] T6 · Correcciones de la segunda auditoría.
+  - **Prueba Observada**: la instrucción de foco llegaba también a una primera construcción interrumpida por cuota. Ahora solo aparece mientras hay un rechazo sin resolver, y no tras un plan nuevo. Una construcción perdida al caer el worker también impide la fusión automática. La prueba del bucle sin Builder ahora llega al bucle.
+- [ ] T7 · Tercera auditoría y consolidación.

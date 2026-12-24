@@ -31,7 +31,11 @@ from compass_factory.core.models import (
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import RunnerRegistry
-from compass_factory.core.review_breaker import count_rejections, reviews_block_merge
+from compass_factory.core.review_breaker import (
+    awaits_correction,
+    count_rejections,
+    reviews_block_merge,
+)
 
 STAGES = tuple(s for s in DEFAULT_PIPELINE_STAGES if s.id != "consolidate")
 
@@ -541,6 +545,56 @@ def test_delivery_only_retry_keeps_the_same_veto(tmp_path, monkeypatch, reviewed
     assert seen == [allowed]
 
 
+@pytest.mark.parametrize("order", ["retry", "feedback"])
+def test_build_lost_with_its_worker_is_never_merged_automatically(tmp_path, monkeypatch, order):
+    lab = Lab(tmp_path)
+    seen = permissive(lab, monkeypatch)
+    original, agent = lab.orch._finalize_completed, lab.run
+
+    def undelivered(task_id, *args, **kwargs):
+        monkeypatch.setattr(lab.orch, "_finalize_completed", original)
+        return lab.orch._fail_task(
+            task_id, current_stage="risk_gate", error="PR delivery failed: push rejected"
+        )
+
+    def killed(req):
+        result = agent(req)
+        if lab.calls.count("build") == 2:
+            raise SystemExit("killed")
+        return result
+
+    monkeypatch.setattr(lab.orch, "_finalize_completed", undelivered)
+    lab.start()
+    lab.run = killed
+    if order == "retry":
+        lab.orch.retry_task(lab.task_id, target_stage="build", config=lab.cfg)
+        with pytest.raises(SystemExit):
+            lab.go()
+        lab.store.recover_stale_running_tasks()
+    else:
+        lab.store.record_step_run(
+            lab.task_id,
+            StepRunInput(stage_id="risk_gate", runner="human_governance", status="feedback"),
+        )
+    if lab.store.get_task(lab.task_id).status != TaskStatus.FAILED:
+        lab.orch.cancel_task(lab.task_id, reason="dejarlo")
+    lab.orch.retry_task(lab.task_id, target_stage="risk_gate", config=lab.cfg)
+    lab.go()
+    assert seen == [False]
+
+
+def test_review_skipped_as_passive_still_allows_the_merge(tmp_path):
+    lab = Lab(tmp_path)
+    lab.start()
+    lab.store.record_step_run(
+        lab.task_id,
+        StepRunInput(
+            stage_id="code_audit", role="auditor", runner="rdd_gate", status="skipped_passive"
+        ),
+    )
+    assert not reviews_block_merge(lab.store.list_step_runs(lab.task_id), STAGES)
+
+
 def test_pause_stays_readable_when_the_workflow_cannot_be_resolved(tmp_path):
     def odd(self, req):
         stage = req.prompt.split("Stage: ", 1)[1].split()[0]
@@ -579,8 +633,9 @@ def test_pause_whose_review_was_disabled_only_offers_building_again(tmp_path):
 
 
 def test_extended_cap_does_not_pay_for_endless_reviews_of_one_build(tmp_path):
-    lab = paused_lab(tmp_path)
-    lab.audits = [rejected(finding("a"))] * 30
+    lab = Lab(tmp_path, checks=[1, 1], audits=[rejected(finding("a"))] * 30)
+    lab.start()
+    assert lab.calls.count("code_audit") == 0
     lab.cfg = replace(
         lab.cfg,
         stages=tuple(
@@ -588,10 +643,10 @@ def test_extended_cap_does_not_pay_for_endless_reviews_of_one_build(tmp_path):
             for s in lab.cfg.stages
         ),
     )
-    before = lab.calls.count("code_audit")
-    assert lab.resume(5).status == TaskStatus.FAILED
+    stopped = lab.resume(5)
     limit = next(s.max_retries for s in lab.cfg.stages if s.id == "code_audit")
-    assert lab.calls.count("code_audit") - before <= limit + 1
+    assert stopped.status == TaskStatus.FAILED
+    assert 1 < lab.calls.count("code_audit") <= limit + 1
 
 
 def test_focus_reaches_corrections_after_checks_and_keeps_operator_notes(tmp_path):
@@ -602,6 +657,43 @@ def test_focus_reaches_corrections_after_checks_and_keeps_operator_notes(tmp_pat
     lab.resume(note="Añade también el caso vacío")
     last = lab.prompts["build"][-1]
     assert last.index("Añade también el caso vacío") < last.index("follow any operator instruction")
+
+
+@pytest.mark.parametrize("status", [RunStatus.TIMEOUT, RunStatus.COOLDOWN])
+def test_first_build_after_an_interruption_is_not_told_to_only_correct(tmp_path, status):
+    lab = Lab(tmp_path)
+    agent = lab.run
+
+    def interrupted(req):
+        result = agent(req)
+        if lab.calls == ["spec", "build"]:
+            return RunResult(
+                status=status, exit_code=1, output="", error="quota exhausted",
+                quota_exhausted=status == RunStatus.COOLDOWN,
+            )
+        return result
+
+    lab.run = interrupted
+    assert lab.start().status == TaskStatus.FAILED
+    lab.orch.retry_task(lab.task_id, target_stage="build", config=lab.cfg)
+    assert lab.go().status == TaskStatus.COMPLETED
+    assert not any("Correct only" in prompt for prompt in lab.prompts["build"])
+
+
+def test_build_of_a_new_plan_is_not_told_to_only_correct(tmp_path):
+    lab = Lab(tmp_path, audits=[rejected(finding("a")).replace("REQUEST_CHANGES", "ESCALATE_SPEC")])
+    lab.start()
+    assert lab.calls[:5] == ["spec", "build", "code_audit", "spec", "build"]
+    assert not any("Correct only" in prompt for prompt in lab.prompts["build"])
+
+
+def test_change_requested_after_an_approval_is_not_a_correction(tmp_path):
+    lab = Lab(tmp_path, checks=[1], audits=["VERDICT: APPROVED"])
+    lab.start()
+    steps = lab.store.list_step_runs(lab.task_id)
+    assert not awaits_correction(steps, STAGES)
+    rejection = next(i for i, step in enumerate(steps) if step.status == "failure")
+    assert awaits_correction(steps[: rejection + 1], STAGES)
 
 
 def test_unrelated_steps_never_count_as_rejections(tmp_path):

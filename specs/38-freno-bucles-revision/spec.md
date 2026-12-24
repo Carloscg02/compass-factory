@@ -8,7 +8,7 @@ La Spec 36 impide gastar sin saldo y la 37 conserva qué falta por corregir. Nin
 - CA-2 · new-seam-test · El primer rechazo permite una corrección, que recibe los hallazgos abiertos y la instrucción de limitarse a ellos. El segundo pausa antes de invocar a otro agente.
 - CA-3 · new-seam-test · Con un tope ampliado por el operador también se pausa si la causa se repite sin evidencia de resolución o si aparece un crítico nuevo tras corregir. Reescribir un hallazgo o tener menos no cuenta como progreso.
 - CA-4 · new-seam-test · Si el saldo no alcanza para corregir y volver a revisar, se pausa en ese rechazo, sin gastar la última llamada en una construcción que nadie podrá revisar.
-- CA-5 · new-seam-test · Un fallo de infraestructura en un check o en el Auditor repite solo esa comprobación, dentro del límite de la etapa. No llama al Builder, no cuenta como rechazo y, si persiste, recomienda repetir esa misma etapa.
+- CA-5 · new-seam-test · Un fallo de infraestructura en un check o en el Auditor repite solo esa comprobación, dentro del límite de la etapa. Una auditoría cortada por tiempo es la excepción y se describe en Decisiones. No llama al Builder, no cuenta como rechazo y, si persiste, recomienda repetir esa misma etapa.
 - CA-6 · new-seam-test · La pausa conserva worktree, base, revisión, gasto e informe. Ofrece continuar con tope, dividir, cambiar modelo, aparcar o rescatar en CLI, API, kband y Telegram. Las tareas que dependen de ella siguen esperando.
 - CA-7 · new-seam-test · Cada pausa tiene un número. Reanudar exige citarlo, solo funciona una vez y un botón de una pausa anterior se rechaza. La decisión queda registrada con su tope.
 - CA-8 · new-seam-test · Una pausa no autoriza una fusión. No se puede aprobar, no permite saltar a etapas posteriores a la que rechazó y un candidato sin todas sus revisiones aprobadas sobre la última construcción nunca se fusiona automáticamente.
@@ -22,7 +22,7 @@ La Spec 36 impide gastar sin saldo y la 37 conserva qué falta por corregir. Nin
 - **Tope.** Una corrección por defecto al continuar y cinco como máximo. Ampliar llamadas sigue siendo una decisión aparte con `factory budget-grant`.
 - **Dividir.** Aparca la tarea con ese motivo y remite a Discovery, donde ya existe la división de fichas. No crea tareas por su cuenta.
 - **Disputas con aceptación obligatoria (Spec 22).** Conservan su propia espera, que tampoco invoca al Builder. Solo se añade el veto de fusión automática de CA-8.
-- **Auditoría cortada por tiempo.** Mantiene la regla de la Spec 37. Se para sin repetirse sola y recomienda repetir esa etapa. Repetirla pagaría otro turno largo sin que nadie lo decida.
+- **Auditoría cortada por tiempo.** Mantiene la regla de la Spec 37. Se para sin repetirse sola y recomienda repetir esa etapa. Repetirla pagaría otro turno largo sin que nadie lo decida. A diferencia de una pausa, es un fallo ordinario y las tareas dependientes fallan con ella.
 - **Rechazos antiguos sin escenario reproducible.** Permiten la primera corrección por compatibilidad y nunca acreditan progreso.
 
 ## Registro de Cobertura Pendiente
