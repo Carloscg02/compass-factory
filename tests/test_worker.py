@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from compass_factory.adapters.config_loader import load_factory_config
@@ -13,6 +14,7 @@ from compass_factory.adapters.git_worktree import GitWorktreeManager
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.core.models import (
+    BudgetConfig,
     RunRequest,
     RunResult,
     RunStatus,
@@ -112,7 +114,9 @@ def _build_worker_stack(
     worker = FactoryWorker(
         store=store,
         orchestrator=orch,
-        config_resolver=lambda repo: load_factory_config(repo),
+        config_resolver=lambda repo: replace(
+            load_factory_config(repo), budget=BudgetConfig(max_order_calls=20, max_month_calls=100)
+        ),
     )
     return worker, store, orch
 
@@ -277,3 +281,25 @@ def test_worker_stops_gracefully_after_current_task_and_counts_idle_cycles(
     assert idle_summary.processed_tasks == 0
     assert idle_summary.idle_cycles == 2
     assert sleeps == [2.5]
+
+
+def test_unconfigured_worker_stops_before_first_agent_and_can_retry(tmp_path: Path) -> None:
+    db = tmp_path / "factory.db"
+    trees, repo = tmp_path / "worktrees", tmp_path / "repo"
+    _init_git_repo(repo, marker_name="MARKER.txt", db_path=db, wt_dir=trees)
+
+    def unexpected(request, attempt):
+        raise AssertionError("No call is authorized")
+
+    agents = [FakeAgentRunner("fake-" + role, unexpected)
+              for role in ("writer", "builder", "auditor")]
+    _, store, orch = _build_worker_stack(db, trees, *agents)
+    cfg = load_factory_config(repo)
+    task = orch.enqueue_task(repo, "demo", cfg)
+    worker = FactoryWorker(store, orch, lambda path: cfg)
+    stopped = worker.run_once()
+    assert stopped.status == TaskStatus.FAILED
+    assert "max_order_calls" in stopped.error
+    assert not any(agent.calls for agent in agents)
+    assert worker.run_once() is None
+    assert orch.retry_task(task.task_id, config=cfg).status == TaskStatus.QUEUED

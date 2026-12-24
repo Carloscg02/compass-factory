@@ -110,6 +110,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **35 · [Telemetría de entrega](../../specs/35-telemetria-entrega/spec.md)** · Ficha 3.1. [Definiciones](modules/delivery-telemetry.md) y [guía de consulta](../../specs/35-telemetria-entrega/guia.md). SQLite y CLI locales, sin inferencia.
 
+- [x] **36 · [Presupuesto por encargo](../../specs/36-presupuesto-por-encargo/spec.md)** · Ficha 3.5b. [Reservas y límites](modules/call-budget.md) y [guía del operador](../../specs/36-presupuesto-por-encargo/guia.md).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

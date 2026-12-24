@@ -24,6 +24,7 @@ from compass_factory.core.issue_triggers import (
     build_issue_task_title,
 )
 from compass_factory.core.models import (
+    BudgetConfig,
     FactoryConfig,
     GitHubIssue,
     IssueTriggerConfig,
@@ -518,6 +519,7 @@ def test_worker_poll_issues_executes_enqueued_task_and_tolerates_tracker_errors(
     loader = CascadeConfigLoader()
     cfg = loader.load(repo_path=repo)
     cfg = FactoryConfig(
+        budget=BudgetConfig(max_order_calls=20, max_month_calls=100),
         db_path=db_path,
         worktree_base_dir=tmp_path / ".worktrees",
         brain_path=cfg.brain_path,
@@ -696,10 +698,14 @@ elif argv[:2] in (["issue", "edit"], ["issue", "comment"]):
     assert "https://example.invalid/org/cli-repo/issues/33" in status_res.stdout
 
     # Worker --poll-issues --once --json polls issues and claims the enqueued task
+    trusted = tmp_path / "trusted.yaml"
+    trusted.write_text("budget: {max_order_calls: 20, max_month_calls: 100}")
     worker_res = cli_runner.invoke(
         app,
         [
             "worker",
+            "--global-config",
+            str(trusted),
             "--repo",
             str(repo),
             "--db",
@@ -737,6 +743,8 @@ elif argv[:2] in (["issue", "edit"], ["issue", "comment"]):
         app,
         [
             "worker",
+            "--global-config",
+            str(trusted),
             "--repo",
             str(repo),
             "--db",

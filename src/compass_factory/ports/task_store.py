@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from compass_factory.core.call_budget import CallLedger
 from compass_factory.core.models import (
     UNSET,
     BacklogItemRecord,
@@ -17,7 +18,7 @@ from compass_factory.core.models import (
 )
 
 
-class TaskStorePort(Protocol):
+class TaskStorePort(CallLedger, Protocol):
     """Contract for transactional task queue and step run persistence."""
 
     def initialize(self) -> None:

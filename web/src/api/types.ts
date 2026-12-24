@@ -412,7 +412,17 @@ export interface ApprovalSummary {
   tampering_audit: TamperingAuditVerdict | null;
 }
 
+export interface CallBudget {
+  order_remaining: number;
+  month_remaining: number;
+  uncertain: number;
+  pool: "regular" | "experiment";
+  reason: string | null;
+  resume: string;
+}
+
 export interface TaskDetailResponse {
+  call_budget?: CallBudget | null;
   backlog_item_id?: string | null;
   evidence_stale?: boolean;
   task: TaskRecord;

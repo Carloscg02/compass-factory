@@ -294,7 +294,10 @@ def test_cli_worker_once_and_max_tasks_writes_events_jsonl(
     wt_dir = tmp_path / "worktrees"
     events_file = tmp_path / "worker_events.jsonl"
     global_cfg = tmp_path / "global.yaml"
-    global_cfg.write_text(f"worktree_base_dir: {str(wt_dir)!r}\n", encoding="utf-8")
+    global_cfg.write_text(
+        f"worktree_base_dir: {str(wt_dir)!r}\n"
+        "budget: {max_order_calls: 20, max_month_calls: 100}\n", encoding="utf-8"
+    )
 
     bin_dir = tmp_path / "bin"
     _install_stub_runners(bin_dir, tmp_path / "prompts.log")

@@ -307,6 +307,11 @@ class BudgetConfig:
 
     max_task_tokens: int = 0
     max_cooldown_retries: int = 3
+    max_order_calls: int = 0
+    max_month_calls: int = 0
+    experiment_calls: int = 0
+    experiment: bool = False
+    require_call_limits: bool = False
 
 
 @dataclass(frozen=True, slots=True)

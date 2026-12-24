@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from compass_factory.core.issue_triggers import IssueTriggerService
@@ -71,11 +72,15 @@ class FactoryWorker:
         auto_commit: bool = True,
     ) -> TaskRecord | None:
         """Claim and execute at most one runnable task from the queue."""
+        def autonomous_config(repo: Path) -> FactoryConfig:
+            cfg = self._config_resolver(repo)
+            return replace(cfg, budget=replace(cfg.budget, require_call_limits=True))
+
         return self._orchestrator.run_next_from_queue(
             now_iso=now_iso,
             base_ref=base_ref,
             auto_commit=auto_commit,
-            config_resolver=self._config_resolver,
+            config_resolver=autonomous_config,
         )
 
     def run_loop(

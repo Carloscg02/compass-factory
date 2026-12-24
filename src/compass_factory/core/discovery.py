@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from compass_factory.core.backlog_link import compose_item_context_brief
+from compass_factory.core.call_budget import run_budgeted
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
     format_discovery_invariants_context,
@@ -728,6 +729,7 @@ class DiscoveryService:
     def _run_read_only_turn(
         self,
         *,
+        owner: str,
         repo_path: Path,
         prompt: str | Callable[[], str],
         config: FactoryConfig,
@@ -750,7 +752,11 @@ class DiscoveryService:
             )
             violations: tuple[str, ...] = ()
             try:
-                result = runner.run(
+                result = run_budgeted(
+                    self._store,
+                    owner,
+                    config.budget,
+                    runner,
                     RunRequest(
                         workspace_dir=repo_path,
                         prompt=resolved_prompt,
@@ -854,6 +860,7 @@ class DiscoveryService:
         )
         try:
             result = self._run_read_only_turn(
+                owner=backlog_item_id or session_id,
                 repo_path=resolved_repo,
                 prompt=lambda: build_discovery_prompt(
                     repo_path=resolved_repo,
@@ -971,6 +978,7 @@ class DiscoveryService:
         )
         try:
             result = self._run_read_only_turn(
+                owner=session.session_id,
                 repo_path=repo_path,
                 prompt=lambda: build_discovery_prompt(
                     repo_path=repo_path,
@@ -1249,6 +1257,7 @@ class DiscoveryService:
             evidence=evidence,
         )
         result = self._run_read_only_turn(
+            owner=task.task_id,
             repo_path=workspace_dir,
             prompt=prompt,
             config=config,

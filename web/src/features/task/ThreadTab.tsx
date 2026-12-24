@@ -17,6 +17,7 @@ import { EmptyState } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
 import { DualComposer } from "./DualComposer";
 import { TaskRecoverySection } from "./TaskRecoverySection";
+import { CallBudgetSection } from "./CallBudgetSection";
 import { useTaskDetailContext } from "./TaskDetailLayout";
 
 const ACCEPTANCE_DISAGREEMENT = "Acceptance passed. Independent review needs a human decision.";
@@ -184,6 +185,8 @@ export function ThreadTab() {
         )}
 
         {task.status === "RUNNING" && <LiveThreadSection />}
+
+        <CallBudgetSection budget={detail.call_budget} />
 
         <TaskRecoverySection
           task={task}

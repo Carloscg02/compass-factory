@@ -33,6 +33,7 @@ from compass_factory.adapters.local_live_log import validate_task_id as validate
 from compass_factory.adapters.notifiers import JsonlFileNotifier
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.backlog import BacklogService
+from compass_factory.core.call_budget import BudgetStop, balance
 from compass_factory.core.decision_gate import deserialize_human_decision
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
@@ -740,7 +741,7 @@ def _map_domain_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     if isinstance(exc, (ArtifactNotFoundError, LookupError, FileNotFoundError)):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
-    if isinstance(exc, (InvalidStateTransitionError, RetryIntegrityError)):
+    if isinstance(exc, (InvalidStateTransitionError, RetryIntegrityError, BudgetStop)):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, PrDeliveryError):
         if exc.status_code in {status.HTTP_403_FORBIDDEN, status.HTTP_409_CONFLICT}:
@@ -844,6 +845,9 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
             retry_diagnostics = None
     find_item = getattr(ctx.store, "find_backlog_item_for_task", None)
     return {
+        "call_budget": balance(
+            ctx.store, task.task_id, _resolve_repo_config(ctx, Path(task.repo_path)).budget
+        ),
         "backlog_item_id": find_item(task) if callable(find_item) else None,
         "task": serialized,
         "step_runs": [_to_jsonable(s) for s in step_runs],

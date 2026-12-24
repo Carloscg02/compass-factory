@@ -4,7 +4,7 @@ El [backlog](backlog.md) define el alcance y las pruebas de cada ficha. Lee la c
 
 ## Por dónde empezar
 
-**No relanzar 3.2.** Se desplegó con la revisión `83d78d1`. Conservar el intento fallido como rescate asistido. 3.2a y 3.2d se verificaron en `d333df4`. Antes de **3.5b**, comprobar que [3.1](../../specs/35-telemetria-entrega/spec.md) se ha integrado y la versión servida incluye el informe. La reparación del vínculo histórico requiere una decisión independiente.
+**No relanzar 3.2.** Se desplegó con la revisión `83d78d1`. Conservar el intento fallido como rescate asistido. 3.2a y 3.2d se verificaron en `d333df4`. 3.1 se verificó en `a51637d`. Antes de **3.2b**, comprobar la integración de [3.5b](../../specs/36-presupuesto-por-encargo/spec.md). Antes de usar el worker, comprobar los [topes del operador](../../specs/36-presupuesto-por-encargo/guia.md). La reparación del vínculo histórico requiere una decisión independiente.
 
 **Estabilización antes de usar la cola de la PWA.** Trabajar desde Codex o Antigravity con una sola ficha en curso. Usar registros saneados y proveedores simulados para ensayar gasto y decisiones. El primer piloto desde kband será una ficha acotada con tope explícito, tras verificar la parada, reanudación, trazabilidad y revisión final del tramo siguiente.
 
@@ -34,7 +34,7 @@ Para adelantar una ficha, comprobar su campo **Requiere**. Por ejemplo, 4.2 pued
 
 Usar este encargo cambiando el número o la clave. En un checkout limpio partir de la base integrada, siguiendo [AGENTS.md](../../AGENTS.md). Si hay trabajo activo en la PWA, continuar allí o acordar el relevo antes de abrir otra rama.
 
-> Ejecuta la ficha 3.5b (`presupuesto-acumulado-por-encargo`) de docs/brain/backlog.md. Lee el cerebro, la fase y docs/brain/ejecucion-bloques-3-4.md. Comprueba los requisitos contra la base y busca trabajo previo antes de gastar cuota. Aplica SDD, TDD y auditoría independiente. Resuelve lo verificable dentro del alcance y detente si necesitas una decisión nueva. Deja los resultados, riesgos y revisión candidata para mi aprobación. No fusiones ni despliegues.
+> Ejecuta la ficha 3.2b (`hallazgos-auditoria-verificables`) de docs/brain/backlog.md. Lee el cerebro, la fase y docs/brain/ejecucion-bloques-3-4.md. Comprueba los requisitos contra la base y busca trabajo previo antes de gastar cuota. Aplica SDD, TDD y auditoría independiente. Resuelve lo verificable dentro del alcance y detente si necesitas una decisión nueva. Deja los resultados, riesgos y revisión candidata para mi aprobación. No fusiones ni despliegues.
 
 Registrar el relevo en el handoff con clave, base, rama o tarea, último check observado y siguiente acción. Si el agente local carece de acceso al servidor, indicar que el estado remoto está sin comprobar. Una ejecución local no crea por sí misma una tarea en SQLite. Tras integrar la rama, contrastar el refresco por clave y evitar relanzar lo entregado.
 

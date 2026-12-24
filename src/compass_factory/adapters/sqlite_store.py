@@ -12,6 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from compass_factory import __version__
+from compass_factory.adapters.sqlite_budget import (
+    BUDGET_SCHEMA,
+    SqliteBudgetMixin,
+    link_budget_owner,
+    migrate_budget_owners,
+)
 from compass_factory.core.backlog_import import reconcile_import_fields
 from compass_factory.core.backlog_link import BacklogLinkRepair, plan_backlog_link
 from compass_factory.core.delivery_report import observation
@@ -457,7 +463,7 @@ def _row_to_step_run(row: sqlite3.Row) -> StepRunRecord:
     )
 
 
-class SqliteTaskStore:
+class SqliteTaskStore(SqliteBudgetMixin):
     """Queue-first SQLite WAL persistence adapter for tasks and step runs."""
 
     def __init__(self, db_path: Path) -> None:
@@ -497,6 +503,7 @@ class SqliteTaskStore:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(_SCHEMA_SQL)
+            conn.executescript(BUDGET_SCHEMA)
             columns = {
                 str(row["name"])
                 for row in conn.execute("PRAGMA table_info(tasks);").fetchall()
@@ -565,6 +572,9 @@ class SqliteTaskStore:
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_details_md TEXT;")
             if "import_base_priority" not in backlog_columns:
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_priority TEXT;")
+
+        with self._connect(write=True) as conn:
+            migrate_budget_owners(conn)
 
     def record_delivery_event(
         self,
@@ -912,6 +922,12 @@ class SqliteTaskStore:
                 "VALUES (?, 'version', 'factory', ?, ?)",
                 (task_id, now, __version__),
             )
+            if item is not None:
+                link_budget_owner(conn, task_id, item.item_id)
+            if normalized_dep is not None:
+                link_budget_owner(conn, task_id, normalized_dep)
+            if session is not None:
+                link_budget_owner(conn, session.session_id, task_id)
             if item is not None:
                 conn.execute(
                     "UPDATE backlog_items SET task_id = ?, "
@@ -1691,6 +1707,8 @@ class SqliteTaskStore:
                     now,
                 ),
             )
+            if backlog_item_id:
+                link_budget_owner(conn, session_id, backlog_item_id)
             row = self._require_discovery_row(conn, session_id)
             return _row_to_discovery_session(row)
 
@@ -1817,6 +1835,8 @@ class SqliteTaskStore:
                 """,
                 (backlog_item_id, now, session_id),
             )
+            if backlog_item_id:
+                link_budget_owner(conn, session_id, backlog_item_id)
             return _row_to_discovery_session(self._require_discovery_row(conn, session_id))
 
     def complete_discovery_session(
@@ -1849,6 +1869,8 @@ class SqliteTaskStore:
                 """,
                 (status.value, created_task_id, now, session_id),
             )
+            if created_task_id:
+                link_budget_owner(conn, session_id, created_task_id)
             return _row_to_discovery_session(self._require_discovery_row(conn, session_id))
 
     def prune_discovery_sessions(
@@ -2161,6 +2183,7 @@ class SqliteTaskStore:
                     "WHERE session_id = ?;",
                     (item_id, now, session.session_id),
                 )
+            link_budget_owner(conn, session.session_id, item_id)
             return (
                 _row_to_backlog_item(self._require_backlog_row(conn, item_id)),
                 _row_to_discovery_session(self._require_discovery_row(conn, session.session_id)),

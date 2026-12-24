@@ -633,10 +633,14 @@ telegram:
         # 3. factory worker --once --telegram-notify processes task & sends Telegram notify
         requests.clear()
         events_file = tmp_path / "events.jsonl"
+        trusted = tmp_path / "trusted.yaml"
+        trusted.write_text("budget: {max_order_calls: 20, max_month_calls: 100}")
         worker_res = runner.invoke(
             app,
             [
                 "worker",
+                "--global-config",
+                str(trusted),
                 "--repo",
                 str(repo),
                 "--db",

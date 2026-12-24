@@ -43,6 +43,7 @@ from compass_factory.adapters.workflow_loader import FileWorkflowLoader
 from compass_factory.core.acceptance import evaluate, select_scenarios
 from compass_factory.core.acceptance_report import summarize_acceptance
 from compass_factory.core.backlog import BacklogService
+from compass_factory.core.call_budget import balance
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     format_decision_for_notification,
@@ -569,6 +570,56 @@ def _require_task_with_steps(db: Path, task_id: str) -> tuple[TaskRecord, list[S
         typer.echo(f"Error: Task '{task_id}' not found.", err=True)
         raise typer.Exit(code=1)
     return task, store.list_step_runs(task_id)
+
+
+def _budget_owner(db: Path, owner: str) -> tuple[SqliteTaskStore, Path]:
+    store = SqliteTaskStore(db)
+    store.initialize()
+    item = store.get_task(owner) or store.get_discovery_session(owner)
+    if item is None:
+        try:
+            item = store.get_backlog_item(owner)
+        except BacklogItemNotFoundError as exc:
+            raise typer.BadParameter("Unknown task, Discovery session or backlog item.") from exc
+    return store, Path(item.repo_path)
+
+
+@app.command("budget")
+def budget_command(
+    owner: str,
+    db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
+    global_config: Annotated[Path | None, typer.Option("--global-config", exists=True)] = None,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Inspect call limits for a task or Discovery with the worker's global configuration."""
+    store, repo = _budget_owner(db, owner)
+    cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    state = balance(store, owner, cfg.budget)
+    if json_output:
+        typer.echo(json.dumps(state))
+        return
+    typer.echo("Llamadas · {pool} · encargo {order_remaining} · mes {month_remaining}"
+               " · uso incierto {uncertain}".format(**state))
+    typer.echo("El proveedor no garantiza un máximo de tokens por llamada.")
+    if state["reason"]:
+        typer.echo(state["reason"])
+    typer.echo(state["resume"])
+
+
+@app.command("budget-grant")
+def budget_grant_command(
+    owner: str,
+    extra: Annotated[int, typer.Option("--extra", min=1, max=2**31 - 1)],
+    decision: Annotated[str, typer.Option("--decision", help="Unique operator decision ID.")],
+    db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
+) -> None:
+    """Record an explicit order extension. Never changes the monthly pool or runs a task."""
+    store, _ = _budget_owner(db, owner)
+    try:
+        granted = store.grant_calls(owner, extra, decision)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo("Ampliación registrada." if granted else "Decisión ya registrada.")
 
 
 @app.command("status")

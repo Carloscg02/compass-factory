@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from compass_factory.core.call_budget import CallLedger
 from compass_factory.core.models import (
     BacklogSplitProposal,
     DiscoverySessionRecord,
@@ -11,7 +12,7 @@ from compass_factory.core.models import (
 )
 
 
-class DiscoveryStorePort(Protocol):
+class DiscoveryStorePort(CallLedger, Protocol):
     """Contract for transactional pre-spec Discovery session persistence."""
 
     def create_discovery_session(

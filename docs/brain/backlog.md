@@ -120,7 +120,7 @@ Primera entrega en SQLite y `factory evals-report`. Reutilizar tareas, sesiones 
 - Agrupar por repo, workflow, versión, preset y modelo efectivo por etapa. Informar entrada, caché, salida, tiempo, cuota y coste conocido. Distinguir suscripción, coste desconocido y cero real. Incluir fallidas y reintentos en el gasto de la cohorte dividido por entregas útiles únicas. Mostrar ausencia de datos si no hay denominador.
 - Probar una PR pendiente de CI, una tarea reintentada y fusionada, un rescate y un registro histórico incompleto. La relectura de eventos no duplica resultados.
 
-### [P0] 3.5b · Reservar presupuesto y parar antes del siguiente gasto [OPEN]
+### [P0] 3.5b · Reservar presupuesto y parar antes del siguiente gasto [DONE]
 <!-- key: presupuesto-acumulado-por-encargo -->
 **Requiere** 3.1. **Entrada** `core/models.py` (BudgetConfig), `core/quota.py`, `core/orchestrator.py` y `adapters/sqlite_store.py`.
 

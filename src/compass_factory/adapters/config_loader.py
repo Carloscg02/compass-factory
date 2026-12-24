@@ -1524,25 +1524,30 @@ def _parse_operational_context(
     )
 
 
-def _parse_budget(base: BudgetConfig, raw_value: Any) -> BudgetConfig:
+def _parse_budget(base: BudgetConfig, raw_value: Any, *, global_layer: bool) -> BudgetConfig:
     if not isinstance(raw_value, dict):
         raise ConfigLoadError("'budget' must be a mapping.")
-    max_task_tokens = base.max_task_tokens
-    if "max_task_tokens" in raw_value:
-        raw_limit = raw_value["max_task_tokens"]
-        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
-            raise ConfigLoadError("'budget.max_task_tokens' must be a non-negative integer.")
-        max_task_tokens = raw_limit
-    max_cooldown_retries = base.max_cooldown_retries
-    if "max_cooldown_retries" in raw_value:
-        raw_cd = raw_value["max_cooldown_retries"]
-        if isinstance(raw_cd, bool) or not isinstance(raw_cd, int) or raw_cd < 0:
-            raise ConfigLoadError("'budget.max_cooldown_retries' must be a non-negative integer.")
-        max_cooldown_retries = raw_cd
-    return BudgetConfig(
-        max_task_tokens=max_task_tokens,
-        max_cooldown_retries=max_cooldown_retries,
-    )
+    trusted = {"max_order_calls", "max_month_calls", "experiment_calls", "experiment"}
+    if not global_layer and trusted.intersection(raw_value):
+        raise ConfigLoadError("Call limits and experiment allocation require global configuration.")
+    values = {}
+    for key in ("max_task_tokens", "max_cooldown_retries", "max_order_calls",
+                "max_month_calls", "experiment_calls"):
+        value = raw_value.get(key, getattr(base, key))
+        if type(value) is not int or not 0 <= value < 2**63:
+            raise ConfigLoadError(f"'budget.{key}' must be a non-negative integer.")
+        values[key] = value
+    experiment = raw_value.get("experiment", base.experiment)
+    if not isinstance(experiment, bool):
+        raise ConfigLoadError("'budget.experiment' must be boolean.")
+    budget = replace(base, experiment=experiment, **values)
+    if bool(budget.max_order_calls) != bool(budget.max_month_calls):
+        raise ConfigLoadError("Set both budget.max_order_calls and budget.max_month_calls.")
+    if budget.experiment_calls > budget.max_month_calls or (
+        budget.experiment and not budget.experiment_calls
+    ):
+        raise ConfigLoadError("Invalid budget.experiment_calls allocation.")
+    return budget
 
 
 def _parse_governance(
@@ -1807,7 +1812,7 @@ def _apply_yaml_layer(
         else config.operational_context
     )
     budget = (
-        _parse_budget(config.budget, data["budget"])
+        _parse_budget(config.budget, data["budget"], global_layer=global_layer)
         if "budget" in data and data["budget"] is not None
         else config.budget
     )

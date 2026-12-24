@@ -22,6 +22,7 @@ from compass_factory.core.base_red import (
     format_auditor_test_diff_context,
     select_candidate_test_files,
 )
+from compass_factory.core.call_budget import BudgetStop, run_budgeted
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
     audit_criteria_command_coverage,
@@ -1171,6 +1172,21 @@ class SddPipelineOrchestrator:
         )
         self._emit_notification(failed, "task_failed", exc_report, evidence=evidence)
         self._cascade_dependency_failure(task_id, error)
+        return failed
+
+    def _stop_for_call_budget(
+        self, task: TaskRecord, *, stage_id: str, current_stage: str, error: str
+    ) -> TaskRecord:
+        self._store.record_step_run(
+            task.task_id,
+            StepRunInput(
+                stage_id=stage_id, runner="budget_breaker", status="failure", error=error
+            ),
+        )
+        failed = self._store.transition_task(
+            task.task_id, TaskStatus.FAILED, current_stage=current_stage, error=error
+        )
+        self._emit_notification(failed, "task_failed", error)
         return failed
 
     def run_next_from_queue(
@@ -3171,16 +3187,26 @@ class SddPipelineOrchestrator:
             self._append_live_log(task.task_id, stage_id=stage.id, stream=stream, text=line)
 
         consolidate_guard = self._capture_consolidate_guard(task.task_id, worktree_path, stage)
-        result: RunResult = runner.run(
-            RunRequest(
-                workspace_dir=worktree_path,
-                prompt=prompt,
-                model=model,
-                timeout_sec=config.timeouts.agent_timeout_sec,
-                read_only=stage.read_only,
-                on_output_line=_on_agent_line if self._live_log_sink is not None else None,
+        try:
+            result: RunResult = run_budgeted(
+                self._store,
+                task.task_id,
+                config.budget,
+                runner,
+                RunRequest(
+                    workspace_dir=worktree_path,
+                    prompt=prompt,
+                    model=model,
+                    timeout_sec=config.timeouts.agent_timeout_sec,
+                    read_only=stage.read_only,
+                    on_output_line=_on_agent_line if self._live_log_sink is not None else None,
+                ),
             )
-        )
+        except BudgetStop as exc:
+            failed = self._stop_for_call_budget(
+                task, stage_id=stage.id, current_stage=stage.id, error=str(exc)
+            )
+            return StageOutcome.FAILURE, str(exc), failed, None
         if self._live_log_sink is not None and streamed_lines == 0 and result.output.strip():
             for line in result.output.strip().splitlines()[:50]:
                 self._append_live_log(task.task_id, stage_id=stage.id, stream="stdout", text=line)
@@ -4066,15 +4092,26 @@ class SddPipelineOrchestrator:
                 conflicted_files=merge_res.conflicted_files,
                 feedback=last_feedback,
             )
-            result: RunResult = runner.run(
-                RunRequest(
-                    workspace_dir=worktree_path,
-                    prompt=prompt,
-                    model=model,
-                    timeout_sec=config.timeouts.agent_timeout_sec,
-                    read_only=False,
+            try:
+                result: RunResult = run_budgeted(
+                    self._store,
+                    task.task_id,
+                    config.budget,
+                    runner,
+                    RunRequest(
+                        workspace_dir=worktree_path,
+                        prompt=prompt,
+                        model=model,
+                        timeout_sec=config.timeouts.agent_timeout_sec,
+                        read_only=False,
+                    ),
                 )
-            )
+            except BudgetStop as exc:
+                self._worktree_manager.abort_merge(worktree_path)
+                failed = self._stop_for_call_budget(
+                    task, stage_id="git_sync", current_stage=task.current_stage, error=str(exc)
+                )
+                return False, failed, str(exc)
             if result.status == RunStatus.COOLDOWN:
                 self._worktree_manager.abort_merge(worktree_path)
                 reason = result.error or "Rate limit / cooldown"

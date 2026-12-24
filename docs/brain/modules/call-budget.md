@@ -1,0 +1,11 @@
+# Presupuesto de llamadas · [Spec 36](../../../specs/36-presupuesto-por-encargo/spec.md)
+
+La admisión ocurre en `core/call_budget.py` antes de invocar el runner. Se cobra una llamada de Factory, independientemente de cuántas peticiones haga internamente el proveedor. El precio y los tokens máximos de una llamada no están garantizados. `max_task_tokens` conserva su función de umbral adicional entre etapas. Una aprobación de ese umbral nunca añade llamadas.
+
+## Límites
+
+- El worker marca obligatorios los dos topes de llamadas. Sin ellos se detiene antes del agente en FAILED recuperable. En uso manual sin topes se respeta la compatibilidad anterior si no hay presupuesto registrado para el encargo o el mes. La política global se carga desde la configuración del operador. El repositorio no puede cambiar las bolsas.
+- La primera reserva fija el tope del encargo y su bolsa. Compartir la misma base SQLite entre worker, web, Telegram y CLI. El mes se calcula en UTC al reservar. El límite mensual incluye una parte reservada para experimentos. Ninguna bolsa puede usar el sobrante de la otra. Se respeta el menor límite entre el vigente y el fijado en la primera reserva. Las ampliaciones de encargo autorizadas se suman aparte.
+- SQLite conserva los vínculos entre ficha, Discovery, tarea y dependencias. Las fichas independientes de una fase conservan cuentas separadas. Un nuevo Discovery sin ficha es un encargo nuevo. La migración recupera los vínculos históricos disponibles. El cobro de llamadas empieza con las reservas de esta versión. Los intentos anteriores se consultan en [telemetría](delivery-telemetry.md) y no se reconstruyen como reservas.
+- La reserva bajo `BEGIN IMMEDIATE` consume saldo antes de la llamada. La conciliación registra entrada más salida cuando se conoce. Ante excepción, caída o respuesta sin cifras, la llamada sigue cobrada y figura como incierta. El cambio de mes no devuelve saldo al encargo. No hay reembolso implícito por fallo, reintento, descarte de Discovery o cambio de modelo.
+- El saldo visible es una instantánea. Solo la reserva transaccional autoriza gastar. La [guía operativa](../../../specs/36-presupuesto-por-encargo/guia.md) describe la consulta y las ampliaciones.
