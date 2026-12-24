@@ -64,5 +64,5 @@ sudo bash /opt/kband-chat/chat.sh on
 - `check` solo mira. `install` deja el chat en marcha dentro del servidor sin cambiar kband. Repetirlo con otro commit lo actualiza y corta la respuesta en curso; si la versión nueva no arranca, sigue la anterior. Para actualizar también el guion o las unidades hay que copiarlos de nuevo. Si se corta la conexión, la instalación se para y se puede repetir; `Ctrl-C` espera a que acabe la descarga en curso.
 - `on` reinicia la web de kband unos segundos, no el worker. Si no arranca con el chat, o si el guion se corta, lo deshace. `off` lo oculta y lo para. Los dos usan el cerrojo de la entrega automática: esperan a la que esté en curso y ninguna empieza mientras tanto.
 - `remove` retira el servicio y conserva la cuenta y los datos de `/var/lib/kband-chat`, con los hilos. `remove --with-threads` los borra también. En los dos casos queda lo copiado en `/opt/kband-chat`.
-- **Cada alias debe ser el mismo que en `web.repos` de kband.** Las URL no admiten credenciales: el agente vería las que hubiera en el repositorio.
+- **Cada alias debe ser el mismo que en `web.repos` de kband, o en `telegram.repos` si no existe.** Las URL no admiten credenciales: el agente vería las que hubiera en el repositorio.
 - El agente ve todo lo que hay en esos clones. Un temporizador los actualiza cada 10 minutos.

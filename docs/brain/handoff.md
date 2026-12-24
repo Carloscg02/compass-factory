@@ -6,8 +6,8 @@
 - [Spec 35](../../specs/35-telemetria-entrega/spec.md) añade [medición local](modules/delivery-telemetry.md). Ensayo de 3.2 sobre copia aislada. El rescate externo solo se anotó en la copia. 3.1 desplegada en `a51637d` con 45 fichas, sin conflictos y con revisión pública y PWA verificadas. No usar costes desconocidos como saldo disponible.
 - 3.2 se desplegó en `83d78d1`. No relanzar `task-b78432e682`. Su ficha `bl-bc4c65e8f2` consta como DONE y la sesión `disc-e4255c0e` conserva la relación con el intento FAILED. Usar primero `factory backlog repair-link` en seco. Reparar con `--apply` solo tras aprobación específica.
 
-## Chat con agentes · Specs 40 y 41
-- [Módulo](modules/chat.md) y [ADR 0004](decisions/0004-agent-chat-and-model-gateway.md). Integrarlo no lo activa: sin configurar, kband no muestra el Chat. Siguiente paso: instalar el servicio en el VPS y probarlo en un iPhone, con permiso del operador. Lanzar desde un hilo (fase C) espera a la 3.3.
+## Chat con agentes · Specs 40, 41 y 42
+- [Módulo](modules/chat.md) y [ADR 0004](decisions/0004-agent-chat-and-model-gateway.md). Encendido en el VPS desde el 24 de diciembre de 2026 ([Spec 42](../../specs/42-activar-chat-en-servidor/spec.md), guion `deploy/chat.sh`). Falta probarlo en un iPhone y mientras la fábrica trabaja. Lanzar desde un hilo (fase C) espera a la 3.3.
 
 ## Decisiones para los bloques 3 y 4 · 22 de diciembre de 2026
 - El [backlog](backlog.md) recoge trabajo pendiente. Toda fusión remota, push o despliegue exige aprobación expresa del operador.
