@@ -12,4 +12,5 @@
   - **Prueba Observada**: la auditoría pidió cambios. El diagnóstico fallaba si el workflow de la pausa dejaba de existir, saltar una revisión sin respuesta permitía la fusión automática y la prueba de ese veto no podía fallar. Hay pruebas nuevas para cada caso y las tres mutaciones que sobrevivían ahora se detectan.
 - [x] T6 · Correcciones de la segunda auditoría.
   - **Prueba Observada**: la instrucción de foco llegaba también a una primera construcción interrumpida por cuota. Ahora solo aparece mientras hay un rechazo sin resolver, y no tras un plan nuevo. Una construcción perdida al caer el worker también impide la fusión automática. La prueba del bucle sin Builder ahora llega al bucle.
-- [ ] T7 · Tercera auditoría y consolidación.
+- [x] T7 · Tercera auditoría y consolidación.
+  - **Prueba Observada**: auditoría independiente APPROVED sobre `7634a7c`, sin hallazgos críticos ni mayores. 1119 pruebas de Python en verde y ocho mutaciones detectadas. Queda un hallazgo menor en el registro de cobertura.

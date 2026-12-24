@@ -138,7 +138,7 @@ Persistir por revisión cada bloqueo con ID estable, severidad, criterio o riesg
 - Mantener independiente al Auditor. Recibe contrato, cambios, comprobaciones y hechos verificables. Comparar después los hallazgos por causa y evidencia, sin trasladar la opinión del auditor anterior ni ocultar riesgos nuevos.
 - Probar tres bloqueos con el último fuera del resumen, uno reformulado, uno resuelto y una regresión. Una salida truncada o inválida deja la revisión inconclusa y recuperable.
 
-### [P0] 3.2c · Detener bucles de revisión y recuperar con coste acotado [OPEN]
+### [P0] 3.2c · Detener bucles de revisión y recuperar con coste acotado [DONE]
 <!-- key: freno-bucles-revision -->
 **Requiere** 3.2b y 3.5b. **Entrada** `core/orchestrator.py`, `core/retry.py`, `core/decision_gate.py` y `tests/test_task_retry.py`.
 

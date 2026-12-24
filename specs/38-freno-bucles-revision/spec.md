@@ -28,3 +28,5 @@ La Spec 36 impide gastar sin saldo y la 37 conserva qué falta por corregir. Nin
 ## Registro de Cobertura Pendiente
 
 El orden exacto de los rechazos de la 3.2 no está en el repositorio. Se prueban los seis órdenes compatibles con los datos registrados. No se estima ahorro en dinero ni en tokens. Si el proceso cae justo entre anotar la pausa y parar la tarea, la recuperación repite una auditoría. No paga otra construcción.
+
+Si un check rechaza la construcción y la corrección se corta por cuota, al reanudar el Builder recibe la orden de corregir sin el fallo del check. La pérdida de ese texto es anterior a esta entrega. Se corrige en la 3.3b, que decide qué recibe cada corrección.
