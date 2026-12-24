@@ -10,10 +10,11 @@ import {
 } from "react";
 import { ApiError } from "@/api/client";
 import { useBacklogItem } from "@/hooks/useBacklog";
+import { useTask } from "@/hooks/useTaskDetail";
 import { Button } from "@/ui/Button";
 import { ErrorState, SkeletonBar } from "@/ui/States";
 import { TelemetryGlyph } from "@/ui/Status";
-import { AboutBar } from "./AboutBar";
+import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
 import { Composer } from "./Composer";
 import { DraftSheet } from "./DraftSheet";
 import { MessageRow, UserBubble, Waiting } from "./MessageRow";
@@ -125,15 +126,22 @@ export function ThreadView({
   const unfinished = last?.status === "failed" || last?.data.draft === "missing";
 
   const about = thread?.about;
-  const aboutQuery = useBacklogItem(about?.item_id);
-  const gone = aboutQuery.error instanceof ApiError && aboutQuery.error.status === 404;
+  const itemId = about && "item_id" in about ? about.item_id : undefined;
+  const taskId = about && "task_id" in about ? about.task_id : "";
+  const itemQuery = useBacklogItem(itemId);
+  const taskQuery = useTask(taskId);
+  const failure = itemQuery.error ?? taskQuery.error;
+  const gone = failure instanceof ApiError && failure.status === 404;
+  const item = itemQuery.data?.item;
+  const task = taskQuery.data?.task;
+  const subject = item ? aboutItem(item) : task && aboutTask(task);
   // Before the first answer there is nothing to write an item from.
   const answered = items.some((item) => item.kind === "text" || item.kind === "draft");
   const [reviewing, setReviewing] = useState<ChatItem | null>(null);
 
   return (
     <>
-      {about && <AboutBar title={about.title} item={gone ? null : aboutQuery.data?.item} />}
+      {about && <AboutBar title={about.title} now={gone ? null : subject} />}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scroller}
@@ -217,13 +225,13 @@ export function ThreadView({
         actions={
           answered && (
             <>
-              {about && !gone && (
+              {itemId && !gone && (
                 <Button size="sm" disabled={running || outgoing !== null} onClick={() => propose("update")}>
                   Actualizar ficha
                 </Button>
               )}
               <Button size="sm" disabled={running || outgoing !== null} onClick={() => propose("create")}>
-                {about ? "Crear otra ficha" : "Crear ficha"}
+                {itemId ? "Crear otra ficha" : "Crear ficha"}
               </Button>
             </>
           )

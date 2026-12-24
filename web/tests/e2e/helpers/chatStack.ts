@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -110,6 +110,12 @@ export class ChatStack {
     });
     const page = (await response.json()) as { thread: { status: string }; items: { kind: string; body: string }[] };
     return { status: page.thread.status, items: page.items };
+  }
+
+  /** Tasks in every state and some items, as if the factory had been working. */
+  seedTasks(): void {
+    const script = path.join(ROOT, "tests", "support", "chat_tasks.py");
+    execFileSync(path.join(BIN, "python"), [script, path.join(this.data, "factory.db"), path.join(this.data, "repo")]);
   }
 
   /** Straight to kband, as another screen would do. */

@@ -1,6 +1,6 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`)
 
-> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md) y [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md)
+> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md) y [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md)
 
 Chat en vivo y de solo lectura sobre un repositorio, con hilos propios de kband e independiente del agente. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
 
@@ -16,6 +16,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - [`adapters/chat_service.py`](../../../src/compass_factory/adapters/chat_service.py): API y SSE. [`adapters/chat_proxy.py`](../../../src/compass_factory/adapters/chat_proxy.py): entrada desde kband.
 - [`core/chat_draft.py`](../../../src/compass_factory/core/chat_draft.py): formato en que el agente lee y escribe una ficha.
 - [`adapters/chat_cards.py`](../../../src/compass_factory/adapters/chat_cards.py): une chat y backlog. Es lo único que conoce los dos.
+- [`core/project_state.py`](../../../src/compass_factory/core/project_state.py) y [`adapters/chat_state.py`](../../../src/compass_factory/adapters/chat_state.py): lo que kband sabe de tareas y backlog, en texto, junto a cada mensaje.
 - [`web/src/features/chat/`](../../../web/src/features/chat/): pantalla. `threadStore.ts` vive fuera de React y pinta una vez por fotograma.
 
 ## Reglas que no se ven en el código
@@ -39,6 +40,16 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **Repetir un guardado con otro texto da 409 con la ficha existente**, y la hoja pasa a compararla. Una corrección pendiente solo se borra al guardarla o al descartarla.
 - **El contexto de la ficha se repite si el agente pierde la sesión.** «Actualizar ficha» parte siempre del texto vigente, no del que se dio al empezar.
 - kband y el chat deben llamar igual al repositorio (`web.repos` y `--repo alias=ruta`).
+
+## El estado de los proyectos
+- **kband lo calcula y lo adjunta; el agente no lo pide.** No gasta llamadas y un modelo pequeño no tiene que saber usar herramientas. Los mensajes nuevos pasan por `chat_state.py`, no por el reenvío genérico: el navegador no puede escribirlo.
+- **Solo viaja si el agente no lo conoce.** La nota `state` del hilo guarda su huella, y solo si el turno terminó bien. La hora va aparte, para que no cuente como cambio.
+- **Su texto no se guarda en `chat.db`**, solo la hora a la que se leyó. Puede llevar errores y cambios de código.
+- **Se borran secretos antes de recortar**: medio secreto ya no se reconoce como tal.
+- **Tope de 7.500 caracteres** para el conjunto, con turnos entre apartados: una lista larga no tapa las demás. El detalle de una tarea va aparte y también acotado.
+- **Nunca impide enviar el mensaje**: si algo falla al prepararlo, se anota y el mensaje sale sin él.
+- **Un hilo trata de una ficha o de una tarea** (`about` con `item_id` o `task_id`; `thread_items.kind`).
+- Un servicio de chat anterior a la spec 50 ignora el estado y no tiene hilos de tareas. **Instalar primero el servicio y después desplegar kband.**
 
 ## Pendiente
 - **Las llamadas del chat no cuentan en el [presupuesto](call-budget.md) de la 3.5b.** Resolverlo antes de conectar un agente de pago.

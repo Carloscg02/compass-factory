@@ -6,6 +6,7 @@ import type { SignalTone } from "@/domain/status";
 import { AttentionBlock } from "@/features/attention/AttentionBlock";
 import { formatCostUsd, formatElapsed, useNowMs } from "@/features/attention/time";
 import { getWorkflowStages, resolveRepoAlias } from "@/hooks/useMeta";
+import { TaskConversations } from "@/features/chat/Conversations";
 import { useTaskAskHistory } from "@/hooks/useTaskDetail";
 import type { NotificationSsePayload } from "@/realtime/events";
 import { useRealtimeEvents } from "@/realtime/RealtimeProvider";
@@ -185,6 +186,8 @@ export function ThreadTab() {
         )}
 
         {task.status === "RUNNING" && <LiveThreadSection />}
+
+        <TaskConversations taskId={task.task_id} />
 
         <CallBudgetSection budget={detail.call_budget} />
 

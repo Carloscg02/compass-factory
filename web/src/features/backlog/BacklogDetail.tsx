@@ -5,6 +5,7 @@ import type { BacklogItem, MetaResponse } from "@/api/types";
 import { labelForStatus, toneForStatus } from "@/domain/status";
 import { formatCostUsd, formatRelativeTime, useNowMs } from "@/features/attention/time";
 import { useCardThreads, useChatEnabled } from "@/features/chat/api";
+import { Conversations } from "@/features/chat/Conversations";
 import { RetryTaskSheet } from "@/features/task/RetryTaskSheet";
 import {
   useBacklogItem,
@@ -343,33 +344,7 @@ export function BacklogDetail({
             </div>
 
             {threads.length > 0 && (
-              <Section
-                id="card-threads"
-                title="Conversaciones"
-                count={threads.length}
-                action={
-                  <ButtonLink variant="ghost" size="sm" to={newThread}>
-                    Empezar otra
-                  </ButtonLink>
-                }
-              >
-                <RowList label="Conversaciones">
-                  {threads.map((thread) => (
-                    <li key={thread.id} className="min-w-0">
-                      <RowLink
-                        to={`/chat/${thread.id}`}
-                        title={thread.title}
-                        meta={<span>{thread.agent}</span>}
-                        trailing={
-                          <span className="num">
-                            {formatRelativeTime(new Date(thread.updated_at * 1000).toISOString(), now)}
-                          </span>
-                        }
-                      />
-                    </li>
-                  ))}
-                </RowList>
-              </Section>
+              <Conversations threads={threads} newThread={newThread} />
             )}
 
             {/* Phase children */}

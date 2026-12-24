@@ -33,9 +33,16 @@ ITEM_ID = r"^[A-Za-z0-9_-]{1,64}$"
 LOOPBACK = frozenset({"127.0.0.1", "::1"})
 
 
+class _State(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_CONTEXT)
+    at: str = Field(max_length=100)
+
+
 class _Message(BaseModel):
     client_id: str = Field(min_length=8, max_length=64)
     text: str = Field(min_length=1, max_length=20_000)
+    # What kband knows about the projects. It comes from kband, never from the browser.
+    state: _State | None = None
 
 
 class _NewThread(_Message):
@@ -46,6 +53,10 @@ class _NewThread(_Message):
 class _NewCardThread(_NewThread):
     title: str = Field(max_length=500)
     context: str = Field(max_length=MAX_CONTEXT)
+
+
+class _NewTaskThread(_NewThread):
+    title: str = Field(max_length=500)
 
 
 class _Card(BaseModel):
@@ -165,6 +176,14 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
         about = {"item_id": item_id, "title": body.title, "context": body.context}
         return _open(engine, body, about)
 
+    @app.get("/api/tasks/{task_id}/threads")
+    async def task_threads(task_id: _ItemId, engine: _Engine) -> list[Row]:
+        return [_public(thread) for thread in engine.store.threads(task_id, "task")]
+
+    @app.post("/api/tasks/{task_id}/threads", status_code=201)
+    async def new_task_thread(task_id: _ItemId, body: _NewTaskThread, engine: _Engine) -> Row:
+        return _open(engine, body, {"task_id": task_id, "title": body.title})
+
     def _open(engine: ChatEngine, body: _NewThread, about: Row | None = None) -> Row:
         if body.agent not in engine.agents:
             raise HTTPException(422, "Este agente no está disponible.")
@@ -172,7 +191,9 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
             raise HTTPException(422, "Este repositorio no está disponible.")
         text = _clean(body.text)
         try:
-            return _public(engine.open_thread(body.agent, body.repo, body.client_id, text, about))
+            return _public(
+                engine.open_thread(body.agent, body.repo, body.client_id, text, about, _state(body))
+            )
         except NoCapacity as exc:
             raise _full() from exc
 
@@ -190,7 +211,9 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
     @app.post("/api/threads/{thread_id}/messages", status_code=202)
     async def send(body: _Message, thread: _Thread, engine: _Engine) -> Row:
         text = _clean(body.text)
-        return _ask(engine, thread, lambda: engine.send(thread["id"], body.client_id, text))
+        return _ask(
+            engine, thread, lambda: engine.send(thread["id"], body.client_id, text, _state(body))
+        )
 
     @app.post("/api/threads/{thread_id}/drafts", status_code=202)
     async def draft(body: _Draft, thread: _Thread, engine: _Engine) -> Row:
@@ -243,6 +266,10 @@ def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
 
 def _public(thread: Row) -> Row:
     return {key: value for key, value in thread.items() if key != "session_id"}
+
+
+def _state(body: _Message) -> Row | None:
+    return body.state.model_dump() if body.state else None
 
 
 def _clean(text: str) -> str:

@@ -1,5 +1,6 @@
 import { memo } from "react";
 import Markdown from "react-markdown";
+import { Link } from "react-router";
 import { cn } from "@/ui/cn";
 import { blocks } from "./model";
 
@@ -12,12 +13,18 @@ const PROSE = cn(
   "[&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border-strong [&_pre]:bg-surface-subtle [&_pre]:p-3 [&_pre_code]:px-0",
 );
 
+/** The pages of kband an agent is told about. */
+const INSIDE = /^\/(tasks|backlog)\/[\w-]+$/;
+
 const LINKS = {
-  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }: { href?: string; children?: React.ReactNode }) =>
+    href && INSIDE.test(href) ? (
+      <Link to={href}>{children}</Link>
+    ) : (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    ),
   // An image would make the phone call whatever address the agent wrote.
   img: ({ alt }: { alt?: string }) => <span className="text-text-muted">[imagen: {alt}]</span>,
 };

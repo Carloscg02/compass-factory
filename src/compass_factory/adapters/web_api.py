@@ -29,6 +29,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from compass_factory.adapters.chat_cards import build_cards_router
 from compass_factory.adapters.chat_proxy import ChatLink, build_chat_router
+from compass_factory.adapters.chat_state import StateSource, build_state_router
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.file_digest import cached_digest
 from compass_factory.adapters.local_live_log import validate_task_id as validate_live_log_task_id
@@ -1016,6 +1017,17 @@ def create_web_app(
             allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
         )
 
+    chat_state = StateSource(
+        ctx.store,
+        backlog_service,
+        ctx.config,
+        repos=lambda: _authorized_repos(ctx),
+        diagnose=lambda task: ctx.orchestrator.diagnose_retry(
+            task.task_id, config=_resolve_repo_config(ctx, Path(task.repo_path))
+        ),
+        diff=lambda task: (_read_task_diff(ctx, task) or (None,))[0],
+    )
+    app.include_router(build_state_router(ctx.chat, _authenticate, chat_state))
     app.include_router(
         build_cards_router(
             ctx.chat,
@@ -1026,6 +1038,7 @@ def create_web_app(
                 item, _resolve_repo_config(ctx, Path(item.repo_path))
             ),
             serialize=lambda item: _serialize_backlog_item(item, backlog_service=backlog_service),
+            state=chat_state,
         )
     )
     # After the routes above: it relays any other known one as it is.

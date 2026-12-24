@@ -49,7 +49,8 @@ test.describe("Chat against the real servers", () => {
     await page.getByRole("button", { name: "Detener" }).click();
     await expect(page.getByText(/^Detenido/)).toBeVisible();
     const { items } = await stack.items(id);
-    await expect(page.locator(ANSWER)).toHaveText(items[1].body.trim());
+    const answer = items.find((item) => item.kind === "text")?.body.trim();
+    await expect(page.locator(ANSWER)).toHaveText(answer ?? "");
   });
 
   test("network cuts neither lose nor repeat text", async ({ page, stack }) => {
@@ -94,7 +95,8 @@ test.describe("Chat against the real servers", () => {
     await stack.startChat();
     await expect(page.getByText("El chat se reinició durante la respuesta.")).toBeVisible({ timeout: 20_000 });
     await send(page, "recuerda");
-    await expect(page.locator(ANSWER).last()).toHaveText("eco 400 20 | recuerda");
+    // The agent still remembers the question whose answer was cut.
+    await expect(page.locator(ANSWER).last()).toContainText(/eco 400 20 \|.*recuerda$/s);
   });
 
   test("with the chat service down kband still works", async ({ page, stack }) => {

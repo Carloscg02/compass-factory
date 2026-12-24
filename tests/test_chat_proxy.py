@@ -72,7 +72,7 @@ def test_whole_conversation_through_kband(kband, chat):
         assert arrivals[-1] - arrivals[0] > 0.4
 
         page = wait_idle(http, "/api/chat", tid)
-        assert [item["kind"] for item in page["items"]] == ["user", "text", "end"]
+        assert [item["kind"] for item in page["items"]] == ["user", "note", "text", "end"]
         older = http.get(f"/api/chat/threads/{tid}", params={"before": 2}).json()
         assert [item["kind"] for item in older["items"]] == ["user"]
         # Errors of the service arrive with their status and explanation.
@@ -88,9 +88,13 @@ def test_only_known_routes_and_json_are_relayed(kband, chat):
         for path in ["health", "threads/../health", "threads/%2e%2e/meta", "threads/x/events", "x"]:
             assert http.get(f"/api/chat/{path}").status_code == 404, path
         form = {"Content-Type": "text/plain"}
-        assert http.post("/api/chat/threads", content="{}", headers=form).status_code == 415
+        tid = "a" * 32
+        for path, refusal in [("threads", 422), (f"threads/{tid}/cancel", 415)]:
+            answer = http.post(f"/api/chat/{path}", content="{}", headers=form)
+            assert answer.status_code == refusal, path
         big = {**first_message("hola"), "text": "a" * 300_000}
-        assert http.post("/api/chat/threads", json=big).status_code == 413
+        assert http.post("/api/chat/threads", json=big).status_code == 422
+        assert http.post(f"/api/chat/threads/{tid}/cancel", json=big).status_code == 413
 
 
 def test_closing_the_page_frees_the_stream(kband, tmp_path):

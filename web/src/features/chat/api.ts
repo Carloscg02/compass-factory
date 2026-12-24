@@ -18,10 +18,16 @@ function post<T>(path: string, body: unknown): Promise<T> {
 const thread = (id: string) => `/chat/threads/${encodeURIComponent(id)}`;
 
 const ofCard = (itemId: string) => `/chat/cards/${encodeURIComponent(itemId)}/threads`;
+const ofTask = (taskId: string) => `/chat/tasks/${encodeURIComponent(taskId)}/threads`;
+
+/** The agent is told what is going on with the hours this person sees. */
+const ask = <T>(path: string, body: object) =>
+  post<T>(path, { ...body, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
 
 export const chatApi = {
-  create: (body: NewChatThread) => post<ChatThread>("/chat/threads", body),
-  discuss: (itemId: string, body: Omit<NewChatThread, "repo">) => post<ChatThread>(ofCard(itemId), body),
+  create: (body: NewChatThread) => ask<ChatThread>("/chat/threads", body),
+  discuss: (itemId: string, body: Omit<NewChatThread, "repo">) => ask<ChatThread>(ofCard(itemId), body),
+  discussTask: (taskId: string, body: Omit<NewChatThread, "repo">) => ask<ChatThread>(ofTask(taskId), body),
   propose: (id: string, clientId: string, mode: DraftMode) =>
     post<ChatItem>(`${thread(id)}/drafts`, { client_id: clientId, mode }),
   save: (id: string, draftId: string, body: Card & { parent_id?: string | null; base_rev?: string }) =>
@@ -29,7 +35,7 @@ export const chatApi = {
   page: (id: string, before?: number) =>
     request<ChatPage>(`${thread(id)}${before === undefined ? "" : `?before=${before}`}`),
   send: (id: string, clientId: string, text: string) =>
-    post<ChatItem>(`${thread(id)}/messages`, { client_id: clientId, text }),
+    ask<ChatItem>(`${thread(id)}/messages`, { client_id: clientId, text }),
   cancel: (id: string) => post<unknown>(`${thread(id)}/cancel`, {}),
   eventsUrl: (id: string) => `/api${thread(id)}/events`,
 };
@@ -39,6 +45,7 @@ export const chatKeys = {
   meta: ["chat", "meta"] as const,
   threads: ["chat", "threads"] as const,
   ofCard: (itemId: string) => ["chat", "threads", "card", itemId] as const,
+  ofTask: (taskId: string) => ["chat", "threads", "task", taskId] as const,
 };
 
 /** Whether this server has the chat configured. `undefined` until it is known. */
@@ -74,6 +81,14 @@ export function useCardThreads(itemId: string, enabled: boolean) {
   return useQuery({
     queryKey: chatKeys.ofCard(itemId),
     queryFn: () => request<ChatThread[]>(ofCard(itemId)),
+    enabled,
+  });
+}
+
+export function useTaskThreads(taskId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: chatKeys.ofTask(taskId),
+    queryFn: () => request<ChatThread[]>(ofTask(taskId)),
     enabled,
   });
 }

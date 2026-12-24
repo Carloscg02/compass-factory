@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -12,6 +13,7 @@ import uuid
 from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -19,6 +21,7 @@ import uvicorn
 from typer.testing import CliRunner
 
 from compass_factory.adapters.acp_process import AcpProcess
+from compass_factory.adapters.chat_service import create_chat_app
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.cli import app as cli
 from compass_factory.core.chat import ChatAgent, ChatEngine, ChatLimits, Launch
@@ -186,6 +189,32 @@ def serve(app: Any):
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+@contextmanager
+def chat_world(tmp_path: Path, monkeypatch: Any, limits: ChatLimits = FAST):
+    """kband with the repository `demo`, its chat service, and a session."""
+    engines = []
+
+    def build():
+        engines.append(build_engine(tmp_path, limits))
+        return engines[0]
+
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "master", str(repo)], check=True)
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    commit = ["commit", "-q", "--allow-empty", "-m", "Primer cambio visible"]
+    subprocess.run(["git", "-C", str(repo), *author, *commit], check=True)
+    config = tmp_path / "factory.yaml"
+    config.write_text(
+        f"web:\n  repos:\n    demo: {repo}\n    solo-kband: {repo}\n"
+        "budget:\n  max_order_calls: 6\n  max_month_calls: 30\n"
+    )
+    with serve(create_chat_app(build, TOKEN)) as chat_url:
+        extra = ["--global-config", str(config)]
+        app, _ = build_kband(tmp_path, monkeypatch, chat_url, extra=extra)
+        with serve(app) as url, session(url) as http:
+            yield SimpleNamespace(http=http, engine=engines[0], app=app, db=tmp_path / "factory.db")
 
 
 def wait_idle(http: httpx.Client, prefix: str, thread_id: str) -> dict[str, Any]:

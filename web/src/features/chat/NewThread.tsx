@@ -1,14 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import type { BacklogItem } from "@/api/types";
+import type { BacklogItem, TaskRecord } from "@/api/types";
 import { useBacklogItem } from "@/hooks/useBacklog";
+import { resolveRepoAlias, useMeta } from "@/hooks/useMeta";
+import { useTask } from "@/hooks/useTaskDetail";
 import { SelectField } from "@/ui/Field";
+import { RowButton, RowList } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
-import { AboutBar } from "./AboutBar";
+import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
 import { chatApi, chatErrorMessage, chatKeys, useChatMeta } from "./api";
 import { Composer } from "./Composer";
-import type { ChatMeta } from "./types";
+import type { ChatMeta, ChatThread, NewChatThread } from "./types";
 import { readLocal, writeLocal } from "./localText";
 import { useDraft } from "./useDraft";
 
@@ -27,23 +30,87 @@ function lastAttempt(place: string): Partial<Attempt> {
   }
 }
 
-/** What a person usually wants when opening an item to talk about it. They can change it. */
-const REVIEW = "Quiero revisar esta ficha antes de lanzarla. ¿Qué falta por decidir o aclarar?";
+/** What a thread is opened to talk about, and how to open it. */
+interface Topic {
+  id: string;
+  subject: ReturnType<typeof aboutItem>;
+  repo: string;
+  heading: string;
+  hint: string;
+  /** What a person usually wants. They can change it. */
+  question: string;
+  open: (body: Omit<NewChatThread, "repo">) => Promise<ChatThread>;
+}
+
+const cardTopic = (item: BacklogItem): Topic => ({
+  id: item.item_id,
+  subject: aboutItem(item),
+  repo: item.repo_alias,
+  heading: "Hablemos de esta ficha",
+  hint: "El agente la conoce y lee el código. Tú decides qué se guarda en ella.",
+  question: "Quiero revisar esta ficha antes de lanzarla. ¿Qué falta por decidir o aclarar?",
+  open: (body) => chatApi.discuss(item.item_id, body),
+});
+
+const ABOUT_TASK: Partial<Record<string, string>> = {
+  FAILED: "¿Por qué se detuvo esta tarea y qué me recomiendas hacer?",
+  AWAITING_APPROVAL: "¿Qué tengo que decidir en esta tarea? Explícame las opciones y cuál elegirías.",
+  COMPLETED: "¿Qué ha cambiado con esta tarea?",
+  CANCELLED: "¿Qué quedó hecho en esta tarea antes de cancelarla?",
+};
+
+const taskTopic = (task: TaskRecord, repo: string): Topic => ({
+  id: task.task_id,
+  subject: aboutTask(task),
+  repo,
+  heading: "Hablemos de esta tarea",
+  hint: "El agente conoce su historial, su error y sus cambios. No puede reintentarla ni aprobarla.",
+  question: ABOUT_TASK[task.status] ?? "¿Cómo va esta tarea y qué le falta?",
+  open: (body) => chatApi.discussTask(task.task_id, body),
+});
+
+/** One tap, and the answer comes from what kband knows right now. */
+const QUICK = ["¿Cómo va todo?", "¿Qué hago ahora?", "¿Qué se ha detenido y por qué?"];
 
 export function NewThread() {
   const [params] = useSearchParams();
-  const itemId = params.get("ficha") ?? undefined;
-  const about = useBacklogItem(itemId);
-  if (!itemId) return <Ready />;
+  const itemId = params.get("ficha");
+  const taskId = params.get("tarea");
+  if (itemId) return <AboutItem itemId={itemId} />;
+  if (taskId) return <AboutTask taskId={taskId} />;
+  return <Ready />;
+}
+
+function AboutItem({ itemId }: { itemId: string }) {
   return (
     <QueryState
-      query={about}
+      query={useBacklogItem(itemId)}
       isEmpty={({ item }) => !item}
       loading={<Preparing />}
       empty={<EmptyState title="La ficha ya no existe" />}
       errorTitle="No se pudo cargar la ficha"
     >
-      {({ item }) => <Ready key={item.item_id} about={item} />}
+      {({ item }) => <Ready key={item.item_id} topic={cardTopic(item)} />}
+    </QueryState>
+  );
+}
+
+function AboutTask({ taskId }: { taskId: string }) {
+  const meta = useMeta();
+  const task = useTask(taskId);
+  // Until its repository has a name nobody knows whether the chat can read it.
+  if (meta.isPending) return <Preparing />;
+  return (
+    <QueryState
+      query={task}
+      isEmpty={() => false}
+      loading={<Preparing />}
+      empty={null}
+      errorTitle="No se pudo cargar la tarea"
+    >
+      {({ task }) => (
+        <Ready key={task.task_id} topic={taskTopic(task, resolveRepoAlias(task.repo_path, meta.data?.repos))} />
+      )}
     </QueryState>
   );
 }
@@ -57,7 +124,7 @@ function Preparing() {
   );
 }
 
-function Ready({ about }: { about?: BacklogItem }) {
+function Ready({ topic }: { topic?: Topic }) {
   const meta = useChatMeta();
   return (
     <QueryState
@@ -73,21 +140,21 @@ function Ready({ about }: { about?: BacklogItem }) {
       errorTitle="No se pudo preparar el chat"
     >
       {(data) =>
-        about && !data.repos.includes(about.repo_alias) ? (
+        topic && !data.repos.includes(topic.repo) ? (
           <EmptyState
-            title={`El chat no tiene acceso al repositorio ${about.repo_alias}`}
-            description="Añádelo al servicio de chat para hablar de esta ficha."
+            title={`El chat no tiene acceso al repositorio ${topic.repo}`}
+            description="Añádelo al servicio de chat para hablar de esto."
           />
         ) : (
-          <NewThreadForm meta={data} about={about} />
+          <NewThreadForm meta={data} topic={topic} />
         )
       }
     </QueryState>
   );
 }
 
-function NewThreadForm({ meta, about }: { meta: ChatMeta; about?: BacklogItem }) {
-  const place = about ? `new.${about.item_id}` : "new";
+function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
+  const place = topic ? `new.${topic.id}` : "new";
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [before] = useState(() => lastAttempt(place));
@@ -95,14 +162,13 @@ function NewThreadForm({ meta, about }: { meta: ChatMeta; about?: BacklogItem })
     () => (meta.agents.find(({ name }) => name === before.agent) ?? meta.agents[0]).name,
   );
   const [repo, setRepo] = useState(
-    () => about?.repo_alias ?? meta.repos.find((name) => name === before.repo) ?? meta.repos[0],
+    () => topic?.repo ?? meta.repos.find((name) => name === before.repo) ?? meta.repos[0],
   );
-  const [draft, setDraft] = useDraft(place, about && REVIEW);
+  const [draft, setDraft] = useDraft(place, topic?.question);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function start() {
-    const text = draft.trim();
+  async function start(text: string) {
     const last = lastAttempt(place);
     // The same message again keeps its id, even after a reload: if it did arrive, it is one thread.
     const same = last.agent === agent && last.repo === repo && last.text === text && last.client_id;
@@ -111,14 +177,17 @@ function NewThreadForm({ meta, about }: { meta: ChatMeta; about?: BacklogItem })
     setBusy(true);
     setError(null);
     try {
-      const thread = about
-        ? await chatApi.discuss(about.item_id, { agent, text, client_id: attempt.client_id })
+      const thread = topic
+        ? await topic.open({ agent, text, client_id: attempt.client_id })
         : await chatApi.create(attempt);
-      setDraft("");
-      writeLocal(`attempt.${place}`, "");
+      // A quick question leaves alone what was being written.
+      if (text === draft.trim()) setDraft("");
+      // The next one starts with the same choices.
+      writeLocal(`attempt.${place}`, topic ? "" : JSON.stringify({ agent, repo }));
       void queryClient.invalidateQueries({ queryKey: chatKeys.threads });
       navigate(`/chat/${thread.id}`, { replace: true });
     } catch (reason) {
+      if (!draft.trim()) setDraft(text);
       setError(chatErrorMessage(reason));
       // Asking for the list again takes an expired session to the login page.
       void queryClient.invalidateQueries({ queryKey: chatKeys.threads });
@@ -128,19 +197,24 @@ function NewThreadForm({ meta, about }: { meta: ChatMeta; about?: BacklogItem })
 
   return (
     <>
-      {about && <AboutBar title={about.title} item={about} />}
+      {topic && <AboutBar title={topic.subject.title} now={topic.subject} />}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-reading">
           <EmptyState
-            title={about ? "Hablemos de esta ficha" : "¿Qué quieres saber?"}
-            description={
-              about
-                ? "El agente la conoce y lee el código. Tú decides qué se guarda en ella."
-                : "El agente lee el código y responde. No puede modificar nada."
-            }
+            title={topic?.heading ?? "¿Qué quieres saber?"}
+            description={topic?.hint ?? "El agente sabe cómo van tus proyectos y lee el código. No puede modificar nada."}
           />
+          {!topic && (
+            <RowList label="Preguntas rápidas">
+              {QUICK.map((question) => (
+                <li key={question} className="min-w-0">
+                  <RowButton title={question} disabled={busy} onClick={() => void start(question)} />
+                </li>
+              ))}
+            </RowList>
+          )}
           <div className="flex flex-col gap-4 px-4 py-4 lg:px-6">
-            {!about && meta.repos.length > 1 ? (
+            {!topic && meta.repos.length > 1 ? (
               <SelectField
                 label="Repositorio"
                 value={repo}
@@ -171,7 +245,7 @@ function NewThreadForm({ meta, about }: { meta: ChatMeta; about?: BacklogItem })
       <Composer
         draft={draft}
         onDraft={setDraft}
-        onSend={() => void start()}
+        onSend={() => void start(draft.trim())}
         onStop={() => undefined}
         running={false}
         blocked={busy}

@@ -218,7 +218,9 @@ describe("chat", () => {
     await userEvent.click(sendButton());
     await waitFor(() => expect(router.state.location.pathname).toBe(`/chat/${THREAD.id}`));
     expect(bodies[1]).toEqual(bodies[0]);
-    expect(localStorage.length).toBe(0);
+    // Only the choices stay, for the next thread.
+    expect(localStorage).toHaveLength(1);
+    expect(JSON.stringify(localStorage)).not.toContain("hola");
   });
 
   const messages = `/api/chat/threads/${THREAD.id}/messages`;

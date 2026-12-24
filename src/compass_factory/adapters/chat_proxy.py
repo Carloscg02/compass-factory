@@ -23,7 +23,8 @@ _ROUTES = {
     "GET": re.compile(
         r"meta|threads|threads/[0-9a-f]{32}(/events)?|cards/[A-Za-z0-9_-]{1,64}/threads"
     ),
-    "POST": re.compile(r"threads|threads/[0-9a-f]{32}/(messages|cancel)"),
+    # New threads and messages go through ``chat_state``.
+    "POST": re.compile(r"threads/[0-9a-f]{32}/cancel"),
 }
 # The service pings its streams every 15 s: longer silence means it is gone.
 _TIMEOUT = httpx.Timeout(10, read=45)

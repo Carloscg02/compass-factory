@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from compass_factory.adapters.chat_proxy import ChatLink, ask_service
+from compass_factory.adapters.chat_state import Asked, ClientId, StateSource, ThreadId
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.backlog_link import compose_item_context_brief, content_rev
 from compass_factory.core.chat_draft import MAX_TITLE, can_rewrite
@@ -31,19 +32,15 @@ log = logging.getLogger(__name__)
 _MAX_REWRITE = 40_000
 _MAX_BRIEF = 60_000
 
-_ThreadId = Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")]
 _ItemId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-_ClientId = Annotated[str, Field(min_length=8, max_length=64)]
 
 
-class _Discuss(BaseModel):
+class _Discuss(Asked):
     agent: str
-    client_id: _ClientId
-    text: str = Field(min_length=1, max_length=20_000)
 
 
 class _Ask(BaseModel):
-    client_id: _ClientId
+    client_id: ClientId
     mode: Literal["create", "update"]
 
 
@@ -65,6 +62,7 @@ def build_cards_router(
     resolve_repo: Callable[[str], Path],
     live_context: Callable[[BacklogItemRecord], str],
     serialize: Callable[[BacklogItemRecord], dict[str, Any]],
+    state: StateSource,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/chat", dependencies=[Depends(authenticate)])
     creating = threading.Lock()
@@ -103,15 +101,20 @@ def build_cards_router(
         return service(
             "POST",
             f"cards/{item_id}/threads",
-            {**body.model_dump(), "repo": item.repo_alias, **about},
+            {
+                **body.message(),
+                "repo": item.repo_alias,
+                **about,
+                "state": state.read(body.time_zone),
+            },
         )
 
     @router.post("/threads/{thread_id}/drafts", status_code=202)
-    def ask(thread_id: _ThreadId, body: _Ask) -> Any:
+    def ask(thread_id: ThreadId, body: _Ask) -> Any:
         extra: dict[str, Any] = {}
         if body.mode == "update":
             about = service("GET", f"threads/{thread_id}?limit=1")["thread"]["about"]
-            if about is None:
+            if about is None or "item_id" not in about:
                 raise HTTPException(422, "Este hilo no trata de ninguna ficha.")
             item = item_of(about["item_id"])
             if len(item.summary) + len(item.details_md) > _MAX_REWRITE:
@@ -136,7 +139,7 @@ def build_cards_router(
         return service("POST", f"threads/{thread_id}/drafts", {**body.model_dump(), **extra})
 
     @router.post("/threads/{thread_id}/drafts/{draft_id}/save")
-    def save(thread_id: _ThreadId, draft_id: _ThreadId, body: _Reviewed) -> Any:
+    def save(thread_id: ThreadId, draft_id: ThreadId, body: _Reviewed) -> Any:
         read = service("GET", f"threads/{thread_id}/drafts/{draft_id}")
         proposal = read["draft"]["data"]
         # The same proposal always gives the same id: the primary key makes a second one impossible.

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import re
 import time
@@ -47,6 +48,10 @@ def clean(text: str) -> str:
 def u16len(text: str) -> int:
     """Length as JavaScript counts it, so offsets agree on both sides."""
     return len(text) + sum(1 for ch in text if ord(ch) > 0xFFFF)
+
+
+def _mark(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +149,10 @@ class Turn:
     # Set when the answer has to be a proposal: what goes with every piece of it.
     draft: Row | None = None
     answers: list[str] = field(default_factory=list)
+    # What kband knew about the projects when the message was sent: text and at.
+    state: Row | None = None
+    # The note that says the agent has been given it.
+    state_note: str | None = None
 
 
 @dataclass
@@ -234,11 +243,18 @@ class ChatEngine:
         return thread["agent"] in self.agents and thread["repo"] in self.repos
 
     def open_thread(
-        self, agent: str, repo: str, client_id: str, text: str, about: Row | None = None
+        self,
+        agent: str,
+        repo: str,
+        client_id: str,
+        text: str,
+        about: Row | None = None,
+        state: Row | None = None,
     ) -> Row:
         """Create a thread with its first message, once per client_id.
 
-        ``about`` is the backlog item it discusses: item_id, title and context for the agent.
+        ``about`` is what it discusses: a backlog item (item_id, title and context for the agent)
+        or a task (task_id and title). ``state`` is what kband knows about the projects right now.
         """
         previous = self.store.by_client_id(client_id)
         if previous is None:
@@ -249,14 +265,14 @@ class ChatEngine:
                 if about:
                     self.store.link(thread_id, "about", about)
                 previous = self._save(thread_id, client_id, text)
-            self._begin(previous, text, "")
+            self._begin(previous, text, "", state=state)
         thread = self.store.thread(previous["thread_id"])
         assert thread is not None
         return thread
 
-    def send(self, thread_id: str, client_id: str, text: str) -> Row:
+    def send(self, thread_id: str, client_id: str, text: str, state: Row | None = None) -> Row:
         """Accept a message once per client_id and start its turn."""
-        return self._accept(thread_id, client_id, text, text)
+        return self._accept(thread_id, client_id, text, text, state=state)
 
     def draft(
         self,
@@ -273,10 +289,11 @@ class ChatEngine:
         about = None
         if mode == "update":
             thread = self.store.thread(thread_id)
-            if thread is None or thread["about"] is None or card is None:
+            item_id = ((thread or {}).get("about") or {}).get("item_id")
+            if item_id is None or card is None:
                 raise ValueError("there is no backlog item to update")
             about = {
-                "item_id": thread["about"]["item_id"],
+                "item_id": item_id,
                 "title": card["title"],
                 "context": context,
             }
@@ -293,6 +310,7 @@ class ChatEngine:
         prompt: str,
         draft: Row | None = None,
         about: Row | None = None,
+        state: Row | None = None,
     ) -> Row:
         previous = self.store.by_client_id(client_id)
         if previous:
@@ -305,7 +323,7 @@ class ChatEngine:
             if about:
                 self.store.link(thread_id, "about", about)
             item = self._save(thread_id, client_id, text, draft)
-        self._begin(item, prompt, history, draft)
+        self._begin(item, prompt, history, draft, state)
         return item
 
     def proposal(self, thread_id: str, item_id: str) -> Row | None:
@@ -342,10 +360,17 @@ class ChatEngine:
         if len(self._turns) >= self.limits.max_live:
             raise NoCapacity
 
-    def _begin(self, item: Row, prompt: str, history: str, draft: Row | None = None) -> None:
+    def _begin(
+        self,
+        item: Row,
+        prompt: str,
+        history: str,
+        draft: Row | None = None,
+        state: Row | None = None,
+    ) -> None:
         """Start the turn of a message that is already saved."""
         thread_id = item["thread_id"]
-        turn = self._turns[thread_id] = Turn(draft=draft)
+        turn = self._turns[thread_id] = Turn(draft=draft, state=state)
         task = asyncio.create_task(self._run(thread_id, turn, prompt, history))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -374,6 +399,10 @@ class ChatEngine:
                 self._update_thread(thread_id, session_id=None)
                 return
             parts = [text]
+            if turn.state and not self._knows(thread_id, session, turn.state):
+                parts.insert(0, f"Estado de kband a las {turn.state['at']}.\n{turn.state['text']}")
+            else:
+                turn.state = None
             if session.needs_history:
                 parts.insert(
                     0, f"Continúas una conversación ya empezada. Este es su historial:\n\n{history}"
@@ -474,6 +503,11 @@ class ChatEngine:
         )
         # Remembered only now: a session that never received the history must not be resumed.
         self._remember(thread_id, session)
+        if turn.state:
+            data = {"reason": "state", "at": turn.state["at"]}
+            note = self.store.add_item(thread_id, "note", data=data)
+            turn.state_note = note["id"]
+            self._publish_item(note)
         stop = asyncio.ensure_future(turn.cancel.wait())
         why = ""
         try:
@@ -514,6 +548,11 @@ class ChatEngine:
         stop_reason = result.get("stopReason")
         return stop_reason if stop_reason in _STOP_REASONS else "end_turn"
 
+    def _knows(self, thread_id: str, session: Session, state: Row) -> bool:
+        """Whether the agent still has this same state from an earlier message."""
+        note = None if session.fresh else self.store.last_note(thread_id, "state")
+        return note is not None and note["data"].get("seen") == _mark(state["text"])
+
     def _remember(self, thread_id: str, session: Session) -> None:
         session.fresh = False
         if session.needs_history:
@@ -526,6 +565,11 @@ class ChatEngine:
 
     def _finish(self, thread_id: str, turn: Turn, reason: str, detail: str, secs: float) -> None:
         ok = reason in _COMPLETED
+        if turn.state and turn.state_note and ok:
+            # Only now: after a broken turn nobody knows whether the agent kept it.
+            note = self.store.item(turn.state_note)
+            data = {**note["data"], "seen": _mark(turn.state["text"])}
+            self._publish_item(self.store.update_item(note["id"], data=data))
         self._close_text(thread_id, turn, "done" if ok else "interrupted")
         for item_id in turn.tools.values():
             if self.store.item(item_id)["status"] == "open":

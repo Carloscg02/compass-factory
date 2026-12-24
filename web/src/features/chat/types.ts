@@ -25,6 +25,8 @@ export interface ChatItem {
   client_id: string | null;
   data: {
     reason?: string;
+    /** In a note about the state of the projects, when it was read. */
+    at?: string;
     detail?: string;
     secs?: number;
     tokens?: number;
@@ -51,8 +53,8 @@ export interface ChatThread {
   status: "idle" | "running";
   rev: number;
   updated_at: number;
-  /** The backlog item it discusses. */
-  about: { item_id: string; title: string } | null;
+  /** The backlog item or the task it discusses. */
+  about: { item_id: string; title: string } | { task_id: string; title: string } | null;
 }
 
 /** A piece of streamed text. `offset` counts UTF-16 units, like JavaScript strings. */

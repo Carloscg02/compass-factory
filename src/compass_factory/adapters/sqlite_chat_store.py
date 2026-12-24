@@ -33,16 +33,19 @@ CREATE INDEX IF NOT EXISTS items_rev ON items (thread_id, rev);
 CREATE TABLE IF NOT EXISTS thread_items (
   thread_id TEXT NOT NULL REFERENCES threads(id), item_id TEXT NOT NULL,
   relation TEXT NOT NULL CHECK (relation IN ('about','created')), title TEXT NOT NULL,
-  context TEXT NOT NULL DEFAULT '', PRIMARY KEY (thread_id, relation, item_id)
+  context TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'card',
+  PRIMARY KEY (thread_id, relation, item_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_about ON thread_items (thread_id) WHERE relation='about';
 CREATE INDEX IF NOT EXISTS threads_of_item ON thread_items (item_id);
 """
 
 _THREADS = (
-    "SELECT t.*, a.item_id AS about_id, a.title AS about_title FROM threads t"
+    "SELECT t.*, a.item_id AS about_id, a.title AS about_title, a.kind AS about_kind FROM threads t"
     " LEFT JOIN thread_items a ON a.thread_id=t.id AND a.relation='about'"
 )
+# What a thread can be about, and how its identifier is called outside.
+_ABOUT = {"card": "item_id", "task": "task_id"}
 _THREAD_FIELDS = frozenset({"session_id", "status"})
 
 
@@ -55,11 +58,20 @@ class SqliteChatStore:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(SCHEMA)
+        self._migrate()
         self._rev: int = self._db.execute(
             "SELECT max(coalesce((SELECT max(rev) FROM items),0),"
             "coalesce((SELECT max(rev) FROM threads),0))"
         ).fetchone()[0]
         self._saved_rev = self._rev
+
+    def _migrate(self) -> None:
+        # Until spec 50 a thread could only be about a backlog item.
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(thread_items)")}
+        if "kind" not in columns:
+            self._db.execute(
+                "ALTER TABLE thread_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'card'"
+            )
 
     @property
     def rev(self) -> int:
@@ -110,27 +122,30 @@ class SqliteChatStore:
     @staticmethod
     def _with_about(row: sqlite3.Row) -> Row:
         thread = dict(row)
-        item_id, title = thread.pop("about_id"), thread.pop("about_title")
-        thread["about"] = {"item_id": item_id, "title": title} if item_id else None
+        about_id, title = thread.pop("about_id"), thread.pop("about_title")
+        kind = thread.pop("about_kind")
+        thread["about"] = {_ABOUT[kind]: about_id, "title": title} if about_id else None
         return thread
 
-    def threads(self, item_id: str | None = None) -> list[Row]:
-        """The newest threads, or those that discuss or created a backlog item."""
+    def threads(self, item_id: str | None = None, kind: str = "card") -> list[Row]:
+        """The newest threads, or those that discuss a task or discuss or created an item."""
         rows = self._db.execute(
             f"{_THREADS} WHERE ? IS NULL OR t.id IN"
-            " (SELECT thread_id FROM thread_items WHERE item_id=?)"
+            " (SELECT thread_id FROM thread_items WHERE item_id=? AND kind=?)"
             " ORDER BY t.updated_at DESC LIMIT 200",
-            (item_id, item_id),
+            (item_id, item_id, kind),
         )
         return [self._with_about(row) for row in rows]
 
     def link(self, thread_id: str, relation: str, about: Row) -> None:
-        """Relate a thread to a backlog item. Again with the same item updates its text."""
+        """Relate a thread to a backlog item or a task. Again with the same one updates its text."""
+        kind = "task" if "task_id" in about else "card"
+        text = (about["title"], about.get("context", ""))
         self._write(
-            "INSERT INTO thread_items (thread_id,item_id,relation,title,context)"
-            " VALUES (?,?,?,?,?) ON CONFLICT (thread_id,relation,item_id)"
+            "INSERT INTO thread_items (thread_id,item_id,kind,relation,title,context)"
+            " VALUES (?,?,?,?,?,?) ON CONFLICT (thread_id,relation,item_id)"
             " DO UPDATE SET title=excluded.title, context=excluded.context",
-            (thread_id, about["item_id"], relation, about["title"], about.get("context", "")),
+            (thread_id, about[_ABOUT[kind]], kind, relation, *text),
         )
 
     def about_context(self, thread_id: str) -> str:
@@ -184,6 +199,14 @@ class SqliteChatStore:
         if row is None:
             raise KeyError(item_id)
         return self._item(row)
+
+    def last_note(self, thread_id: str, reason: str) -> Row | None:
+        row = self._db.execute(
+            "SELECT * FROM items WHERE thread_id=? AND kind='note'"
+            " AND json_extract(data,'$.reason')=? ORDER BY pos DESC LIMIT 1",
+            (thread_id, reason),
+        ).fetchone()
+        return self._item(row) if row else None
 
     def append(self, item_id: str, text: str) -> int:
         rev = self._next()

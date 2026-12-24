@@ -140,8 +140,10 @@ export const MessageRow = memo(function MessageRow({
   else if (item.kind === "end") content = <End item={item} onRetry={onRetry} />;
   else
     content = (
-      <p className="text-meta text-text-muted">
-        El agente no recordaba este hilo. Continúa con el historial guardado en kband.
+      <p className="text-meta text-text-muted" title={item.data.at}>
+        {item.data.reason === "state"
+          ? `Ha leído el estado de tus proyectos a las ${item.data.at?.split(" ")[0]}.`
+          : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}
       </p>
     );
   return (

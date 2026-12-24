@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
-import subprocess
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from support.chat import TOKEN, build_engine, build_kband, serve, session, wait_idle
+from support.chat import bodies, build_kband, chat_world, serve, session, wait_idle
 
 from compass_factory.adapters import chat_cards
-from compass_factory.adapters.chat_service import create_chat_app
 
 API = "/api/chat"
 FORM = {"title": "Revisada", "summary": "s", "details_md": "- a mano", "priority": "P0"}
@@ -25,25 +22,8 @@ def new_id() -> str:
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch):
-    """kband with the repository `demo`, its chat service, and a session."""
-    engines = []
-
-    def build():
-        engines.append(build_engine(tmp_path))
-        return engines[0]
-
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", "-b", "master", str(repo)], check=True)
-    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
-    commit = ["commit", "-q", "--allow-empty", "-m", "Primer cambio visible"]
-    subprocess.run(["git", "-C", str(repo), *author, *commit], check=True)
-    config = tmp_path / "factory.yaml"
-    config.write_text(f"web:\n  repos:\n    demo: {repo}\n    solo-kband: {repo}\n")
-    with serve(create_chat_app(build, TOKEN)) as chat_url:
-        extra = ["--global-config", str(config)]
-        app, _ = build_kband(tmp_path, monkeypatch, chat_url, extra=extra)
-        with serve(app) as url, session(url) as http:
-            yield SimpleNamespace(http=http, engine=engines[0], app=app, db=tmp_path / "factory.db")
+    with chat_world(tmp_path, monkeypatch) as both:
+        yield both
 
 
 def new_item(http, **fields) -> dict:
@@ -92,7 +72,7 @@ def test_discussing_gives_the_agent_the_item_its_phase_and_the_repository(world)
     item = new_item(http, parent_id=phase["item_id"])
     tid = discuss(http, item["item_id"])
     page = http.get(f"{API}/threads/{tid}").json()
-    seen = page["items"][1]["body"]
+    seen = bodies(page["items"])[0]
     for expected in ("Fase 3", "Texto de la fase", "Cola", "- original", "Primer cambio visible"):
         assert expected in seen
     # Talking is not making progress: the item keeps its state.

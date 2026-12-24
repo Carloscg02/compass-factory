@@ -57,7 +57,8 @@ export function DraftSheet({
   const { card, item_id: updated, saved } = draft.data;
   // An item that exists is compared with the proposal; a new one only takes its phase from there.
   const existing = saved?.item_id ?? updated;
-  const about = useBacklogItem(existing ?? thread.about?.item_id);
+  const subject = thread.about && "item_id" in thread.about ? thread.about.item_id : undefined;
+  const about = useBacklogItem(existing ?? subject);
   if (!card) return null;
   if (!existing) {
     const item = about.data?.item;

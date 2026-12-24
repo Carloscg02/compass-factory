@@ -54,7 +54,7 @@ export function Composer({
           autoFocus={autoFocus && !isTouch()}
           onChange={(event) => onDraft(event.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Pregunta sobre el repo…"
+          placeholder="Escribe tu mensaje…"
           // text-title is 17px: below 16px iOS zooms the page when the field gets focus.
           className="max-h-40 min-h-touch min-w-0 flex-1 resize-none rounded-control border border-border-strong bg-surface-subtle px-3 py-2.5 text-title text-text-primary placeholder:text-text-muted lg:text-dense"
         />
