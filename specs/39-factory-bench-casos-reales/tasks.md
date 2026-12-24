@@ -14,4 +14,5 @@
   - **Prueba Observada**: una comprobación pendiente que fallaba terminaba en código 0, y mover un archivo o abrir la cola por dirección `file:` escapaba del aislamiento. Las veinte acciones probadas quedan ahora denegadas y sin efecto. Un caso sin definición, un historial vacío o la falta de Git terminan en 2. Se añaden tres comprobaciones que el banco no notaba.
 - [x] T7 · Correcciones de la segunda auditoría.
   - **Prueba Observada**: un import roto en una comprobación pendiente terminaba en 0 y ahora termina en 1. Solo queda pendiente si la regla tampoco existía en la base. `ATTACH` queda denegado también desde `sqlite3.dbapi2`.
-- [ ] T8 · Tercera auditoría y consolidación.
+- [x] T8 · Tercera auditoría y consolidación.
+  - **Prueba Observada**: APPROVED sobre `3b1800b`. Suite con 1188 pruebas en verde, Ruff y `compass check` limpios. El Auditor enumeró 421.875 combinaciones de resultados sin encontrar un código 0 indebido, y 25 de 29 mutaciones cambian el código de salida. Las otras cuatro son límites declarados o no afectan al resultado.
