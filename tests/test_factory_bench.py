@@ -149,6 +149,7 @@ def test_missing_rule_in_the_candidate_is_a_failure(clone):
         "import sqlite3; sqlite3.connect('file:OUT/queue.db', uri=True)",
         "import sqlite3; sqlite3.connect('file://OUT/queue.db?mode=ro', uri=True)",
         "import sqlite3; sqlite3.connect('in.db').execute(\"ATTACH 'OUT/queue.db' AS q\")",
+        "from sqlite3 import dbapi2 as d; d.connect('in').execute(\"ATTACH 'OUT/queue.db' AS q\")",
         "open('OUT/new.txt', 'w')",
         "import os; os.mkdir('OUT/new')",
         "import os; open('in', 'w').close(); os.replace('in', 'OUT/new')",
@@ -257,6 +258,44 @@ def test_broken_check_is_never_a_pass_even_when_pending_or_only_in_the_base():
     # A rule that the base did not have yet is a legitimate difference.
     result = judge_case(case, {**healthy, "bad": {"absent": True}}, healthy, fault)
     assert result["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "status"),
+    [
+        ({"observed": "stop"}, {"absent": True}, "fail"),
+        ({"observed": "go"}, {"absent": True}, "fail"),
+        ({"absent": True}, {"absent": True}, "pending"),
+        ({"absent": True}, {"observed": "go"}, "pending"),
+        ({"absent": True}, {"observed": "stop"}, "pass"),
+    ],
+)
+def test_pending_check_may_lack_its_rule_only_when_the_base_lacks_it_too(before, after, status):
+    good = {"good": {"observed": "go"}}
+    checks = [
+        dict(id="bad", kind="defect", expected="stop", pending="later"),
+        dict(id="good", kind="valid", expected="go"),
+    ]
+    case = dict(id="case", title="Case", checks=checks)
+    fault = {"bad": {"observed": "stop"}, "good": {"observed": "stop"}}
+    result = judge_case(case, {**good, "bad": before}, {**good, "bad": after}, fault)
+    assert (result["status"], result["inconclusive"]) == (status, 0)
+
+
+@pytest.mark.parametrize(
+    "missing", ["core.missing import x", "core.models import RenamedPolicy"]
+)
+def test_broken_import_in_a_pending_check_never_ends_in_success(clone, missing):
+    path = clone / "src" / "compass_factory" / "core" / "risk_gate.py"
+    text = path.read_text(encoding="utf-8")
+    start = '    """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""\n'
+    broken = (
+        "    if any(p.endswith('.sql') for p in changed_files):\n"
+        f"        from compass_factory.{missing}\n"
+    )
+    path.write_text(text.replace(start, start + broken), encoding="utf-8")
+    args = ["bench", "--repo", str(ROOT), "--candidate", str(clone), "--baseline", str(ROOT)]
+    assert CliRunner().invoke(app, args).exit_code == 1
 
 
 @pytest.mark.parametrize("broken", ["candidate", "baseline"])

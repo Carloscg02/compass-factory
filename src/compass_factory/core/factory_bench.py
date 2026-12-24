@@ -126,7 +126,13 @@ def judge_case(
         and _outcome(check, faulty.get(check["id"])) in {"missed", "wrong_block"}
         for check, row in zip(case["checks"], rows, strict=True)
     )
-    enforced = [row for row in rows if not row["pending"] or row["regression"]]
+    # A pending policy may not exist yet. Losing a rule that the base had is never pending.
+    enforced = [
+        row for row in rows
+        if not row["pending"]
+        or row["regression"]
+        or (row["candidate"]["outcome"] == "absent" and row["baseline"]["outcome"] != "absent")
+    ]
     outcomes = {row["candidate"]["outcome"] for row in enforced}
     # A check that broke says nothing, even when its policy is pending. Without the base side
     # there is no way to know whether the candidate lost something.
@@ -159,7 +165,8 @@ def judge_case(
         },
         regressions=sum(row["regression"] for row in rows),
         wrong_blocks=total("wrong_block"),
-        inconclusive=total("inconclusive") + total("absent"),
+        inconclusive=total("inconclusive"),
+        absent=total("absent"),
         baseline_inconclusive=unknown.count("baseline"),
         inputs=_fingerprint(case["checks"]),
         checks=rows,

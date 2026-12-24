@@ -20,6 +20,8 @@ Crear `cases/<id>/case.json` con `title`, `origin`, `evidence`, `base_version`, 
 
 `probe.py` define `observe(entrada)`, que llama a las reglas reales y devuelve texto, y `break_rule(fuente)`, que estropea la regla para demostrar que el caso lo nota. La sonda no recibe el resultado esperado. Escribir `expected` a partir del incidente, no copiando la salida actual.
 
+El aislamiento también rechaza `VACUUM` y `asyncio.run`, que usan por dentro acciones prohibidas. Una regla que los necesite dará un resultado inconcluso.
+
 No incluir rutas personales, nombres de clientes, secretos ni texto original de los agentes.
 
 ## Historial

@@ -61,7 +61,8 @@ def main() -> None:
     probe = runpy.run_path(str(probe_path))
     if fault == "fault":
         probe["break_rule"](source)
-    sqlite3.connect = connect_without_attach  # Attaching a database raises no audit event.
+    # Attaching a database raises no audit event.
+    sqlite3.connect = sqlite3.dbapi2.connect = connect_without_attach
     sys.addaudithook(guard)
 
     results = {}

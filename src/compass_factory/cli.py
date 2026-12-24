@@ -509,6 +509,7 @@ def _render_bench(report: dict) -> None:
             f" · regresiones {case['regressions']} · bloqueos erróneos {case['wrong_blocks']}"
             f" · inconclusos {case['inconclusive']}"
             f"{' · base inconclusa' if case['baseline_inconclusive'] else ''}"
+            f"{' · reglas ausentes ' + str(case['absent']) if case['absent'] else ''}"
             f" · {report['duration_sec'][case['id']]:.2f}s"
         )
         if not case["control_detected"]:
