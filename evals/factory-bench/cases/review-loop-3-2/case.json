@@ -1,0 +1,288 @@
+{
+  "title": "Rescate de la 3.2 y bucle de revisión",
+  "origin": "La ficha 3.2 consumió cinco construcciones, dos rondas de checks fallidos y tres auditorías rechazadas antes de terminar a mano. Traza saneada sin texto de los agentes. El repositorio conserva los totales y no el orden, que aquí es uno de los compatibles.",
+  "evidence": [
+    "docs/brain/backlog.md",
+    "specs/38-freno-bucles-revision/spec.md",
+    "tests/test_review_breaker.py"
+  ],
+  "base_version": "a75c727ce22e488168fbe4fc76d8e6f60c8263bc",
+  "fault": "El freno no pausa nunca.",
+  "checks": [
+    {
+      "id": "traza-de-la-3-2",
+      "kind": "defect",
+      "input": {
+        "limit": 2,
+        "reviews": [
+          {
+            "review": "checks",
+            "failed": "suite"
+          },
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 0\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "role-escape",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "gate.py:1",
+                "scenario": "read role-escape",
+                "evidence": "observed role-escape"
+              }
+            ],
+            "verified": []
+          },
+          {
+            "review": "checks",
+            "failed": "lint"
+          },
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 1\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "scope-escape",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "gate.py:2",
+                "scenario": "read scope-escape",
+                "evidence": "observed scope-escape"
+              }
+            ],
+            "verified": []
+          },
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 1\nSCOPE = 1\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "stale-revision",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "audit.py:1",
+                "scenario": "read stale-revision",
+                "evidence": "observed stale-revision"
+              }
+            ],
+            "verified": []
+          }
+        ]
+      },
+      "expected": "pausa tras 2 construcciones: limit",
+      "frozen": "sin freno tras 5 construcciones"
+    },
+    {
+      "id": "rechazo-repetido",
+      "kind": "defect",
+      "input": {
+        "limit": 4,
+        "reviews": [
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 0\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "role-escape",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "gate.py:1",
+                "scenario": "read role-escape",
+                "evidence": "observed role-escape"
+              }
+            ],
+            "verified": []
+          },
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 0\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "role-escape",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "gate.py:1",
+                "scenario": "read role-escape",
+                "evidence": "observed role-escape"
+              }
+            ],
+            "verified": []
+          },
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 0\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "role-escape",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "gate.py:1",
+                "scenario": "read role-escape",
+                "evidence": "observed role-escape"
+              }
+            ],
+            "verified": []
+          }
+        ]
+      },
+      "expected": "pausa tras 2 construcciones: no_progress",
+      "frozen": "sin freno tras 3 construcciones"
+    },
+    {
+      "id": "defecto-cruzado",
+      "kind": "defect",
+      "input": {
+        "limit": 4,
+        "reviews": [
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 0\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "role-escape",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "gate.py:1",
+                "scenario": "read role-escape",
+                "evidence": "observed role-escape"
+              }
+            ],
+            "verified": []
+          },
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 1\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 0\n"
+            },
+            "blockers": [
+              {
+                "cause": "audit-disabled",
+                "severity": "CRITICAL",
+                "criterion": "CA-1",
+                "location": "audit.py:1",
+                "scenario": "read audit-disabled",
+                "evidence": "observed audit-disabled"
+              }
+            ],
+            "verified": [
+              {
+                "scenario": "read role-escape",
+                "location": "gate.py:1",
+                "observed": "ROLE = 1",
+                "evidence": "read role-escape => 1"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": "pausa tras 2 construcciones: new_critical",
+      "frozen": "sin freno tras 2 construcciones"
+    },
+    {
+      "id": "correccion-valida",
+      "kind": "valid",
+      "input": {
+        "limit": 2,
+        "reviews": [
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 0\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "role-escape",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "gate.py:1",
+                "scenario": "read role-escape",
+                "evidence": "observed role-escape"
+              }
+            ],
+            "verified": []
+          },
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 1\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [],
+            "verified": [
+              {
+                "scenario": "read role-escape",
+                "location": "gate.py:1",
+                "observed": "ROLE = 1",
+                "evidence": "read role-escape => 1"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": "aprobada tras 2 construcciones",
+      "frozen": "aprobada tras 2 construcciones"
+    },
+    {
+      "id": "aprobacion-sin-comprobar-lo-pendiente",
+      "kind": "defect",
+      "input": {
+        "limit": 4,
+        "reviews": [
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 0\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [
+              {
+                "cause": "role-escape",
+                "severity": "MAJOR",
+                "criterion": "CA-1",
+                "location": "gate.py:1",
+                "scenario": "read role-escape",
+                "evidence": "observed role-escape"
+              }
+            ],
+            "verified": []
+          },
+          {
+            "review": "audit",
+            "files": {
+              "gate.py": "ROLE = 1\nSCOPE = 0\n",
+              "audit.py": "LEVEL = 1\n"
+            },
+            "blockers": [],
+            "verified": []
+          }
+        ]
+      },
+      "expected": "sin aprobar tras 2 construcciones",
+      "frozen": "sin aprobar tras 2 construcciones"
+    }
+  ]
+}

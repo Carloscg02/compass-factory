@@ -20,6 +20,7 @@ from rich.table import Table
 from compass_factory import __version__
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.docker_checker import DockerChecker
+from compass_factory.adapters.factory_bench_runner import BenchError, run_bench
 from compass_factory.adapters.gh_issue_tracker import GhIssueTracker
 from compass_factory.adapters.gh_pr_delivery import GhPrDelivery, PrDeliveryError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
@@ -50,6 +51,7 @@ from compass_factory.core.decision_gate import (
 )
 from compass_factory.core.delivery_report import observation, summarize_delivery
 from compass_factory.core.discovery import DiscoveryService
+from compass_factory.core.factory_bench import EXIT_CODES
 from compass_factory.core.fsm import (
     DependencyNotMetError,
     InvalidDependencyError,
@@ -460,6 +462,78 @@ def evals_command(
         raise typer.Exit(2)
     if any(receipt.status != "pass" for receipt in receipts):
         raise typer.Exit(1)
+
+
+_BENCH_LABELS = {
+    "pass": "CORRECTO",
+    "pending": "PENDIENTE",
+    "fail": "FALLO",
+    "inconclusive": "INCONCLUSO",
+}
+
+
+@app.command("bench")
+def bench_command(
+    repo: Annotated[
+        Path, typer.Option("--repo", help="Trusted checkout that holds the frozen cases.")
+    ] = Path("."),
+    candidate: Annotated[
+        Path | None, typer.Option("--candidate", help="Checkout under test, defaults to --repo.")
+    ] = None,
+    baseline: Annotated[
+        str | None,
+        typer.Option("--baseline", help="Revision or directory. Defaults to each case's own base."),
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Judge two versions of the factory rules with frozen real cases. No models or network."""
+    try:
+        report = run_bench(repo, candidate, baseline)
+    except BenchError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    if json_output:
+        typer.echo(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        _render_bench(report)
+    raise typer.Exit(EXIT_CODES[report["status"]])
+
+
+def _render_bench(report: dict) -> None:
+    typer.echo(f"{_BENCH_LABELS[report['status']]} · {report['digest'][:12]}")
+    for case in report["cases"]:
+        found = case["detected"]
+        typer.echo(
+            f"\n{_BENCH_LABELS[case['status']]} {case['id']} · {case['title']}\n"
+            f"  detecta {found['candidate']}/{case['defects']} (base {found['baseline']})"
+            f" · regresiones {case['regressions']} · bloqueos erróneos {case['wrong_blocks']}"
+            f" · inconclusos {case['inconclusive']}"
+            f" · {report['duration_sec'][case['id']]:.2f}s"
+        )
+        if not case["control_detected"]:
+            typer.echo("  El fallo de control no se detectó. Este caso no demuestra nada.")
+        for check in case["checks"]:
+            result = check["candidate"]
+            if result["outcome"] == "correct":
+                continue
+            seen = result.get("observed") or result.get("error") or "regla ausente"
+            wait = f" · pendiente de {check['pending']}" if check["pending"] else ""
+            typer.echo(f"  - {check['id']}: se esperaba {check['expected']}; {seen}{wait}")
+    history = report["history"]
+    typer.echo(f"\nHistorial · {history['changes']} cambios, sin clasificación de referencia")
+    for label, side in (("base", history["baseline"]), ("candidata", history["candidate"])):
+        if side is None:
+            typer.echo(f"  {label}: no disponible en este clon")
+            continue
+        counts = {**side["decisions"], **{f"por {k}": v for k, v in side["reasons"].items()}}
+        text = " · ".join(f"{name} {value}" for name, value in counts.items())
+        typer.echo(f"  {label}: {text} · inconclusos {side['inconclusive']}")
+    if history["changed"] is not None:
+        typer.echo(f"  decisiones distintas: {len(history['changed'])}")
+    for text in history["absent"]:
+        typer.echo(f"  Ausente: {text}")
+    if report["frozen_baselines"]:
+        typer.echo("Este clon no tiene alguna versión base. Se usó su resultado congelado.")
 
 
 @app.command("evals-report")

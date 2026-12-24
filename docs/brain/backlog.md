@@ -256,7 +256,7 @@ Reutilizar el CI/CD actual de Compass. En un entorno desechable ensayar el recor
 <!-- key: phase-bloque-4-bench-y-automejora -->
 Aprender con casos internos de Compass y regresiones ejecutables sin una llamada retrospectiva por tarea. Cada ficha es un encargo SDD independiente para PWA, Codex o Antigravity. Verificar requisitos en la base integrada según `docs/brain/ejecucion-bloques-3-4.md`. Conservar la clave, probar con datos saneados, auditar y adjuntar evidencia. Toda fusión de Factory o Harness exige aprobación expresa del operador para esa revisión. Cierre con el ciclo de 4.3 y los límites de 4.4, sin exigir consumo de pago.
 
-### [P0] 4.1 · Banco de regresiones sin inferencia y comando factory bench [OPEN]
+### [P0] 4.1 · Banco de regresiones sin inferencia y comando factory bench [DONE]
 <!-- key: factory-bench-tareas-reales -->
 **Requiere** Spec 31, independiente del bloque 3. **Entrada** `cli.py`, `core/acceptance_report.py`, `tests/test_acceptance_pipeline.py` y `specs/31-cuota-fail-fast-y-recuperacion-cancelled/`.
 
