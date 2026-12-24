@@ -23,7 +23,11 @@ from compass_factory.core.models import (
     WorktreeIntegrityStatus,
 )
 from compass_factory.core.quota import is_hard_quota_exhausted
-from compass_factory.core.review_breaker import is_review_stage, rejects_candidate
+from compass_factory.core.review_breaker import (
+    is_review_stage,
+    rejects_candidate,
+    resumable_stages,
+)
 from compass_factory.core.verification import (
     deserialize_verification_evidence,
     format_evidence_compact_summary,
@@ -570,9 +574,11 @@ def build_retry_diagnostics(
         repeat_review=repeat_review,
     )
     if pause is not None:
-        order = [stage.id for stage in stages if stage.enabled]
-        reachable = set(order[: order.index(str(pause["stage"])) + 1])
+        reachable = resumable_stages(stages, str(pause["stage"]))
         options = tuple(option for option in options if option.stage_id in reachable)
+        if rec_stage not in reachable:
+            rec_stage = options[0].stage_id if options else None
+            rec_reason = "La etapa que rechazó el trabajo ya no está en el workflow."
 
     blocking_integrity = (
         not integrity.worktree_exists

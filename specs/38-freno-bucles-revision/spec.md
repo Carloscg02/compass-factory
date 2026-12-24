@@ -11,7 +11,7 @@ La Spec 36 impide gastar sin saldo y la 37 conserva qué falta por corregir. Nin
 - CA-5 · new-seam-test · Un fallo de infraestructura en un check o en el Auditor repite solo esa comprobación, dentro del límite de la etapa. No llama al Builder, no cuenta como rechazo y, si persiste, recomienda repetir esa misma etapa.
 - CA-6 · new-seam-test · La pausa conserva worktree, base, revisión, gasto e informe. Ofrece continuar con tope, dividir, cambiar modelo, aparcar o rescatar en CLI, API, kband y Telegram. Las tareas que dependen de ella siguen esperando.
 - CA-7 · new-seam-test · Cada pausa tiene un número. Reanudar exige citarlo, solo funciona una vez y un botón de una pausa anterior se rechaza. La decisión queda registrada con su tope.
-- CA-8 · new-seam-test · Una pausa no autoriza una fusión. No se puede aprobar, no permite saltar a etapas posteriores a la que rechazó y un candidato cuya última auditoría no aprobó nunca se fusiona automáticamente.
+- CA-8 · new-seam-test · Una pausa no autoriza una fusión. No se puede aprobar, no permite saltar a etapas posteriores a la que rechazó y un candidato sin todas sus revisiones aprobadas sobre la última construcción nunca se fusiona automáticamente.
 - CA-9 · new-seam-test · Reproducir sin inferencia la 3.2 (cinco construcciones, dos checks fallidos, tres auditorías rechazadas), indicar dónde se habría parado y qué llamadas se evitan. Incluir una tarea que converge a la primera corrección y no se pausa.
 - CA-10 · visual-check · kband explica la pausa y muestra las cinco salidas a 375 y 1280 px, sin desbordamiento ni errores de consola.
 
@@ -22,8 +22,9 @@ La Spec 36 impide gastar sin saldo y la 37 conserva qué falta por corregir. Nin
 - **Tope.** Una corrección por defecto al continuar y cinco como máximo. Ampliar llamadas sigue siendo una decisión aparte con `factory budget-grant`.
 - **Dividir.** Aparca la tarea con ese motivo y remite a Discovery, donde ya existe la división de fichas. No crea tareas por su cuenta.
 - **Disputas con aceptación obligatoria (Spec 22).** Conservan su propia espera, que tampoco invoca al Builder. Solo se añade el veto de fusión automática de CA-8.
+- **Auditoría cortada por tiempo.** Mantiene la regla de la Spec 37. Se para sin repetirse sola y recomienda repetir esa etapa. Repetirla pagaría otro turno largo sin que nadie lo decida.
 - **Rechazos antiguos sin escenario reproducible.** Permiten la primera corrección por compatibilidad y nunca acreditan progreso.
 
 ## Registro de Cobertura Pendiente
 
-El orden exacto de los rechazos de la 3.2 no está en el repositorio. Se prueban los seis órdenes compatibles con los datos registrados. No se estima ahorro en dinero ni en tokens.
+El orden exacto de los rechazos de la 3.2 no está en el repositorio. Se prueban los seis órdenes compatibles con los datos registrados. No se estima ahorro en dinero ni en tokens. Si el proceso cae justo entre anotar la pausa y parar la tarea, la recuperación repite una auditoría. No paga otra construcción.

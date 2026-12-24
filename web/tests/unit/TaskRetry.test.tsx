@@ -190,7 +190,7 @@ describe("Task retry & backlog decoupling UI", () => {
     renderTaskThread();
     const recovery = await screen.findByRole("region", { name: "Recuperación" });
     expect(within(recovery).getByText("En pausa en code_audit")).toBeVisible();
-    expect(within(recovery).getByText(/Se rechazaron 2 construcciones \(límite 2\)/)).toBeVisible();
+    expect(within(recovery).getByText(/Construcciones rechazadas: 2 \(límite 2\)/)).toBeVisible();
     for (const option of pause.options) {
       expect(within(recovery).getByText(option.description)).toBeVisible();
     }

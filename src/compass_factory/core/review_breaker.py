@@ -60,15 +60,18 @@ def rejects_candidate(step: StepRunRecord, stage: PipelineStageConfig | None) ->
     return step.role is not None and step.exit_code == 0 and not step.error
 
 
-def _builds(step: StepRunRecord, stage: PipelineStageConfig | None) -> bool:
+def _is_build_stage(stage: PipelineStageConfig | None) -> bool:
     return (
         stage is not None
         and stage.kind == StageKind.AGENT
         and not stage.read_only
         and not is_decision_gate_stage(stage)
         and stage.id != "consolidate"
-        and step.role is not None
     )
+
+
+def _builds(step: StepRunRecord, stage: PipelineStageConfig | None) -> bool:
+    return _is_build_stage(stage) and step.role is not None
 
 
 def _rejections(
@@ -93,6 +96,14 @@ def count_rejections(
     steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
 ) -> int:
     return len(_rejections(steps, stages))
+
+
+def is_new_rejection(
+    steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
+) -> bool:
+    """False when the same build was only reviewed again."""
+    rejected = _rejections(steps, stages)
+    return bool(rejected) and rejected[-1].id == steps[-1].id
 
 
 def _causes(step: StepRunRecord) -> set[str]:
@@ -215,7 +226,34 @@ def validate_corrections(value: object) -> int:
     return value
 
 
-def last_audit_blocks_merge(reports: Sequence[dict]) -> bool:
-    """A human may continue past a dispute, but that is not a merge authorization."""
-    latest = {report["stage_id"]: report["verdict"] for report in reports}
-    return any(verdict != "APPROVED" for verdict in latest.values())
+def reviews_block_merge(
+    steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
+) -> bool:
+    """Require every review to have accepted the last build. Skipping one authorizes nothing."""
+    enabled = [stage for stage in stages if stage.enabled]
+    for position, stage in enumerate(enabled):
+        if not is_review_stage(stage):
+            continue
+        runs = [
+            index
+            for index, step in enumerate(steps)
+            if step.stage_id == stage.id
+            and (step.runner in _CHECKERS if stage.kind == StageKind.COMMAND else step.role)
+        ]
+        if not runs or steps[runs[-1]].status not in {"success", "skipped_passive"}:
+            return True
+        earlier = {item.id: item for item in enabled[:position]}
+        if any(_builds(step, earlier.get(step.stage_id)) for step in steps[runs[-1] + 1 :]):
+            return True
+    return False
+
+
+def resumable_stages(stages: Sequence[PipelineStageConfig], rejecting: str) -> set[str]:
+    """Stages that lead back through the review that rejected the work."""
+    enabled = [stage for stage in stages if stage.enabled]
+    order = [stage.id for stage in enabled]
+    if rejecting in order:
+        return set(order[: order.index(rejecting) + 1])
+    # The workflow changed after the pause. Building again passes through whatever review is left.
+    builder = next((i for i, stage in enumerate(enabled) if _is_build_stage(stage)), -1)
+    return set(order[: builder + 1])

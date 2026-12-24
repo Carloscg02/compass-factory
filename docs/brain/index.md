@@ -115,6 +115,8 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **37 · [Hallazgos de auditoría verificables](../../specs/37-hallazgos-auditoria-verificables/spec.md)** · Ficha 3.2b. [Informes por revisión](modules/audit-findings.md) y [guía del operador](../../specs/37-hallazgos-auditoria-verificables/guia.md).
 
+- [x] **38 · [Freno de los bucles de revisión](../../specs/38-freno-bucles-revision/spec.md)** · Ficha 3.2c. [Reglas de la pausa](modules/review-breaker.md) y [guía del operador](../../specs/38-freno-bucles-revision/guia.md).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

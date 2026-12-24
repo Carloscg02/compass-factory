@@ -12,6 +12,7 @@ import pytest
 
 from compass_factory.adapters.git_worktree import GitWorktreeManager
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
+from compass_factory.adapters.workflow_loader import FileWorkflowLoader
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, InvalidStateTransitionError
 from compass_factory.core.models import (
     AcceptanceConfig,
@@ -30,6 +31,7 @@ from compass_factory.core.models import (
 )
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import RunnerRegistry
+from compass_factory.core.review_breaker import count_rejections, reviews_block_merge
 
 STAGES = tuple(s for s in DEFAULT_PIPELINE_STAGES if s.id != "consolidate")
 
@@ -441,50 +443,168 @@ def test_pause_cannot_be_approved_nor_skip_the_rejecting_review(tmp_path):
     assert lab.store.get_task(lab.task_id).status == TaskStatus.FAILED
 
 
-def test_disputed_candidate_is_never_merged_automatically(tmp_path, monkeypatch):
-    scenario = AcceptanceScenario("ok", "Funciona", "suite", "")
-    lab = paused_lab(tmp_path, acceptance=AcceptanceConfig("enforce", (scenario,)))
-    task = lab.store.get_task(lab.task_id)
-    assert task.status == TaskStatus.AWAITING_APPROVAL
-    lab.orch.approve_task(lab.task_id, config=lab.cfg)
-    seen = []
-    original = lab.orch._finalize_completed
+def permissive(lab: Lab, monkeypatch) -> list:
+    """Allow every automatic merge except what the review history forbids."""
+    lab.cfg = replace(
+        lab.cfg, risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=True)
+    )
+    monkeypatch.setattr(
+        lab.orch,
+        "_evaluate_task_merge_governance",
+        lambda **_: (MergeGovernanceEvaluation("consumer", False, True, False, True, "a/b"), None),
+    )
+    seen, original = [], lab.orch._finalize_completed
 
     def spy(*args, **kwargs):
         seen.append(kwargs.get("auto_merge"))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(lab.orch, "_finalize_completed", spy)
-    lab.go()
-    assert seen == [False]
+    return seen
 
 
 def test_approved_low_risk_candidate_keeps_its_automatic_merge(tmp_path, monkeypatch):
     lab = Lab(tmp_path)
-    lab.cfg = replace(
-        lab.cfg, risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=True)
-    )
-    seen = []
-    original = lab.orch._run_gate_stage
-
-    def spy(**kwargs):
-        result = original(**kwargs)
-        seen.append(result[1])
-        return result
-
-    monkeypatch.setattr(lab.orch, "_run_gate_stage", spy)
-    monkeypatch.setattr(
-        lab.orch,
-        "_evaluate_task_merge_governance",
-        lambda **_: (MergeGovernanceEvaluation("consumer", False, True, False, True, "a/b"), None),
-    )
+    seen = permissive(lab, monkeypatch)
     lab.start()
     assert seen == [True]
 
 
-def test_unrelated_steps_never_count_as_rejections(tmp_path):
-    from compass_factory.core.review_breaker import count_rejections
+def test_disputed_candidate_is_never_merged_automatically(tmp_path, monkeypatch):
+    scenario = AcceptanceScenario("ok", "Funciona", "suite", "")
+    lab = Lab(
+        tmp_path,
+        audits=[rejected(finding("a"))] * 9,
+        acceptance=AcceptanceConfig("enforce", (scenario,)),
+    )
+    seen = permissive(lab, monkeypatch)
+    assert lab.start().status == TaskStatus.AWAITING_APPROVAL
+    lab.orch.approve_task(lab.task_id, config=lab.cfg)
+    assert lab.go().status == TaskStatus.COMPLETED
+    assert seen == [False]
 
+
+def test_skipping_an_unanswered_audit_never_merges_automatically(tmp_path, monkeypatch):
+    lab = Lab(tmp_path, audits=[INFRA_AUDIT] * 9)
+    seen = permissive(lab, monkeypatch)
+    assert lab.start().status == TaskStatus.FAILED
+    lab.orch.retry_task(lab.task_id, target_stage="risk_gate", config=lab.cfg)
+    assert lab.go().status == TaskStatus.COMPLETED
+    assert seen == [False]
+
+
+def test_skipping_rejected_checks_never_merges_automatically(tmp_path, monkeypatch):
+    lab = Lab(tmp_path, checks=[1] * 9)
+    seen = permissive(lab, monkeypatch)
+    lab.start()
+    lab.orch.retry_task(lab.task_id, pause_id=lab.diagnose().pause["id"], config=lab.cfg)
+    lab.orch.cancel_task(lab.task_id, reason="dejarlo")
+    lab.orch.retry_task(lab.task_id, target_stage="risk_gate", config=lab.cfg)
+    lab.go()
+    assert seen == [False]
+
+
+def test_approval_of_an_earlier_build_never_covers_the_next_one(tmp_path):
+    lab = Lab(tmp_path)
+    lab.start()
+    assert not reviews_block_merge(lab.store.list_step_runs(lab.task_id), STAGES)
+    lab.store.record_step_run(
+        lab.task_id,
+        StepRunInput(stage_id="build", role="builder", runner="fake", status="success"),
+    )
+    assert reviews_block_merge(lab.store.list_step_runs(lab.task_id), STAGES)
+
+
+@pytest.mark.parametrize(("reviewed", "allowed"), [(True, True), (False, False)])
+def test_delivery_only_retry_keeps_the_same_veto(tmp_path, monkeypatch, reviewed, allowed):
+    lab = Lab(tmp_path)
+    seen = permissive(lab, monkeypatch)
+    original = lab.orch._finalize_completed
+
+    def undelivered(task_id, *args, **kwargs):
+        monkeypatch.setattr(lab.orch, "_finalize_completed", original)
+        return lab.orch._fail_task(
+            task_id, current_stage="risk_gate", error="PR delivery failed: push rejected"
+        )
+
+    monkeypatch.setattr(lab.orch, "_finalize_completed", undelivered)
+    assert lab.start().status == TaskStatus.FAILED
+    if not reviewed:
+        lab.store.record_step_run(
+            lab.task_id,
+            StepRunInput(
+                stage_id="code_audit", role="auditor", runner="fake", status="failure", exit_code=1
+            ),
+        )
+    lab.orch.retry_task(lab.task_id, target_stage="delivery", config=lab.cfg)
+    lab.go()
+    assert seen == [allowed]
+
+
+def test_pause_stays_readable_when_the_workflow_cannot_be_resolved(tmp_path):
+    def odd(self, req):
+        stage = req.prompt.split("Stage: ", 1)[1].split()[0]
+        self.calls.append(stage)
+        output = {"explore": "SPEC_DECISION: PROCEED", "review": rejected(finding("a"))}
+        if stage == "implement":
+            (req.workspace_dir / "app.py").write_text(f"VALUE = {len(self.calls)}\n")
+        return RunResult(RunStatus.SUCCESS, 0, output.get(stage, "done"))
+
+    lab = Lab(tmp_path)
+    lab.orch._workflow_loader = FileWorkflowLoader()
+    lab.run = odd.__get__(lab)
+    lab.task_id = lab.orch.enqueue_task(lab.repo, "x", lab.cfg, workflow_name="odd").task_id
+    assert lab.go().current_stage == "review"
+    healthy = lab.diagnose()
+    assert healthy.pause["stage"] == "review" and healthy.can_retry
+
+    lost = lab.orch.diagnose_retry(
+        lab.task_id, config=replace(lab.cfg, active_preset="retirado")
+    )
+    assert lost.pause["id"] == healthy.pause["id"]
+    assert not lost.integrity.workflow_available and not lost.can_retry
+
+
+def test_pause_whose_review_was_disabled_only_offers_building_again(tmp_path):
+    lab = paused_lab(tmp_path)
+    lab.cfg = replace(
+        lab.cfg,
+        stages=tuple(replace(s, enabled=s.id != "code_audit") for s in lab.cfg.stages),
+    )
+    diagnosis = lab.diagnose()
+    assert {option.stage_id for option in diagnosis.target_options} <= {"spec", "build"}
+    assert diagnosis.recommended_stage == "build"
+    with pytest.raises(ValueError, match="saltarse"):
+        lab.resume(target_stage="check")
+
+
+def test_extended_cap_does_not_pay_for_endless_reviews_of_one_build(tmp_path):
+    lab = paused_lab(tmp_path)
+    lab.audits = [rejected(finding("a"))] * 30
+    lab.cfg = replace(
+        lab.cfg,
+        stages=tuple(
+            replace(s, on_failure_goto="check") if s.id == "code_audit" else s
+            for s in lab.cfg.stages
+        ),
+    )
+    before = lab.calls.count("code_audit")
+    assert lab.resume(5).status == TaskStatus.FAILED
+    limit = next(s.max_retries for s in lab.cfg.stages if s.id == "code_audit")
+    assert lab.calls.count("code_audit") - before <= limit + 1
+
+
+def test_focus_reaches_corrections_after_checks_and_keeps_operator_notes(tmp_path):
+    lab = Lab(tmp_path, checks=[1, 1])
+    lab.start()
+    first, second = lab.prompts["build"]
+    assert "Correct only" not in first and "Correct only" in second
+    lab.resume(note="Añade también el caso vacío")
+    last = lab.prompts["build"][-1]
+    assert last.index("Añade también el caso vacío") < last.index("follow any operator instruction")
+
+
+def test_unrelated_steps_never_count_as_rejections(tmp_path):
     lab = Lab(tmp_path)
     lab.start()
     for runner, status in (("human_governance", "cancelled"), ("budget_breaker", "failure")):

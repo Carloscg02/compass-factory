@@ -8,4 +8,6 @@
   - **Prueba Observada**: `tests/test_review_pause_channels.py` crea una pausa real y la resuelve por cada canal. Un botón antiguo de Telegram no reanuda. La API responde 409 al aprobar o repetir.
 - [x] T4 · CA-6 y CA-10. kband.
   - **Prueba Observada**: `web/tests/e2e/review-pause.spec.ts` pasa a 375 y 1280 px sin desbordamiento ni errores de consola. Se revisó además la captura móvil.
-- [ ] T5 · Auditoría independiente y consolidación.
+- [x] T5 · Correcciones de la primera auditoría.
+  - **Prueba Observada**: la auditoría pidió cambios. El diagnóstico fallaba si el workflow de la pausa dejaba de existir, saltar una revisión sin respuesta permitía la fusión automática y la prueba de ese veto no podía fallar. Hay pruebas nuevas para cada caso y las tres mutaciones que sobrevivían ahora se detectan.
+- [ ] T6 · Segunda auditoría y consolidación.
