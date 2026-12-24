@@ -584,6 +584,28 @@ def _budget_owner(db: Path, owner: str) -> tuple[SqliteTaskStore, Path]:
     return store, Path(item.repo_path)
 
 
+@app.command("audit-report")
+def audit_report_command(
+    task_id: str,
+    db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
+    step: Annotated[int | None, typer.Option("--step", min=1)] = None,
+) -> None:
+    """Read full local reviews as JSON. Historical summaries are marked incomplete."""
+    _, runs = _require_task_with_steps(db, task_id)
+    reports = {r["step_id"]: r for r in SqliteTaskStore(db).list_audit_reports(task_id)}
+    for run in runs:
+        if run.role == "auditor" and run.id not in reports:
+            reports[run.id] = dict(
+                step_id=run.id, stage_id=run.stage_id, attempt=run.attempt,
+                created_at=run.created_at, legacy=True, incomplete=True,
+                raw=None, summary=run.summary, error=run.error,
+            )
+    if step is not None and step not in reports:
+        raise typer.BadParameter("No audit report for that task and step.")
+    selected = [reports[k] for k in sorted(reports) if step is None or k == step]
+    typer.echo(json.dumps(selected, ensure_ascii=False, indent=2))
+
+
 @app.command("budget")
 def budget_command(
     owner: str,

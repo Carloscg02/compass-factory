@@ -133,6 +133,11 @@ CREATE TABLE IF NOT EXISTS step_runs (
 CREATE INDEX IF NOT EXISTS idx_step_runs_task_id
 ON step_runs (task_id, id);
 
+CREATE TABLE IF NOT EXISTS audit_reports (
+    step_id INTEGER PRIMARY KEY REFERENCES step_runs(id) ON DELETE CASCADE,
+    report_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS discovery_sessions (
     session_id TEXT PRIMARY KEY,
     chat_id INTEGER NOT NULL,
@@ -1303,6 +1308,14 @@ class SqliteTaskStore(SqliteBudgetMixin):
                     now,
                 ),
             )
+            if step_input.audit_report is not None:
+                conn.execute(
+                    "INSERT INTO audit_reports (step_id, report_json) VALUES (?, ?);",
+                    (
+                        cursor.lastrowid,
+                        json.dumps(step_input.audit_report, ensure_ascii=False),
+                    ),
+                )
             conn.execute(
                 """
                 UPDATE tasks
@@ -1355,6 +1368,33 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 (task_id,),
             ).fetchall()
             return [_row_to_step_run(row) for row in rows]
+
+    def list_audit_reports(self, task_id: str) -> list[dict]:
+        """List audit reports for a task, ordered by step ID."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.report_json, s.id AS step_id, s.stage_id, s.attempt, s.created_at
+                FROM audit_reports AS a
+                JOIN step_runs AS s ON s.id = a.step_id
+                WHERE s.task_id = ?
+                ORDER BY s.id ASC;
+                """,
+                (task_id,),
+            ).fetchall()
+            reports = []
+            for row in rows:
+                report = json.loads(str(row["report_json"]))
+                if not isinstance(report, dict):
+                    continue
+                report.update(
+                    step_id=int(row["step_id"]),
+                    stage_id=str(row["stage_id"]),
+                    attempt=int(row["attempt"]),
+                    created_at=str(row["created_at"]),
+                )
+                reports.append(report)
+            return reports
 
     def update_task_progress(
         self,

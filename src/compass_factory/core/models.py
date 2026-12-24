@@ -1185,6 +1185,7 @@ class StepRunInput:
     cost_usd: float = 0.0
     summary: str | None = None
     error: str | None = None
+    audit_report: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
