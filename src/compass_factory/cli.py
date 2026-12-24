@@ -508,6 +508,7 @@ def _render_bench(report: dict) -> None:
             f"  detecta {found['candidate']}/{case['defects']} (base {found['baseline']})"
             f" · regresiones {case['regressions']} · bloqueos erróneos {case['wrong_blocks']}"
             f" · inconclusos {case['inconclusive']}"
+            f"{' · base inconclusa' if case['baseline_inconclusive'] else ''}"
             f" · {report['duration_sec'][case['id']]:.2f}s"
         )
         if not case["control_detected"]:
@@ -517,6 +518,7 @@ def _render_bench(report: dict) -> None:
             if result["outcome"] == "correct":
                 continue
             seen = result.get("observed") or result.get("error") or "regla ausente"
+            seen += f" ({result['detail']})" if result.get("detail") else ""
             wait = f" · pendiente de {check['pending']}" if check["pending"] else ""
             typer.echo(f"  - {check['id']}: se esperaba {check['expected']}; {seen}{wait}")
     history = report["history"]

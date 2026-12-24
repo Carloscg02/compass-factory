@@ -18,6 +18,7 @@ from compass_factory.core.factory_bench import (
     judge_case,
     summarize_history,
     validate_case,
+    validate_history,
 )
 
 BENCH_DIR = Path("evals") / "factory-bench"
@@ -33,12 +34,15 @@ def _export(repo: Path, revision: str, target: Path) -> bool:
     """Extract the rules of one revision. False when this clone does not have it."""
     if revision.startswith("-"):
         raise BenchError("Versión no válida.")
-    result = subprocess.run(
-        ["git", "-C", str(repo), "archive", "--format=tar", f"{revision}^{{commit}}", "--",
-         _PACKAGE.as_posix()],
-        capture_output=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo), "archive", "--format=tar", f"{revision}^{{commit}}", "--",
+             _PACKAGE.as_posix()],
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise BenchError("No se puede ejecutar Git.") from exc
     if result.returncode:
         return False
     with tarfile.open(fileobj=io.BytesIO(result.stdout)) as archive:
@@ -95,11 +99,16 @@ def run_bench(repo: Path, candidate: Path | None = None, baseline: str | None = 
     """Judge the rules of a checkout with the frozen cases of a trusted one."""
     repo = repo.resolve()
     bench = repo / BENCH_DIR
-    paths = sorted((bench / "cases").glob("*/case.json"))
-    if not paths:
+    # Folders, not files: a case that lost its definition must not disappear in silence.
+    folders = sorted(
+        path for path in (bench / "cases").glob("*")
+        if path.is_dir() and path.name != "__pycache__"
+    )
+    if not folders:
         raise BenchError(f"No hay casos en {bench / 'cases'}.")
     try:
-        cases = [validate_case(path.parent.name, _load(path)) for path in paths]
+        cases = [validate_case(path.name, _load(path / "case.json")) for path in folders]
+        history = validate_history(_load(bench / "history" / "diffs.json"))
     except ValueError as exc:
         raise BenchError(str(exc)) from exc
 
@@ -136,7 +145,6 @@ def run_bench(repo: Path, candidate: Path | None = None, baseline: str | None = 
             durations[case["id"]] = round(time.monotonic() - started, 3)
 
         started = time.monotonic()
-        history = _load(bench / "history" / "diffs.json")
         probe = bench / "history" / "probe.py"
         checks = [{"id": c["revision"], "input": {"files": c["files"]}} for c in history["changes"]]
         after = _probe(bench, probe, healthy, checks, False)

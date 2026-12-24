@@ -10,4 +10,6 @@
   - **Prueba Observada**: la ejecución real devuelve 0 con las tres comprobaciones de la 3.6 pendientes. Con una regla estropeada devuelve 1.
 - [x] T5 · Historial de cambios para la 3.6.
   - **Prueba Observada**: 30 cambios desde la Spec 25 con rutas y tamaños, sin clasificación de referencia.
-- [ ] T6 · Auditoría independiente y consolidación.
+- [x] T6 · Correcciones de la primera auditoría.
+  - **Prueba Observada**: una comprobación pendiente que fallaba terminaba en código 0, y mover un archivo o abrir la cola por dirección `file:` escapaba del aislamiento. Las veinte acciones probadas quedan ahora denegadas y sin efecto. Un caso sin definición, un historial vacío o la falta de Git terminan en 2. Se añaden tres comprobaciones que el banco no notaba.
+- [ ] T7 · Segunda auditoría y consolidación.

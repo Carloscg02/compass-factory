@@ -22,6 +22,9 @@ def observe(data: dict) -> str:
         queue.initialize()
         for task_id, parent in data["tasks"]:
             queue.create_task(task_id, folder, task_id, depends_on_task_id=parent)
+        if paused := data.get("paused"):
+            queue.transition_task(paused, TaskStatus.RUNNING)
+            queue.pause_for_cooldown(paused, "2026-01-01T00:00:00+00:00")
         worker = SqliteTaskStore(database)
         worker.initialize()
 

@@ -13,6 +13,13 @@
       "frozen": "parent independent idle child"
     },
     {
+      "id": "dependiente-en-espera-por-cuota",
+      "kind": "defect",
+      "input": {"tasks": [["parent", null], ["child", "parent"]], "paused": "child", "claims": 2, "complete": "parent"},
+      "expected": "parent idle child",
+      "frozen": "parent idle child"
+    },
+    {
       "id": "independientes-en-orden",
       "kind": "valid",
       "input": {"tasks": [["one", null], ["two", null]], "claims": 2, "complete": "one"},

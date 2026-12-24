@@ -39,6 +39,13 @@
       "frozen": "revisar"
     },
     {
+      "id": "dependencias-del-proyecto",
+      "kind": "defect",
+      "input": {"files": [["pyproject.toml", 1, 0]]},
+      "expected": "revisar",
+      "frozen": "revisar"
+    },
+    {
       "id": "cambio-de-399-lineas",
       "kind": "valid",
       "input": {

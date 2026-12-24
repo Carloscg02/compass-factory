@@ -32,8 +32,12 @@ def validate_case(case_id: str, case: Any) -> dict:
         if (
             not isinstance(check, dict)
             or not {"id", "kind", "input", "expected", "frozen"} <= set(check)
-            or check["kind"] not in {"defect", "valid"}
+            or not isinstance(check["id"], str)
+            or check["kind"] not in ("defect", "valid")
+            or not isinstance(check["input"], dict)
             or not isinstance(check["expected"], str)
+            or not isinstance(check["frozen"], str | None)
+            or not isinstance(check.get("pending"), str | None)
         ):
             raise ValueError(f"{case_id}: comprobación incompleta")
     if len({check["id"] for check in checks}) != len(checks):
@@ -42,6 +46,36 @@ def validate_case(case_id: str, case: Any) -> dict:
         if all(check["kind"] != kind or check.get("pending") for check in checks):
             raise ValueError(f"{case_id}: falta una comprobación exigible de tipo {kind}")
     return dict(case, id=case_id)
+
+
+def validate_history(history: Any) -> dict:
+    """An empty history would look like one where nothing changed."""
+    if (
+        not isinstance(history, dict)
+        or not isinstance(history.get("base_version"), str)
+        or not isinstance(history.get("absent"), list)
+        or not isinstance(history.get("changes"), list)
+        or not history["changes"]
+        or not all(
+            isinstance(change, dict)
+            and isinstance(change.get("revision"), str)
+            and isinstance(change.get("files"), list)
+            for change in history["changes"]
+        )
+    ):
+        raise ValueError("historial incompleto")
+    return history
+
+
+def _fingerprint(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode("ascii")).hexdigest()
+
+
+def _stable(value: Any) -> Any:
+    """Drop error details. They can name a temporary folder that changes on every run."""
+    if isinstance(value, dict):
+        return {key: _stable(item) for key, item in value.items() if key != "detail"}
+    return [_stable(item) for item in value] if isinstance(value, list) else value
 
 
 def frozen_results(case: Mapping[str, Any]) -> dict[str, dict]:
@@ -94,9 +128,15 @@ def judge_case(
     )
     enforced = [row for row in rows if not row["pending"] or row["regression"]]
     outcomes = {row["candidate"]["outcome"] for row in enforced}
+    # A check that broke says nothing, even when its policy is pending. Without the base side
+    # there is no way to know whether the candidate lost something.
+    unknown = [
+        side for side in ("baseline", "candidate") for row in rows
+        if row[side]["outcome"] == "inconclusive"
+    ]
     if outcomes & {"missed", "wrong_block", "absent"}:
         status = "fail"
-    elif "inconclusive" in outcomes or not control:
+    elif unknown or not control:
         status = "inconclusive"
     elif any(row["candidate"]["outcome"] != "correct" for row in rows):
         status = "pending"
@@ -120,6 +160,8 @@ def judge_case(
         regressions=sum(row["regression"] for row in rows),
         wrong_blocks=total("wrong_block"),
         inconclusive=total("inconclusive") + total("absent"),
+        baseline_inconclusive=unknown.count("baseline"),
+        inputs=_fingerprint(case["checks"]),
         checks=rows,
     )
 
@@ -153,6 +195,7 @@ def summarize_history(
     before = None if baseline is None else [read(baseline, revision) for revision in revisions]
     return dict(
         changes=len(revisions),
+        inputs=_fingerprint(history["changes"]),
         truth=None,
         baseline=None if before is None else totals(before),
         candidate=totals(after),
@@ -173,8 +216,8 @@ def build_report(cases: Sequence[dict], history: dict) -> dict:
     status = next(
         (value for value in ("fail", "inconclusive", "pending") if value in statuses), "pass"
     )
-    if not cases or (status != "fail" and history["candidate"]["inconclusive"]):
+    sides = [side for side in (history["baseline"], history["candidate"]) if side]
+    if not cases or (status != "fail" and any(side["inconclusive"] for side in sides)):
         status = "inconclusive"
     report = dict(status=status, cases=list(cases), history=history)
-    canonical = json.dumps(report, sort_keys=True, ensure_ascii=True)
-    return dict(report, digest=hashlib.sha256(canonical.encode("ascii")).hexdigest())
+    return dict(report, digest=_fingerprint(_stable(report)))

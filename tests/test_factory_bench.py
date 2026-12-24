@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,7 @@ from typer.testing import CliRunner
 
 from compass_factory.adapters.factory_bench_runner import BenchError, _probe, run_bench
 from compass_factory.cli import app
-from compass_factory.core.factory_bench import judge_case, validate_case
+from compass_factory.core.factory_bench import build_report, judge_case, validate_case
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "evals" / "factory-bench"
@@ -140,12 +142,34 @@ def test_missing_rule_in_the_candidate_is_a_failure(clone):
     [
         "import socket; socket.create_connection(('127.0.0.1', 9))",
         "import subprocess; subprocess.run(['true'])",
-        "import sqlite3; sqlite3.connect('/tmp/factory-bench-outside.db')",
-        "open('/tmp/factory-bench-outside.txt', 'w')",
-        "import os; os.mkdir('/tmp/factory-bench-outside')",
+        "import socket; socket.gethostbyname('localhost')",
+        "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)",
+        "import multiprocessing as m; m.get_context('spawn').Process(target=print).start()",
+        "import sqlite3; sqlite3.connect('OUT/new.db')",
+        "import sqlite3; sqlite3.connect('file:OUT/queue.db', uri=True)",
+        "import sqlite3; sqlite3.connect('file://OUT/queue.db?mode=ro', uri=True)",
+        "import sqlite3; sqlite3.connect('in.db').execute(\"ATTACH 'OUT/queue.db' AS q\")",
+        "open('OUT/new.txt', 'w')",
+        "import os; os.mkdir('OUT/new')",
+        "import os; open('in', 'w').close(); os.replace('in', 'OUT/new')",
+        "import os; os.replace('OUT/queue.db', 'in')",
+        "import shutil; open('in', 'w').close(); shutil.move('in', 'OUT/new')",
+        "import shutil; shutil.rmtree('OUT')",
+        "import os; open('in', 'w').close(); os.link('in', 'OUT/new')",
+        "import os; os.symlink('in', 'OUT/new')",
+        "import os; os.truncate('OUT/queue.db', 0)",
+        "import os; os.chmod('OUT/queue.db', 0)",
+        "import os; os.utime('OUT/queue.db', (0, 0))",
     ],
 )
 def test_rules_cannot_leave_the_sandbox_even_when_they_hide_it(tmp_path, action):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    queue = outside / "queue.db"
+    with closing(sqlite3.connect(queue)) as db, db:
+        db.execute("CREATE TABLE tasks (id)")
+    before = queue.read_bytes(), queue.stat().st_mtime_ns, queue.stat().st_mode
+    action = action.replace("OUT", str(outside))
     probe = tmp_path / "probe.py"
     probe.write_text(
         "def observe(data):\n"
@@ -158,7 +182,23 @@ def test_rules_cannot_leave_the_sandbox_even_when_they_hide_it(tmp_path, action)
     )
     result = _probe(BENCH, probe, ROOT, [{"id": "x", "input": {}}], False)
     assert "denied" in result["x"]["error"]
-    assert not list(Path("/tmp").glob("factory-bench-outside*"))
+    assert list(outside.iterdir()) == [queue]
+    assert (queue.read_bytes(), queue.stat().st_mtime_ns, queue.stat().st_mode) == before
+
+
+def test_rules_can_use_files_and_a_queue_inside_the_sandbox(tmp_path):
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import os, shutil\n"
+        "from pathlib import Path\n"
+        "def observe(data):\n"
+        "    from compass_factory.adapters.sqlite_store import SqliteTaskStore\n"
+        "    os.mkdir('a'); open('a/f', 'w').close(); os.replace('a/f', 'g'); shutil.rmtree('a')\n"
+        "    store = SqliteTaskStore(Path('q.db').absolute()); store.initialize()\n"
+        "    return str(store.delivery_records())\n"
+    )
+    result = _probe(BENCH, probe, ROOT, [{"id": "x", "input": {}}], False)
+    assert result["x"] == {"observed": "[]"}
 
 
 def test_probe_gets_no_credentials_and_never_the_expected_result(tmp_path, monkeypatch):
@@ -200,6 +240,54 @@ def test_verdict_separates_misses_wrong_blocks_and_doubt():
     assert judged({"bad": {}})["status"] == "inconclusive"
 
 
+def test_broken_check_is_never_a_pass_even_when_pending_or_only_in_the_base():
+    healthy = {"bad": {"observed": "stop"}, "good": {"observed": "go"}}
+    fault = {"bad": {"observed": "stop"}, "good": {"observed": "stop"}}
+    checks = [
+        dict(id="bad", kind="defect", expected="stop", pending="later"),
+        dict(id="good", kind="valid", expected="go"),
+    ]
+    case = dict(id="case", title="Case", checks=checks)
+    for broken in ({"error": "boom"}, {"error": "denied subprocess.Popen"}, {}):
+        for before in ({"observed": "go"}, {"observed": "stop"}):
+            result = judge_case(case, {**healthy, "bad": before}, {**healthy, "bad": broken}, fault)
+            assert result["status"] == "inconclusive"
+        result = judge_case(case, {**healthy, "bad": broken}, healthy, fault)
+        assert (result["status"], result["baseline_inconclusive"]) == ("inconclusive", 1)
+    # A rule that the base did not have yet is a legitimate difference.
+    result = judge_case(case, {**healthy, "bad": {"absent": True}}, healthy, fault)
+    assert result["status"] == "pass"
+
+
+@pytest.mark.parametrize("broken", ["candidate", "baseline"])
+def test_rule_that_crashes_never_ends_in_success(clone, broken):
+    path = clone / "src" / "compass_factory" / "core" / "risk_gate.py"
+    text = path.read_text(encoding="utf-8")
+    start = '    """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""\n'
+    assert start in text
+    crash = "    if any(p.endswith('.sql') for p in changed_files):\n        open('missing')\n"
+    path.write_text(text.replace(start, start + crash), encoding="utf-8")
+    sides = {"candidate": ROOT, "baseline": ROOT, broken: clone}
+    args = ["bench", "--repo", str(ROOT), "--json"]
+    args += ["--candidate", str(sides["candidate"]), "--baseline", str(sides["baseline"])]
+    results = [CliRunner().invoke(app, args) for _ in range(2)]
+    assert [result.exit_code for result in results] == [2, 2]
+    first, second = (json.loads(result.stdout) for result in results)
+    assert first["digest"] == second["digest"]
+
+
+def test_digest_covers_the_inputs():
+    case = load("quota-hard-vs-transient")
+    results = {check["id"]: {"observed": check["expected"]} for check in case["checks"]}
+    history = dict(changes=1, baseline=None, candidate=dict(inconclusive=0))
+    digests = set()
+    for text in ("one", "two"):
+        case["checks"][0]["input"]["stderr"] = text
+        judged_case = judge_case(dict(case, id="quota"), results, results, {})
+        digests.add(build_report([judged_case], history)["digest"])
+    assert len(digests) == 2
+
+
 def test_pending_never_hides_a_regression():
     assert judged({"bad": {"observed": "go"}}, pending="later")["status"] == "fail"
 
@@ -234,6 +322,40 @@ def test_unknown_baseline_or_missing_cases_is_not_a_verdict(clone, tmp_path):
         assert result.exit_code == 2 and "Error" in result.output
     with pytest.raises(BenchError):
         run_bench(ROOT, baseline="--output=/tmp/x")
+
+
+def _edit(path: Path, change) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda bench: (bench / "cases/queue-dependencies/case.json").unlink(),
+        lambda bench: (bench / "history/diffs.json").unlink(),
+        lambda bench: (bench / "history/diffs.json").write_text("[]"),
+        lambda bench: _edit(bench / "history/diffs.json", lambda d: d["changes"].clear()),
+        lambda bench: _edit(bench / "history/diffs.json", lambda d: d.pop("changes")),
+        lambda bench: _edit(
+            bench / "cases/queue-dependencies/case.json", lambda d: d["checks"][0].update(id=[])
+        ),
+        lambda bench: _edit(
+            bench / "cases/queue-dependencies/case.json", lambda d: d["checks"][0].update(kind=[])
+        ),
+    ],
+)
+def test_damaged_bench_is_a_preparation_error(clone, damage):
+    damage(clone / "evals" / "factory-bench")
+    result = CliRunner().invoke(app, ["bench", "--repo", str(clone)])
+    assert result.exit_code == 2 and "Error" in result.output
+
+
+def test_missing_git_is_a_preparation_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(BenchError, match="Git"):
+        run_bench(ROOT)
 
 
 def test_history_is_described_and_never_used_as_truth(report):

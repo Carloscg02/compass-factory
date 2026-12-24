@@ -283,6 +283,13 @@
       },
       "expected": "sin aprobar tras 2 construcciones",
       "frozen": "sin aprobar tras 2 construcciones"
+    },
+    {
+      "id": "mismo-check-fallido",
+      "kind": "defect",
+      "input": {"limit": 4, "reviews": [{"review": "checks", "failed": "suite"}, {"review": "checks", "failed": "suite"}, {"review": "checks", "failed": "suite"}]},
+      "expected": "pausa tras 2 construcciones: no_progress",
+      "frozen": "sin freno tras 3 construcciones"
     }
   ]
 }

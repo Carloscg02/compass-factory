@@ -3,12 +3,17 @@
 import json
 import os
 import runpy
+import sqlite3
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-NETWORK = ("socket.connect", "socket.bind", "socket.sendto", "socket.getaddrinfo")
 PROCESS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.fork", "pty.spawn")
-CHANGES = ("os.mkdir", "os.remove", "os.rename", "os.rmdir", "sqlite3.connect")
+CHANGES = (
+    "os.mkdir", "os.remove", "os.rmdir", "os.truncate", "os.chmod", "os.chown", "os.utime",
+    "os.setxattr", "os.removexattr", "shutil.rmtree", "sqlite3.connect",
+)
+TWO_PATHS = ("os.rename", "os.link", "os.symlink")  # os.replace and shutil.move raise os.rename
 WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
@@ -22,11 +27,31 @@ def main() -> None:
     def inside(path) -> bool:
         if isinstance(path, int) or path in ("", ":memory:", os.devnull):
             return True
-        return os.path.realpath(os.fsdecode(path)).startswith(sandbox)
+        path = os.fsdecode(path)
+        if path.startswith("file:"):  # The queue itself opens SQLite with this kind of address.
+            path = unquote(urlsplit(path).path)
+            if path in ("", ":memory:"):
+                return True
+        return (os.path.realpath(path) + os.sep).startswith(sandbox)
+
+    def no_attach(action, *_) -> int:
+        if action != sqlite3.SQLITE_ATTACH:
+            return sqlite3.SQLITE_OK
+        denied.append("sqlite3 ATTACH")
+        return sqlite3.SQLITE_DENY
+
+    connect = sqlite3.connect
+
+    def connect_without_attach(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_authorizer(no_attach)
+        return connection
 
     def guard(event, args) -> None:
-        blocked = event in NETWORK or event in PROCESS
+        blocked = event in PROCESS or event.startswith("socket.") and event != "socket.gethostname"
+        blocked |= event == "import" and args[0].startswith("multiprocessing.popen_")
         blocked |= event in CHANGES and not inside(args[0])
+        blocked |= event in TWO_PATHS and not (inside(args[0]) and inside(args[1]))
         blocked |= event == "open" and bool(args[2] & WRITE) and not inside(args[0])
         if blocked:
             denied.append(event)
@@ -36,6 +61,7 @@ def main() -> None:
     probe = runpy.run_path(str(probe_path))
     if fault == "fault":
         probe["break_rule"](source)
+    sqlite3.connect = connect_without_attach  # Attaching a database raises no audit event.
     sys.addaudithook(guard)
 
     results = {}
@@ -51,7 +77,7 @@ def main() -> None:
             known = (exc.name or "").startswith("compass_factory")
             result = {"absent": True} if known else {"error": type(exc).__name__}
         except Exception as exc:
-            result = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+            result = {"error": type(exc).__name__, "detail": str(exc)[:300]}
         # Rules may swallow the exception, so a denied action always invalidates the check.
         results[check["id"]] = {"error": f"denied {denied[0]}"} if denied else result
 
