@@ -16,6 +16,7 @@ from typing import Annotated, Any
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from compass_factory import __version__
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
@@ -577,6 +578,14 @@ def evals_report_command(
             f" · in {usage['input_tokens']} · cache {usage['cached_tokens']}"
             f" · out {usage['output_tokens']} · {usage['duration_sec']:.1f}s"
             f" · {usage['cost_kind']} · quota {usage['quota']}"
+        )
+    for order in delivery["orders"]:
+        cost = order["totals"]["known_cost_usd"]
+        typer.echo(
+            f"Encargo {order['origin']} · {len(order['parts'])} partes · {order['useful']} útiles"
+            f" · {order['totals']['calls']} llamadas · riesgo {order['risk'] or 'sin evaluar'}"
+            f" · USD {cost if cost is not None else 'n/a'}"
+            f"{'' if order['cost_complete'] else ' (incompleto)'}"
         )
     for cohort in delivery["cohorts"]:
         ratio = cohort["per_delivery"]
@@ -1518,6 +1527,8 @@ def retry_command(
                 ", ".join(diag.recoverable_changes.untracked_files) or "-",
             )
             table.add_row("evidence", diag.evidence_summary)
+            if diag.order_change:
+                table.add_row("order changed", Text(diag.order_change))
             table.add_row(
                 "integrity_issues",
                 "; ".join(diag.integrity.issues) if diag.integrity.issues else "ok",

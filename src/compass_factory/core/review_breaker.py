@@ -61,7 +61,7 @@ def rejects_candidate(step: StepRunRecord, stage: PipelineStageConfig | None) ->
     return step.role is not None and step.exit_code == 0 and not step.error
 
 
-def _is_build_stage(stage: PipelineStageConfig | None) -> bool:
+def is_build_stage(stage: PipelineStageConfig | None) -> bool:
     return (
         stage is not None
         and stage.kind == StageKind.AGENT
@@ -72,7 +72,7 @@ def _is_build_stage(stage: PipelineStageConfig | None) -> bool:
 
 
 def _builds(step: StepRunRecord, stage: PipelineStageConfig | None) -> bool:
-    return _is_build_stage(stage) and step.role is not None
+    return is_build_stage(stage) and step.role is not None
 
 
 def _rejections(
@@ -261,7 +261,7 @@ def reviews_block_merge(
         if not runs or steps[runs[-1]].status not in _ACCEPTED:
             return True
         earlier = {item.id: item for item in enabled[:position]}
-        builders = [i for i, item in enumerate(enabled[:position]) if _is_build_stage(item)]
+        builders = [i for i, item in enumerate(enabled[:position]) if is_build_stage(item)]
         rebuilding = {item.id for item in enabled[: builders[-1] + 1]} if builders else set()
         for step in steps[runs[-1] + 1 :]:
             # A build that was ordered counts even if its worker died before recording it.
@@ -281,5 +281,5 @@ def resumable_stages(stages: Sequence[PipelineStageConfig], rejecting: str) -> s
     if rejecting in order:
         return set(order[: order.index(rejecting) + 1])
     # The workflow changed after the pause. Building again passes through whatever review is left.
-    builder = next((i for i, stage in enumerate(enabled) if _is_build_stage(stage)), -1)
+    builder = next((i for i, stage in enumerate(enabled) if is_build_stage(stage)), -1)
     return set(order[: builder + 1])

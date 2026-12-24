@@ -1013,6 +1013,7 @@ _NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
         "worker_recovery",
         "budget_breaker",
         "review_breaker",
+        "order_contract",
     }
 )
 _AUXILIARY_STEP_RUNNERS: frozenset[str] = _NON_EXEC_STEP_RUNNERS | frozenset(
@@ -1149,6 +1150,23 @@ def explain_risk_rule(rule: str) -> ExplainedRiskRule:
                 "Incluye un criterio esencial de verificación manual que impide el "
                 "merge automático."
             ),
+        )
+
+    if raw == "contract:assisted":
+        return ExplainedRiskRule(
+            code=raw,
+            label="Trabajo asistido",
+            explanation=(
+                "El encargo no tiene un contrato completo, así que no se fusiona sin tu aprobación."
+            ),
+        )
+
+    if raw.startswith("contract:outside-scope:"):
+        path = raw.removeprefix("contract:outside-scope:")
+        return ExplainedRiskRule(
+            code=raw,
+            label="Fuera de las superficies permitidas",
+            explanation=f"Modifica {path}, que no está entre las superficies acordadas.",
         )
 
     if raw == "criteria:validation-issues":

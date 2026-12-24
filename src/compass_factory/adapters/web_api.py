@@ -862,6 +862,7 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         "artifacts": artifact_items,
         "evidence_stale": stale,
         "retry_diagnostics": retry_diagnostics,
+        "order_change": ctx.orchestrator.order_change(task),
         "approval_summary": approval_summary,
         "merge_governance": (
             serialized["verification_evidence"].get("merge_governance")
@@ -921,9 +922,24 @@ def _build_backlog_detail_payload(
                 linked_task_diagnostics = _to_jsonable(diag)
         except Exception:
             linked_task_diagnostics = None
+    contract = None
+    if (
+        ctx is not None
+        and item.kind == BacklogItemKind.FEATURE
+        and item.status in {BacklogItemStatus.OPEN, BacklogItemStatus.IN_DISCOVERY}
+    ):
+        preview = backlog_service.preview_contract(
+            item, _resolve_repo_config(ctx, Path(item.repo_path))
+        )
+        contract = {
+            "confirmed": preview.confirmed,
+            "gaps": list(preview.gaps),
+            "open_decisions": list(preview.open_decisions),
+        }
     return {
         "item": serialized,
         "children": children,
+        "contract": contract,
         "linked_task_diagnostics": linked_task_diagnostics,
     }
 

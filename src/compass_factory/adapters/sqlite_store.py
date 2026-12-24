@@ -89,7 +89,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     base_ref TEXT,
     parked_at TEXT,
     parked_reason TEXT,
-    retry_state_json TEXT
+    retry_state_json TEXT,
+    contract_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -303,6 +304,11 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
         retry_state_json=(
             str(row["retry_state_json"])
             if "retry_state_json" in row.keys() and row["retry_state_json"] is not None
+            else None
+        ),
+        contract_json=(
+            str(row["contract_json"])
+            if "contract_json" in row.keys() and row["contract_json"] is not None
             else None
         ),
     )
@@ -547,6 +553,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 conn.execute("ALTER TABLE tasks ADD COLUMN parked_reason TEXT;")
             if "retry_state_json" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN retry_state_json TEXT;")
+            if "contract_json" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN contract_json TEXT;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_depends_on ON tasks (depends_on_task_id);"
             )
@@ -694,6 +702,7 @@ class SqliteTaskStore(SqliteBudgetMixin):
         origin_item: BacklogItemRecord | None = None,
         origin_session: DiscoverySessionRecord | None = None,
         allow_confirmed_reuse: bool = True,
+        contract_json: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         if source_issue_number is not None and (
@@ -885,8 +894,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         context_brief, pause_after_spec, depends_on_task_id,
                         workflow_name, model_preset, role_overrides_json,
                         source_issue_number, source_issue_url,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        created_at, updated_at, contract_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         task_id,
@@ -904,6 +913,7 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         normalized_issue_url,
                         now,
                         now,
+                        contract_json,
                     ),
                 )
             except sqlite3.IntegrityError as exc:

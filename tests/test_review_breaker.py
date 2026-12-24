@@ -65,6 +65,18 @@ def rejected(*findings: dict, fixed: dict[str, int] | None = None) -> str:
     return f"AUDIT_V1: {json.dumps(body)}\nVERDICT: REQUEST_CHANGES"
 
 
+AGREED = """**Resultado esperado:** la aplicación guarda el valor nuevo.
+
+- Criterio (CA-1): el valor guardado cambia
+  Vehículo: new-seam-test (tests/test_app.py)
+  Esencial: sí
+
+**Por decidir:** ninguna
+**Superficies permitidas:** `app.py`, `src/`, `tests/`, `feature.py`, `feature.txt`,
+`test_feature.py`
+"""
+
+
 class Lab:
     """Scripted agents over a real queue, ledger and Git worktree."""
 
@@ -140,8 +152,10 @@ class Lab:
         summary = f"Command `{name}` failed (exit_code={code}):\nboom" if code else None
         return StageCheckReport(not code, (item,), summary)
 
-    def start(self, title: str = "encargo"):
-        self.task_id = self.orch.enqueue_task(self.repo, title, self.cfg).task_id
+    def start(self, title: str = "encargo", brief: str | None = None):
+        self.task_id = self.orch.enqueue_task(
+            self.repo, title, self.cfg, context_brief=brief
+        ).task_id
         return self.go()
 
     def go(self):
@@ -449,6 +463,8 @@ def test_pause_cannot_be_approved_nor_skip_the_rejecting_review(tmp_path):
 
 def permissive(lab: Lab, monkeypatch) -> list:
     """Allow every automatic merge except what the review history forbids."""
+    start = lab.start
+    lab.start = lambda: start(brief=AGREED)
     lab.cfg = replace(
         lab.cfg, risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=True)
     )

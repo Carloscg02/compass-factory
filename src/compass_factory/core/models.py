@@ -913,6 +913,7 @@ class TaskRecord:
     parked_at: str | None = None
     parked_reason: str | None = None
     retry_state_json: str | None = None
+    contract_json: str | None = None
 
 
 class FailureCause(StrEnum):
@@ -1015,6 +1016,7 @@ class TaskRetryDiagnostics:
     current_role_overrides: dict[str, RoleRoutingConfig] = field(default_factory=dict)
     retry_history: tuple[dict[str, object], ...] = ()
     pause: dict[str, object] | None = None
+    order_change: str | None = None
 
 
 class _UnsetType:

@@ -443,6 +443,8 @@ export interface TaskDetailResponse {
   call_budget?: CallBudget | null;
   backlog_item_id?: string | null;
   evidence_stale?: boolean;
+  /** Difference between the frozen order and its item today. */
+  order_change?: string | null;
   task: TaskRecord;
   step_runs: StepRunRecord[];
   verification_evidence: VerificationEvidence | null;
@@ -617,6 +619,14 @@ export interface BacklogDetailResponse {
   item: BacklogItem;
   children: BacklogItem[];
   linked_task_diagnostics?: TaskRetryDiagnostics | null;
+  /** What launching it now would freeze. Absent when it cannot be launched. */
+  contract?: OrderContract | null;
+}
+
+export interface OrderContract {
+  confirmed: boolean;
+  gaps: string[];
+  open_decisions: string[];
 }
 
 export interface CreateBacklogItemBody {

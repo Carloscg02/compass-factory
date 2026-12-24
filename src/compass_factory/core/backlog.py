@@ -14,6 +14,14 @@ from compass_factory.core.backlog_markdown import (
     render_backlog_markdown,
     slugify_source_key,
 )
+from compass_factory.core.contract import (
+    TaskContract,
+    contract_for_order,
+    order_text,
+    uncovered_criteria,
+    with_origin,
+)
+from compass_factory.core.criteria import active_acceptance_scenarios
 from compass_factory.core.discovery import (
     _PHASE_SPLIT_INSTRUCTIONS,
     compose_discovery_task_brief,
@@ -549,6 +557,22 @@ class BacklogService:
         )
         return updated, task
 
+    def preview_contract(self, item: BacklogItemRecord, config: FactoryConfig) -> TaskContract:
+        """Contract that launching this item now would freeze."""
+        session = None
+        if item.discovery_session_id and self._discovery is not None:
+            session = self._discovery.get_session(item.discovery_session_id)
+        if session is not None and session.status != DiscoveryStatus.ACTIVE:
+            session = None
+        return contract_for_order(
+            item.title,
+            None,
+            config,
+            item=item,
+            session=session,
+            invariants=tuple(s.id for s in active_acceptance_scenarios(config.acceptance)),
+        )
+
     def get_linked_discovery_status(self, session_id: str | None) -> DiscoveryStatus | None:
         """Return the current DiscoveryStatus for a linked session_id, if present."""
         if not session_id:
@@ -765,17 +789,35 @@ class BacklogService:
 
         phase = self.get_item(target_phase_id)
         if phase.kind != BacklogItemKind.PHASE:
-            raise ValueError(
-                f"Target item '{phase.item_id}' must have kind 'phase', got '{phase.kind.value}'."
+            if phase.item_id != session.backlog_item_id:
+                raise ValueError(
+                    f"Target item '{phase.item_id}' must have kind 'phase', "
+                    f"got '{phase.kind.value}'."
+                )
+            if phase.status not in {BacklogItemStatus.OPEN, BacklogItemStatus.IN_DISCOVERY}:
+                raise InvalidStateTransitionError(
+                    f"Cannot split backlog item '{phase.item_id}' in status {phase.status.value}."
+                )
+            missing = uncovered_criteria(
+                order_text(phase), [f"{p.summary}\n\n{p.details_md}" for p in resolved_proposals]
             )
+            if missing:
+                raise ValueError(
+                    "La división deja sin cubrir criterios esenciales de la ficha: "
+                    + ", ".join(missing)
+                )
         if phase.repo_alias != session.repo_alias:
             raise ValueError(
                 f"Target phase repo '{phase.repo_alias}' does not match session repo "
                 f"'{session.repo_alias}'."
             )
 
+        # Parts of a single feature are its siblings. The hierarchy has one level.
+        is_phase = phase.kind == BacklogItemKind.PHASE
+        parent_id = phase.item_id if is_phase else phase.parent_id
         existing_children = self._store.list_backlog_items(
-            parent_id=phase.item_id,
+            parent_id=parent_id,
+            repo_alias=phase.repo_alias,
             include_archived=True,
         )
         next_pos = max((child.position for child in existing_children), default=-1) + 1
@@ -787,14 +829,16 @@ class BacklogService:
                 repo_path=Path(phase.repo_path),
                 title=proposal.title,
                 kind=BacklogItemKind.FEATURE,
-                parent_id=phase.item_id,
+                parent_id=parent_id,
                 summary=proposal.summary,
-                details_md=proposal.details_md,
+                details_md=with_origin(proposal.details_md, phase),
                 priority=proposal.priority,
                 position=next_pos + offset,
             )
             created_children.append(child)
 
+        if not is_phase:
+            phase = self.update_item(phase.item_id, status=BacklogItemStatus.ARCHIVED)
         return phase, tuple(created_children)
 
     def _resolve_repo_markdown_path(

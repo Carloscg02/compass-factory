@@ -12,6 +12,7 @@ _NON_CALL_RUNNERS = frozenset(
         "worker_recovery",
         "budget_breaker",
         "review_breaker",
+        "order_contract",
         "rdd_gate",
         "risk_gate",
         "semantic_decision_gate",

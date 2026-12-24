@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from rich.text import Text
+from test_review_breaker import AGREED
 from typer.testing import CliRunner
 
 from compass_factory.adapters.config_loader import (
@@ -2059,7 +2060,7 @@ def test_ca1_ca4_diff_inspection_failure_blocks_auto_merge(
         workflow_loader=FileWorkflowLoader(),
         pr_delivery=pr,
     )
-    task = orch.enqueue_task(repo, "Low risk retry", cfg)
+    task = orch.enqueue_task(repo, "Low risk retry", cfg, context_brief=AGREED)
     failed = orch.run_task(task.task_id, repo, cfg, auto_commit=True)
     assert failed.status is TaskStatus.FAILED
     assert pr.calls[-1]["auto_merge"] is True

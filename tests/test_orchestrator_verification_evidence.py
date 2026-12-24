@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from test_review_breaker import AGREED
 from typer.testing import CliRunner
 
 from compass_factory.adapters.git_worktree import GitWorktreeManager
@@ -459,7 +460,9 @@ def test_clean_tdd_addition_auto_merges_with_pr_evidence_and_resumes_evidence_ac
         pr_delivery=pr_delivery,
     )
 
-    task = orch.enqueue_task(repo, "Clean feature", cfg, task_id="task-clean-1")
+    task = orch.enqueue_task(
+        repo, "Clean feature", cfg, task_id="task-clean-1", context_brief=AGREED
+    )
     paused = orch.run_task(task.task_id, repo, cfg)
     assert paused.status == TaskStatus.PAUSED_COOLDOWN
 

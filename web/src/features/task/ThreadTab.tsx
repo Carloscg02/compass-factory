@@ -211,6 +211,19 @@ export function ThreadTab() {
           </div>
         )}
 
+        {detail.order_change && (
+          <Section id="thread-order-change" title="La ficha ha cambiado" tone="attention">
+            <div className="flex flex-col gap-2 border-b border-border-subtle px-4 py-3 lg:px-6">
+              <p className="text-dense text-text-secondary">
+                La tarea sigue con el texto que se congeló al encolarla.
+              </p>
+              <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-control border border-border-strong bg-surface-subtle p-3 font-mono text-mono text-text-primary">
+                {detail.order_change}
+              </pre>
+            </div>
+          </Section>
+        )}
+
         {task.context_brief && (
           <Section id="thread-context" title="Contexto">
             <div className="border-b border-border-subtle px-4 py-3 text-dense text-text-secondary whitespace-pre-wrap lg:px-6">

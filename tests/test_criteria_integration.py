@@ -338,7 +338,9 @@ def test_sdd_pipeline_refines_propagates_and_checks_auto_merge(tmp_path: Path) -
         config,
         context_brief=(
             "Title: Refinar criterios\n"
+            "**Resultado esperado:** el cálculo se repite igual\n"
             "- [CA-1] Cálculo determinista | vehículo: manual-only | esencial: sí\n"
+            "**Superficies permitidas:** `app.py`\n"
         ),
     )
     final = orchestrator.run_task(task.task_id, repo, config, auto_commit=True)

@@ -147,7 +147,7 @@ Contar por encargo los ciclos completos de construcción, checks y auditoría au
 - Conservar worktree, base, revisión, gasto e informe. Ofrecer continuar con tope, dividir, cambiar modelo, aparcar o rescatar. Registrar una sola decisión y reanudar una vez. Una pausa jamás autoriza una fusión.
 - Reproducir sin inferencia la secuencia de 3.2 con cinco construcciones, dos checks fallidos y tres auditorías rechazadas. Verificar dónde se habría parado y qué llamadas se evitan, sin imputar un ahorro monetario ficticio. Incluir caso que converge a la primera corrección.
 
-### [P0] 3.3 · Cerrar alcance y decisiones en Discovery [OPEN]
+### [P0] 3.3 · Cerrar alcance y decisiones en Discovery [DONE]
 <!-- key: discovery-contrato-autonomia -->
 **Requiere** 3.2a y 3.2c. **Entrada** `core/discovery.py`, `core/backlog.py`, `core/criteria.py` y `tests/test_backlog_discovery_integration.py`.
 

@@ -51,6 +51,7 @@ _NON_EXEC_RUNNERS: frozenset[str] = frozenset(
         "worker_recovery",
         "budget_breaker",
         "review_breaker",
+        "order_contract",
     }
 )
 
@@ -518,6 +519,7 @@ def build_retry_diagnostics(
     dependency_met: bool,
     dependency_error: str | None = None,
     pause: dict[str, object] | None = None,
+    order_change: str | None = None,
 ) -> TaskRetryDiagnostics:
     """Assemble deterministic TaskRetryDiagnostics from store, config, and Git inspection."""
     cause = classify_failure_cause(task, step_runs, stages)
@@ -627,4 +629,5 @@ def build_retry_diagnostics(
         current_role_overrides=deserialize_role_overrides(task.role_overrides_json),
         retry_history=retry_history,
         pause=pause,
+        order_change=order_change,
     )

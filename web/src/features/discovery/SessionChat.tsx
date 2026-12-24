@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
 import { ApiError } from "@/api/client";
-import type { MetaResponse } from "@/api/types";
+import type { BacklogItem, MetaResponse } from "@/api/types";
 import { formatCostUsd, formatRelativeTime, useNowMs } from "@/features/attention/time";
 import { useBacklogItems } from "@/hooks/useBacklog";
 import {
@@ -49,7 +49,7 @@ export function SessionChat({
   const [excludedSplitIdx, setExcludedSplitIdx] = useState<Set<number>>(() => new Set());
   const [selectedPhaseId, setSelectedPhaseId] = useState("");
   const [splitError, setSplitError] = useState<string | null>(null);
-  const [splitResult, setSplitResult] = useState<{ phaseId: string; count: number } | null>(null);
+  const [splitResult, setSplitResult] = useState<{ phase: BacklogItem; count: number } | null>(null);
   const [briefOpen, setBriefOpen] = useState(true);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
@@ -125,7 +125,7 @@ export function SessionChat({
         phase_item_id: phaseItemId || undefined,
         proposals,
       });
-      setSplitResult({ phaseId: res.phase.item_id, count: res.items.length });
+      setSplitResult({ phase: res.phase, count: res.items.length });
     } catch (err) {
       setSplitError(errorMessage(err));
     }
@@ -309,6 +309,12 @@ export function SessionChat({
                     />
                   )}
 
+                  {session.backlog_item_kind === "feature" && !splitResult && (
+                    <p className="text-meta text-text-secondary">
+                      Las partes sustituyen a la ficha original, que queda archivada.
+                    </p>
+                  )}
+
                   {splitError && (
                     <p role="alert" className="text-meta text-signal-fail">
                       {splitError}
@@ -319,13 +325,14 @@ export function SessionChat({
                     <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-text-secondary">
                       <span className="num">
                         {splitResult.count} specs creadas en Backlog.
+                        {splitResult.phase.kind === "feature" && " La ficha original queda archivada."}
                       </span>
                       <ButtonLink
                         variant="secondary"
                         size="sm"
-                        to={`/backlog/${encodeURIComponent(splitResult.phaseId)}`}
+                        to={`/backlog/${encodeURIComponent(splitResult.phase.item_id)}`}
                       >
-                        Ver fase en Backlog
+                        {splitResult.phase.kind === "feature" ? "Ver ficha original" : "Ver fase en Backlog"}
                       </ButtonLink>
                     </div>
                   )}

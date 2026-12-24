@@ -1004,6 +1004,11 @@ class TelegramBotService:
                     "--max-corrections 2"
                 )
                 lines.extend(f"· {o['label']}: {o['description']}" for o in diag.pause["options"])
+            if diag.order_change:
+                lines.append(
+                    "La ficha cambió después de encolar. El reintento usa el texto congelado:\n"
+                    + diag.order_change[:800]
+                )
             if diag.integrity.issues:
                 lines.append(f"⚠️ Integridad: {'; '.join(diag.integrity.issues)}")
             stage_buttons = tuple(

@@ -1,6 +1,6 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
-import type { BacklogItem, MetaResponse, RoleRouting } from "@/api/types";
+import type { BacklogItem, MetaResponse, OrderContract, RoleRouting } from "@/api/types";
 import { LaunchConfigFields } from "@/features/discovery/LaunchConfigFields";
 import { useLaunchBacklogItem } from "@/hooks/useBacklog";
 import { useTasks } from "@/hooks/useTasks";
@@ -8,6 +8,7 @@ import { Button } from "@/ui/Button";
 import { SelectField } from "@/ui/Field";
 import { Sheet } from "@/ui/Sheet";
 import { errorMessage } from "@/ui/States";
+import { SignalLabel } from "@/ui/Status";
 
 function findPreviousSiblingTaskId(item: BacklogItem, siblings: BacklogItem[]): string {
   if (!item.parent_id || siblings.length === 0) return "";
@@ -23,12 +24,53 @@ function findPreviousSiblingTaskId(item: BacklogItem, siblings: BacklogItem[]): 
   return "";
 }
 
+function ContractSummary({ contract }: { contract: OrderContract }) {
+  return (
+    <section
+      aria-label="Contrato del encargo"
+      className="flex flex-col gap-2 border-b border-border-subtle pb-3 text-meta text-text-secondary"
+    >
+      <SignalLabel tone={contract.confirmed ? "pass" : "attention"}>
+        {contract.confirmed ? "Contrato completo" : "Trabajo asistido"}
+      </SignalLabel>
+      {contract.confirmed ? (
+        <p>Lo acordado queda congelado al lanzar.</p>
+      ) : (
+        <>
+          <p>Puedes lanzarla. No se fusionará sin tu aprobación.</p>
+          <ul className="list-disc pl-4">
+            {contract.gaps.map((gap) => (
+              <li key={gap} className="break-words">
+                {gap}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {contract.open_decisions.length > 0 && (
+        <>
+          <p>Se detendrá antes de implementar para que decidas:</p>
+          <ul className="list-disc pl-4">
+            {contract.open_decisions.map((decision) => (
+              <li key={decision} className="break-words">
+                {decision}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
 function BacklogLaunchForm({
   item,
   siblings,
   meta,
+  contract,
   onClose,
 }: {
+  contract?: OrderContract | null;
   item: BacklogItem;
   siblings: BacklogItem[];
   meta?: MetaResponse;
@@ -107,6 +149,7 @@ function BacklogLaunchForm({
   return (
     <>
       <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4 px-4 py-4 lg:px-6">
+        {contract && <ContractSummary contract={contract} />}
         <LaunchConfigFields
           meta={meta}
           workflowName={workflowName}
@@ -160,7 +203,9 @@ export function BacklogLaunchSheet({
   item,
   siblings,
   meta,
+  contract,
 }: {
+  contract?: OrderContract | null;
   open: boolean;
   onClose: () => void;
   item: BacklogItem;
@@ -180,6 +225,7 @@ export function BacklogLaunchSheet({
           item={item}
           siblings={siblings}
           meta={meta}
+          contract={contract}
           onClose={onClose}
         />
       )}

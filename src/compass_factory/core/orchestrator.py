@@ -30,6 +30,19 @@ from compass_factory.core.base_red import (
     select_candidate_test_files,
 )
 from compass_factory.core.call_budget import BudgetStop, calls_left, run_budgeted
+from compass_factory.core.contract import (
+    ASKED,
+    awaits_open_decisions,
+    contract_for_order,
+    contract_rules,
+    describe_change,
+    format_contract,
+    format_open_decisions,
+    load_contract,
+    protect_criteria,
+    serialize_contract,
+)
+from compass_factory.core.contract import RUNNER as CONTRACT_RUNNER
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
     audit_criteria_command_coverage,
@@ -133,6 +146,7 @@ from compass_factory.core.review_breaker import (
     evaluate,
     explain_stop,
     format_stop,
+    is_build_stage,
     is_infrastructure_exit,
     is_new_rejection,
     is_review_stage,
@@ -191,6 +205,7 @@ _NON_AGENT_STEP_RUNNERS: frozenset[str] = frozenset(
         "worker_recovery",
         "budget_breaker",
         "review_breaker",
+        "order_contract",
     }
 )
 
@@ -1034,6 +1049,17 @@ class SddPipelineOrchestrator:
             serialized_overrides = None
         normalized_preset = model_preset.strip() if model_preset is not None else None
         resolved_id = task_id or f"task-{uuid.uuid4().hex[:10]}"
+        contract = contract_for_order(
+            title,
+            context_brief,
+            effective_config,
+            item=origin_item,
+            session=origin_session,
+            from_issue=source_issue_number is not None,
+            invariants=tuple(
+                s.id for s in active_acceptance_scenarios(effective_config.acceptance)
+            ),
+        )
         return self._store.create_task(
             task_id=resolved_id,
             repo_path=str(repo_path.resolve()),
@@ -1047,6 +1073,7 @@ class SddPipelineOrchestrator:
             role_overrides_json=serialized_overrides,
             source_issue_number=source_issue_number,
             source_issue_url=source_issue_url,
+            contract_json=serialize_contract(contract),
             **(
                 {
                     "origin_item": origin_item,
@@ -1956,6 +1983,18 @@ class SddPipelineOrchestrator:
                 if task.status == TaskStatus.FAILED
                 else None
             ),
+            order_change=self.order_change(task),
+        )
+
+    def order_change(self, task: TaskRecord) -> str | None:
+        """What the linked item says now that the frozen order does not."""
+        contract = load_contract(task.contract_json)
+        find_item = getattr(self._store, "find_backlog_item_for_task", None)
+        if contract is None or not callable(find_item):
+            return None
+        item_id = find_item(task)
+        return describe_change(
+            contract, self._store.get_backlog_item(item_id) if item_id is not None else None
         )
 
     def retry_task(
@@ -2505,6 +2544,9 @@ class SddPipelineOrchestrator:
                 and not (ev.criteria is not None and ev.criteria.auto_merge_veto_reason)
                 and gov_eval.auto_merge_allowed
                 and not reviews_block_merge(self._store.list_step_runs(task.task_id), config.stages)
+                and not contract_rules(
+                    load_contract(task.contract_json), retry_files, autonomous=True
+                )
             )
             return self._finalize_completed(
                 task.task_id,
@@ -2575,6 +2617,17 @@ class SddPipelineOrchestrator:
         while True:
             auto_merge_allowed = False
             pending_decision: HumanDecisionPrompt | None = None
+            if is_build_stage(current_stage):
+                # Retrying the build must not skip a question. Approving resumes after `current`,
+                # so the pause belongs to the stage before the build.
+                enabled = [stage for stage in stages if stage.enabled]
+                position = enabled.index(current_stage)
+                if position:
+                    asked = self._ask_open_decisions(
+                        task, enabled[position - 1], worktree_path, auto_commit
+                    )
+                    if asked is not None:
+                        return asked
             task = self._store.update_task_progress(task.task_id, current_stage=current_stage.id)
             attempt_counts[current_stage.id] += 1
             attempt = attempt_counts[current_stage.id]
@@ -2795,6 +2848,11 @@ class SddPipelineOrchestrator:
                 )
                 return awaiting
 
+            if is_decision_gate_stage(current_stage) and next_stage is not None:
+                asked = self._ask_open_decisions(task, current_stage, worktree_path, auto_commit)
+                if asked is not None:
+                    return asked
+
             should_pause = current_stage.require_approval or (
                 task.pause_after_spec and is_decision_gate_stage(current_stage)
             )
@@ -2826,6 +2884,44 @@ class SddPipelineOrchestrator:
                     auto_merge=auto_merge_allowed,
                 )
             current_stage = next_stage
+
+    def _ask_open_decisions(
+        self,
+        task: TaskRecord,
+        stage: PipelineStageConfig,
+        worktree_path: Path,
+        auto_commit: bool,
+    ) -> TaskRecord | None:
+        """Pause on `stage` while the order still has product decisions to answer."""
+        contract = load_contract(task.contract_json)
+        if contract is None or not awaits_open_decisions(
+            contract, self._store.list_step_runs(task.task_id)
+        ):
+            return None
+        if auto_commit:
+            self._worktree_manager.commit_changes(
+                worktree_path, f"factory({task.task_id}): {task.title}"
+            )
+        question = HumanDecisionPrompt(summary=format_open_decisions(contract))
+        self._store.record_step_run(
+            task.task_id,
+            StepRunInput(
+                stage_id=stage.id,
+                runner=CONTRACT_RUNNER,
+                status=ASKED,
+                summary=question.summary,
+            ),
+        )
+        awaiting = self._store.transition_task(
+            task.task_id,
+            TaskStatus.AWAITING_APPROVAL,
+            current_stage=stage.id,
+            pending_decision_json=serialize_human_decision(question),
+        )
+        self._emit_notification(
+            awaiting, "task_awaiting_approval", format_decision_for_notification(question)
+        )
+        return awaiting
 
     def _record_agent_step(
         self,
@@ -2913,16 +3009,17 @@ class SddPipelineOrchestrator:
         available_invariants: tuple[str, ...],
     ) -> CriteriaContract | None:
         fresh = self._store.get_task(task.task_id) or task
+        agreed = load_contract(fresh.contract_json)
         existing = self._load_task_evidence(fresh)
         if existing is not None and existing.criteria is not None and existing.criteria.has_content:
-            return existing.criteria
+            return protect_criteria(agreed, existing.criteria)[0]
         if fresh.context_brief and fresh.context_brief.strip():
             parsed = extract_criteria_from_context_brief(
                 fresh.context_brief,
                 available_invariants=available_invariants,
             )
             if parsed.has_content:
-                return parsed
+                return protect_criteria(agreed, parsed)[0]
         return None
 
     def _record_criteria_contract_evidence(
@@ -3227,6 +3324,11 @@ class SddPipelineOrchestrator:
                     stage_role=criteria_role,
                 )
             )
+            frozen_contract = format_contract(
+                load_contract(task.contract_json), self._store.list_step_runs(task.task_id)
+            )
+            if frozen_contract:
+                criteria_parts.append(frozen_contract)
         criteria_context = "\n\n".join(criteria_parts) if criteria_parts else None
 
         prompt = build_stage_prompt(
@@ -3470,7 +3572,21 @@ class SddPipelineOrchestrator:
                     available_invariants=available_invariant_ids,
                 )
             planner_contract = merge_criteria_contracts(output_contract, worktree_contract)
-            merged_contract = merge_criteria_contracts(existing_criteria, planner_contract)
+            merged_contract, restored = protect_criteria(
+                load_contract(task.contract_json),
+                merge_criteria_contracts(existing_criteria, planner_contract),
+            )
+            if restored:
+                self._store.record_step_run(
+                    task.task_id,
+                    StepRunInput(
+                        stage_id=stage.id,
+                        runner=CONTRACT_RUNNER,
+                        status="restored",
+                        summary="El plan rebajaba criterios acordados. Se mantienen: "
+                        + ", ".join(restored),
+                    ),
+                )
             if merged_contract.has_content:
                 command_stage_entries = tuple(
                     cmd
@@ -3792,6 +3908,11 @@ class SddPipelineOrchestrator:
             policy=config.risk_policy,
             tampering=tampering,
             criteria=active_criteria,
+            contract_rules=contract_rules(
+                load_contract(task.contract_json),
+                changed_files,
+                autonomous=config.risk_policy.auto_merge_low_risk,
+            ),
         )
         gov_eval, repo_identity = self._evaluate_task_merge_governance(
             task=task,

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_review_breaker import AGREED
 
 from compass_factory.adapters.gh_pr_delivery import PrDeliveryError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
@@ -301,7 +302,13 @@ def test_low_risk_delivery_respects_auto_merge_policy(
         auto_merge_low_risk=auto_merge_low_risk,
     )
 
-    queued = orch.enqueue_task(repo, "Safe feature", cfg, task_id=f"t-low-{auto_merge_low_risk}")
+    queued = orch.enqueue_task(
+        repo,
+        "Safe feature",
+        cfg,
+        task_id=f"t-low-{auto_merge_low_risk}",
+        context_brief=AGREED,
+    )
     completed = orch.run_task(queued.task_id, repo, cfg)
 
     assert completed.status == TaskStatus.COMPLETED
