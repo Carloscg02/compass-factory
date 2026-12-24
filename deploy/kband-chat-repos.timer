@@ -1,0 +1,9 @@
+[Unit]
+Description=Bring the repositories the kband chat reads up to date
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target

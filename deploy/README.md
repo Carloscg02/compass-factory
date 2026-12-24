@@ -45,15 +45,24 @@ El rollback revierte el programa y la web. El clon de trabajo, las tareas y los 
 
 ## Chat (opcional)
 
-El chat es un servicio aparte para que una entrega de kband no corte respuestas en curso. Sin él, kband no muestra el espacio Chat. **Ninguna entrega lo instala ni lo actualiza**: es una acción explícita del operador.
+El chat es un servicio aparte para que una entrega de kband no corte respuestas en curso. Sin él, kband no muestra el espacio Chat. **Ninguna entrega lo instala ni lo actualiza**: lo hace el operador con [chat.sh](chat.sh), que no toca el worker, la base de tareas, el proxy ni el firewall.
 
-1. Instalar `bwrap` y opencode, y crear el usuario de sistema `kbandchat`, sin acceso a los datos de `factory`.
-2. Instalar el paquete con el extra `web` en `/opt/kband-chat/venv`, legible por ese usuario.
-3. Clonar en `/var/lib/kband-chat/repos` los repositorios que podrá leer. Usar clones limpios: el agente ve todo lo que haya dentro, incluidos los archivos ignorados por Git. Mantenerlos al día es tarea del operador. Cada alias debe ser el mismo que en `web.repos` de kband.
-4. Generar un token (`openssl rand -hex 32`) y guardarlo como `COMPASS_CHAT_TOKEN` en `/etc/kband-chat.env`.
-5. Revisar e instalar [kband-chat.service](kband-chat.service).
-6. Dar a `compass-serve` el mismo `COMPASS_CHAT_TOKEN` y `COMPASS_CHAT_URL=http://127.0.0.1:8788`, y reiniciarlo.
+Copiar a `/opt/kband-chat`, todo propiedad de root: el guion, las tres unidades `kband-chat*` de esta carpeta y los binarios `bin/uv` y `bin/opencode` de la arquitectura del servidor. Si no hay `npm`, copiar también `opencode-config`: la carpeta de configuración de opencode con `@opencode-ai/plugin` ya instalado en la misma versión. Sin ella, opencode lo descarga la primera vez y puede ocupar un núcleo y más de 1 GB durante minutos.
 
-opencode descarga un paquete propio la primera vez y puede ocupar un núcleo y más de 1 GB durante minutos. El servicio lo prepara antes de arrancar si hay `npm`. Si no lo hay, avisa en el diario: copiar entonces la carpeta `opencode-config` desde un equipo con la misma versión.
+```bash
+sudo bash /opt/kband-chat/chat.sh check
+```
 
-Para retirarlo, quitar las dos variables de `compass-serve`, reiniciarlo y deshabilitar `kband-chat`. Los hilos están en `/var/lib/kband-chat/data/chat.db`.
+```bash
+sudo bash /opt/kband-chat/chat.sh install <url-de-kband> <commit> <alias>=<url-del-repositorio>
+```
+
+```bash
+sudo bash /opt/kband-chat/chat.sh on
+```
+
+- `check` solo mira. `install` deja el chat en marcha dentro del servidor sin cambiar kband. Repetirlo con otro commit lo actualiza y corta la respuesta en curso; si la versión nueva no arranca, sigue la anterior. Para actualizar también el guion o las unidades hay que copiarlos de nuevo. Si se corta la conexión, la instalación se para y se puede repetir; `Ctrl-C` espera a que acabe la descarga en curso.
+- `on` reinicia la web de kband unos segundos, no el worker. Si no arranca con el chat, o si el guion se corta, lo deshace. `off` lo oculta y lo para. Los dos usan el cerrojo de la entrega automática: esperan a la que esté en curso y ninguna empieza mientras tanto.
+- `remove` retira el servicio y conserva la cuenta y los datos de `/var/lib/kband-chat`, con los hilos. `remove --with-threads` los borra también. En los dos casos queda lo copiado en `/opt/kband-chat`.
+- **Cada alias debe ser el mismo que en `web.repos` de kband.** Las URL no admiten credenciales: el agente vería las que hubiera en el repositorio.
+- El agente ve todo lo que hay en esos clones. Un temporizador los actualiza cada 10 minutos.

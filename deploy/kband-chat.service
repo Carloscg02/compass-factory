@@ -1,15 +1,20 @@
-# Servicio de chat de kband. Ejemplo: revisar usuario y rutas antes de instalar (ver README.md).
+# Servicio de chat de kband. Lo instala chat.sh (ver README.md).
 [Unit]
 Description=kband read-only chat service
 After=network-online.target
 Wants=network-online.target
+# Una versión que no arranca no debe ocupar el procesador para siempre.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 User=kbandchat
-# COMPASS_CHAT_TOKEN, el mismo valor que recibe compass-serve. Propiedad de root, modo 0600.
+# COMPASS_CHAT_TOKEN, el mismo valor que recibe compass-serve, y los repositorios en CHAT_REPOS.
+# Propiedad de root, modo 0600.
 EnvironmentFile=/etc/kband-chat.env
-ExecStart=/opt/kband-chat/venv/bin/factory chat-serve \
-  --repo compass=/var/lib/kband-chat/repos/compass \
+Environment=PATH=/opt/kband-chat/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/kband-chat
+ExecStart=/opt/kband-chat/current/venv/bin/factory chat-serve $CHAT_REPOS \
   --data-dir /var/lib/kband-chat/data
 Restart=on-failure
 RestartSec=5

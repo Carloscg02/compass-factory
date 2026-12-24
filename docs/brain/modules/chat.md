@@ -45,4 +45,4 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - iPhone real, convivencia con una tarea de la fábrica y agentes distintos de opencode.
 
 ## Configuración
-`COMPASS_CHAT_URL` y `COMPASS_CHAT_TOKEN` en `factory serve`; `COMPASS_CHAT_TOKEN` en `factory chat-serve`. Una configuración errónea desactiva el chat con un aviso, sin impedir que arranque kband. Instalación: [`deploy/README.md`](../../../deploy/README.md).
+`COMPASS_CHAT_URL` y `COMPASS_CHAT_TOKEN` en `factory serve`; `COMPASS_CHAT_TOKEN` en `factory chat-serve`. Una configuración errónea desactiva el chat con un aviso, sin impedir que arranque kband. Instalación con [`deploy/chat.sh`](../../../deploy/README.md#chat-opcional) ([Spec 42](../../../specs/42-activar-chat-en-servidor/spec.md)), ensayada en `tests/test_chat_deploy.py`.

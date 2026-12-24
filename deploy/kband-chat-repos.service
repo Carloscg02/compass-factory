@@ -1,0 +1,18 @@
+[Unit]
+Description=Bring the repositories the kband chat reads up to date
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=kbandchat
+ExecStart=/bin/sh -c 'for repo in /var/lib/kband-chat/repos/*/; do git -C "$$repo" pull -q --ff-only || failed=1; done; exit $${failed:-0}'
+Environment=GIT_TERMINAL_PROMPT=0
+TimeoutStartSec=300
+Nice=15
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/kband-chat/repos
+ProtectHome=yes
+PrivateTmp=yes
