@@ -1,0 +1,162 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import type { BacklogItem } from "../../../src/api/types";
+import { test as base, expect, type Page } from "@playwright/test";
+
+const ROOT = path.resolve(process.cwd(), "..");
+const BIN = path.join(ROOT, ".venv", "bin");
+const TOKEN = "chat-token-de-prueba-0123456789abcdef";
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const probe = net.createServer().listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as net.AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function kill(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    child.once("exit", resolve);
+    child.kill("SIGKILL");
+  });
+}
+
+/** kband and the chat service, both real, with a scripted agent and a network that can be cut. */
+export class ChatStack {
+  private readonly data = fs.mkdtempSync(path.join(os.tmpdir(), "kband-chat-"));
+  private readonly sockets = new Set<net.Socket>();
+  private chatPort = 0;
+  private kbandPort = 0;
+  private chat?: ChildProcess;
+  private kband?: ChildProcess;
+  private proxy?: net.Server;
+  private down = false;
+  url = "";
+
+  async start(): Promise<void> {
+    fs.mkdirSync(path.join(this.data, "repo"));
+    // The same name on both sides: it is how kband and the chat agree on a repository.
+    fs.writeFileSync(path.join(this.data, "factory.yaml"), `web:\n  repos:\n    demo: ${this.data}/repo\n`);
+    [this.chatPort, this.kbandPort] = [await freePort(), await freePort()];
+    await Promise.all([this.startChat(), this.startKband()]);
+    this.proxy = net.createServer((client) => {
+      if (this.down) return client.destroy();
+      const server = net.connect(this.kbandPort, "127.0.0.1");
+      for (const [from, to] of [[client, server], [server, client]]) {
+        this.sockets.add(from);
+        from.pipe(to);
+        from.on("error", () => to.destroy());
+        from.on("close", () => {
+          this.sockets.delete(from);
+          to.destroy();
+        });
+      }
+    });
+    await new Promise<void>((resolve) => this.proxy?.listen(0, "127.0.0.1", resolve));
+    this.url = `http://127.0.0.1:${(this.proxy.address() as net.AddressInfo).port}`;
+  }
+
+  private async run(command: string, args: string[], port: number): Promise<ChildProcess> {
+    const child = spawn(command, args, {
+      cwd: this.data,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        COMPASS_CHAT_TOKEN: TOKEN,
+        COMPASS_CHAT_URL: `http://127.0.0.1:${this.chatPort}`,
+      },
+    });
+    await expect
+      .poll(() => fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.ok, () => false), { timeout: 20_000 })
+      .toBe(true);
+    return child;
+  }
+
+  async startChat(): Promise<void> {
+    const script = path.join(ROOT, "tests", "support", "chat_stack.py");
+    this.chat = await this.run(path.join(BIN, "python"), [script, String(this.chatPort), this.data], this.chatPort);
+  }
+
+  async startKband(): Promise<void> {
+    const args = ["serve", "--insecure-dev", "--host", "127.0.0.1", "--port", String(this.kbandPort)];
+    args.push("--repo", path.join(this.data, "repo"), "--db", path.join(this.data, "factory.db"));
+    args.push("--static-dir", path.resolve("dist"), "--global-config", path.join(this.data, "factory.yaml"));
+    this.kband = await this.run(path.join(BIN, "factory"), args, this.kbandPort);
+  }
+
+  /** Like the machine losing power: no chance to tidy up. */
+  killChat = () => kill(this.chat);
+  killKband = () => kill(this.kband);
+
+  cut(): void {
+    this.down = true;
+    this.sockets.forEach((socket) => socket.destroy());
+  }
+
+  restore(): void {
+    this.down = false;
+  }
+
+  /** What the chat service holds, whatever happens to kband or to the network. */
+  async items(id: string): Promise<{ status: string; items: { kind: string; body: string }[] }> {
+    const response = await fetch(`http://127.0.0.1:${this.chatPort}/api/threads/${id}`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    const page = (await response.json()) as { thread: { status: string }; items: { kind: string; body: string }[] };
+    return { status: page.thread.status, items: page.items };
+  }
+
+  /** Straight to kband, as another screen would do. */
+  async backlog(method: string, itemId = "", body?: object): Promise<BacklogItem[]> {
+    const response = await fetch(`http://127.0.0.1:${this.kbandPort}/api/backlog${itemId && `/${itemId}`}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body && JSON.stringify(body),
+    });
+    const answer = (await response.json()) as { items?: BacklogItem[]; item?: BacklogItem };
+    return answer.items ?? [answer.item as BacklogItem];
+  }
+
+  async finished(id: string): Promise<void> {
+    await expect.poll(async () => (await this.items(id)).status, { timeout: 25_000 }).toBe("idle");
+  }
+
+  async stop(): Promise<void> {
+    await Promise.all([this.killKband(), this.killChat()]);
+    this.proxy?.close();
+    this.sockets.forEach((socket) => socket.destroy());
+    fs.rmSync(this.data, { recursive: true, force: true });
+  }
+}
+
+export const test = base.extend<{ stack: ChatStack }>({
+  // Playwright requires the destructuring even when nothing is used.
+  // eslint-disable-next-line no-empty-pattern
+  stack: async ({}, provide, testInfo) => {
+    testInfo.skip(!fs.existsSync(path.join(BIN, "factory")), "needs the Python environment in .venv");
+    const stack = new ChatStack();
+    await stack.start();
+    await provide(stack);
+    await stack.stop();
+  },
+});
+
+export async function send(page: Page, text: string): Promise<void> {
+  await page.getByRole("textbox", { name: "Mensaje" }).fill(text);
+  await page.getByRole("button", { name: "Enviar", exact: true }).click();
+}
+
+export async function newThread(page: Page, stack: ChatStack, text: string): Promise<string> {
+  await page.goto(`${stack.url}/chat/nuevo`);
+  await send(page, text);
+  await page.waitForURL(/\/chat\/[0-9a-f]{32}$/);
+  return new URL(page.url()).pathname.split("/")[2];
+}
+
+export { expect };

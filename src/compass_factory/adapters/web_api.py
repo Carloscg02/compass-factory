@@ -27,12 +27,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from compass_factory.adapters.chat_cards import build_cards_router
+from compass_factory.adapters.chat_proxy import ChatLink, build_chat_router
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.file_digest import cached_digest
 from compass_factory.adapters.local_live_log import validate_task_id as validate_live_log_task_id
 from compass_factory.adapters.notifiers import JsonlFileNotifier
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.backlog import BacklogService
+from compass_factory.core.backlog_link import content_rev
 from compass_factory.core.call_budget import BudgetStop, balance
 from compass_factory.core.decision_gate import deserialize_human_decision
 from compass_factory.core.discovery import DiscoveryService
@@ -126,6 +129,7 @@ class WebAppContext:
     global_config_path: Path | None = None
     session_ttl_sec: int = DEFAULT_SESSION_TTL_SEC
     backlog_service: BacklogService | None = None
+    chat: ChatLink | None = None
 
 
 class _LoginRequest(BaseModel):
@@ -871,6 +875,7 @@ def _serialize_backlog_item(
     backlog_service: BacklogService,
 ) -> dict[str, Any]:
     payload = dict(_to_jsonable(item))
+    payload["content_rev"] = content_rev(item)
     payload.pop("import_base_title", None)
     payload.pop("import_base_details_md", None)
     payload.pop("import_base_priority", None)
@@ -1010,6 +1015,21 @@ def create_web_app(
             allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
         )
+
+    app.include_router(
+        build_cards_router(
+            ctx.chat,
+            _authenticate,
+            backlog_service,
+            resolve_repo=lambda alias: _resolve_repo_alias(ctx, alias),
+            live_context=lambda item: ctx.discovery_service.live_context(
+                item, _resolve_repo_config(ctx, Path(item.repo_path))
+            ),
+            serialize=lambda item: _serialize_backlog_item(item, backlog_service=backlog_service),
+        )
+    )
+    # After the routes above: it relays any other known one as it is.
+    app.include_router(build_chat_router(ctx.chat, _authenticate))
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

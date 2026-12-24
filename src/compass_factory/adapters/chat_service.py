@@ -1,0 +1,295 @@
+"""HTTP surface of the chat service: a small REST API plus one resumable SSE stream per thread.
+
+It runs apart from kband, only on loopback, and only answers whoever holds the shared token. The
+browser never talks to it: kband checks the session and relays (see ``chat_proxy``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as PathParam
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from compass_factory.adapters.acp_process import AcpProcess
+from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
+from compass_factory.core.chat import Busy, ChatAgent, ChatEngine, ChatLimits, NoCapacity
+from compass_factory.ports.chat import Row
+
+KEEPALIVE = 15.0
+MIN_TOKEN = 32
+MAX_NUMBER = 2**53
+MAX_CONTEXT = 120_000
+ITEM_ID = r"^[A-Za-z0-9_-]{1,64}$"
+LOOPBACK = frozenset({"127.0.0.1", "::1"})
+
+
+class _Message(BaseModel):
+    client_id: str = Field(min_length=8, max_length=64)
+    text: str = Field(min_length=1, max_length=20_000)
+
+
+class _NewThread(_Message):
+    agent: str
+    repo: str
+
+
+class _NewCardThread(_NewThread):
+    title: str = Field(max_length=500)
+    context: str = Field(max_length=MAX_CONTEXT)
+
+
+class _Card(BaseModel):
+    title: str = Field(max_length=500)
+    summary: str = Field(max_length=MAX_CONTEXT)
+    priority: str = Field(max_length=2)
+    details_md: str = Field(max_length=MAX_CONTEXT)
+
+
+class _Draft(BaseModel):
+    client_id: str = Field(min_length=8, max_length=64)
+    mode: Literal["create", "update"]
+    card: _Card | None = None
+    base_rev: str = Field("", max_length=64)
+    context: str = Field("", max_length=MAX_CONTEXT)
+
+
+class _Saved(BaseModel):
+    item_id: str = Field(pattern=ITEM_ID)
+    title: str = Field(max_length=500)
+
+
+async def _engine_of(request: Request) -> ChatEngine:
+    return request.app.state.engine
+
+
+_Engine = Annotated[ChatEngine, Depends(_engine_of)]
+
+
+async def _thread_of(thread_id: str, engine: _Engine) -> Row:
+    thread = engine.store.thread(thread_id)
+    if thread is None:
+        raise HTTPException(404, "Este hilo no existe.")
+    return thread
+
+
+_Revision = Annotated[int, Query(ge=0, le=MAX_NUMBER)]
+_Thread = Annotated[Row, Depends(_thread_of)]
+_ItemId = Annotated[str, PathParam(pattern=ITEM_ID)]
+
+
+async def _proposal_of(draft_id: str, thread: _Thread, engine: _Engine) -> Row:
+    item = engine.proposal(thread["id"], draft_id)
+    if item is None:
+        raise HTTPException(404, "Esta propuesta no existe o no está completa.")
+    return item
+
+
+_Proposal = Annotated[Row, Depends(_proposal_of)]
+
+
+def build_chat_engine(
+    data_dir: Path, agents: dict[str, ChatAgent], repos: dict[str, Path], limits: ChatLimits
+) -> ChatEngine:
+    log_path = data_dir / "agent.log"
+    return ChatEngine(
+        SqliteChatStore(data_dir / "chat.db"),
+        agents,
+        repos,
+        lambda launch, on_update, on_permission: AcpProcess(
+            launch, log_path, on_update, on_permission
+        ),
+        limits,
+    )
+
+
+def create_chat_app(build: Callable[[], ChatEngine], token: str) -> FastAPI:
+    """Build the service. ``build`` runs inside the server loop, where SQLite is used."""
+    if len(token) < MIN_TOKEN:
+        raise ValueError(f"the chat token needs at least {MIN_TOKEN} characters")
+    expected = f"Bearer {token}".encode()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = build()
+        await engine.start()
+        app.state.engine = engine
+        yield
+        await engine.stop()
+        engine.store.close()
+
+    app = FastAPI(title="kband chat", lifespan=lifespan, docs_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next: Any) -> Response:
+        given = request.headers.get("authorization", "").encode()
+        if request.url.path != "/api/health" and not hmac.compare_digest(given, expected):
+            return JSONResponse({"detail": "No autorizado."}, 401)
+        return await call_next(request)
+
+    @app.get("/api/health")
+    async def health() -> Row:
+        return {"status": "ok"}
+
+    @app.get("/api/meta")
+    async def meta(engine: _Engine) -> Row:
+        return {
+            "agents": [{"name": a.name, "label": a.label} for a in engine.agents.values()],
+            "repos": sorted(engine.repos),
+            "now": time.time(),
+        }
+
+    @app.get("/api/threads")
+    async def threads(engine: _Engine) -> list[Row]:
+        return [_public(thread) for thread in engine.store.threads()]
+
+    @app.post("/api/threads", status_code=201)
+    async def new_thread(body: _NewThread, engine: _Engine) -> Row:
+        return _open(engine, body)
+
+    @app.get("/api/cards/{item_id}/threads")
+    async def card_threads(item_id: _ItemId, engine: _Engine) -> list[Row]:
+        return [_public(thread) for thread in engine.store.threads(item_id)]
+
+    @app.post("/api/cards/{item_id}/threads", status_code=201)
+    async def new_card_thread(item_id: _ItemId, body: _NewCardThread, engine: _Engine) -> Row:
+        about = {"item_id": item_id, "title": body.title, "context": body.context}
+        return _open(engine, body, about)
+
+    def _open(engine: ChatEngine, body: _NewThread, about: Row | None = None) -> Row:
+        if body.agent not in engine.agents:
+            raise HTTPException(422, "Este agente no está disponible.")
+        if body.repo not in engine.repos:
+            raise HTTPException(422, "Este repositorio no está disponible.")
+        text = _clean(body.text)
+        try:
+            return _public(engine.open_thread(body.agent, body.repo, body.client_id, text, about))
+        except NoCapacity as exc:
+            raise _full() from exc
+
+    @app.get("/api/threads/{thread_id}")
+    async def read_thread(
+        thread: _Thread,
+        engine: _Engine,
+        before: Annotated[int | None, Query(ge=0, le=MAX_NUMBER)] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 60,
+    ) -> Row:
+        items = engine.store.page(thread["id"], before=before, limit=limit)
+        more = bool(items) and items[0]["pos"] > 1
+        return {"thread": _public(thread), "items": items, "more": more, "rev": engine.store.rev}
+
+    @app.post("/api/threads/{thread_id}/messages", status_code=202)
+    async def send(body: _Message, thread: _Thread, engine: _Engine) -> Row:
+        text = _clean(body.text)
+        return _ask(engine, thread, lambda: engine.send(thread["id"], body.client_id, text))
+
+    @app.post("/api/threads/{thread_id}/drafts", status_code=202)
+    async def draft(body: _Draft, thread: _Thread, engine: _Engine) -> Row:
+        given = body.model_dump(exclude={"client_id", "mode"}) if body.mode == "update" else {}
+        try:
+            return _ask(
+                engine,
+                thread,
+                lambda: engine.draft(thread["id"], body.client_id, body.mode, **given),
+            )
+        except ValueError as exc:
+            raise HTTPException(422, "Este hilo no trata de ninguna ficha.") from exc
+
+    @app.get("/api/threads/{thread_id}/drafts/{draft_id}")
+    async def read_draft(proposal: _Proposal, thread: _Thread) -> Row:
+        return {"thread": _public(thread), "draft": proposal}
+
+    @app.post("/api/threads/{thread_id}/drafts/{draft_id}/saved")
+    async def saved(body: _Saved, proposal: _Proposal, engine: _Engine) -> Row:
+        return engine.saved(proposal["thread_id"], proposal["id"], body.item_id, body.title)
+
+    def _ask(engine: ChatEngine, thread: Row, start: Callable[[], Row]) -> Row:
+        if not engine.available(thread):
+            raise HTTPException(409, "El agente o el repositorio de este hilo ya no está.")
+        try:
+            return start()
+        except Busy as exc:
+            raise HTTPException(409, "Este hilo todavía está respondiendo.") from exc
+        except NoCapacity as exc:
+            raise _full() from exc
+
+    @app.post("/api/threads/{thread_id}/cancel")
+    async def cancel(thread: _Thread, engine: _Engine) -> Row:
+        return {"cancelled": engine.cancel(thread["id"])}
+
+    @app.get("/api/threads/{thread_id}/events")
+    async def events(
+        thread: _Thread, engine: _Engine, request: Request, since: _Revision = 0
+    ) -> StreamingResponse:
+        last = request.headers.get("last-event-id", "")
+        cursor = max(since, min(int(last), MAX_NUMBER)) if _is_revision(last) else since
+        return StreamingResponse(
+            stream(engine, thread["id"], cursor),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
+
+    return app
+
+
+def _public(thread: Row) -> Row:
+    return {key: value for key, value in thread.items() if key != "session_id"}
+
+
+def _clean(text: str) -> str:
+    text = text.strip()
+    if not text:
+        raise HTTPException(422, "Escribe un mensaje.")
+    return text
+
+
+def _is_revision(text: str) -> bool:
+    return text.isascii() and text.isdecimal() and len(text) < 20
+
+
+def _full() -> HTTPException:
+    return HTTPException(429, "Otro chat está respondiendo. Espera a que termine.")
+
+
+def _frame(event: str, rev: int, data: Any) -> str:
+    return f"id: {rev}\nevent: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+async def stream(engine: ChatEngine, thread_id: str, since: int) -> AsyncIterator[str]:
+    # Subscribing and reading the backlog happen without an await in between, so no change can
+    # fall in the gap; anything queued with an older revision is already in the backlog.
+    queue = engine.hub.subscribe(thread_id)
+    try:
+        rev = engine.store.rev
+        if since > rev:
+            since = 0  # From a database that was replaced by an older copy: start again.
+        backlog = engine.store.changed_since(thread_id, since)
+        thread = engine.store.thread(thread_id)
+        assert thread is not None
+        # Ids stay at `since` until the whole backlog is out: a cut halfway replays it all.
+        yield "".join(_frame("item", since, item) for item in backlog) + _frame(
+            "thread", rev, _public(thread)
+        )
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), KEEPALIVE)
+            except TimeoutError:
+                # A real event, not a comment: the page uses it to notice a dead connection.
+                yield "event: ping\ndata: {}\n\n"
+                continue
+            if event is None:
+                return
+            if event["rev"] > rev:
+                data = _public(event["data"]) if event["event"] == "thread" else event["data"]
+                yield _frame(event["event"], event["rev"], data)
+    finally:
+        engine.hub.unsubscribe(thread_id, queue)

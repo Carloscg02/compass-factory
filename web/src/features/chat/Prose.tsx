@@ -1,0 +1,38 @@
+import { memo } from "react";
+import Markdown from "react-markdown";
+import { cn } from "@/ui/cn";
+import { blocks } from "./model";
+
+const PROSE = cn(
+  "min-w-0 space-y-3 text-body text-text-primary break-words lg:text-dense",
+  "[&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1",
+  "[&_h1]:text-title [&_h1]:font-semibold [&_h2]:text-title [&_h2]:font-semibold [&_h3]:font-semibold",
+  "[&_a]:underline [&_blockquote]:text-text-secondary [&_p+p]:mt-3",
+  "[&_code]:rounded-control [&_code]:bg-surface-subtle [&_code]:px-1 [&_code]:font-mono [&_code]:text-mono",
+  "[&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border-strong [&_pre]:bg-surface-subtle [&_pre]:p-3 [&_pre_code]:px-0",
+);
+
+const LINKS = {
+  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+  // An image would make the phone call whatever address the agent wrote.
+  img: ({ alt }: { alt?: string }) => <span className="text-text-muted">[imagen: {alt}]</span>,
+};
+
+const Block = memo(function Block({ text }: { text: string }) {
+  return <Markdown components={LINKS}>{text}</Markdown>;
+});
+
+/** Markdown written by an agent. While it streams, only its last block is parsed again. */
+export function Prose({ text }: { text: string }) {
+  return (
+    <div className={PROSE}>
+      {blocks(text).map((block, index) => (
+        <Block key={index} text={block} />
+      ))}
+    </div>
+  );
+}

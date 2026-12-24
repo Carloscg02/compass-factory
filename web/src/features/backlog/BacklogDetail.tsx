@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router";
 import type { BacklogItem, MetaResponse } from "@/api/types";
 import { labelForStatus, toneForStatus } from "@/domain/status";
 import { formatCostUsd, formatRelativeTime, useNowMs } from "@/features/attention/time";
+import { useCardThreads, useChatEnabled } from "@/features/chat/api";
 import { RetryTaskSheet } from "@/features/task/RetryTaskSheet";
 import {
   useBacklogItem,
@@ -48,6 +49,9 @@ export function BacklogDetail({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const phases = allItems.filter((i) => i.kind === "phase");
+  const chatEnabled = useChatEnabled() === true;
+  const threads = useCardThreads(itemId, chatEnabled).data ?? [];
+  const newThread = `/chat/nuevo?ficha=${encodeURIComponent(itemId)}`;
 
   async function handleDiscuss(targetId: string) {
     setActionError(null);
@@ -243,6 +247,11 @@ export function BacklogDetail({
                     </Button>
                   </>
                 )}
+                {chatEnabled && (
+                  <ButtonLink size="sm" to={threads.length > 0 ? `/chat/${threads[0].id}` : newThread}>
+                    {threads.length > 0 ? "Seguir en el chat" : "Discutir en el chat"}
+                  </ButtonLink>
+                )}
                 <Button variant="secondary" size="sm" onClick={() => setEditOpen(true)}>
                   Editar
                 </Button>
@@ -332,6 +341,36 @@ export function BacklogDetail({
                 </p>
               )}
             </div>
+
+            {threads.length > 0 && (
+              <Section
+                id="card-threads"
+                title="Conversaciones"
+                count={threads.length}
+                action={
+                  <ButtonLink variant="ghost" size="sm" to={newThread}>
+                    Empezar otra
+                  </ButtonLink>
+                }
+              >
+                <RowList label="Conversaciones">
+                  {threads.map((thread) => (
+                    <li key={thread.id} className="min-w-0">
+                      <RowLink
+                        to={`/chat/${thread.id}`}
+                        title={thread.title}
+                        meta={<span>{thread.agent}</span>}
+                        trailing={
+                          <span className="num">
+                            {formatRelativeTime(new Date(thread.updated_at * 1000).toISOString(), now)}
+                          </span>
+                        }
+                      />
+                    </li>
+                  ))}
+                </RowList>
+              </Section>
+            )}
 
             {/* Phase children */}
             {item.kind === "phase" && (

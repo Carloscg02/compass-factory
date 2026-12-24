@@ -66,7 +66,7 @@ describe("Task 5: Shell spaces, SSE backlog_updated & LaunchConfigFields", () =>
 
   it("registers Backlog as the 4th space in SPACES and renders it in AppShell navigation", () => {
     server.use(http.get("/api/tasks", () => HttpResponse.json({ tasks: [] })));
-    expect(SPACES.map((s) => s.label)).toEqual(["Atención", "Backlog", "Discovery", "Fábrica"]);
+    expect(SPACES.map((s) => s.label)).toEqual(["Atención", "Backlog", "Chat", "Discovery", "Fábrica"]);
     expect(SPACES.find((s) => s.id === "backlog")?.path).toBe("/backlog");
 
     const queryClient = createAppQueryClient({ onUnauthorized: vi.fn() });

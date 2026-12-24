@@ -580,6 +580,8 @@ export interface BacklogItem {
   updated_at: string;
   task_status: TaskStatus | null;
   discovery_status: DiscoveryStatus | null;
+  /** Fingerprint of its text and priority. */
+  content_rev?: string;
 }
 
 export interface BacklogListFilters {

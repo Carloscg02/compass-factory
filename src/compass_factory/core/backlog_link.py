@@ -1,5 +1,7 @@
 """Conservative repair of historical backlog links from persisted Discovery identities."""
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 from compass_factory.core.models import (
@@ -11,6 +13,12 @@ from compass_factory.core.models import (
     TaskRecord,
     TaskStatus,
 )
+
+
+def content_rev(item: BacklogItemRecord) -> str:
+    """Fingerprint of what a person writes in an item. Its state and links are not part of it."""
+    text = json.dumps([item.title, item.summary, item.details_md, item.priority.value])
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def compose_item_context_brief(

@@ -1,0 +1,238 @@
+import { ArrowDown } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { ApiError } from "@/api/client";
+import { useBacklogItem } from "@/hooks/useBacklog";
+import { Button } from "@/ui/Button";
+import { ErrorState, SkeletonBar } from "@/ui/States";
+import { TelemetryGlyph } from "@/ui/Status";
+import { AboutBar } from "./AboutBar";
+import { Composer } from "./Composer";
+import { DraftSheet } from "./DraftSheet";
+import { MessageRow, UserBubble, Waiting } from "./MessageRow";
+import { lastRequest } from "./model";
+import { ThreadStore } from "./threadStore";
+import type { ChatItem, DraftMode } from "./types";
+import { useDraft } from "./useDraft";
+
+/** Closer than this to the end counts as reading the end. */
+const NEAR_END = 80;
+
+function LoadingThread() {
+  return (
+    <div role="status" aria-label="Cargando hilo" className="flex flex-col gap-4">
+      <SkeletonBar className="ml-auto h-10 w-3/5" />
+      <SkeletonBar className="w-full" />
+      <SkeletonBar className="w-4/5" />
+      <SkeletonBar className="w-2/3" />
+    </div>
+  );
+}
+
+export function ThreadView({
+  id,
+  onChanged,
+}: {
+  id: string;
+  /** The thread changed state, or the connection did: the list may be out of date. */
+  onChanged: () => void;
+}) {
+  const store = useMemo(() => new ThreadStore(id, onChanged), [id, onChanged]);
+  const state = useSyncExternalStore(store.subscribe, store.getState);
+  const { items, thread, outgoing, phase } = state;
+  const [draft, setDraft] = useDraft(id);
+  const [away, setAway] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const measured = useRef({ first: "", height: 0 });
+
+  useEffect(() => store.start(), [store]);
+
+  const live = state.connection === "live";
+  const running = thread?.status === "running";
+  useEffect(() => {
+    onChanged();
+  }, [running, live, onChanged]);
+
+  const toEnd = useCallback(() => {
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, []);
+
+  // Older messages enter above without moving what is being read.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const first = items[0]?.id ?? "";
+    const before = measured.current;
+    if (before.first && first !== before.first && !follow.current) {
+      el.scrollTop += el.scrollHeight - before.height;
+    }
+    measured.current = { first, height: el.scrollHeight };
+    if (follow.current) toEnd();
+  });
+
+  // Fonts, the keyboard or a disclosure also change heights.
+  useEffect(() => {
+    const observer = new ResizeObserver(() => {
+      if (follow.current) toEnd();
+    });
+    if (content.current) observer.observe(content.current);
+    if (scroller.current) observer.observe(scroller.current);
+    return () => observer.disconnect();
+  }, [toEnd]);
+
+  function onScroll() {
+    const el = scroller.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END;
+    follow.current = near;
+    setAway(!near);
+    if (el.scrollTop < el.clientHeight) void store.older();
+  }
+
+  function submit(text: string) {
+    follow.current = true;
+    void store.send(text);
+  }
+
+  const propose = useCallback(
+    (mode: DraftMode) => {
+      follow.current = true;
+      void store.propose(mode);
+    },
+    [store],
+  );
+
+  const last = items.at(-1);
+  const request = lastRequest(items);
+  const asked = request?.data.draft;
+  const text = request?.body;
+  const retry = useCallback(() => {
+    follow.current = true;
+    if (asked === "create" || asked === "update") void store.propose(asked);
+    else if (text) void store.send(text);
+  }, [asked, text, store]);
+  const waiting = running && !(last?.status === "open" && (last.kind === "text" || last.kind === "draft"));
+  const unfinished = last?.status === "failed" || last?.data.draft === "missing";
+
+  const about = thread?.about;
+  const aboutQuery = useBacklogItem(about?.item_id);
+  const gone = aboutQuery.error instanceof ApiError && aboutQuery.error.status === 404;
+  // Before the first answer there is nothing to write an item from.
+  const answered = items.some((item) => item.kind === "text" || item.kind === "draft");
+  const [reviewing, setReviewing] = useState<ChatItem | null>(null);
+
+  return (
+    <>
+      {about && <AboutBar title={about.title} item={gone ? null : aboutQuery.data?.item} />}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scroller}
+          onScroll={onScroll}
+          className="h-full overflow-x-hidden overscroll-contain [overflow-anchor:none] overflow-y-auto"
+        >
+          <div ref={content} className="mx-auto max-w-reading px-4 py-4 lg:px-6">
+            {phase === "loading" && <LoadingThread />}
+            {phase === "error" && (
+              <ErrorState title="No se pudo cargar el hilo" error={new Error(state.error ?? "")} onRetry={store.load} />
+            )}
+            {phase === "ready" && (
+              <ul aria-label="Conversación" className="flex min-w-0 flex-col gap-4">
+                {items.map((item) => (
+                  <MessageRow
+                    key={item.id}
+                    item={item}
+                    onRetry={item === last && unfinished && !running && !outgoing ? retry : undefined}
+                    onReview={setReviewing}
+                  />
+                ))}
+                {outgoing && (
+                  <li>
+                    <UserBubble text={outgoing.text} faded />
+                    {outgoing.error && (
+                      <div role="alert" className="mt-2 flex flex-col items-end gap-2 text-dense text-signal-fail lg:text-meta">
+                        <span>
+                          {outgoing.error} {!outgoing.draft && "El mensaje sigue aquí."}
+                        </span>
+                        <span className="flex gap-2">
+                          <Button size="sm" variant="ghost" onClick={() => setDraft([store.discard(), draft].filter(Boolean).join("\n\n"))}>
+                            {outgoing.draft ? "Descartar" : "Editar"}
+                          </Button>
+                          <Button size="sm" onClick={store.resend}>
+                            Reenviar
+                          </Button>
+                        </span>
+                      </div>
+                    )}
+                  </li>
+                )}
+                {waiting && <Waiting />}
+              </ul>
+            )}
+          </div>
+        </div>
+        {away && (
+          <Button
+            size="sm"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2"
+            onClick={() => {
+              follow.current = true;
+              toEnd();
+            }}
+          >
+            <ArrowDown aria-hidden="true" className="size-4" strokeWidth={1.5} />
+            Ir al final
+          </Button>
+        )}
+      </div>
+      {phase === "ready" && !live && (
+        <p
+          role="status"
+          className="flex shrink-0 items-center gap-2 border-t border-border-subtle px-4 py-2 text-meta text-text-muted lg:px-6"
+        >
+          <TelemetryGlyph live={false} />
+          Recuperando la conexión del hilo…
+        </p>
+      )}
+      <Composer
+        draft={draft}
+        onDraft={setDraft}
+        onSend={() => {
+          submit(draft.trim());
+          setDraft("");
+        }}
+        onStop={() => void store.cancel()}
+        running={running}
+        blocked={phase !== "ready" || outgoing !== null}
+        autoFocus
+        actions={
+          answered && (
+            <>
+              {about && !gone && (
+                <Button size="sm" disabled={running || outgoing !== null} onClick={() => propose("update")}>
+                  Actualizar ficha
+                </Button>
+              )}
+              <Button size="sm" disabled={running || outgoing !== null} onClick={() => propose("create")}>
+                {about ? "Crear otra ficha" : "Crear ficha"}
+              </Button>
+            </>
+          )
+        }
+      />
+      {/* Outside the list: a row that scrolls away is not painted, and would take the sheet with it. */}
+      {reviewing && thread && (
+        <DraftSheet key={reviewing.id} thread={thread} draft={reviewing} onClose={() => setReviewing(null)} />
+      )}
+    </>
+  );
+}

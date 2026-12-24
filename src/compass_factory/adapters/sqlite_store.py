@@ -19,7 +19,7 @@ from compass_factory.adapters.sqlite_budget import (
     migrate_budget_owners,
 )
 from compass_factory.core.backlog_import import reconcile_import_fields
-from compass_factory.core.backlog_link import BacklogLinkRepair, plan_backlog_link
+from compass_factory.core.backlog_link import BacklogLinkRepair, content_rev, plan_backlog_link
 from compass_factory.core.delivery_report import observation
 from compass_factory.core.fsm import (
     DependencyNotMetError,
@@ -46,7 +46,7 @@ from compass_factory.core.models import (
     WorkflowMetricsSummary,
     _UnsetType,
 )
-from compass_factory.ports.backlog_store import BacklogItemNotFoundError
+from compass_factory.ports.backlog_store import BacklogItemChangedError, BacklogItemNotFoundError
 
 
 class TaskNotFoundError(LookupError):
@@ -2369,6 +2369,33 @@ class SqliteTaskStore(SqliteBudgetMixin):
             conn.execute(
                 f"UPDATE backlog_items SET {', '.join(updates)} WHERE item_id = ?;",
                 tuple(params),
+            )
+            return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+
+    def revise_backlog_item(
+        self,
+        item_id: str,
+        expected_rev: str,
+        *,
+        title: str,
+        summary: str,
+        details_md: str,
+        priority: BacklogPriority,
+    ) -> BacklogItemRecord:
+        """Replace the text of an item, only if it still is the one with ``expected_rev``."""
+        with self._connect(write=True) as conn:
+            current = _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+            revised = replace(
+                current, title=title, summary=summary, details_md=details_md, priority=priority
+            )
+            if revised == current:
+                return current
+            if content_rev(current) != expected_rev:
+                raise BacklogItemChangedError(f"Backlog item '{item_id}' changed meanwhile.")
+            conn.execute(
+                "UPDATE backlog_items SET title = ?, summary = ?, details_md = ?, priority = ?,"
+                " updated_at = ? WHERE item_id = ?;",
+                (title, summary, details_md, priority.value, _utc_now_iso(), item_id),
             )
             return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
 

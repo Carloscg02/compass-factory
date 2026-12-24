@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from "react-router";
+import { NavLink, Outlet, useMatch } from "react-router";
 import { KMark } from "@/brand/KMark";
 import { Wordmark } from "@/brand/Wordmark";
 import { useRealtimeStatus } from "@/realtime/status";
@@ -8,6 +8,7 @@ import { TelemetryGlyph } from "@/ui/Status";
 import { Monitor, Moon, Sun } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTheme, type ThemePreference } from "@/hooks/useTheme";
+import { useChatEnabled } from "@/features/chat/api";
 import { SPACES, type Space } from "./spaces";
 
 /* -------------------------------------------------------------------------- */
@@ -16,7 +17,9 @@ import { SPACES, type Space } from "./spaces";
 
 function SpaceLink({ space, layout }: { space: Space; layout: "tab" | "rail" }) {
   const badge = space.useBadge?.() ?? 0;
+  const available = space.useAvailable ? space.useAvailable() : true;
   const Icon = space.icon;
+  if (!available) return null;
   return (
     <NavLink
       to={space.path}
@@ -187,15 +190,18 @@ export function ViewHeader({
 /* -------------------------------------------------------------------------- */
 
 export function AppShell({ children }: { children?: ReactNode }) {
+  // An open chat thread uses the whole phone screen; its Back button leads out.
+  const inThread = useMatch("/chat/:threadId") !== null;
+  const fullScreen = useChatEnabled() !== false && inThread;
   return (
     <div className="flex min-h-dvh w-full bg-surface">
       <Rail />
-      <main className="pb-tabbar min-w-0 flex-1 pl-safe pr-safe lg:pl-0">
+      <main className={cn("min-w-0 flex-1 pl-safe pr-safe lg:pl-0", !fullScreen && "pb-tabbar")}>
         <div className="w-full max-w-wide min-w-0 lg:min-h-dvh lg:border-r lg:border-border-subtle">
           {children ?? <Outlet />}
         </div>
       </main>
-      <TabBar />
+      {!fullScreen && <TabBar />}
     </div>
   );
 }

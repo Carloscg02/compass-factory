@@ -2748,6 +2748,7 @@ def serve_command(
     try:
         import uvicorn
 
+        from compass_factory.adapters.chat_proxy import link_from_env
         from compass_factory.adapters.web_api import (
             WebAppContext,
             WebAuthConfigError,
@@ -2807,6 +2808,18 @@ def serve_command(
     )
 
     auth_token = os.environ.get(effective_web.token_env, "").strip() or None
+    try:
+        chat = link_from_env(os.environ)
+    except ValueError as exc:
+        # A mistake in the chat settings must not leave the factory without its control center.
+        typer.echo(f"Warning: chat disabled: {exc}.", err=True)
+        chat = None
+    if chat is not None and insecure_dev:
+        typer.echo(
+            "Warning: with --insecure-dev, anything running on this machine can use kband, "
+            "including a chat agent that escaped its own rules.",
+            err=True,
+        )
     ctx = WebAppContext(
         config=effective_cfg,
         config_loader=CascadeConfigLoader(),
@@ -2822,6 +2835,7 @@ def serve_command(
         insecure_dev=insecure_dev,
         global_config_path=global_config,
         backlog_service=backlog_service,
+        chat=chat,
     )
     try:
         web_app = create_web_app(ctx)
@@ -2837,4 +2851,82 @@ def serve_command(
         port=effective_port,
         log_level="info",
         timeout_graceful_shutdown=10,
+    )
+
+
+@app.command("chat-serve")
+def chat_serve_command(
+    repo: Annotated[
+        list[str],
+        typer.Option("--repo", help="Repository the chat can read, as alias=path. Repeatable."),
+    ],
+    data_dir: Annotated[
+        Path,
+        typer.Option("--data-dir", help="Private directory for threads and the agent home."),
+    ],
+    host: Annotated[str, typer.Option("--host", help="Loopback address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8788,
+    max_live: Annotated[
+        int, typer.Option("--max-live", min=1, help="Agents running at the same time.")
+    ] = 1,
+    idle_close: Annotated[
+        float, typer.Option("--idle-close", min=1, help="Seconds before closing an idle agent.")
+    ] = 120,
+    silence: Annotated[
+        float, typer.Option("--silence", min=1, help="Seconds without news before giving up.")
+    ] = 120,
+) -> None:
+    """Start the read-only chat service. kband relays to it when COMPASS_CHAT_URL is set."""
+    try:
+        import uvicorn
+
+        from compass_factory.adapters import chat_agents, chat_service
+    except ImportError as exc:
+        typer.echo(
+            'Error: Web dependencies are not installed. Run: pip install -e ".[web]"', err=True
+        )
+        raise typer.Exit(code=1) from exc
+    from compass_factory.core.chat import ChatLimits
+
+    def fail(message: str) -> typer.Exit:
+        typer.echo(f"Error: {message}", err=True)
+        return typer.Exit(code=1)
+
+    token = os.environ.get("COMPASS_CHAT_TOKEN", "").strip()
+    if len(token) < chat_service.MIN_TOKEN:
+        raise fail(f"COMPASS_CHAT_TOKEN needs at least {chat_service.MIN_TOKEN} characters.")
+    if host not in chat_service.LOOPBACK:
+        raise fail("the chat service only listens on a loopback address.")
+    repos: dict[str, Path] = {}
+    for entry in repo:
+        alias, separator, raw_path = entry.partition("=")
+        if not separator or not alias.strip() or not raw_path.strip():
+            raise fail("--repo must be alias=path.")
+        path = Path(raw_path.strip()).expanduser().resolve()
+        if not path.is_dir():
+            raise fail(f"repository '{alias.strip()}' is not a directory.")
+        repos[alias.strip()] = path
+
+    data_dir = data_dir.expanduser().resolve()
+    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    agents = {}
+    opencode = chat_agents.find_opencode()
+    if opencode is None:
+        typer.echo("Warning: opencode was not found; the chat has no agents.", err=True)
+    else:
+        prepared = data_dir / "opencode-config"
+        warning = chat_agents.prepare_opencode(opencode, prepared)
+        if warning:
+            typer.echo(f"Warning: {warning}", err=True)
+        agents["opencode"] = chat_agents.opencode_agent(opencode, data_dir / "agent-home", prepared)
+
+    limits = ChatLimits(max_live=max_live, idle_close=idle_close, silence_timeout=silence)
+    uvicorn.run(
+        chat_service.create_chat_app(
+            lambda: chat_service.build_chat_engine(data_dir, agents, repos, limits), token
+        ),
+        host=host,
+        port=port,
+        log_level="info",
+        timeout_graceful_shutdown=5,
     )

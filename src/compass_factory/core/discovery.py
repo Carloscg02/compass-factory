@@ -526,6 +526,12 @@ class DiscoveryService:
         except WorktreeSyncError as exc:
             _logger.warning("Discovery git sync skipped for '%s': %s", repo_path, exc)
 
+    def live_context(self, item: BacklogItemRecord, config: FactoryConfig) -> str:
+        """The recent commits, tasks and items around a backlog item, as Discovery sees them."""
+        return self._build_live_context_block(
+            repo_path=Path(item.repo_path), repo_alias=item.repo_alias, config=config
+        )
+
     def _build_live_context_block(
         self,
         *,

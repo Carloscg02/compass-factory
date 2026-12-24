@@ -1,0 +1,691 @@
+"""Runs chat turns: one agent process per live thread, everything persisted as it arrives.
+
+Single asyncio loop. Methods without an ``await`` are atomic, and the engine relies on it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from compass_factory.core.chat_draft import draft_prompt, parse_card
+from compass_factory.ports.chat import (
+    AgentError,
+    AgentExited,
+    AgentProcessPort,
+    ChatStorePort,
+    PermissionHandler,
+    Row,
+    StoreError,
+    UpdateHandler,
+)
+
+log = logging.getLogger(__name__)
+
+CONTEXT_CHARS = 24_000
+REQUEST_TIMEOUT = 30.0
+_COMPLETED = ("end_turn", "max_tokens", "refusal")
+_DRAFT_LABEL = {"create": "Crear ficha", "update": "Actualizar ficha"}
+_STOP_REASONS = (*_COMPLETED, "cancelled", "max_turn_requests")
+
+
+def clean(text: str) -> str:
+    """Join emojis an agent cut in half and replace what is not valid text.
+
+    JavaScript agents cut strings by UTF-16 units. Neither SQLite nor UTF-8 accept the halves.
+    """
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def u16len(text: str) -> int:
+    """Length as JavaScript counts it, so offsets agree on both sides."""
+    return len(text) + sum(1 for ch in text if ord(ch) > 0xFFFF)
+
+
+@dataclass(frozen=True, slots=True)
+class Launch:
+    """How to start an agent. ``cwd`` is the repository path as the agent sees it."""
+
+    argv: list[str]
+    cwd: str
+    env: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatAgent:
+    name: str
+    label: str
+    launch: Callable[[Path], Launch]
+
+
+Connect = Callable[[Launch, UpdateHandler, PermissionHandler], AgentProcessPort]
+
+
+class Busy(Exception):
+    """The thread already has a turn in progress."""
+
+
+class NoCapacity(Exception):
+    """Every agent slot is taken by a running turn."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChatLimits:
+    max_live: int = 1
+    idle_close: float = 120
+    turn_timeout: float = 900
+    silence_timeout: float = 120
+    flush: float = 0.05
+    cancel_grace: float = 5.0
+
+
+class Hub:
+    """Fan-out of thread events to connected clients."""
+
+    def __init__(self) -> None:
+        self._queues: dict[str, set[asyncio.Queue[Row | None]]] = {}
+
+    def subscribe(self, thread_id: str) -> asyncio.Queue[Row | None]:
+        queue: asyncio.Queue[Row | None] = asyncio.Queue(maxsize=2000)
+        self._queues.setdefault(thread_id, set()).add(queue)
+        return queue
+
+    def listeners(self, thread_id: str) -> int:
+        return len(self._queues.get(thread_id, ()))
+
+    def unsubscribe(self, thread_id: str, queue: asyncio.Queue[Row | None]) -> None:
+        queues = self._queues.get(thread_id)
+        if queues:
+            queues.discard(queue)
+            if not queues:
+                del self._queues[thread_id]
+
+    def publish(self, thread_id: str, event: Row) -> None:
+        for queue in list(self._queues.get(thread_id, ())):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                # Too slow to follow live: drop it. It reconnects and catches up by revision.
+                self.unsubscribe(thread_id, queue)
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait(None)
+
+    def close(self, thread_id: str | None = None) -> None:
+        """End the streams. Clients that are still there reconnect and catch up by revision."""
+        chosen = self._queues if thread_id is None else [thread_id]
+        for name in chosen:
+            for queue in self._queues.get(name, ()):
+                with contextlib.suppress(asyncio.QueueFull):
+                    queue.put_nowait(None)
+
+
+@dataclass
+class Turn:
+    cancel: asyncio.Event = field(default_factory=asyncio.Event)
+    last_update: float = field(default_factory=time.monotonic)
+    open_item: str | None = None
+    open_key: tuple[str, Any] | None = None
+    length: int = 0
+    pending: list[str] = field(default_factory=list)
+    flush_handle: asyncio.TimerHandle | None = None
+    tools: dict[str, str] = field(default_factory=dict)
+    usage: Row = field(default_factory=dict)
+    discard_agent: bool = False
+    # Part of the answer could not be saved: it must not end as if it were whole.
+    unsaved: bool = False
+    # Set when the answer has to be a proposal: what goes with every piece of it.
+    draft: Row | None = None
+    answers: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Session:
+    process: AgentProcessPort
+    cwd: str
+    session_id: str = ""
+    turn: Turn | None = None
+    used_at: float = field(default_factory=time.monotonic)
+    # The agent has seen nothing of this thread yet: its first prompt must say what it is about.
+    fresh: bool = False
+    # And there was a conversation before, which has to go in that prompt too.
+    needs_history: bool = False
+
+
+class ChatEngine:
+    def __init__(
+        self,
+        store: ChatStorePort,
+        agents: dict[str, ChatAgent],
+        repos: dict[str, Path],
+        connect: Connect,
+        limits: ChatLimits | None = None,
+    ) -> None:
+        self.store, self.agents, self.repos = store, agents, repos
+        self._connect = connect
+        self.limits = limits or ChatLimits()
+        self.hub = Hub()
+        self._sessions: dict[str, Session] = {}
+        self._turns: dict[str, Turn] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._closing: set[asyncio.Future[Any]] = set()
+        self._janitor: asyncio.Task[Any] | None = None
+
+    # -- lifecycle ---------------------------------------------------------------------------
+
+    async def start(self) -> None:
+        self.store.recover("server_restart")
+        self._janitor = asyncio.create_task(self._tidy())
+
+    async def stop(self) -> None:
+        if self._janitor:
+            self._janitor.cancel()
+        for task in list(self._tasks):
+            task.cancel()
+        if self._tasks:
+            await asyncio.wait(list(self._tasks), timeout=5)
+        await asyncio.gather(*(self.release(thread_id) for thread_id in list(self._sessions)))
+        if self._closing:
+            await asyncio.wait(list(self._closing), timeout=5)
+        self.hub.close()
+
+    async def _tidy(self) -> None:
+        while True:
+            await asyncio.sleep(min(5.0, self.limits.idle_close))
+            try:
+                # Turns that ended but could not be saved as such, for example with a full disk.
+                for thread_id in self.store.recover("failed", set(self._turns)):
+                    self.hub.close(thread_id)
+            except Exception:
+                log.exception("threads could not be tidied; it will be tried again")
+            limit = time.monotonic() - self.limits.idle_close
+            for thread_id, session in list(self._sessions.items()):
+                if thread_id not in self._turns and session.used_at < limit:
+                    await self.release(thread_id)
+
+    async def release(self, thread_id: str) -> None:
+        """End the agent process of a thread. The thread itself is untouched."""
+        session = self._sessions.pop(thread_id, None)
+        if session:
+            # Shielded: whoever waits may be cancelled, but the process has to end anyway.
+            closing = asyncio.ensure_future(session.process.close())
+            self._closing.add(closing)
+            closing.add_done_callback(self._closing.discard)
+            await asyncio.shield(closing)
+
+    @property
+    def busy(self) -> bool:
+        return bool(self._turns)
+
+    @property
+    def live(self) -> dict[str, int | None]:
+        return {thread_id: s.process.pid for thread_id, s in self._sessions.items()}
+
+    # -- commands ----------------------------------------------------------------------------
+
+    def available(self, thread: Row) -> bool:
+        return thread["agent"] in self.agents and thread["repo"] in self.repos
+
+    def open_thread(
+        self, agent: str, repo: str, client_id: str, text: str, about: Row | None = None
+    ) -> Row:
+        """Create a thread with its first message, once per client_id.
+
+        ``about`` is the backlog item it discusses: item_id, title and context for the agent.
+        """
+        previous = self.store.by_client_id(client_id)
+        if previous is None:
+            self._check_capacity()
+            with self.store.transaction():
+                title = " ".join(text.split())[:80]
+                thread_id = self.store.create_thread(agent, repo, title)["id"]
+                if about:
+                    self.store.link(thread_id, "about", about)
+                previous = self._save(thread_id, client_id, text)
+            self._begin(previous, text, "")
+        thread = self.store.thread(previous["thread_id"])
+        assert thread is not None
+        return thread
+
+    def send(self, thread_id: str, client_id: str, text: str) -> Row:
+        """Accept a message once per client_id and start its turn."""
+        return self._accept(thread_id, client_id, text, text)
+
+    def draft(
+        self,
+        thread_id: str,
+        client_id: str,
+        mode: str,
+        *,
+        card: Row | None = None,
+        base_rev: str = "",
+        context: str = "",
+    ) -> Row:
+        """Ask the agent for a backlog item: a new one, or ``card`` with what was decided."""
+        draft: Row = {"mode": mode}
+        about = None
+        if mode == "update":
+            thread = self.store.thread(thread_id)
+            if thread is None or thread["about"] is None or card is None:
+                raise ValueError("there is no backlog item to update")
+            about = {
+                "item_id": thread["about"]["item_id"],
+                "title": card["title"],
+                "context": context,
+            }
+            draft |= {"item_id": about["item_id"], "base_rev": base_rev}
+        return self._accept(
+            thread_id, client_id, _DRAFT_LABEL[mode], draft_prompt(card), draft, about
+        )
+
+    def _accept(
+        self,
+        thread_id: str,
+        client_id: str,
+        text: str,
+        prompt: str,
+        draft: Row | None = None,
+        about: Row | None = None,
+    ) -> Row:
+        previous = self.store.by_client_id(client_id)
+        if previous:
+            return previous
+        if thread_id in self._turns:
+            raise Busy
+        self._check_capacity()
+        with self.store.transaction():
+            history = self.store.transcript(thread_id, CONTEXT_CHARS)
+            if about:
+                self.store.link(thread_id, "about", about)
+            item = self._save(thread_id, client_id, text, draft)
+        self._begin(item, prompt, history, draft)
+        return item
+
+    def proposal(self, thread_id: str, item_id: str) -> Row | None:
+        """A complete proposal of this thread, or None."""
+        try:
+            item = self.store.item(item_id)
+        except KeyError:
+            return None
+        ok = item["thread_id"] == thread_id and item["kind"] == "draft" and "card" in item["data"]
+        return item if ok else None
+
+    def saved(self, thread_id: str, draft_id: str, item_id: str, title: str) -> Row:
+        """Note that the person saved a proposal. Again with the same item changes nothing."""
+        item = self.proposal(thread_id, draft_id)
+        if item is None:
+            raise KeyError(draft_id)
+        saved = {"item_id": item_id, "title": title}
+        if item["data"].get("saved") == saved:
+            return item
+        with self.store.transaction():
+            item = self.store.update_item(draft_id, data={**item["data"], "saved": saved})
+            if item["data"]["mode"] == "create":
+                self.store.link(thread_id, "created", saved)
+        self._publish_item(item)
+        return item
+
+    def _save(self, thread_id: str, client_id: str, text: str, draft: Row | None = None) -> Row:
+        data = {"draft": draft["mode"]} if draft else None
+        item = self.store.add_item(thread_id, "user", body=text, data=data, client_id=client_id)
+        self.store.update_thread(thread_id, status="running")
+        return item
+
+    def _check_capacity(self) -> None:
+        if len(self._turns) >= self.limits.max_live:
+            raise NoCapacity
+
+    def _begin(self, item: Row, prompt: str, history: str, draft: Row | None = None) -> None:
+        """Start the turn of a message that is already saved."""
+        thread_id = item["thread_id"]
+        turn = self._turns[thread_id] = Turn(draft=draft)
+        task = asyncio.create_task(self._run(thread_id, turn, prompt, history))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        self._publish_item(item)
+        thread = self.store.thread(thread_id)
+        if thread:
+            self._publish_thread(thread)
+
+    def cancel(self, thread_id: str) -> bool:
+        turn = self._turns.get(thread_id)
+        if turn is None:
+            return False
+        turn.cancel.set()
+        return True
+
+    # -- a turn ------------------------------------------------------------------------------
+
+    async def _run(self, thread_id: str, turn: Turn, text: str, history: str) -> None:
+        started = time.monotonic()
+        reason, detail = "failed", ""
+        try:
+            session = await self._start_agent(thread_id, turn, bool(history))
+            if session is None:
+                reason = "cancelled"
+                # The agent never saw this message. A new session will get the whole history.
+                self._update_thread(thread_id, session_id=None)
+                return
+            parts = [text]
+            if session.needs_history:
+                parts.insert(
+                    0, f"Continúas una conversación ya empezada. Este es su historial:\n\n{history}"
+                )
+            about = self.store.about_context(thread_id) if session.fresh else ""
+            if about:
+                parts.insert(
+                    0,
+                    "Esta conversación trata de una ficha del backlog de kband. Este es su texto y"
+                    f" el estado del repositorio:\n\n{about}",
+                )
+            session.turn = turn
+            reason = await self._prompt(thread_id, session, turn, "\n\n---\n".join(parts))
+        except AgentExited:
+            reason = "agent_exited"
+        except AgentError as exc:
+            reason, detail = "agent_error", clean(str(exc))[:500]
+        except asyncio.CancelledError:
+            reason = "server_restart"
+            raise
+        except Exception:
+            log.exception("turn failed")
+            detail = "Error interno del chat."
+        finally:
+            if turn.cancel.is_set() and reason not in (*_COMPLETED, "server_restart"):
+                reason, detail = "cancelled", ""
+            try:
+                self._finish(thread_id, turn, reason, detail, time.monotonic() - started)
+            except Exception:
+                log.exception("turn could not be closed; it will be tried again")
+            finally:
+                self._turns.pop(thread_id, None)
+            if reason not in (*_COMPLETED, "cancelled") or turn.discard_agent:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self.release(thread_id)
+
+    async def _start_agent(self, thread_id: str, turn: Turn, has_history: bool) -> Session | None:
+        """The agent ready to be asked, or None if the person stopped it before that."""
+        work = asyncio.ensure_future(self._ensure(thread_id, has_history))
+        stop = asyncio.ensure_future(turn.cancel.wait())
+        try:
+            await asyncio.wait({work, stop}, return_when="FIRST_COMPLETED")
+            if turn.cancel.is_set():
+                turn.discard_agent = True
+                return None
+            return work.result()
+        finally:
+            stop.cancel()
+            if not work.done():
+                work.cancel()
+                await asyncio.wait({work})
+            if not work.cancelled():
+                work.exception()  # Retrieved: nobody else will ask for it after a stop.
+
+    async def _ensure(self, thread_id: str, has_history: bool) -> Session:
+        session = self._sessions.get(thread_id)
+        if session and session.process.alive:
+            return session
+        await self.release(thread_id)
+        while len(self._sessions) >= self.limits.max_live:
+            idle = [t for t in self._sessions if t not in self._turns]
+            if not idle:
+                break
+            await self.release(min(idle, key=lambda t: self._sessions[t].used_at))
+
+        thread = self.store.thread(thread_id)
+        assert thread is not None
+        launch = self.agents[thread["agent"]].launch(self.repos[thread["repo"]])
+        process = self._connect(
+            launch,
+            lambda session_id, update: self._on_update(thread_id, session_id, update),
+            lambda params: self._on_permission(thread_id, params),
+        )
+        session = self._sessions[thread_id] = Session(process, launch.cwd)
+        await process.start()
+        place = {"cwd": launch.cwd, "mcpServers": []}
+        if thread["session_id"]:
+            can = (process.capabilities.get("sessionCapabilities") or {}).get("resume") is not None
+            method = "session/resume" if can else "session/load"
+            params = {"sessionId": thread["session_id"], **place}
+            try:
+                # session/load replays old messages; they are ignored: session.turn is None.
+                await process.request(method, params, timeout=REQUEST_TIMEOUT)
+                session.session_id = thread["session_id"]
+                return session
+            except AgentError:
+                log.info("%s failed; continuing with kband's own history", method)
+        result = await process.request("session/new", place, timeout=REQUEST_TIMEOUT)
+        session.session_id = result["sessionId"]
+        session.fresh, session.needs_history = True, has_history
+        return session
+
+    async def _prompt(self, thread_id: str, session: Session, turn: Turn, text: str) -> str:
+        turn.last_update = started = time.monotonic()
+        answer = session.process.call(
+            "session/prompt",
+            {"sessionId": session.session_id, "prompt": [{"type": "text", "text": text}]},
+        )
+        # Remembered only now: a session that never received the history must not be resumed.
+        self._remember(thread_id, session)
+        stop = asyncio.ensure_future(turn.cancel.wait())
+        why = ""
+        try:
+            while not answer.done():
+                await asyncio.wait({answer, stop}, timeout=0.5, return_when="FIRST_COMPLETED")
+                now = time.monotonic()
+                if answer.done():
+                    break
+                if turn.cancel.is_set():
+                    why = "cancelled"
+                elif turn.unsaved:
+                    why = "not_saved"
+                elif now - turn.last_update > self.limits.silence_timeout:
+                    why = "silent"
+                elif now - started > self.limits.turn_timeout:
+                    why = "too_long"
+                if why:
+                    session.process.notify("session/cancel", {"sessionId": session.session_id})
+                    await asyncio.wait({answer}, timeout=self.limits.cancel_grace)
+                    if not answer.done():
+                        # It ignored the cancellation: end the process, keep the thread.
+                        await session.process.close()
+                        return why
+                    break
+            if why:
+                answer.exception()  # An error after being told to stop is not news.
+                return why
+            result = answer.result() or {}
+        finally:
+            stop.cancel()
+            session.turn = None
+            session.used_at = time.monotonic()
+        tokens = (result.get("usage") or {}).get("totalTokens")
+        if tokens:
+            turn.usage["tokens"] = tokens
+        if turn.unsaved:
+            return "not_saved"
+        stop_reason = result.get("stopReason")
+        return stop_reason if stop_reason in _STOP_REASONS else "end_turn"
+
+    def _remember(self, thread_id: str, session: Session) -> None:
+        session.fresh = False
+        if session.needs_history:
+            session.needs_history = False
+            note = self.store.add_item(thread_id, "note", data={"reason": "context_restored"})
+            self._publish_item(note)
+        thread = self.store.thread(thread_id)
+        if thread and thread["session_id"] != session.session_id:
+            self._update_thread(thread_id, session_id=session.session_id)
+
+    def _finish(self, thread_id: str, turn: Turn, reason: str, detail: str, secs: float) -> None:
+        ok = reason in _COMPLETED
+        self._close_text(thread_id, turn, "done" if ok else "interrupted")
+        for item_id in turn.tools.values():
+            if self.store.item(item_id)["status"] == "open":
+                self._publish_item(self.store.update_item(item_id, status="interrupted"))
+        data: Row = {"reason": reason, "secs": round(secs, 1), **turn.usage}
+        if turn.draft and ok and not self._propose(turn):
+            data["draft"] = "missing"
+        if detail:
+            data["detail"] = detail
+        status = "done" if ok or reason == "cancelled" else "failed"
+        with self.store.transaction():
+            end = self.store.add_item(thread_id, "end", data=data, status=status)
+            thread = self.store.update_thread(thread_id, status="idle")
+        self._publish_item(end)
+        self._publish_thread(thread)
+
+    def _propose(self, turn: Turn) -> bool:
+        """Turn the last answer that holds a whole item into the proposal."""
+        for item_id in reversed(turn.answers):
+            item = self.store.item(item_id)
+            card = parse_card(item["body"])
+            if card and not card["priority"] and turn.draft["mode"] == "create":
+                card["priority"] = "P2"  # As any new item. In an update it could undo a decision.
+            if card and card["priority"]:
+                data = {**item["data"], "card": card}
+                self._publish_item(self.store.update_item(item_id, data=data))
+                return True
+        return False
+
+    # -- what the agent says -----------------------------------------------------------------
+
+    def _active(self, thread_id: str, session_id: str) -> Turn | None:
+        session = self._sessions.get(thread_id)
+        return session.turn if session and session.session_id == session_id else None
+
+    def _on_update(self, thread_id: str, session_id: str, update: Row) -> None:
+        turn = self._active(thread_id, session_id)
+        if turn is None:
+            return
+        turn.last_update = time.monotonic()
+        try:
+            self._apply(thread_id, turn, update)
+        except StoreError:
+            log.exception("part of an answer could not be saved")
+            turn.unsaved = True
+
+    def _apply(self, thread_id: str, turn: Turn, update: Row) -> None:
+        if turn.unsaved:
+            return  # Whatever comes after the hole would make no sense.
+        kind = update.get("sessionUpdate")
+        if kind in ("agent_message_chunk", "agent_thought_chunk"):
+            text = (update.get("content") or {}).get("text")
+            if isinstance(text, str) and text:
+                self._on_text(thread_id, turn, kind, update.get("messageId"), text)
+        elif kind in ("tool_call", "tool_call_update"):
+            self._on_tool(thread_id, turn, update)
+        elif kind == "usage_update":
+            if isinstance(update.get("used"), int):
+                turn.usage["context"] = [update["used"], update.get("size")]
+
+    def _on_text(self, thread_id: str, turn: Turn, kind: str, message: Any, text: str) -> None:
+        key = (kind, message)
+        if turn.open_key != key:
+            self._close_text(thread_id, turn, "done")
+            name = "text" if kind == "agent_message_chunk" else "thought"
+            data = None
+            if turn.draft and name == "text":
+                name, data = "draft", turn.draft
+            item = self.store.add_item(thread_id, name, data=data, status="open")
+            if name == "draft":
+                turn.answers.append(item["id"])
+            turn.open_item, turn.open_key, turn.length = item["id"], key, 0
+            self._publish_item(item)
+        turn.pending.append(text)
+        if turn.flush_handle is None:
+            turn.flush_handle = asyncio.get_running_loop().call_later(
+                self.limits.flush, self._flush_soon, thread_id, turn
+            )
+
+    def _flush_soon(self, thread_id: str, turn: Turn) -> None:
+        try:
+            self._flush(thread_id, turn)
+        except StoreError:
+            log.exception("part of an answer could not be saved")
+            turn.unsaved = True
+
+    def _flush(self, thread_id: str, turn: Turn, *, last: bool = False) -> None:
+        if turn.flush_handle:
+            turn.flush_handle.cancel()
+            turn.flush_handle = None
+        if not turn.pending or turn.open_item is None:
+            return
+        text, rest = "".join(turn.pending), []
+        if not last and "\ud800" <= text[-1] <= "\udbff":
+            # Half an emoji: the other half comes in the next chunk.
+            text, rest = text[:-1], [text[-1]]
+        text = clean(text)
+        if not text:
+            return
+        rev = self.store.append(turn.open_item, text)
+        turn.pending = rest  # Only now: what could not be saved is still pending.
+        offset, turn.length = turn.length, turn.length + u16len(text)
+        event = {"id": turn.open_item, "offset": offset, "text": text, "rev": rev, "t": time.time()}
+        self.hub.publish(thread_id, {"event": "delta", "rev": rev, "data": event})
+
+    def _close_text(self, thread_id: str, turn: Turn, status: str) -> None:
+        self._flush(thread_id, turn, last=True)
+        if turn.open_item:
+            self._publish_item(self.store.update_item(turn.open_item, status=status))
+        turn.open_item = turn.open_key = None
+
+    def _on_tool(self, thread_id: str, turn: Turn, update: Row) -> None:
+        self._close_text(thread_id, turn, "done")
+        call = str(update.get("toolCallId"))
+        item_id = turn.tools.get(call)
+        data = self.store.item(item_id)["data"] if item_id else {}
+        # Only labels are kept: raw input and output may carry file contents or secrets.
+        if isinstance(update.get("title"), str):
+            data["title"] = self._relative(thread_id, clean(update["title"]))[:200]
+        if isinstance(update.get("kind"), str):
+            data["kind"] = clean(update["kind"])
+        paths = [
+            loc["path"] for loc in update.get("locations") or [] if isinstance(loc.get("path"), str)
+        ]
+        if paths:
+            data["path"] = self._relative(thread_id, clean(paths[0]))
+        status = {"completed": "done", "failed": "failed"}.get(str(update.get("status")), "open")
+        if item_id is None:
+            item = self.store.add_item(thread_id, "tool", data=data, status=status)
+            turn.tools[call] = item["id"]
+        else:
+            item = self.store.update_item(item_id, status=status, data=data)
+        self._publish_item(item)
+
+    async def _on_permission(self, thread_id: str, params: Row) -> str | None:
+        """A read-only chat never grants anything. The jail would block it anyway."""
+        turn = self._active(thread_id, params.get("sessionId", ""))
+        item_id = (
+            turn.tools.get(str((params.get("toolCall") or {}).get("toolCallId"))) if turn else None
+        )
+        if item_id:
+            data = {**self.store.item(item_id)["data"], "denied": True}
+            self._publish_item(self.store.update_item(item_id, status="failed", data=data))
+        for option in params.get("options") or []:
+            if option.get("kind") == "reject_once":
+                return option.get("optionId")
+        return None
+
+    def _relative(self, thread_id: str, text: str) -> str:
+        root = re.escape(self._sessions[thread_id].cwd)
+        return re.sub(rf"{root}/?(?=\S)|{root}(?=\s|$)", "", text) or "."
+
+    # -- publishing --------------------------------------------------------------------------
+
+    def _publish_item(self, item: Row) -> None:
+        self.hub.publish(item["thread_id"], {"event": "item", "rev": item["rev"], "data": item})
+
+    def _update_thread(self, thread_id: str, **fields: Any) -> None:
+        self._publish_thread(self.store.update_thread(thread_id, **fields))
+
+    def _publish_thread(self, thread: Row) -> None:
+        thread_id = thread["id"]
+        self.hub.publish(thread_id, {"event": "thread", "rev": thread["rev"], "data": thread})

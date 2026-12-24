@@ -1,0 +1,85 @@
+import { useQuery } from "@tanstack/react-query";
+import { ApiError, request } from "@/api/client";
+import type {
+  Card,
+  ChatItem,
+  ChatMeta,
+  ChatPage,
+  ChatThread,
+  DraftMode,
+  NewChatThread,
+  SavedDraft,
+} from "./types";
+
+function post<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, { method: "POST", body: JSON.stringify(body) });
+}
+
+const thread = (id: string) => `/chat/threads/${encodeURIComponent(id)}`;
+
+const ofCard = (itemId: string) => `/chat/cards/${encodeURIComponent(itemId)}/threads`;
+
+export const chatApi = {
+  create: (body: NewChatThread) => post<ChatThread>("/chat/threads", body),
+  discuss: (itemId: string, body: Omit<NewChatThread, "repo">) => post<ChatThread>(ofCard(itemId), body),
+  propose: (id: string, clientId: string, mode: DraftMode) =>
+    post<ChatItem>(`${thread(id)}/drafts`, { client_id: clientId, mode }),
+  save: (id: string, draftId: string, body: Card & { parent_id?: string | null; base_rev?: string }) =>
+    post<SavedDraft>(`${thread(id)}/drafts/${encodeURIComponent(draftId)}/save`, body),
+  page: (id: string, before?: number) =>
+    request<ChatPage>(`${thread(id)}${before === undefined ? "" : `?before=${before}`}`),
+  send: (id: string, clientId: string, text: string) =>
+    post<ChatItem>(`${thread(id)}/messages`, { client_id: clientId, text }),
+  cancel: (id: string) => post<unknown>(`${thread(id)}/cancel`, {}),
+  eventsUrl: (id: string) => `/api${thread(id)}/events`,
+};
+
+export const chatKeys = {
+  status: ["chat", "status"] as const,
+  meta: ["chat", "meta"] as const,
+  threads: ["chat", "threads"] as const,
+  ofCard: (itemId: string) => ["chat", "threads", "card", itemId] as const,
+};
+
+/** Whether this server has the chat configured. `undefined` until it is known. */
+export function useChatEnabled(): boolean | undefined {
+  const { data } = useQuery({
+    queryKey: chatKeys.status,
+    queryFn: () => request<{ enabled: boolean }>("/chat/status"),
+    staleTime: Infinity,
+  });
+  return data?.enabled;
+}
+
+export function useChatMeta() {
+  return useQuery({
+    queryKey: chatKeys.meta,
+    queryFn: () => request<ChatMeta>("/chat/meta"),
+    staleTime: 60_000,
+  });
+}
+
+export function useChatThreads() {
+  return useQuery({
+    queryKey: chatKeys.threads,
+    queryFn: () => request<ChatThread[]>("/chat/threads"),
+    refetchOnWindowFocus: true,
+    refetchInterval: ({ state }) =>
+      state.data?.some((item) => item.status === "running") ? 5000 : false,
+  });
+}
+
+/** The threads that discuss or created a backlog item, the newest first. */
+export function useCardThreads(itemId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: chatKeys.ofCard(itemId),
+    queryFn: () => request<ChatThread[]>(ofCard(itemId)),
+    enabled,
+  });
+}
+
+export function chatErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.detail;
+  if (error instanceof TypeError) return "No hay conexión con el servidor.";
+  return "Error inesperado.";
+}

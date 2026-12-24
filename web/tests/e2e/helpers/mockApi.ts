@@ -71,6 +71,9 @@ function defaultResponse(method: string, pathname: string, search: string): Mock
   if (method === "POST" && pathname === "/api/auth/logout") {
     return { status: 200, body: { authenticated: false } };
   }
+  if (method === "GET" && pathname === "/api/chat/status") {
+    return { status: 200, body: { enabled: false } };
+  }
   if (method === "GET" && pathname === "/api/meta") {
     return { status: 200, body: DEFAULT_FIXTURES.meta() };
   }

@@ -1,0 +1,88 @@
+import type { BacklogItem, BacklogPriority } from "@/api/types";
+
+export type DraftMode = "create" | "update";
+
+/** What a person writes in a backlog item. */
+export interface Card {
+  title: string;
+  summary: string;
+  priority: BacklogPriority;
+  details_md: string;
+}
+
+export type ItemKind = "user" | "text" | "draft" | "thought" | "tool" | "note" | "end";
+export type ItemStatus = "open" | "done" | "failed" | "interrupted";
+
+export interface ChatItem {
+  id: string;
+  /** Order inside the thread. */
+  pos: number;
+  /** Global revision of its last change. */
+  rev: number;
+  kind: ItemKind;
+  body: string;
+  status: ItemStatus;
+  client_id: string | null;
+  data: {
+    reason?: string;
+    detail?: string;
+    secs?: number;
+    tokens?: number;
+    title?: string;
+    kind?: string;
+    path?: string;
+    denied?: boolean;
+    /** In a request, what was asked for; at the end of a turn, that the agent did not write it. */
+    draft?: DraftMode | "missing";
+    /** A proposal: `card` only when it is complete, `saved` once the person saves it. */
+    mode?: DraftMode;
+    card?: Card;
+    item_id?: string;
+    base_rev?: string;
+    saved?: { item_id: string; title: string };
+  };
+}
+
+export interface ChatThread {
+  id: string;
+  title: string;
+  agent: string;
+  repo: string;
+  status: "idle" | "running";
+  rev: number;
+  updated_at: number;
+  /** The backlog item it discusses. */
+  about: { item_id: string; title: string } | null;
+}
+
+/** A piece of streamed text. `offset` counts UTF-16 units, like JavaScript strings. */
+export interface ChatDelta {
+  id: string;
+  offset: number;
+  text: string;
+  rev: number;
+}
+
+export interface ChatPage {
+  thread: ChatThread;
+  items: ChatItem[];
+  more: boolean;
+  rev: number;
+}
+
+export interface ChatMeta {
+  agents: { name: string; label: string }[];
+  repos: string[];
+}
+
+export interface NewChatThread {
+  agent: string;
+  repo: string;
+  client_id: string;
+  text: string;
+}
+
+export interface SavedDraft {
+  item: BacklogItem;
+  noted: boolean;
+}

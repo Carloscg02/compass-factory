@@ -1,0 +1,44 @@
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`)
+
+> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md) y [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md)
+
+Chat en vivo y de solo lectura sobre un repositorio, con hilos propios de kband e independiente del agente. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
+
+```
+PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ factory chat-serve ──ACP──▶ agente en bwrap
+```
+
+## Piezas
+- [`core/chat.py`](../../../src/compass_factory/core/chat.py): turnos, límites, cancelación, reanudación y difusión. Un solo bucle asyncio; los métodos sin `await` son atómicos y el motor depende de ello.
+- [`ports/chat.py`](../../../src/compass_factory/ports/chat.py): contratos del almacén y del proceso del agente.
+- [`adapters/sqlite_chat_store.py`](../../../src/compass_factory/adapters/sqlite_chat_store.py): `chat.db` propia, separada de `factory.db`.
+- [`adapters/acp_process.py`](../../../src/compass_factory/adapters/acp_process.py) y [`adapters/chat_agents.py`](../../../src/compass_factory/adapters/chat_agents.py): cliente del Agent Client Protocol y jaula.
+- [`adapters/chat_service.py`](../../../src/compass_factory/adapters/chat_service.py): API y SSE. [`adapters/chat_proxy.py`](../../../src/compass_factory/adapters/chat_proxy.py): entrada desde kband.
+- [`core/chat_draft.py`](../../../src/compass_factory/core/chat_draft.py): formato en que el agente lee y escribe una ficha.
+- [`adapters/chat_cards.py`](../../../src/compass_factory/adapters/chat_cards.py): une chat y backlog. Es lo único que conoce los dos.
+- [`web/src/features/chat/`](../../../web/src/features/chat/): pantalla. `threadStore.ts` vive fuera de React y pinta una vez por fotograma.
+
+## Reglas que no se ven en el código
+- **Reanudación**: cada cambio toma la siguiente revisión global. El cliente pide lo posterior a N y recibe elementos completos. Los `offset` cuentan unidades UTF-16, como JavaScript.
+- **Lo que impide escribir es la jaula**, no los permisos del agente. Añadir un agente exige pasarlo por `jail()`.
+- **`chat.db` solo guarda etiquetas de las herramientas**, nunca su entrada ni su salida: pueden llevar secretos del repositorio. opencode sí conserva sus sesiones completas en `agent-home`; borrarlo es seguro, los hilos continúan con el historial de kband.
+- **El servicio no ejecuta nada sobre carpetas que el agente pueda escribir.** El paquete de opencode se prepara en `opencode-config`, que la jaula ve en solo lectura. npm obedece al `.npmrc` que encuentre: hacerlo en `agent-home` permitía salir de la jaula.
+- **La configuración del repositorio se ignora** (`OPENCODE_DISABLE_PROJECT_CONFIG`): puede traer plugins, que son código, y permisos más amplios.
+- **Los agentes en JavaScript parten emojis por la mitad.** Todo texto suyo pasa por `clean()` antes de guardarse; SQLite rechaza las mitades.
+- **Un turno siempre libera su sitio**, aunque falle el guardado. El hilo que quede a medias lo cierra la limpieza periódica.
+- **Un 401 del servicio llega al navegador como 503**: un token interno mal puesto no debe cerrar la sesión de la persona.
+- **opencode reintenta en silencio ante un 503 del modelo**; el hilo termina con `silent` a los 120 s. Un 400 se muestra al momento.
+
+## Fichas desde el chat
+- **El agente propone y la persona guarda.** El servicio de chat no conoce el backlog: kband le da el texto de la ficha y escribe lo revisado. El navegador no puede marcar una propuesta como guardada ni escribir el contexto.
+- **Hablar no es avanzar**: discutir una ficha no cambia su estado, a diferencia de Discovery. Actualizarla solo toca texto y prioridad, también si ya está lanzada.
+- **`content_rev`** es la huella de lo que escribe una persona. Guardar exige la del texto con el que se comparó; lanzar una ficha no la cambia, así que no crea conflictos falsos.
+- **El identificador de una ficha creada sale del de su propuesta**: repetir el guardado no la duplica, ni siquiera si el servicio cae entre los dos pasos.
+- **Texto con marca de cierre y no JSON**: los modelos pequeños lo respetan mejor, y una respuesta cortada no pasa por ficha completa.
+- **Al leer una propuesta nunca se adivina**: dos bloques, marcas dentro del texto o texto sin sitio son «sin propuesta». Antes de pedir una actualización, `can_rewrite` comprueba que esa ficha volvería entera.
+- **Repetir un guardado con otro texto da 409 con la ficha existente**, y la hoja pasa a compararla. Una corrección pendiente solo se borra al guardarla o al descartarla.
+- **El contexto de la ficha se repite si el agente pierde la sesión.** «Actualizar ficha» parte siempre del texto vigente, no del que se dio al empezar.
+- kband y el chat deben llamar igual al repositorio (`web.repos` y `--repo alias=ruta`).
+
+## Configuración
+`COMPASS_CHAT_URL` y `COMPASS_CHAT_TOKEN` en `factory serve`; `COMPASS_CHAT_TOKEN` en `factory chat-serve`. Una configuración errónea desactiva el chat con un aviso, sin impedir que arranque kband. Instalación: [`deploy/README.md`](../../../deploy/README.md).

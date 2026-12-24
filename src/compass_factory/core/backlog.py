@@ -238,8 +238,12 @@ class BacklogService:
         import_base_title: str | None = None,
         import_base_details_md: str | None = None,
         import_base_priority: BacklogPriority | None = None,
+        item_id: str | None = None,
     ) -> BacklogItemRecord:
-        """Create and persist a validated backlog phase or feature."""
+        """Create and persist a validated backlog phase or feature.
+
+        Callers that may repeat a creation pass their own ``item_id``.
+        """
         cleaned_alias = repo_alias.strip()
         if not cleaned_alias:
             raise ValueError("repo_alias must not be empty.")
@@ -257,7 +261,7 @@ class BacklogService:
             parent_id=normalized_parent,
         )
 
-        item_id = f"bl-{uuid.uuid4().hex[:10]}"
+        item_id = item_id or f"bl-{uuid.uuid4().hex[:10]}"
         created = self._store.create_backlog_item(
             item_id=item_id,
             repo_alias=cleaned_alias,
@@ -394,6 +398,46 @@ class BacklogService:
             ),
         )
         return updated
+
+    def revise_item(
+        self,
+        item_id: str,
+        expected_rev: str,
+        *,
+        title: str,
+        summary: str,
+        details_md: str,
+        priority: BacklogPriority,
+    ) -> BacklogItemRecord:
+        """Save reviewed text into an item. Its status, links and running task are untouched.
+
+        Raises BacklogItemChangedError when its text is no longer the one with ``expected_rev``.
+        """
+        if not title.strip():
+            raise ValueError("Backlog item title must not be empty.")
+        before = self._store.get_backlog_item(item_id)
+        revised = self._store.revise_backlog_item(
+            item_id,
+            expected_rev,
+            title=title.strip(),
+            summary=summary.strip(),
+            details_md=details_md,
+            priority=priority,
+        )
+        if revised != before:
+            self._emit_backlog_event(
+                item_id=revised.item_id,
+                repo_path=revised.repo_path,
+                title=revised.title,
+                action="updated",
+                message=f"Updated backlog item '{revised.title}'.",
+                task_status=(
+                    TaskStatus.COMPLETED
+                    if revised.status == BacklogItemStatus.DONE
+                    else TaskStatus.QUEUED
+                ),
+            )
+        return revised
 
     def delete_item(self, item_id: str) -> int:
         """Delete a backlog item (cascading children if phase) and emit update event."""

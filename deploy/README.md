@@ -42,3 +42,18 @@ sudo journalctl -u kband-delivery.service -n 25 --no-pager
 ```
 
 El rollback revierte el programa y la web. El clon de trabajo, las tareas y los datos posteriores se conservan. Una migración incompatible exige un plan aparte antes del push. Restaurar SQLite manualmente puede perder escrituras. Tras verificar la recuperación, reanudar con `sudo systemctl start kband-delivery.timer`.
+
+## Chat (opcional)
+
+El chat es un servicio aparte para que una entrega de kband no corte respuestas en curso. Sin él, kband no muestra el espacio Chat. **Ninguna entrega lo instala ni lo actualiza**: es una acción explícita del operador.
+
+1. Instalar `bwrap` y opencode, y crear el usuario de sistema `kbandchat`, sin acceso a los datos de `factory`.
+2. Instalar el paquete con el extra `web` en `/opt/kband-chat/venv`, legible por ese usuario.
+3. Clonar en `/var/lib/kband-chat/repos` los repositorios que podrá leer. Usar clones limpios: el agente ve todo lo que haya dentro, incluidos los archivos ignorados por Git. Mantenerlos al día es tarea del operador. Cada alias debe ser el mismo que en `web.repos` de kband.
+4. Generar un token (`openssl rand -hex 32`) y guardarlo como `COMPASS_CHAT_TOKEN` en `/etc/kband-chat.env`.
+5. Revisar e instalar [kband-chat.service](kband-chat.service).
+6. Dar a `compass-serve` el mismo `COMPASS_CHAT_TOKEN` y `COMPASS_CHAT_URL=http://127.0.0.1:8788`, y reiniciarlo.
+
+opencode descarga un paquete propio la primera vez y puede ocupar un núcleo y más de 1 GB durante minutos. El servicio lo prepara antes de arrancar si hay `npm`. Si no lo hay, avisa en el diario: copiar entonces la carpeta `opencode-config` desde un equipo con la misma versión.
+
+Para retirarlo, quitar las dos variables de `compass-serve`, reiniciarlo y deshabilitar `kband-chat`. Los hilos están en `/var/lib/kband-chat/data/chat.db`.

@@ -22,6 +22,10 @@ class BacklogItemNotFoundError(LookupError):
     """Raised when referencing a backlog item_id that does not exist in the store."""
 
 
+class BacklogItemChangedError(Exception):
+    """Raised when the text of an item is not the one its new version was written from."""
+
+
 class BacklogStorePort(Protocol):
     """Contract for transactional CRUD persistence of backlog phases and features."""
 
@@ -99,6 +103,22 @@ class BacklogStorePort(Protocol):
         source_key: str | None | _UnsetType = UNSET,
     ) -> BacklogItemRecord:
         """Update fields of an existing backlog item."""
+        ...
+
+    def revise_backlog_item(
+        self,
+        item_id: str,
+        expected_rev: str,
+        *,
+        title: str,
+        summary: str,
+        details_md: str,
+        priority: BacklogPriority,
+    ) -> BacklogItemRecord:
+        """Replace the text of an item, only if it still is the one with ``expected_rev``.
+
+        Saving again the text it already has is not a conflict.
+        """
         ...
 
     def delete_backlog_item(self, item_id: str) -> int:

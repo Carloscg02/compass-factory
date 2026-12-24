@@ -1,0 +1,43 @@
+# Servicio de chat de kband. Ejemplo: revisar usuario y rutas antes de instalar (ver README.md).
+[Unit]
+Description=kband read-only chat service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=kbandchat
+# COMPASS_CHAT_TOKEN, el mismo valor que recibe compass-serve. Propiedad de root, modo 0600.
+EnvironmentFile=/etc/kband-chat.env
+ExecStart=/opt/kband-chat/venv/bin/factory chat-serve \
+  --repo compass=/var/lib/kband-chat/repos/compass \
+  --data-dir /var/lib/kband-chat/data
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+# La fábrica va primero: ante falta de memoria o CPU cede el chat.
+MemoryMax=1536M
+MemorySwapMax=256M
+# Si el agente agota la memoria muere él, no el servicio.
+OOMPolicy=continue
+OOMScoreAdjust=900
+CPUWeight=10
+IOWeight=10
+Nice=10
+TasksMax=300
+
+StateDirectory=kband-chat
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/opt/kband-delivery
+# El agente sale a Internet para hablar con su modelo, pero no a la red interna ni a los
+# metadatos del proveedor. Loopback queda abierto: por ahí entra kband.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+
+[Install]
+WantedBy=multi-user.target
