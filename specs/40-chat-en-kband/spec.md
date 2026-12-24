@@ -1,6 +1,6 @@
 # Spec 40 · Chat de solo lectura dentro de kband (fase A)
 
-Base: `origin/master` `a51637d`. Diseño de partida: ADR 0004 (borrador) y prototipo `labs/chat` de la rama `claude/chat-lab`.
+Base: `origin/master` `a51637d`. Diseño de partida: [ADR 0004](../../docs/brain/decisions/0004-agent-chat-and-model-gateway.md) y prototipo `labs/chat` de la rama `claude/chat-lab`.
 
 ## Problema
 Para preguntar algo sobre un repositorio hay que abrir una sesión de Discovery, que espera la respuesta completa sin mostrar avance, o salir de kband y usar la herramienta de un proveedor concreto. No existe un chat en vivo, propio e independiente del agente.

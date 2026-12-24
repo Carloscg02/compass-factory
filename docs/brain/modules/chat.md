@@ -40,5 +40,9 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **El contexto de la ficha se repite si el agente pierde la sesión.** «Actualizar ficha» parte siempre del texto vigente, no del que se dio al empezar.
 - kband y el chat deben llamar igual al repositorio (`web.repos` y `--repo alias=ruta`).
 
+## Pendiente
+- **Las llamadas del chat no cuentan en el [presupuesto](call-budget.md) de la 3.5b.** Resolverlo antes de conectar un agente de pago.
+- iPhone real, convivencia con una tarea de la fábrica y agentes distintos de opencode.
+
 ## Configuración
 `COMPASS_CHAT_URL` y `COMPASS_CHAT_TOKEN` en `factory serve`; `COMPASS_CHAT_TOKEN` en `factory chat-serve`. Una configuración errónea desactiva el chat con un aviso, sin impedir que arranque kband. Instalación: [`deploy/README.md`](../../../deploy/README.md).
