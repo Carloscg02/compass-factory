@@ -124,9 +124,19 @@ function extractPlainSummary(cause: string, rawReason: string, highlights: strin
 export function explainTaskFailure(
   diagnostics: Pick<
     TaskRetryDiagnostics,
-    "failure_cause" | "failed_stage" | "failure_reason" | "recommended_reason"
+    "failure_cause" | "failed_stage" | "failure_reason" | "recommended_reason" | "pause"
   > & { task_status?: string },
 ): ExplainedTaskFailure {
+  const pause = diagnostics.pause;
+  if (pause) {
+    return {
+      headline: "Revisión en pausa antes de otra construcción",
+      summary: `Se rechazaron ${pause.rejections} construcciones (límite ${pause.limit}). Motivo: ${pause.explanation}.`,
+      highlights: extractHighlights(diagnostics.failure_cause, pause.detail ?? ""),
+      nextStep: "Elige cómo seguir. El trabajo se conserva y nada se ejecuta ni se fusiona hasta que decidas.",
+      technicalDetail: pause.detail,
+    };
+  }
   const cause = diagnostics.failure_cause.trim().toLowerCase();
   const rawReason = (diagnostics.failure_reason ?? "").trim();
   const isCancelled = diagnostics.task_status === "CANCELLED";

@@ -1,0 +1,494 @@
+"""Spec 38: stop repeated rejections before paying for another build. No inference."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import replace
+from itertools import permutations
+from pathlib import Path
+
+import pytest
+
+from compass_factory.adapters.git_worktree import GitWorktreeManager
+from compass_factory.adapters.sqlite_store import SqliteTaskStore
+from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, InvalidStateTransitionError
+from compass_factory.core.models import (
+    AcceptanceConfig,
+    AcceptanceScenario,
+    BudgetConfig,
+    CommandCheckResult,
+    FactoryConfig,
+    MergeGovernanceEvaluation,
+    RoleRoutingConfig,
+    RunResult,
+    RunStatus,
+    StageCheckReport,
+    StepRunInput,
+    TaskStatus,
+    VerificationCommands,
+)
+from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.core.registry import RunnerRegistry
+
+STAGES = tuple(s for s in DEFAULT_PIPELINE_STAGES if s.id != "consolidate")
+
+
+def finding(cause: str, severity: str = "MAJOR") -> dict:
+    return dict(
+        cause=cause,
+        severity=severity,
+        criterion="CA-1",
+        location="app.py:1",
+        scenario=f"read {cause}",
+        evidence=f"observed {cause}",
+    )
+
+
+def rejected(*findings: dict, fixed: dict[str, int] | None = None) -> str:
+    verified = [
+        dict(
+            scenario=f"read {cause}",
+            location="app.py:1",
+            observed=f"VALUE = {value}",
+            evidence=f"read {cause} => {value}",
+        )
+        for cause, value in (fixed or {}).items()
+    ]
+    body = dict(blockers=list(findings), suggestions=[], verified=verified)
+    return f"AUDIT_V1: {json.dumps(body)}\nVERDICT: REQUEST_CHANGES"
+
+
+class Lab:
+    """Scripted agents over a real queue, ledger and Git worktree."""
+
+    def __init__(self, tmp_path: Path, *, checks=(), audits=(), **config) -> None:
+        self.repo = tmp_path / "repo"
+        self.repo.mkdir()
+        (self.repo / "app.py").write_text("VALUE = 0\n")
+        for cmd in (
+            ["init"],
+            ["config", "user.email", "test@example.com"],
+            ["config", "user.name", "Test"],
+            ["add", "."],
+            ["commit", "-m", "init"],
+        ):
+            subprocess.run(["git", *cmd], cwd=self.repo, check=True, capture_output=True)
+        self.checks, self.audits = list(checks), list(audits)
+        self.calls: list[str] = []
+        self.prompts: dict[str, list[str]] = {}
+        self.events: list = []
+        self.name = "fake"
+        self.cfg = FactoryConfig(
+            **{
+                "db_path": tmp_path / "factory.db",
+                "worktree_base_dir": tmp_path / "worktrees",
+                "brain_path": None,
+                "commands": VerificationCommands(
+                    test_cmd="suite", lint_cmd="N/A", e2e_cmd="N/A", worktree_setup_cmd="N/A"
+                ),
+                "roles": {
+                    role: RoleRoutingConfig("fake", role)
+                    for role in ("spec_writer", "builder", "auditor")
+                },
+                "stages": STAGES,
+                "budget": BudgetConfig(max_task_tokens=0),
+                **config,
+            }
+        )
+        self.reopen()
+
+    def reopen(self) -> None:
+        self.store = SqliteTaskStore(self.cfg.db_path)
+        self.store.initialize()
+        registry = RunnerRegistry()
+        registry.register("fake", self)
+        self.orch = SddPipelineOrchestrator(
+            store=self.store,
+            worktree_manager=GitWorktreeManager(self.cfg.worktree_base_dir),
+            runner_registry=registry,
+            checker=self,
+            notifier=self,
+        )
+
+    def notify(self, event) -> None:
+        self.events.append(event)
+
+    def run(self, req) -> RunResult:
+        stage = req.prompt.split("Stage: ", 1)[1].split()[0]
+        self.calls.append(stage)
+        self.prompts.setdefault(stage, []).append(req.prompt)
+        output = "SPEC_DECISION: PROCEED" if stage == "spec" else "done"
+        if stage == "build":
+            (req.workspace_dir / "app.py").write_text(f"VALUE = {self.calls.count('build')}\n")
+        if stage == "code_audit":
+            output = self.audits.pop(0) if self.audits else "VERDICT: APPROVED"
+        if isinstance(output, RunResult):
+            return output
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output=output, input_tokens=5)
+
+    def run_commands(self, workspace_dir, commands, command_config, timeout_sec, extra_env=None):
+        code = self.checks.pop(0) if self.checks and "test_cmd" in commands else 0
+        name, code = code if isinstance(code, tuple) else ("suite", code)
+        item = CommandCheckResult(name, code, "", "boom" if code else "", 0.1, code == 0)
+        summary = f"Command `{name}` failed (exit_code={code}):\nboom" if code else None
+        return StageCheckReport(not code, (item,), summary)
+
+    def start(self, title: str = "encargo"):
+        self.task_id = self.orch.enqueue_task(self.repo, title, self.cfg).task_id
+        return self.go()
+
+    def go(self):
+        return self.orch.run_task(self.task_id, self.repo, self.cfg)
+
+    def diagnose(self):
+        return self.orch.diagnose_retry(self.task_id, config=self.cfg)
+
+    def resume(self, corrections: int | None = None, **kwargs):
+        kwargs.setdefault("pause_id", self.diagnose().pause["id"])
+        self.orch.retry_task(
+            self.task_id, max_corrections=corrections, config=self.cfg, **kwargs
+        )
+        return self.go()
+
+
+INFRA_AUDIT = RunResult(status=RunStatus.ERROR, exit_code=1, output="", error="socket closed")
+
+
+# CA-9 -----------------------------------------------------------------------------------------
+
+ORDERS = sorted(set(permutations("CCAA")))
+
+
+@pytest.mark.parametrize("order", ORDERS, ids="".join)
+def test_replay_of_32_stops_before_the_third_build(tmp_path, order):
+    """Five builds, two broken checks and three rejected audits, in every compatible order."""
+    history = [*order, "A"]
+    lab = Lab(
+        tmp_path,
+        checks=[1 if item == "C" else 0 for item in history],
+        audits=[rejected(finding(f"defect-{n}")) for n in range(3)],
+    )
+    paused = lab.start()
+
+    assert paused.status == TaskStatus.FAILED
+    audits_done = order[:2].count("A")
+    assert lab.calls.count("build") == 2
+    assert lab.calls.count("code_audit") == audits_done
+    recorded = 1 + 5 + 3
+    avoided = recorded - len(lab.calls)
+    assert avoided == 3 + (3 - audits_done)
+    assert 4 <= avoided <= 6
+    pause = lab.diagnose().pause
+    assert (pause["rejections"], pause["limit"]) == (2, 2)
+    assert "limit" in pause["reasons"]
+
+
+@pytest.mark.parametrize(
+    "script", [dict(checks=[1]), dict(audits=[rejected(finding("typo"))])], ids=["check", "audit"]
+)
+def test_task_fixed_at_the_first_correction_is_never_paused(tmp_path, script):
+    lab = Lab(tmp_path, **script)
+    if "audits" in script:
+        lab.audits.append(
+            'AUDIT_V1: {"blockers":[],"suggestions":[],"verified":[{"scenario":"read typo",'
+            '"location":"app.py:1","observed":"VALUE = 2","evidence":"read typo => 2"}]}\n'
+            "VERDICT: APPROVED"
+        )
+    done = lab.start()
+    assert done.status == TaskStatus.COMPLETED, done.error
+    assert lab.calls.count("build") == 2
+    assert not [s for s in lab.store.list_step_runs(lab.task_id) if s.runner == "review_breaker"]
+
+
+# CA-1 and CA-2 --------------------------------------------------------------------------------
+
+
+def test_correction_is_focused_on_the_open_findings(tmp_path):
+    lab = Lab(tmp_path, audits=[rejected(finding("overflow"))] * 2)
+    lab.start()
+    first, second = lab.prompts["build"]
+    assert "Correct only" not in first
+    assert "Correct only" in second and "observed overflow" in second
+
+
+def test_count_survives_restart_and_a_retry_after_an_unrelated_stop(tmp_path):
+    quota = RunResult(
+        status=RunStatus.COOLDOWN, exit_code=1, output="", error="quota exhausted",
+        quota_exhausted=True,
+    )
+    lab = Lab(tmp_path, checks=[1], audits=[quota, rejected(finding("late"))])
+    stopped = lab.start()
+    assert stopped.status == TaskStatus.FAILED and lab.diagnose().pause is None
+    lab.reopen()
+    lab.orch.retry_task(
+        lab.task_id,
+        target_stage="code_audit",
+        role_overrides={"auditor": RoleRoutingConfig("fake", "other")},
+        config=lab.cfg,
+    )
+    paused = lab.go()
+    assert paused.status == TaskStatus.FAILED
+    assert lab.diagnose().pause["rejections"] == 2
+    assert lab.calls.count("build") == 2
+
+
+def test_reviewing_the_same_candidate_again_is_not_another_cycle(tmp_path):
+    lab = Lab(tmp_path, audits=[rejected(finding("same"))] * 3)
+    lab.start()
+    lab.resume(target_stage="code_audit")
+    assert lab.calls[-1] == "code_audit" and lab.calls.count("build") == 2
+    assert lab.diagnose().pause["rejections"] == 2
+
+
+# CA-3 -----------------------------------------------------------------------------------------
+
+
+def test_extended_cap_continues_only_while_evidence_shows_progress(tmp_path):
+    lab = Lab(
+        tmp_path,
+        audits=[
+            rejected(finding("a"), finding("b")),
+            rejected(finding("b")),
+            rejected(finding("c"), fixed={"b": 3, "a": 3}),
+            rejected(finding("d"), fixed={"c": 4}),
+        ],
+    )
+    lab.start()
+    paused = lab.resume(2)
+    assert paused.status == TaskStatus.FAILED
+    assert lab.calls.count("build") == 4
+    assert lab.diagnose().pause["reasons"] == ["limit"]
+
+
+@pytest.mark.parametrize(
+    "last, reason",
+    [
+        (rejected(finding("a")), "no_progress"),
+        # Rewording creates another ID, but the original scenario remains unverified.
+        (rejected(dict(finding("a"), cause="renamed", scenario="look at a")), "no_progress"),
+        # Fewer findings without evidence for the missing one.
+        (rejected(finding("b")), "no_progress"),
+        ("1. Sigue fallando.\nVERDICT: REQUEST_CHANGES", None),
+        (rejected(finding("z", "CRITICAL"), fixed={"a": 3, "b": 3}), "new_critical"),
+    ],
+    ids=["same", "reworded", "fewer", "legacy", "critical"],
+)
+def test_extended_cap_still_stops_early(tmp_path, last, reason):
+    lab = Lab(tmp_path, audits=[rejected(finding("a"), finding("b"))] * 2 + [last])
+    lab.start()
+    paused = lab.resume(5)
+    assert paused.status == TaskStatus.FAILED
+    assert lab.calls.count("build") == 3
+    if reason:
+        assert lab.diagnose().pause["reasons"] == [reason]
+
+
+@pytest.mark.parametrize(
+    "codes, builds", [([1, 1, ("suite", 2)], 3), ([1, 1, ("lint", 1), ("types", 1)], 4)]
+)
+def test_same_failing_command_is_not_progress(tmp_path, codes, builds):
+    lab = Lab(tmp_path, checks=codes)
+    lab.start()
+    lab.resume(2)
+    assert lab.calls.count("build") == builds
+
+
+# CA-4 -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cap, builds", [(4, 1), (5, 2)])
+def test_unreviewable_correction_is_not_started(tmp_path, cap, builds):
+    lab = Lab(
+        tmp_path,
+        audits=[rejected(finding("a"))] * 2,
+        budget=BudgetConfig(max_order_calls=cap, max_month_calls=50, require_call_limits=True),
+    )
+    paused = lab.start()  # spec + build + audit, then a correction needs build + audit
+    assert paused.status == TaskStatus.FAILED
+    assert lab.calls.count("build") == builds
+    pause = lab.diagnose().pause
+    assert ("balance" in pause["reasons"]) and pause["calls_left"] == cap - len(lab.calls)
+
+
+# CA-5 -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("code", [-1, 125, 127])
+def test_broken_check_environment_repeats_only_the_check(tmp_path, code):
+    lab = Lab(tmp_path, checks=[code])
+    done = lab.start()
+    assert done.status == TaskStatus.COMPLETED, done.error
+    assert lab.calls == ["spec", "build", "code_audit"]
+
+
+def test_unreachable_auditor_repeats_only_the_audit_and_does_not_use_the_correction(tmp_path):
+    lab = Lab(tmp_path, audits=[INFRA_AUDIT, rejected(finding("a")), INFRA_AUDIT])
+    lab.start()
+    assert lab.calls == ["spec", "build", *["code_audit"] * 2, "build", *["code_audit"] * 2]
+
+
+@pytest.mark.parametrize(
+    "script, stage",
+    [(dict(checks=[127] * 9), "check"), (dict(audits=[INFRA_AUDIT] * 9), "code_audit")],
+)
+def test_persistent_infrastructure_failure_is_bounded_and_recommends_the_same_stage(
+    tmp_path, script, stage
+):
+    lab = Lab(tmp_path, **script)
+    failed = lab.start()
+    assert failed.status == TaskStatus.FAILED and failed.current_stage == stage
+    assert lab.calls.count("build") == 1
+    assert lab.calls.count("code_audit") in {0, 3}
+    diag = lab.diagnose()
+    assert diag.pause is None and diag.recommended_stage == stage
+
+
+# CA-6 and CA-7 --------------------------------------------------------------------------------
+
+
+def paused_lab(tmp_path, **config) -> Lab:
+    lab = Lab(tmp_path, audits=[rejected(finding("a"))] * 9, **config)
+    lab.start()
+    return lab
+
+
+def test_pause_keeps_the_work_and_offers_every_way_out(tmp_path):
+    lab = Lab(tmp_path, audits=[rejected(finding("a"))] * 2)
+    lab.task_id = lab.orch.enqueue_task(lab.repo, "encargo", lab.cfg).task_id
+    child = lab.orch.enqueue_task(lab.repo, "hija", lab.cfg, depends_on_task_id=lab.task_id)
+    paused = lab.go()
+
+    assert (Path(paused.worktree_path) / "app.py").read_text() == "VALUE = 2\n"
+    assert paused.base_ref and paused.branch_name and paused.total_input_tokens == 25
+    assert lab.store.get_task(child.task_id).status == TaskStatus.QUEUED
+    diag = lab.diagnose()
+    pause = diag.pause
+    assert [o["id"] for o in pause["options"]] == [
+        "continue", "split", "change_model", "park", "rescue",
+    ]
+    report = lab.store.list_audit_reports(lab.task_id)[-1]
+    assert pause["revision"] == report["revision"]
+    assert pause["audit_step"] == report["step_id"]
+    assert diag.total_tokens == 25 and diag.can_retry
+    assert "Pendientes: 1" in pause["detail"]
+    event = lab.events[-1]
+    assert event.event_type == "task_review_paused" and "pausa" in event.message.lower()
+
+
+def test_one_decision_resumes_once_and_old_buttons_are_refused(tmp_path):
+    lab = paused_lab(tmp_path)
+    first = lab.diagnose().pause["id"]
+    with pytest.raises(InvalidStateTransitionError, match=str(first)):
+        lab.orch.retry_task(lab.task_id, config=lab.cfg)
+    lab.orch.retry_task(lab.task_id, pause_id=first, max_corrections=2, config=lab.cfg)
+    with pytest.raises(InvalidStateTransitionError):
+        lab.orch.retry_task(lab.task_id, pause_id=first, config=lab.cfg)
+    lab.go()
+    second = lab.diagnose().pause["id"]
+    assert second != first
+    calls = len(lab.calls)
+    with pytest.raises(InvalidStateTransitionError, match=str(second)):
+        lab.orch.retry_task(lab.task_id, pause_id=first, config=lab.cfg)
+    assert len(lab.calls) == calls
+    decisions = [
+        s for s in lab.store.list_step_runs(lab.task_id)
+        if s.runner == "human_governance" and s.status == "retry"
+    ]
+    assert len(decisions) == 1 and "tope=2" in decisions[0].summary
+    assert lab.diagnose().retry_history[-1]["pause_id"] == first
+
+
+@pytest.mark.parametrize("cap", [0, -1, 6, True, 1.5])
+def test_invalid_cap_is_refused_without_resuming(tmp_path, cap):
+    lab = paused_lab(tmp_path)
+    with pytest.raises(ValueError, match="correcciones"):
+        lab.orch.retry_task(
+            lab.task_id, pause_id=lab.diagnose().pause["id"], max_corrections=cap, config=lab.cfg
+        )
+    assert lab.store.get_task(lab.task_id).status == TaskStatus.FAILED
+
+
+def test_default_decision_allows_exactly_one_more_build(tmp_path):
+    lab = paused_lab(tmp_path)
+    lab.resume()
+    assert lab.calls.count("build") == 3
+
+
+def test_parked_pause_keeps_its_number_and_rescue_needs_no_agent(tmp_path):
+    lab = paused_lab(tmp_path)
+    before, calls = lab.diagnose().pause, len(lab.calls)
+    lab.orch.park_task(lab.task_id, reason="Dividir en Discovery")
+    parked = lab.diagnose()
+    assert parked.parked and parked.pause == before
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=lab.repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    done = lab.orch.resolve_task_manually(lab.task_id, commit_ref=sha, prune_worktree=False)
+    assert done.status == TaskStatus.COMPLETED and len(lab.calls) == calls
+
+
+# CA-8 -----------------------------------------------------------------------------------------
+
+
+def test_pause_cannot_be_approved_nor_skip_the_rejecting_review(tmp_path):
+    lab = paused_lab(tmp_path)
+    for merge in (None, True, False):
+        with pytest.raises(InvalidStateTransitionError):
+            lab.orch.approve_task(lab.task_id, merge=merge, config=lab.cfg)
+    with pytest.raises(ValueError, match="revisión"):
+        lab.resume(target_stage="risk_gate")
+    assert lab.store.get_task(lab.task_id).status == TaskStatus.FAILED
+
+
+def test_disputed_candidate_is_never_merged_automatically(tmp_path, monkeypatch):
+    scenario = AcceptanceScenario("ok", "Funciona", "suite", "")
+    lab = paused_lab(tmp_path, acceptance=AcceptanceConfig("enforce", (scenario,)))
+    task = lab.store.get_task(lab.task_id)
+    assert task.status == TaskStatus.AWAITING_APPROVAL
+    lab.orch.approve_task(lab.task_id, config=lab.cfg)
+    seen = []
+    original = lab.orch._finalize_completed
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("auto_merge"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(lab.orch, "_finalize_completed", spy)
+    lab.go()
+    assert seen == [False]
+
+
+def test_approved_low_risk_candidate_keeps_its_automatic_merge(tmp_path, monkeypatch):
+    lab = Lab(tmp_path)
+    lab.cfg = replace(
+        lab.cfg, risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=True)
+    )
+    seen = []
+    original = lab.orch._run_gate_stage
+
+    def spy(**kwargs):
+        result = original(**kwargs)
+        seen.append(result[1])
+        return result
+
+    monkeypatch.setattr(lab.orch, "_run_gate_stage", spy)
+    monkeypatch.setattr(
+        lab.orch,
+        "_evaluate_task_merge_governance",
+        lambda **_: (MergeGovernanceEvaluation("consumer", False, True, False, True, "a/b"), None),
+    )
+    lab.start()
+    assert seen == [True]
+
+
+def test_unrelated_steps_never_count_as_rejections(tmp_path):
+    from compass_factory.core.review_breaker import count_rejections
+
+    lab = Lab(tmp_path)
+    lab.start()
+    for runner, status in (("human_governance", "cancelled"), ("budget_breaker", "failure")):
+        lab.store.record_step_run(
+            lab.task_id, StepRunInput(stage_id="code_audit", runner=runner, status=status)
+        )
+    assert count_rejections(lab.store.list_step_runs(lab.task_id), STAGES) == 0

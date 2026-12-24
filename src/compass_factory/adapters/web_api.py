@@ -24,7 +24,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StrictInt, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from compass_factory.adapters.chat_cards import build_cards_router
@@ -189,6 +189,8 @@ class _RetryBody(BaseModel):
     role_overrides: dict[str, _RoleOverrideBody] | None = None
     requested_by: str | None = None
     worktree_recovery: str | None = None
+    pause_id: StrictInt | None = None
+    max_corrections: StrictInt | None = None
 
 
 class _ParkBody(BaseModel):
@@ -1397,6 +1399,8 @@ def create_web_app(
                     role_overrides=overrides,
                     worktree_recovery=payload.worktree_recovery,
                     config=repo_cfg,
+                    pause_id=payload.pause_id,
+                    max_corrections=payload.max_corrections,
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc

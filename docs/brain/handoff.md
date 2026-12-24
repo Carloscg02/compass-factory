@@ -1,8 +1,8 @@
 # Handoff — `compass-factory`
 
-## Estabilización de la cola · 3.2b
-- [Spec 37](../../specs/37-hallazgos-auditoria-verificables/spec.md) en `codex/37-hallazgos-auditoria`, desde `d972ec7`. [Informes por revisión](modules/audit-findings.md) y [consulta local](../../specs/37-hallazgos-auditoria-verificables/guia.md). Cambio independiente del Hilo en `add36a5`, comprobado a 375 y 1280 px. La candidata queda pendiente de aprobación para fusionar y desplegar.
-- Al iniciar la ficha se comprobó en lectura que el worker, la API y Telegram servían `d972ec7` con 3.5b. La cola estaba libre. Sin lanzamientos reales ni cambios de topes.
+## Estabilización de la cola · 3.2c
+- [Spec 38](../../specs/38-freno-bucles-revision/spec.md) en `claude/38-freno-bucles-revision`, desde `a75c727`. [Freno de revisión](modules/review-breaker.md) y [guía de decisión](../../specs/38-freno-bucles-revision/guia.md). Candidata local, pendiente de aprobación para fusionar y desplegar.
+- 3.2b ([Spec 37](../../specs/37-hallazgos-auditoria-verificables/spec.md), [informes](modules/audit-findings.md)) fusionada y desplegada en `a75c727`.
 - [Spec 36](../../specs/36-presupuesto-por-encargo/spec.md) añade [reservas de llamadas](modules/call-budget.md). Antes de lanzar tareas autónomas, comprobar la revisión servida y los límites globales del operador. Sin topes el worker se detiene antes de invocar al agente. La [guía](../../specs/36-presupuesto-por-encargo/guia.md) incluye un ejemplo sin aplicar a producción.
 - 3.2a y 3.2d desplegadas en `d333df4`. Importación automática de 45 fichas sin conflictos, PWA móvil y escritorio comprobadas.
 - [Spec 35](../../specs/35-telemetria-entrega/spec.md) añade [medición local](modules/delivery-telemetry.md). Ensayo de 3.2 sobre copia aislada. El rescate externo solo se anotó en la copia. 3.1 desplegada en `a51637d` con 45 fichas, sin conflictos y con revisión pública y PWA verificadas. No usar costes desconocidos como saldo disponible.
@@ -13,7 +13,7 @@
 
 ## Decisiones para los bloques 3 y 4 · 22 de diciembre de 2026
 - El [backlog](backlog.md) recoge trabajo pendiente. Toda fusión remota, push o despliegue exige aprobación expresa del operador.
-- [Orden de estabilización](ejecucion-bloques-3-4.md): 3.2b pendiente de integración. **3.2c → 4.1 → 3.3 → 3.3b** siguen sin iniciar.
+- [Orden de estabilización](ejecucion-bloques-3-4.md): 3.2c pendiente de integración. Siguen **4.1 → 3.3 → 3.3b**.
 - El corte de 400 líneas sigue vigente (**3.6**, **3.7**, **3.9b**). Cerrar con los ensayos reproducibles de **3.10** y **4.3–4.4**.
 
 ## Monetización · Próxima sesión de investigación

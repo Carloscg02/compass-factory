@@ -1376,6 +1376,14 @@ def retry_command(
             help="Explicit recovery when worktree is missing: reattach or recreate.",
         ),
     ] = None,
+    pause_id: Annotated[
+        int | None,
+        typer.Option("--pause", help="Review pause number shown by --diagnose."),
+    ] = None,
+    max_corrections: Annotated[
+        int | None,
+        typer.Option("--max-corrections", help="Corrections allowed after a review pause."),
+    ] = None,
     repo: Annotated[
         Path | None,
         typer.Option("--repo", help="Optional target repository directory."),
@@ -1415,6 +1423,16 @@ def retry_command(
             table.add_row("failed_stage", diag.failed_stage)
             table.add_row("failure_cause", diag.failure_cause.value)
             table.add_row("failure_reason", diag.failure_reason)
+            if diag.pause:
+                table.add_row(
+                    "review_pause",
+                    f"{diag.pause['id']} · {diag.pause['explanation']} "
+                    f"({diag.pause['rejections']}/{diag.pause['limit']})",
+                )
+                table.add_row(
+                    "review_options",
+                    "\n".join(f"{o['label']}: {o['description']}" for o in diag.pause["options"]),
+                )
             table.add_row("recommended_stage", diag.recommended_stage or "-")
             table.add_row("branch", diag.recoverable_changes.branch_name or "-")
             table.add_row("worktree", diag.recoverable_changes.worktree_path or "-")
@@ -1453,6 +1471,8 @@ def retry_command(
             role_overrides=overrides or None,
             worktree_recovery=worktree_recovery,
             config=cfg,
+            pause_id=pause_id,
+            max_corrections=max_corrections,
         )
     except (
         ValueError,

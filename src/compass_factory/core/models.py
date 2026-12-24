@@ -1014,6 +1014,7 @@ class TaskRetryDiagnostics:
     parked_reason: str | None = None
     current_role_overrides: dict[str, RoleRoutingConfig] = field(default_factory=dict)
     retry_history: tuple[dict[str, object], ...] = ()
+    pause: dict[str, object] | None = None
 
 
 class _UnsetType:

@@ -300,6 +300,21 @@ export interface RecoverableChangesSummary {
   pr_url: string | null;
 }
 
+export interface ReviewPause {
+  id: number;
+  stage: string;
+  reasons: string[];
+  explanation: string;
+  rejections: number;
+  limit: number;
+  revision: string;
+  calls_left: number | null;
+  audit_step: number | null;
+  detail: string | null;
+  max_corrections: number;
+  options: { id: string; label: string; description: string }[];
+}
+
 export interface TaskRetryDiagnostics {
   task_id: string;
   task_status: TaskStatus;
@@ -328,6 +343,7 @@ export interface TaskRetryDiagnostics {
   parked_reason: string | null;
   current_role_overrides: Record<string, RoleRouting>;
   retry_history: Record<string, unknown>[];
+  pause?: ReviewPause | null;
 }
 
 export interface RetryTaskBody {
@@ -336,6 +352,8 @@ export interface RetryTaskBody {
   role_overrides?: Record<string, RoleRouting> | null;
   requested_by?: string | null;
   worktree_recovery?: string | null;
+  pause_id?: number | null;
+  max_corrections?: number | null;
 }
 
 export interface ParkTaskBody {

@@ -1,4 +1,4 @@
-import type { TaskRetryDiagnostics } from "@/api/types";
+import type { ReviewPause, TaskRetryDiagnostics } from "@/api/types";
 
 export function makeDiagnostics(overrides: Partial<TaskRetryDiagnostics> = {}): TaskRetryDiagnostics {
   return {
@@ -83,6 +83,31 @@ export function makeDiagnostics(overrides: Partial<TaskRetryDiagnostics> = {}): 
     parked_reason: null,
     current_role_overrides: {},
     retry_history: [],
+    ...overrides,
+  };
+}
+
+export function makePause(overrides: Partial<ReviewPause> = {}): ReviewPause {
+  return {
+    id: 57,
+    stage: "code_audit",
+    reasons: ["limit", "no_progress"],
+    explanation:
+      "se alcanzó el límite de construcciones rechazadas; la causa se repite sin evidencia de resolución",
+    rejections: 2,
+    limit: 2,
+    revision: "b7f1c0d9".repeat(8),
+    calls_left: 3,
+    audit_step: 56,
+    detail: "VERDICT: REQUEST_CHANGES\nPendientes: 2 · Resueltos: 0 · Sugerencias: 1",
+    max_corrections: 5,
+    options: [
+      { id: "continue", label: "Continuar con tope", description: "Autoriza un número limitado de correcciones." },
+      { id: "split", label: "Dividir", description: "Aparca el trabajo para repartir el encargo en Discovery." },
+      { id: "change_model", label: "Cambiar modelo", description: "Continúa con tope y otro modelo para el rol elegido." },
+      { id: "park", label: "Aparcar", description: "Conserva todo y deja la decisión para más tarde." },
+      { id: "rescue", label: "Rescatar", description: "Vincula un commit que ya resolvió el encargo fuera de la fábrica." },
+    ],
     ...overrides,
   };
 }

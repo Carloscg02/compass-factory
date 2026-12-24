@@ -1012,6 +1012,7 @@ _NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
         "dependency_gate",
         "worker_recovery",
         "budget_breaker",
+        "review_breaker",
     }
 )
 _AUXILIARY_STEP_RUNNERS: frozenset[str] = _NON_EXEC_STEP_RUNNERS | frozenset(

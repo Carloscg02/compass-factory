@@ -28,6 +28,7 @@ _EVENT_ICONS: dict[str, str] = {
     "task_completed": "✅",
     "task_approved": "👍",
     "task_failed": "❌",
+    "task_review_paused": "⏸️",
     "task_cancelled": "🛑",
     "task_paused_cooldown": "⏳",
     "task_feedback": "💬",
@@ -104,6 +105,7 @@ class TelegramNotifier:
             "task_completed": "✅ Completada",
             "task_approved": "👍 Aprobada",
             "task_failed": "❌ Fallida",
+            "task_review_paused": "⏸️ Revisión en pausa",
             "task_cancelled": "🛑 Cancelada",
             "task_paused_cooldown": "⏳ Pausada (cooldown)",
             "task_feedback": "💬 Feedback enviado",
@@ -212,6 +214,18 @@ class TelegramNotifier:
                     keyboard = (row0, row1)
                 else:
                     keyboard = (row0,)
+        elif event.event_type == "task_review_paused":
+            # Resuming needs the pause number, so the choice starts from fresh options.
+            keyboard = (
+                (
+                    TelegramInlineButton(
+                        text="🔎 Opciones", callback_data=f"retry_options:{event.task_id}"
+                    ),
+                    TelegramInlineButton(
+                        text="⏸️ Aparcar", callback_data=f"park:{event.task_id}"
+                    ),
+                ),
+            )
         elif event.event_type == "task_failed":
             keyboard = (
                 (
