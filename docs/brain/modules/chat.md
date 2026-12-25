@@ -82,7 +82,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **La cuenta es un encargo por mes**, `chat-AAAA-MM`, con `budget.chat_calls` de tope (0 por defecto) y dentro del total mensual del [presupuesto](call-budget.md).
 - **Solo se devuelve la llamada si consta que nadie preguntó al agente**: rechazo del servicio, o mensaje que ya había llegado. Si el servicio no contesta, queda cobrada.
 - Los tokens llegan después: kband los pide (`spent`) antes de cada reserva y al enseñar el saldo.
-- **Los modelos gratuitos de opencode no cuentan.** Con una cuenta (`auth.json`) opencode cuenta entero. Sin ella se limita a su proveedor y su clave pública: una clave puesta a mano en su configuración gastaría sin que nadie la contara.
+- **Los modelos gratuitos de opencode no cuentan.** Con una cuenta (`auth.json`) o un proveedor en su configuración, opencode cuenta entero. Sin ellos se limita a su propio proveedor. No ponerle la clave `public`: entonces también ofrece los de pago, que fallan.
 - **Codex y Claude** (`Installed` en `chat_agents.py`) solo aparecen si root copió su paquete y tienen cuenta. Arrancan con un modo y un modelo fijos; si el agente no los acepta, el turno falla. Los dos traen por defecto un modo que se aprueba a sí mismo.
 - **Los dos ejecutan órdenes del repositorio si no se les dice lo contrario**: Claude sus ganchos (`settingSources: ["user"]`), y Codex los programas de `.codex/config.toml`, porque su adaptador da por fiable la carpeta (`trust_level: "untrusted"`). Comprobado con los programas reales, también al reanudar. Repetirlo al cambiar de versión.
 - La cuenta está en la carpeta del agente, que él puede leer: un repositorio hostil podría intentar sacarla.

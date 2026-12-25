@@ -223,6 +223,8 @@ def test_a_refused_message_leaves_no_trace(tmp_path):
     with pytest.raises(HTTPException):
         ChatBudget(store, more).pay(service, "a", refused)
     assert ChatBudget(store, more).balance(service)["remaining"] == 1
+    with closing(sqlite3.connect(tmp_path / "factory.db")) as db:
+        assert db.execute("SELECT max_calls FROM budget_months").fetchall() == [(5,)]
     # And the factory's are not the chat's to ask about.
     store.reserve_call("task-1", two)
     assert store.open_calls(f"chat-{datetime.now(UTC):%Y-%m}") == [used]
@@ -370,17 +372,29 @@ def test_opencode_costs_money_when_it_has_an_account(tmp_path):
         argv = agent.launch(tmp_path).argv
         return json.loads(argv[argv.index("OPENCODE_CONFIG_CONTENT") + 1])
 
-    # A key left in its configuration is not used: nobody would count those messages.
     free = config()
     assert free["enabled_providers"] == ["opencode"]
-    assert free["provider"]["opencode"]["options"] == {"apiKey": "public"}
+    # A key left by hand in its configuration costs money too.
+    for place in (
+        "no/opencode.json",
+        "home/.config/opencode/config.json",
+        "home/.opencode/opencode.jsonc",
+    ):
+        file = tmp_path / place
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('{"theme": "x"}')
+        assert not agent.billed()
+        file.write_text('{"provider": {"openai": {"options": {"apiKey": "sk"}}}}')
+        assert agent.billed() and "enabled_providers" not in config()
+        file.unlink()
+    assert not agent.billed()
     account = tmp_path / "home/.local/share/opencode/auth.json"
     account.parent.mkdir(parents=True)
     account.write_text("{}")
     assert not agent.billed()
     account.write_text('{"openai": {"type": "api"}}')
     assert agent.billed()
-    assert not config().keys() & {"enabled_providers", "provider"}
+    assert "enabled_providers" not in config()
     assert config()["permission"] == free["permission"]
 
 
@@ -424,13 +438,15 @@ async def test_codex_deletes_a_session_instead_of_putting_it_away(tmp_path):
     folder = installed(tmp_path / "codex", CODEX.package, "")
     program = folder / "node_modules/@openai/codex/bin/codex.js"
     program.parent.mkdir(parents=True)
-    program.write_text('echo "$*" >>~/asked; [ ! -e ~/broken ] || exit 1; rm ~/rollout-$3.jsonl')
+    program.write_text(
+        'echo "$*" >>~/asked; [ ! -e ~/broken ] || exit 1; rm ~/rollout-$3.jsonl.zst'
+    )
     home, session = tmp_path / "home", str(uuid.uuid4())
     agent = CODEX.agent(folder, home)
     home.mkdir()
     # It leaves this one behind, which has nothing of the conversation.
     (home / f"{session}.sh").touch()
-    talk = home / f"rollout-{session}.jsonl"
+    talk = home / f"rollout-{session}.jsonl.zst"
     talk.write_text("hola")
     (home / "broken").touch()
     with pytest.raises(RuntimeError):
@@ -496,6 +512,8 @@ def test_the_key_of_claude_is_private_and_replaces_what_was_there(tmp_path):
         (home / place).symlink_to(outside)
     claude_login(home, "sk-ant-nueva")
     assert outside.read_text() == "hilos"
+    claude_login(tmp_path / "nueva", "sk-ant-nueva")
+    assert (tmp_path / "nueva").stat().st_mode & 0o777 == 0o700
     key = home / CLAUDE.account
     assert key.read_text() == "sk-ant-nueva" and key.stat().st_mode & 0o777 == 0o600
     settings = json.loads((home / ".claude/settings.json").read_text())

@@ -6,7 +6,7 @@
 3. El servicio la guarda con el mensaje y con el final de la respuesta, junto a los tokens.
 4. Antes de la siguiente reserva, kband recoge esos tokens y cierra las que estaban abiertas.
 
-Si el servicio rechaza el mensaje, o contesta que ya lo tenía, la reserva se retira: nadie preguntó al agente con ella. Si no contesta, se queda.
+Si el servicio rechaza el mensaje, o contesta que ya lo tenía, la reserva se retira: nadie preguntó al agente con ella. Si no contesta, se queda. También se cobra un mensaje que el servicio aceptó y el agente rechazó después, por ejemplo por una cuenta que ya no vale.
 
 ## Decisiones
 - **La cuenta del chat es un encargo por mes** (`chat-2026-12`) con `chat_calls` de tope. Así usa las tablas de la 3.5b sin cambiarlas y ninguna conversación puede dejar sin llamadas a la fábrica más allá de esa parte. Como en los encargos, el tope del mes queda fijado con la primera reserva: subirlo después exige `factory budget-grant chat-2026-12`.

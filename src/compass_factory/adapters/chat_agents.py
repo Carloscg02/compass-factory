@@ -40,13 +40,6 @@ _READ_ONLY_POLICY = {
 }
 
 
-# opencode without an account: its own provider, with the key it uses when it has none.
-_ONLY_FREE = {
-    "enabled_providers": ["opencode"],
-    "provider": {"opencode": {"options": {"apiKey": "public"}}},
-}
-
-
 def jail(
     binary: Path,
     args: list[str],
@@ -105,15 +98,24 @@ async def _finish(argv: list[str], timeout: float) -> tuple[int | None, bytes]:
 
 def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
     account = home / ".local/share/opencode/auth.json"
+    settings = (prepared, home / ".config/opencode", home / ".opencode")
 
     def billed() -> bool:
-        return account.is_file() and account.stat().st_size > 2
+        """Whether it has an account, or a provider that somebody configured by hand."""
+        if account.is_file() and account.stat().st_size > 2:
+            return True
+        files = [file for folder in settings for file in folder.glob("*.json*")]
+        return any(
+            '"provider"' in file.read_text(encoding="utf-8", errors="replace")
+            for file in files
+            if file.stem in ("opencode", "config") and file.is_file()
+        )
 
     def command(args: list[str], repo: Path) -> list[str]:
         config = {"permission": _READ_ONLY_POLICY, "share": "disabled", "autoupdate": False}
         if not billed():
-            # A key in any of its files would be used without anybody counting the messages.
-            config |= _ONLY_FREE
+            # Its own provider, which without a key only offers the free models.
+            config["enabled_providers"] = ["opencode"]
         env = {
             # The repository is what is being asked about, not a source of plugins or permissions.
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
@@ -208,7 +210,7 @@ class Installed:
                 if self.delete:
                     argv = self.command(folder, home, Path(nothing), *self.delete, session_id)
                     code, _ = await _finish(argv, _FORGET_TIMEOUT)
-                    if code and any(home.rglob(f"*{session_id}*.jsonl")):
+                    if code and any(home.rglob(f"*{session_id}*.jsonl*")):
                         raise RuntimeError(f"{self.name} ended with code {code}")
                     return
                 process = AcpProcess(
@@ -275,7 +277,8 @@ def claude_login(home: Path, key: str) -> None:
     folder = home / ".claude"
     if folder.is_symlink():
         raise OSError(f"{folder} is a link")
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder.mkdir(exist_ok=True, mode=0o700)
     helper = {"apiKeyHelper": f"cat {HOME_IN_JAIL}/{CLAUDE.account}"}
     # The agent can write here: what it left in these places is replaced, never followed.
     for path, text in (
