@@ -10,6 +10,9 @@ import type {
   CreateDiscoveryBody,
   CreateTaskBody,
   DeleteBacklogItemResponse,
+  ContractPreview,
+  ContractSource,
+  ContractTerms,
   DiscoveryConfirmBody,
   DiscoveryConfirmResponse,
   DiscoveryReplyResponse,
@@ -300,6 +303,12 @@ export function discussBacklogItem(
     `/backlog/${encodeURIComponent(itemId)}/discuss`,
     jsonInit("POST", body ?? {}),
   );
+}
+
+export function previewContract(
+  body: ContractSource & { terms?: ContractTerms },
+): Promise<ContractPreview> {
+  return request<ContractPreview>("/contracts/preview", jsonInit("POST", body));
 }
 
 export function launchBacklogItem(

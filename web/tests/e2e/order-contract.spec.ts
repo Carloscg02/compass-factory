@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import adr from "../fixtures/api/task-adr.json" with { type: "json" };
 import completed from "../fixtures/api/task-completed.json" with { type: "json" };
+import contract from "../fixtures/api/contract-preview.json" with { type: "json" };
 import { attachConsoleGuard, captureMobileEvidence, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
 
@@ -12,43 +13,78 @@ const item = {
   task_status: null, discovery_status: null,
 };
 
-async function openLaunch(page: Page, contract: object) {
-  await mockApi(page, {
+async function openLaunch(page: Page, preview: object = {}) {
+  const controller = await mockApi(page, {
     "GET /api/backlog": { body: { items: [item] } },
-    "GET /api/backlog/bl-order": { body: { item, children: [], contract } },
+    "GET /api/backlog/bl-order": { body: { item, children: [] } },
+    "POST /api/contracts/preview": (req) => {
+      const { terms } = req.bodyJson as { terms?: object };
+      const edited = terms ? { terms, digest: "d2", gaps: [] } : {};
+      return { body: { ...contract, ...preview, ...edited } };
+    },
+    "POST /api/backlog/bl-order/launch": {
+      body: { item: { ...item, task_id: completed.task.task_id }, task: completed.task },
+    },
   });
   await page.goto("/backlog/bl-order");
   await page.getByRole("button", { name: "Lanzar a fábrica" }).first().click();
-  return page.getByRole("dialog").getByRole("region", { name: "Contrato del encargo" });
+  const view = page.getByRole("dialog").getByRole("region", { name: "Contrato del encargo" });
+  const launched = () =>
+    controller.requests.find((r) => r.pathname.endsWith("/launch"))?.bodyJson as
+      | { contract: object }
+      | undefined;
+  return { view, launched };
 }
 
-test("launching explains what is missing and which decision will stop the task", async ({ page }) => {
-  const guard = attachConsoleGuard(page);
-  const gaps = [
-    "Faltan las superficies permitidas.",
-    "Superficie no válida: src/una/ruta/muy/larga/que/no/cabe/en/una/pantalla/estrecha/**/*.ts",
-  ];
-  const contract = await openLaunch(page, {
-    confirmed: false, gaps, open_decisions: ["¿Se guarda el historial?"],
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`a complete contract is confirmed and launched in one action (${colorScheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    const guard = attachConsoleGuard(page);
+    const { view, launched } = await openLaunch(page);
+    await expect(view.getByText("Listo para confirmar")).toBeVisible();
+    await expect(view.getByText(contract.terms.resultado)).toBeVisible();
+    await expect(view.getByText("src/metrics/")).toHaveCount(0);
+    await captureMobileEvidence(page, `order-contract-ready-${colorScheme}`);
+    await expectHealthyView(page, `order-contract-ready-${colorScheme}`, guard);
+    await page.getByRole("button", { name: "Confirmar y lanzar" }).click();
+    await expect.poll(() => launched()?.contract).toEqual({
+      terms: contract.terms, digest: "d1", source_rev: "r1", confirm: true,
+    });
   });
-  await expect(contract.getByText("Trabajo asistido")).toBeVisible();
-  for (const text of [...gaps, "¿Se guarda el historial?"]) {
-    await expect(contract.getByText(text)).toBeVisible();
-  }
-  await expect(page.getByRole("button", { name: "Confirmar y lanzar" })).toBeEnabled();
+}
+
+test("a pending decision is answered in the same place and then confirmed", async ({ page }) => {
+  const guard = attachConsoleGuard(page);
+  const question = "¿Se guarda el historial?";
+  const { view, launched } = await openLaunch(page, {
+    terms: { ...contract.terms, decisiones: [{ pregunta: question, respuesta: "" }] },
+    gaps: [
+      `Falta decidir: ${question}`,
+      "La ruta «src/una/ruta/muy/larga/que/no/cabe/en/una/pantalla/estrecha/**/*.ts» tiene que ser un archivo o una carpeta concretos.",
+    ],
+    notes: ["Discovery amplía el alcance de la ficha: deploy/."],
+  });
+  const confirm = page.getByRole("button", { name: "Confirmar y lanzar" });
+  await expect(confirm).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Lanzar asistida" })).toBeInViewport({ ratio: 1 });
   await captureMobileEvidence(page, "order-contract-gaps");
   await expectHealthyView(page, "order-contract-gaps", guard);
+  await view.getByLabel(question).fill("No");
+  await confirm.click();
+  await expect.poll(() => launched()?.contract).toMatchObject({
+    terms: { decisiones: [{ pregunta: question, respuesta: "No" }] }, digest: "d2", confirm: true,
+  });
 });
 
-test("a complete contract says so in one line", async ({ page }) => {
+test("technical details can be unfolded and edited", async ({ page }) => {
   const guard = attachConsoleGuard(page);
-  const contract = await openLaunch(page, {
-    confirmed: true, gaps: [], open_decisions: [], surfaces: ["src/export/", "tests/test_export.py"],
-  });
-  await expect(contract.getByText("src/export/, tests/test_export.py")).toBeVisible();
-  await expect(contract.getByText("Contrato completo")).toBeVisible();
-  await expect(contract.getByRole("listitem")).toHaveCount(0);
-  await expectHealthyView(page, "order-contract-complete", guard);
+  const { view } = await openLaunch(page);
+  await view.getByRole("button", { name: "Ver y editar los detalles" }).click();
+  await expect(view.getByLabel("Rutas prohibidas")).toHaveValue("src/metrics/secrets.py");
+  await view.getByRole("button", { name: "Añadir criterio" }).click();
+  await expect(view.getByLabel("Identificador del criterio 2")).toHaveValue("CA-2");
+  await captureMobileEvidence(page, "order-contract-details");
+  await expectHealthyView(page, "order-contract-details", guard);
 });
 
 test("an open decision is answered in words before the build", async ({ page }) => {

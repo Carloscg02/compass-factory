@@ -227,6 +227,7 @@ test.describe("Discovery space", () => {
 
       // LaunchSheet confirm sends payload and navigates to task thread
       await page.getByRole("button", { name: "Lanzar a fábrica" }).click();
+      await page.getByRole("button", { name: "Opciones de ejecución" }).click();
       await page.getByLabel("Workflow").selectOption("odd");
       await page.getByLabel("Preset de modelo").selectOption("balanced");
       await page.getByRole("switch", { name: /Pausar tras la spec/i }).click();
@@ -241,6 +242,7 @@ test.describe("Discovery space", () => {
         model_preset: "balanced",
         role_overrides: null,
         pause_after_spec: true,
+        contract: expect.objectContaining({ digest: "d1", source_rev: "r1", confirm: true }),
       });
 
       // Go back to discovery session to test discard flow

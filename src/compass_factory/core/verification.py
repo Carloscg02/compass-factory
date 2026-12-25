@@ -269,6 +269,7 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
         "exception_summary": evidence.exception_summary,
         "artifacts": [asdict(art) for art in evidence.artifacts],
         "candidate_digest": evidence.candidate_digest,
+        "contract_revision": evidence.contract_revision,
         "attempt": evidence.attempt,
         "evidence_stale": evidence.evidence_stale,
         "missing_captures": list(evidence.missing_captures),
@@ -623,6 +624,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         criteria=_deserialize_criteria_contract(data.get("criteria")),
         base_red=_deserialize_base_red(data.get("base_red")),
         merge_governance=_deserialize_merge_governance(data.get("merge_governance")),
+        contract_revision=data.get("contract_revision"),
     )
 
 
@@ -1157,7 +1159,7 @@ def explain_risk_rule(rule: str) -> ExplainedRiskRule:
             code=raw,
             label="Trabajo asistido",
             explanation=(
-                "El encargo no tiene un contrato completo, así que no se fusiona sin tu aprobación."
+                "Nadie confirmó el contrato del encargo, así que no se fusiona sin tu aprobación."
             ),
         )
 
@@ -1165,8 +1167,26 @@ def explain_risk_rule(rule: str) -> ExplainedRiskRule:
         path = raw.removeprefix("contract:outside-scope:")
         return ExplainedRiskRule(
             code=raw,
-            label="Fuera de las superficies permitidas",
-            explanation=f"Modifica {path}, que no está entre las superficies acordadas.",
+            label="Fuera del alcance acordado",
+            explanation=f"Modifica {path}, que no está dentro del alcance permitido.",
+        )
+
+    if raw.startswith("contract:forbidden:"):
+        path = raw.removeprefix("contract:forbidden:")
+        return ExplainedRiskRule(
+            code=raw,
+            label="Ruta prohibida",
+            explanation=f"Modifica {path}, que el encargo prohíbe tocar.",
+        )
+
+    if raw == "contract:stale-evidence":
+        return ExplainedRiskRule(
+            code=raw,
+            label="Comprobaciones anteriores al último acuerdo",
+            explanation=(
+                "Lo acordado se amplió después de comprobar el cambio. "
+                "Hay que comprobarlo otra vez."
+            ),
         )
 
     if raw == "criteria:validation-issues":

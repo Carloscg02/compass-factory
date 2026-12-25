@@ -15,13 +15,12 @@ from compass_factory.core.backlog_markdown import (
     slugify_source_key,
 )
 from compass_factory.core.contract import (
+    Agreement,
     TaskContract,
-    contract_for_order,
-    order_text,
-    uncovered_criteria,
-    with_origin,
+    draft_contract,
+    repeats,
+    source_revision,
 )
-from compass_factory.core.criteria import active_acceptance_scenarios
 from compass_factory.core.discovery import (
     _PHASE_SPLIT_INSTRUCTIONS,
     compose_discovery_task_brief,
@@ -470,8 +469,51 @@ class BacklogService:
         role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
         pause_after_spec: bool = False,
         depends_on_task_id: str | None = None,
+        agreement: Agreement | None = None,
     ) -> tuple[BacklogItemRecord, TaskRecord]:
-        """Compose context and enqueue a pipeline task from a launchable feature item."""
+        """Compose context and enqueue a pipeline task from a launchable feature item.
+
+        Sending the same confirmation again returns the task that it already created.
+        """
+        launch = {
+            "config": config,
+            "workflow_name": workflow_name,
+            "model_preset": model_preset,
+            "role_overrides": role_overrides,
+            "pause_after_spec": pause_after_spec,
+            "depends_on_task_id": depends_on_task_id,
+        }
+        if queued := self._already_launched(item_id, agreement):
+            return queued
+        try:
+            return self._launch_item(item_id, agreement=agreement, **launch)
+        except InvalidStateTransitionError:
+            # The same confirmation may have arrived twice at once.
+            if queued := self._already_launched(item_id, agreement):
+                return queued
+            raise
+
+    def _already_launched(
+        self, item_id: str, agreement: Agreement | None
+    ) -> tuple[BacklogItemRecord, TaskRecord] | None:
+        item = self.get_item(item_id)
+        task = self._get_linked_task(item.task_id) if agreement and item.task_id else None
+        if task is None or task.status == TaskStatus.CANCELLED:
+            return None
+        return (item, task) if repeats(task.contract_json, agreement) else None
+
+    def _launch_item(
+        self,
+        item_id: str,
+        *,
+        config: FactoryConfig,
+        workflow_name: str | None,
+        model_preset: str | None,
+        role_overrides: Mapping[str, RoleRoutingConfig] | str | None,
+        pause_after_spec: bool,
+        depends_on_task_id: str | None,
+        agreement: Agreement | None,
+    ) -> tuple[BacklogItemRecord, TaskRecord]:
         if self._orchestrator is None:
             raise RuntimeError("SddPipelineOrchestrator is not configured for BacklogService.")
 
@@ -546,6 +588,7 @@ class BacklogService:
             origin_item=item,
             origin_session=session,
             allow_confirmed_reuse=False,
+            agreement=agreement,
         )
         updated = self._store.get_backlog_item(item.item_id)
         self._emit_backlog_event(
@@ -557,21 +600,17 @@ class BacklogService:
         )
         return updated, task
 
-    def preview_contract(self, item: BacklogItemRecord, config: FactoryConfig) -> TaskContract:
-        """Contract that launching this item now would freeze."""
+    def preview_contract(
+        self, item: BacklogItemRecord, config: FactoryConfig
+    ) -> tuple[TaskContract, str]:
+        """Draft that launching this item now would freeze, and the revision of its texts."""
         session = None
         if item.discovery_session_id and self._discovery is not None:
             session = self._discovery.get_session(item.discovery_session_id)
         if session is not None and session.status != DiscoveryStatus.ACTIVE:
             session = None
-        return contract_for_order(
-            item.title,
-            None,
-            config,
-            item=item,
-            session=session,
-            invariants=tuple(s.id for s in active_acceptance_scenarios(config.acceptance)),
-        )
+        draft = draft_contract(item.title, None, config, item=item, session=session)
+        return draft, source_revision(None, item, session)
 
     def get_linked_discovery_status(self, session_id: str | None) -> DiscoveryStatus | None:
         """Return the current DiscoveryStatus for a linked session_id, if present."""
@@ -780,8 +819,6 @@ class BacklogService:
         resolved_proposals = tuple(proposals) if proposals is not None else session.latest_split
         if not resolved_proposals:
             raise ValueError("No split proposals available to apply.")
-        if any(not proposal.title.strip() for proposal in resolved_proposals):
-            raise ValueError("Cada parte de la división necesita un título.")
 
         target_phase_id = phase_item_id or session.backlog_item_id
         if not target_phase_id:
@@ -791,35 +828,17 @@ class BacklogService:
 
         phase = self.get_item(target_phase_id)
         if phase.kind != BacklogItemKind.PHASE:
-            if phase.item_id != session.backlog_item_id:
-                raise ValueError(
-                    f"Target item '{phase.item_id}' must have kind 'phase', "
-                    f"got '{phase.kind.value}'."
-                )
-            if phase.status not in {BacklogItemStatus.OPEN, BacklogItemStatus.IN_DISCOVERY}:
-                raise InvalidStateTransitionError(
-                    f"Cannot split backlog item '{phase.item_id}' in status {phase.status.value}."
-                )
-            missing = uncovered_criteria(
-                order_text(phase), [f"{p.summary}\n\n{p.details_md}" for p in resolved_proposals]
+            raise ValueError(
+                f"Target item '{phase.item_id}' must have kind 'phase', got '{phase.kind.value}'."
             )
-            if missing:
-                raise ValueError(
-                    "La división deja sin cubrir criterios de la ficha, o no se pueden comprobar "
-                    "porque están mal escritos: " + ", ".join(missing)
-                )
         if phase.repo_alias != session.repo_alias:
             raise ValueError(
                 f"Target phase repo '{phase.repo_alias}' does not match session repo "
                 f"'{session.repo_alias}'."
             )
 
-        # Parts of a single feature are its siblings. The hierarchy has one level.
-        is_phase = phase.kind == BacklogItemKind.PHASE
-        parent_id = phase.item_id if is_phase else phase.parent_id
         existing_children = self._store.list_backlog_items(
-            parent_id=parent_id,
-            repo_alias=phase.repo_alias,
+            parent_id=phase.item_id,
             include_archived=True,
         )
         next_pos = max((child.position for child in existing_children), default=-1) + 1
@@ -831,16 +850,14 @@ class BacklogService:
                 repo_path=Path(phase.repo_path),
                 title=proposal.title,
                 kind=BacklogItemKind.FEATURE,
-                parent_id=parent_id,
+                parent_id=phase.item_id,
                 summary=proposal.summary,
-                details_md=with_origin(proposal.details_md, phase),
+                details_md=proposal.details_md,
                 priority=proposal.priority,
                 position=next_pos + offset,
             )
             created_children.append(child)
 
-        if not is_phase:
-            phase = self.update_item(phase.item_id, status=BacklogItemStatus.ARCHIVED)
         return phase, tuple(created_children)
 
     def _resolve_repo_markdown_path(

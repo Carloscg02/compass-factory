@@ -453,7 +453,6 @@ export function BacklogDetail({
               item={item}
               siblings={siblings}
               meta={meta}
-              contract={data.contract}
             />
 
             {item.task_id && linkedDiagnostics && (

@@ -3,10 +3,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppQueryClient } from "@/api/queryClient";
-import type { DiscoveryConfirmBody, MetaResponse } from "@/api/types";
+import type { ContractPreview, ContractTerms, DiscoveryConfirmBody, MetaResponse } from "@/api/types";
 import { LaunchSheet } from "@/features/discovery/LaunchSheet";
+import contractFixture from "../fixtures/api/contract-preview.json";
 import metaFixture from "../fixtures/api/meta.json";
 import sessionFixture from "../fixtures/api/discovery-session.json";
 import { server } from "./msw/server";
@@ -50,10 +51,127 @@ function renderLaunchSheet(onClose = vi.fn()) {
   return { router, onClose };
 }
 
+const CONTRACT: ContractPreview = contractFixture;
+const { terms, digest, source_rev } = CONTRACT;
+
+/** Server that checks edited terms like the real one: blank answers are gaps. */
+function serveContract(first: Partial<ContractPreview> = {}, checked: Partial<ContractPreview> = {}) {
+  const sent: ContractTerms[] = [];
+  server.use(
+    http.post("/api/contracts/preview", async ({ request }) => {
+      const body = (await request.json()) as { terms?: ContractTerms };
+      if (!body.terms) return HttpResponse.json({ ...CONTRACT, ...first });
+      sent.push(body.terms);
+      return HttpResponse.json({ ...CONTRACT, terms: body.terms, digest: "d2", ...checked });
+    }),
+  );
+  return sent;
+}
+
+function captureLaunch() {
+  const bodies: DiscoveryConfirmBody[] = [];
+  server.use(
+    http.post("/api/discovery/sessions/disc-b38c6153/confirm", async ({ request }) => {
+      bodies.push((await request.json()) as DiscoveryConfirmBody);
+      return HttpResponse.json({ session: sessionFixture.session, task: { task_id: "t-1" } });
+    }),
+  );
+  return bodies;
+}
+
+const confirmButton = () => screen.getByRole("button", { name: "Confirmar y lanzar" });
+const showOptions = async (user: ReturnType<typeof userEvent.setup>) =>
+  user.click(screen.getByRole("button", { name: "Opciones de ejecución" }));
+
+const OPEN: Partial<ContractPreview> = {
+  terms: { ...terms, decisiones: [{ pregunta: "¿Qué moneda se usa?", respuesta: "" }] },
+  gaps: ["Falta decidir: ¿Qué moneda se usa?"],
+};
+
 describe("LaunchSheet", () => {
+  beforeEach(() => {
+    serveContract();
+  });
+
+  it("shows the agreement in plain words and keeps paths and ids folded", async () => {
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    const view = await screen.findByRole("region", { name: "Contrato del encargo" });
+    for (const text of [
+      terms.resultado, terms.criterios[0].texto, "Hasta 40 llamadas a agentes",
+      "PR contra la rama principal", /Puede cambiar 2 partes/, /prohibido tocar 1 parte/,
+    ]) {
+      expect(view).toHaveTextContent(text);
+    }
+    expect(view).not.toHaveTextContent(/CA-1|new-seam-test|src\/metrics/);
+    await user.click(screen.getByRole("button", { name: "Ver y editar los detalles" }));
+    expect(screen.getByLabelText("Rutas que se pueden cambiar")).toHaveValue(
+      terms.alcance.permitir.join("\n"),
+    );
+    expect(screen.getByLabelText("Identificador del criterio 1")).toHaveValue("CA-1");
+  });
+
+  it("confirms after answering what was open, with the terms checked by the server", async () => {
+    const sent = serveContract(OPEN);
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    const { router } = renderLaunchSheet();
+    expect(await screen.findByText(OPEN.gaps![0])).toBeInTheDocument();
+    expect(confirmButton()).toBeDisabled();
+    await user.type(screen.getByLabelText("¿Qué moneda se usa?"), "Euros");
+    await user.click(confirmButton());
+    await waitFor(() => expect(router.state.location.pathname).toBe("/tasks/t-1/thread"));
+    expect(sent.at(-1)?.decisiones[0].respuesta).toBe("Euros");
+    expect(bodies[0].contract).toEqual({ terms: sent.at(-1), digest: "d2", source_rev, confirm: true });
+  });
+
+  it("launches nothing when the edited terms still have a gap", async () => {
+    serveContract({}, { gaps: ["La ruta «../x» tiene que ser relativa al proyecto."] });
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await screen.findByText("Listo para confirmar");
+    await user.click(screen.getByRole("button", { name: "Ver y editar los detalles" }));
+    await user.type(screen.getByLabelText("Rutas prohibidas"), "\n../x");
+    await user.click(confirmButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("../x");
+    expect(bodies).toEqual([]);
+  });
+
+  it("does not launch an edit made over an order that changed meanwhile", async () => {
+    serveContract({}, { source_rev: "r2" });
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await user.type(await screen.findByLabelText("¿Qué moneda se usa?"), "!");
+    await user.click(confirmButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("ha cambiado");
+    expect(bodies).toEqual([]);
+  });
+
+  it("can work assisted without confirming", async () => {
+    serveContract(OPEN);
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await screen.findByText("Falta por cerrar");
+    await user.click(screen.getByRole("button", { name: "Lanzar asistida" }));
+    await waitFor(() => expect(bodies[0]?.contract?.confirm).toBe(false));
+  });
+
+  it("offers a retry when the contract cannot be loaded", async () => {
+    server.use(
+      http.post("/api/contracts/preview", () => HttpResponse.json({ detail: "x" }, { status: 500 })),
+    );
+    renderLaunchSheet();
+    expect(await screen.findByRole("button", { name: "Reintentar" })).toBeInTheDocument();
+    expect(confirmButton()).toBeDisabled();
+  });
+
   it("keeps Codex reasoning across models and clears it on a runner switch", async () => {
     const user = userEvent.setup();
     renderLaunchSheet();
+    await showOptions(user);
     const runner = screen.getByLabelText("Runner (builder)");
     const label = "Razonamiento (builder)";
     await user.selectOptions(runner, "codex");
@@ -116,6 +234,8 @@ describe("LaunchSheet", () => {
     const user = userEvent.setup();
     const { router } = renderLaunchSheet(onClose);
 
+    await screen.findByText("Listo para confirmar");
+    await showOptions(user);
     await user.selectOptions(screen.getByLabelText("Workflow"), "odd");
     await user.selectOptions(screen.getByLabelText("Preset de modelo"), "balanced");
     await user.selectOptions(screen.getByLabelText("Runner (builder)"), "opencode");
@@ -136,6 +256,7 @@ describe("LaunchSheet", () => {
         builder: { runner: "opencode", model: "sonnet" },
       },
       pause_after_spec: true,
+      contract: { terms, digest, source_rev, confirm: true },
     });
   });
 
@@ -184,6 +305,7 @@ describe("LaunchSheet", () => {
     const user = userEvent.setup();
     const { router } = renderLaunchSheet();
 
+    await screen.findByText("Listo para confirmar");
     await user.click(screen.getByRole("button", { name: "Confirmar y lanzar" }));
 
     await waitFor(() => {
@@ -195,6 +317,7 @@ describe("LaunchSheet", () => {
       model_preset: null,
       role_overrides: null,
       pause_after_spec: false,
+      contract: { terms, digest, source_rev, confirm: true },
     });
   });
 
@@ -209,11 +332,13 @@ describe("LaunchSheet", () => {
     const user = userEvent.setup();
     renderLaunchSheet(onClose);
 
+    await screen.findByText("Listo para confirmar");
     await user.click(screen.getByRole("button", { name: "Confirmar y lanzar" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Discovery session has an operation in flight.",
     );
     expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Ver la versión actual" })).toBeEnabled();
   });
 });

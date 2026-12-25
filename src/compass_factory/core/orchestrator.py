@@ -32,15 +32,20 @@ from compass_factory.core.base_red import (
 from compass_factory.core.call_budget import BudgetStop, calls_left, run_budgeted
 from compass_factory.core.contract import (
     ASKED,
-    awaits_open_decisions,
-    contract_for_order,
+    Agreement,
+    EffectiveContract,
     contract_rules,
     describe_change,
+    draft_contract,
+    effective_contract,
     format_contract,
     format_open_decisions,
     load_contract,
     protect_criteria,
+    seal,
     serialize_contract,
+    source_revision,
+    without_block,
 )
 from compass_factory.core.contract import RUNNER as CONTRACT_RUNNER
 from compass_factory.core.criteria import (
@@ -1028,8 +1033,12 @@ class SddPipelineOrchestrator:
         origin_item: BacklogItemRecord | None = None,
         origin_session: DiscoverySessionRecord | None = None,
         allow_confirmed_reuse: bool = True,
+        agreement: Agreement | None = None,
     ) -> TaskRecord:
-        """Create a new task in QUEUED status starting at the first enabled stage."""
+        """Create a new task in QUEUED status starting at the first enabled stage.
+
+        Without `agreement` nobody confirmed the contract, whatever its text says.
+        """
         effective_config = self._resolve_task_config(
             base_config=config,
             task_title=title,
@@ -1050,23 +1059,28 @@ class SddPipelineOrchestrator:
             serialized_overrides = None
         normalized_preset = model_preset.strip() if model_preset is not None else None
         resolved_id = task_id or f"task-{uuid.uuid4().hex[:10]}"
-        contract = contract_for_order(
+        contract = draft_contract(
             title,
             context_brief,
-            effective_config,
+            config,
             item=origin_item,
             session=origin_session,
             from_issue=source_issue_number is not None,
-            invariants=tuple(
-                s.id for s in active_acceptance_scenarios(effective_config.acceptance)
-            ),
         )
+        if agreement is not None:
+            contract = seal(
+                contract,
+                agreement,
+                source_revision(context_brief, origin_item, origin_session),
+                at=datetime.now(UTC).isoformat(),
+                invariants=[s.id for s in active_acceptance_scenarios(config.acceptance)],
+            )
         return self._store.create_task(
             task_id=resolved_id,
             repo_path=str(repo_path.resolve()),
             title=title,
             initial_stage=first_stage.id,
-            context_brief=context_brief,
+            context_brief=without_block(context_brief) if context_brief else context_brief,
             pause_after_spec=pause_after_spec,
             depends_on_task_id=depends_on_task_id,
             workflow_name=effective_config.workflow,
@@ -1998,6 +2012,10 @@ class SddPipelineOrchestrator:
             order_change=self.order_change(task),
         )
 
+    def _contract(self, task: TaskRecord) -> EffectiveContract | None:
+        """What was agreed at launch plus what a person added later."""
+        return effective_contract(task.contract_json, self._store.list_step_runs(task.task_id))
+
     def order_change(self, task: TaskRecord) -> str | None:
         """What the linked item says now that the frozen order does not."""
         contract = load_contract(task.contract_json)
@@ -2557,7 +2575,10 @@ class SddPipelineOrchestrator:
                 and gov_eval.auto_merge_allowed
                 and not reviews_block_merge(self._store.list_step_runs(task.task_id), config.stages)
                 and not contract_rules(
-                    load_contract(task.contract_json), retry_files, autonomous=True
+                    self._contract(task),
+                    retry_files,
+                    autonomous=True,
+                    evidence_revision=ev.contract_revision,
                 )
             )
             return self._finalize_completed(
@@ -2914,10 +2935,8 @@ class SddPipelineOrchestrator:
 
         What the plan asks at the same time joins the same question.
         """
-        contract = load_contract(task.contract_json)
-        if contract is None or not awaits_open_decisions(
-            contract, self._store.list_step_runs(task.task_id)
-        ):
+        contract = self._contract(task)
+        if contract is None or not contract.awaiting:
             return None
         if auto_commit:
             self._worktree_manager.commit_changes(
@@ -3036,18 +3055,15 @@ class SddPipelineOrchestrator:
         available_invariants: tuple[str, ...],
     ) -> CriteriaContract | None:
         fresh = self._store.get_task(task.task_id) or task
-        agreed = load_contract(fresh.contract_json)
+        agreed = self._contract(fresh)
         existing = self._load_task_evidence(fresh)
         if existing is not None and existing.criteria is not None and existing.criteria.has_content:
             return protect_criteria(agreed, existing.criteria)[0]
-        if fresh.context_brief and fresh.context_brief.strip():
-            parsed = extract_criteria_from_context_brief(
-                fresh.context_brief,
-                available_invariants=available_invariants,
-            )
-            if parsed.has_content:
-                return protect_criteria(agreed, parsed)[0]
-        return None
+        parsed = extract_criteria_from_context_brief(
+            fresh.context_brief or "", available_invariants=available_invariants
+        )
+        known = protect_criteria(agreed, parsed)[0]
+        return known if known.has_content else None
 
     def _record_criteria_contract_evidence(
         self,
@@ -3352,9 +3368,7 @@ class SddPipelineOrchestrator:
                 )
             )
         if criteria_role is not None:
-            frozen_contract = format_contract(
-                load_contract(task.contract_json), self._store.list_step_runs(task.task_id)
-            )
+            frozen_contract = format_contract(self._contract(task))
             if frozen_contract:
                 criteria_parts.append(frozen_contract)
         criteria_context = "\n\n".join(criteria_parts) if criteria_parts else None
@@ -3600,9 +3614,13 @@ class SddPipelineOrchestrator:
                     available_invariants=available_invariant_ids,
                 )
             planner_contract = merge_criteria_contracts(output_contract, worktree_contract)
-            merged_contract, restored = protect_criteria(
-                load_contract(task.contract_json),
-                merge_criteria_contracts(existing_criteria, planner_contract),
+            agreed = self._contract(task)
+            merged_contract, _ = protect_criteria(
+                agreed, merge_criteria_contracts(existing_criteria, planner_contract)
+            )
+            # A plan without criteria adds none. One that lists them must respect what was agreed.
+            restored = (
+                protect_criteria(agreed, planner_contract)[1] if planner_contract.criteria else ()
             )
             if restored:
                 self._store.record_step_run(
@@ -3611,7 +3629,7 @@ class SddPipelineOrchestrator:
                         stage_id=stage.id,
                         runner=CONTRACT_RUNNER,
                         status="restored",
-                        summary="El plan rebajaba criterios acordados. Se mantienen: "
+                        summary="El plan omitía o rebajaba criterios acordados. Se mantienen: "
                         + ", ".join(restored),
                     ),
                 )
@@ -3695,7 +3713,9 @@ class SddPipelineOrchestrator:
         evidence = self._load_task_evidence(self._store.get_task(task.task_id))
         if not evidence or evidence.evidence_stale:
             return evidence
-        if workspace is not None and (
+        agreed = self._contract(task)
+        amended = agreed is not None and evidence.contract_revision not in (None, agreed.revision)
+        if workspace is not None and not amended and (
             not evidence.candidate_digest
             or evidence.candidate_digest == self._worktree_manager.candidate_digest(workspace)
         ):
@@ -3864,6 +3884,7 @@ class SddPipelineOrchestrator:
             if prior_evidence is not None and prior_evidence.criteria is not None
             else self._resolve_existing_criteria_contract(fresh_task, active_invariant_ids)
         )
+        agreed = self._contract(fresh_task)
         evidence = build_verification_evidence(
             stage_id=stage.id,
             checks=report.results,
@@ -3880,6 +3901,7 @@ class SddPipelineOrchestrator:
         evidence = replace(
             evidence,
             candidate_digest=source_digest,
+            contract_revision=agreed.revision if agreed is not None else None,
             missing_captures=tuple(label for label in labels if f"{label}.png" not in captured),
             attempt=attempt,
             evidence_stale=source_digest != self._worktree_manager.candidate_digest(worktree_path),
@@ -3937,9 +3959,10 @@ class SddPipelineOrchestrator:
             tampering=tampering,
             criteria=active_criteria,
             contract_rules=contract_rules(
-                load_contract(task.contract_json),
+                self._contract(task),
                 changed_files,
                 autonomous=config.risk_policy.auto_merge_low_risk,
+                evidence_revision=prior_evidence.contract_revision if prior_evidence else None,
             ),
         )
         gov_eval, repo_identity = self._evaluate_task_merge_governance(
@@ -4631,6 +4654,13 @@ class SddPipelineOrchestrator:
                 post_files, post_diff_failed = self._inspect_changed_files_for_governance(
                     current_task, worktree_path
                 )
+                if auto_merge and contract_rules(
+                    self._contract(current_task),
+                    post_files,
+                    autonomous=True,
+                    evidence_revision=evidence.contract_revision if evidence else None,
+                ):
+                    auto_merge = False  # Solving a conflict may have left the agreed scope.
                 gov_eval, repo_identity = self._evaluate_task_merge_governance(
                     task=current_task,
                     config=config,

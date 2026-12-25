@@ -1,14 +1,17 @@
-"""Spec 43. What was agreed when the order was launched holds until its delivery."""
+"""Spec 43. What a person confirmed when launching holds until the delivery."""
 
 import json
+import subprocess
+import threading
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from order_contract_support import TERMS, agree
 from test_backlog_discovery_integration import _setup_services
-from test_review_breaker import AGREED, Lab, permissive
+from test_review_breaker import Lab, permissive
 from test_telegram_decision_buttons import FakeTelegramClient
-from typer.testing import CliRunner
 
 from compass_factory.adapters.git_worktree import (
     inspect_worktree_diff,
@@ -17,29 +20,39 @@ from compass_factory.adapters.git_worktree import (
 from compass_factory.adapters.notifiers import TelegramNotifier
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
-from compass_factory.cli import app
 from compass_factory.core.contract import (
+    CONTRACT_TEMPLATE,
+    ContractConflictError,
+    ContractFormatError,
+    ContractIncompleteError,
+    EffectiveContract,
     TaskContract,
-    awaits_open_decisions,
-    build_contract,
     contract_rules,
+    draft_contract,
+    dump_terms,
+    effective_contract,
+    find_gaps,
     load_contract,
-    outside_surfaces,
+    parse_terms,
     protect_criteria,
+    read_block,
+    seal,
     serialize_contract,
+    source_revision,
 )
 from compass_factory.core.criteria import parse_criteria_markdown
 from compass_factory.core.delivery_usage import summarize_usage
-from compass_factory.core.discovery import build_discovery_prompt
-from compass_factory.core.fsm import InvalidStateTransitionError
+from compass_factory.core.discovery import build_discovery_prompt, parse_discovery_response_full
+from compass_factory.core.merge_governance import MergeAuthorizationError
 from compass_factory.core.models import (
-    BacklogItemKind,
-    BacklogItemStatus,
-    BacklogSplitProposal,
+    DeliveryConfig,
     FactoryConfig,
+    GovernanceConfig,
+    PrDeliveryResult,
     RunResult,
     RunStatus,
     StepRunInput,
+    StepRunRecord,
     TaskStatus,
     VerificationCommands,
 )
@@ -49,13 +62,12 @@ from compass_factory.core.verification import (
 )
 
 ORDER = f"""<!-- key: guardar-valor -->
-**Requiere** 3.2a. **Entrada** `docs/leer.md`.
+Hay que guardar el valor. **Entrada** `docs/leer.md`.
 
-{AGREED}
-**Decisiones:**
-- usar un entero
+{TERMS}
 """
-
+QUESTION = "¿se guarda el historial?"
+UNDECIDED = ORDER.replace("respuesta: un entero", f'respuesta: ""\n  - pregunta: "{QUESTION}"')
 
 CONFIG = FactoryConfig(
     db_path=Path("factory.db"),
@@ -65,8 +77,13 @@ CONFIG = FactoryConfig(
 )
 
 
-def contract(text: str = ORDER, **kwargs) -> TaskContract:
-    return build_contract("encargo", text, CONFIG, **{"source": "brief", **kwargs})
+def draft(text: str = ORDER, **kwargs) -> TaskContract:
+    return draft_contract("encargo", text, CONFIG, **kwargs)
+
+
+def sealed(text: str = ORDER) -> TaskContract:
+    agreement = agree("encargo", CONFIG, brief=text)
+    return seal(draft(text), agreement, source_revision(text, None, None), at="2026-01-01")
 
 
 def frozen(lab_or_store, task_id: str) -> TaskContract:
@@ -74,42 +91,77 @@ def frozen(lab_or_store, task_id: str) -> TaskContract:
     return load_contract(store.get_task(task_id).contract_json)
 
 
+def rules_of(lab) -> tuple[str, ...]:
+    task = lab.store.get_task(lab.task_id)
+    return deserialize_verification_evidence(task.verification_evidence_json).triggered_risk_rules
+
+
+def also_writes(lab, name: str) -> None:
+    agent = lab.run
+
+    def run(req):
+        result = agent(req)
+        if lab.calls[-1] == "build":
+            target = req.workspace_dir / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("X = 1\n")
+        return result
+
+    lab.run = run
+
+
 # CA-1 -----------------------------------------------------------------------------------------
 
 
 def test_contract_keeps_every_agreed_term():
-    agreed = contract()
-    assert agreed.confirmed and not agreed.gaps
-    assert agreed.key == "guardar-valor"
-    assert agreed.outcome == "la aplicación guarda el valor nuevo."
-    assert [c.id for c in agreed.criteria] == ["CA-1"]
-    assert agreed.decisions == ("usar un entero",)
-    assert agreed.open_decisions == ()
-    assert "app.py" in agreed.surfaces and "docs/leer.md" not in agreed.surfaces
-    assert agreed.dependencies == ("3.2a.",)
-    assert agreed.delivery and agreed.version == 1
+    agreed = sealed()
+    assert agreed.confirmed and not find_gaps(agreed.terms)
+    assert agreed.key == "guardar-valor" and agreed.version == 2
+    assert agreed.terms.outcome == "la aplicación guarda el valor nuevo"
+    assert [(c.id, c.target) for c in agreed.terms.criteria] == [("CA-1", "tests/test_app.py")]
+    assert agreed.terms.decisions[0].answer == "un entero"
+    assert "app.py" in agreed.terms.allowed and "docs/leer.md" not in agreed.terms.allowed
+    assert agreed.max_calls == CONFIG.budget.max_order_calls and agreed.delivery
     assert load_contract(serialize_contract(agreed)) == agreed
+    assert parse_terms(dump_terms(agreed.terms)) == agreed.terms
 
 
 @pytest.mark.parametrize("raw", [None, "", "{", "[]", '{"version": 2}', '{"version": 1}'])
-def test_missing_or_unreadable_contract_grants_nothing(raw):
+def test_missing_older_or_unreadable_contract_grants_nothing(raw):
     assert load_contract(raw) is None
-    assert load_contract(serialize_contract(replace(contract(), version=2))) is None
     assert contract_rules(None, ["app.py"], autonomous=True) == ("contract:assisted",)
+
+
+def test_digest_notices_every_term_the_budget_and_the_delivery():
+    base = draft()
+    changed = [
+        ("guarda el valor nuevo", "guarda otro valor"), ("valor guardado cambia", "valor casi"),
+        ("esencial: sí", "esencial: no"), ("[app.py, ", "["), ("un entero", "texto"),
+        ("prohibir: []", "prohibir: [x]"), ("dependencias: []", "dependencias: [3.2a]"),
+    ]
+    digests = {draft(ORDER.replace(*change)).digest for change in changed}
+    digests |= {base.digest, replace(base, max_calls=1).digest, replace(base, delivery="x").digest}
+    assert len(digests) == len(changed) + 3
+
+
+def test_altered_record_is_not_confirmed():
+    data = json.loads(serialize_contract(sealed()))
+    data["terms"]["alcance"]["permitir"].append("otro/")
+    assert not load_contract(json.dumps(data)).confirmed
 
 
 def test_no_stage_changes_the_frozen_contract(tmp_path):
     lab = Lab(tmp_path, checks=[1])
-    lab.start(brief=ORDER)
-    before = lab.store.get_task(lab.task_id)
-    assert before.status == TaskStatus.COMPLETED
-    task = lab.orch.enqueue_task(lab.repo, "encargo", lab.cfg, context_brief=ORDER)
-    assert task.contract_json == before.contract_json
+    enqueued = []
+    start = lab.go
+    lab.go = lambda: (enqueued.append(lab.store.get_task(lab.task_id).contract_json), start())[1]
+    assert lab.start(brief=ORDER, confirm=True).status == TaskStatus.COMPLETED
+    assert lab.store.get_task(lab.task_id).contract_json == enqueued[0]
 
 
 def test_older_database_gains_the_column_and_its_tasks_stay_assisted(tmp_path):
     lab = Lab(tmp_path)
-    lab.start(brief=ORDER)
+    lab.start(brief=ORDER, confirm=True)
     with lab.store._connect() as conn:
         conn.execute("ALTER TABLE tasks DROP COLUMN contract_json")
     store = SqliteTaskStore(lab.cfg.db_path)
@@ -120,113 +172,253 @@ def test_older_database_gains_the_column_and_its_tasks_stay_assisted(tmp_path):
 # CA-2 -----------------------------------------------------------------------------------------
 
 
-def test_every_channel_freezes_the_same_contract(tmp_path):
-    brief = f"---DISCOVERY_BRIEF---\nTitle: encargo\n{AGREED}---END_DISCOVERY_BRIEF---"
-    digests, keys = set(), set()
-    for channel in ("discovery", "item", "active-session", "file"):
-        root = tmp_path / channel
-        root.mkdir()
-        repo, cfg, store, _, discovery, backlog = _setup_services(root, [brief])
-        item = backlog.create_item(
-            repo_alias="demo", repo_path=repo, title="encargo", details_md=ORDER
-        )
-        store.update_backlog_item(item.item_id, source_key="guardar-valor")
-        if channel in {"discovery", "active-session"}:
-            _, session, _ = backlog.start_discovery_from_item(item.item_id, config=cfg)
-        if channel == "discovery":
-            _, task = discovery.confirm_session(session_id=session.session_id, config=cfg)
-        elif channel == "file":
-            task = discovery._orchestrator.enqueue_task(repo, "encargo", cfg, context_brief=ORDER)
-        else:
-            _, task = backlog.launch_item(item.item_id, config=cfg)
-        agreed = frozen(store, task.task_id)
-        assert agreed.confirmed, agreed.gaps
-        digests.add(agreed.digest)
-        keys.add(agreed.key)
-    assert len(digests) == 1 and keys == {"guardar-valor"}
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**Resultado esperado:** x\n**Por decidir:** ninguna\n**Superficies permitidas:** `src/`",
+        ORDER.replace("resultado:", "Resultado:"),
+        ORDER.replace("version: 2", "version: 2\nconfirmado: true"),
+        ORDER.replace("version: 2", "version: 3"),
+        ORDER.replace("permitir: [", "permitir: src/ #["),
+        ORDER.replace("resultado: la", "resultado: [la").replace("nuevo\n", "nuevo]\n", 1),
+        ORDER.replace("esencial: sí", "esencial: quizá"),
+        ORDER.replace("version: 2", "version: 2\n\t- x: ["),
+        ORDER + TERMS,
+        ORDER.removesuffix("```\n"),
+        ORDER.replace("```contrato", "```yaml"),
+        ORDER.replace("resultado: la", "resultado: " + "x" * 3000),
+    ],
+)
+def test_text_outside_the_closed_fields_is_never_a_term(text):
+    terms = draft(text).terms
+    assert not terms.allowed and not terms.outcome and find_gaps(terms)
 
 
-def test_terms_agreed_during_discovery_complete_the_item(tmp_path):
-    brief = f"---DISCOVERY_BRIEF---\nTitle: encargo\n{AGREED}---END_DISCOVERY_BRIEF---"
-    repo, cfg, store, _, discovery, backlog = _setup_services(tmp_path, [brief])
-    item = backlog.create_item(
-        repo_alias="demo", repo_path=repo, title="encargo", details_md="**Decisiones:** usar JSON"
-    )
-    assert not backlog.preview_contract(item, cfg).confirmed
-    item, session, _ = backlog.start_discovery_from_item(item.item_id, config=cfg)
-    assert backlog.preview_contract(item, cfg).confirmed
-    _, task = discovery.confirm_session(session_id=session.session_id, config=cfg)
-    agreed = frozen(store, task.task_id)
-    assert agreed.confirmed and agreed.decisions == ("usar JSON",)
+def test_a_discarded_block_says_why_and_plain_text_says_nothing():
+    assert "confirmado" in read_block(ORDER.replace("version: 2", "confirmado: true"))[1]
+    assert read_block("Cambia el valor") == (None, "")
 
 
-def test_digest_notices_every_agreed_term():
-    changed = [
-        ORDER.replace("guarda el valor nuevo", "guarda otro valor"),
-        ORDER.replace("el valor guardado cambia", "el valor casi cambia"),
-        ORDER.replace("Esencial: sí", "Esencial: no"),
-        ORDER.replace("`app.py`, ", ""),
-        ORDER.replace("usar un entero", "usar texto"),
-        ORDER.replace("Por decidir:** ninguna", "Por decidir:** el color"),
-    ]
-    assert len({contract(text).digest for text in (ORDER, *changed)}) == 7
+def test_words_that_yaml_would_convert_stay_as_written():
+    terms, _ = read_block(ORDER.replace("respuesta: un entero", "respuesta: no"))
+    assert terms.decisions[0].answer == "no"
+
+
+@pytest.mark.parametrize("bad", [[], {"x": 1}, {"alcance": []}, {"resultado": 3}])
+def test_a_channel_cannot_send_other_shapes(bad):
+    if bad == {"alcance": []}:
+        assert parse_terms(bad).allowed == ()
+        return
+    with pytest.raises(ContractFormatError):
+        parse_terms(bad)
 
 
 # CA-3 -----------------------------------------------------------------------------------------
 
 
+def discovery_brief(block: str = TERMS) -> str:
+    return f"---DISCOVERY_BRIEF---\nTitle: encargo\n{block}\n---END_DISCOVERY_BRIEF---"
+
+
+def test_discovery_prepares_the_draft_in_the_same_answer(tmp_path):
+    repo, cfg, _, runner, discovery, backlog = _setup_services(tmp_path, [discovery_brief()])
+    item = backlog.create_item(repo_alias="demo", repo_path=repo, title="encargo")
+    item, session, visible = backlog.start_discovery_from_item(item.item_id, config=cfg)
+    assert "```contrato" not in visible
+    shown, _ = backlog.preview_contract(item, cfg)
+    assert shown.terms == draft().terms and not shown.confirmed
+    assert discovery.preview_contract(session, cfg)[0].digest == shown.digest
+
+
+def test_prompt_asks_for_the_same_block_that_the_factory_reads(tmp_path):
+    prompt = build_discovery_prompt(
+        repo_path=tmp_path, initial_idea="x", turns=(), user_message="x"
+    )
+    assert CONTRACT_TEMPLATE in prompt and "Superficies permitidas" not in prompt
+    filled = CONTRACT_TEMPLATE.replace("<product choice>", "x")
+    assert read_block(filled)[0] is not None
+
+
+def test_block_written_outside_the_brief_is_kept():
+    raw = f"---DISCOVERY_BRIEF---\nTitle: x\n---END_DISCOVERY_BRIEF---\nListo.\n{TERMS}"
+    parsed = parse_discovery_response_full(raw)
+    brief = getattr(parsed, "latest_brief", None) or parsed[1]
+    assert read_block(brief)[0] == draft().terms
+
+
+def test_discovery_cannot_drop_what_restricts_the_item(tmp_path):
+    proposed = TERMS.replace("permitir: [", "permitir: [deploy/, ")
+    repo, cfg, _, _, _, backlog = _setup_services(tmp_path, [discovery_brief(proposed)])
+    own = UNDECIDED.replace("prohibir: []", "prohibir: [secretos/]").replace(
+        "el valor guardado cambia", "el valor cambia siempre"
+    )
+    item = backlog.create_item(repo_alias="demo", repo_path=repo, title="encargo", details_md=own)
+    item, _, _ = backlog.start_discovery_from_item(item.item_id, config=cfg)
+    shown, _ = backlog.preview_contract(item, cfg)
+    assert shown.terms.forbidden == ("secretos/",)
+    assert QUESTION in shown.terms.open_questions
+    notes = " ".join(shown.notes)
+    assert "deploy/" in notes and "CA-1" in notes
+
+
+def test_question_in_the_prose_is_pointed_out_but_does_not_block():
+    shown = draft("¿Va en rojo?\n" + ORDER)
+    assert any("rojo" in note for note in shown.notes) and not find_gaps(shown.terms)
+
+
+def test_agents_receive_the_prose_without_the_draft_block(tmp_path):
+    lab = Lab(tmp_path)
+    lab.start(brief=ORDER, confirm=True)
+    brief = lab.store.get_task(lab.task_id).context_brief
+    assert "Hay que guardar el valor" in brief and "```contrato" not in brief
+
+
+# CA-4 -----------------------------------------------------------------------------------------
+
+
 @pytest.mark.parametrize(
-    ("text", "gap"),
+    ("change", "gap"),
     [
-        ("", "resultado esperado"),
-        (ORDER.replace("Resultado esperado", "Nota"), "resultado esperado"),
-        (ORDER.replace("Esencial: sí", "Esencial: no"), "criterio esencial"),
-        (ORDER.replace("Superficies permitidas", "Archivos"), "superficies"),
-        (ORDER.replace("Por decidir:** ninguna", "Por decidir:** el color"), "decisiones abiertas"),
-        (ORDER.replace("`app.py`", "`../fuera`"), "../fuera"),
-        (ORDER.replace("`app.py`", "`/etc/hosts`"), "/etc/hosts"),
-        (ORDER.replace("`app.py`", "`**`"), "**"),
-        (ORDER.replace("`app.py`", "`.`"), "Superficie no válida"),
+        (("resultado: la aplicación guarda el valor nuevo", "resultado:"), "resultado"),
+        (("esencial: sí", "esencial: no"), "criterio esencial"),
+        (("prueba: new-seam-test", "prueba: a ojo"), "se comprueba CA-1"),
+        (("id: CA-1", 'id: ""'), "identificador"),
+        (("respuesta: un entero", "respuesta:"), "Falta decidir"),
+        (("[app.py, src/, tests/, feature.py, feature.txt, test_feature.py]", "[]"), "partes"),
+        (("[app.py", "[../fuera"), "../fuera"),
+        (("[app.py", "[/etc/hosts"), "/etc/hosts"),
+        (("[app.py", "[~/x"), "~/x"),
+        (("[app.py", '["**"'), "**"),
+        (("[app.py", '["."'), "«.»"),
+        (("prohibir: []", "prohibir: [app.py]"), "a la vez"),
     ],
 )
-def test_incomplete_contract_explains_the_gap(text, gap):
-    agreed = contract(text)
-    assert not agreed.confirmed
-    assert any(gap in line for line in agreed.gaps), agreed.gaps
+def test_incomplete_terms_cannot_be_confirmed(change, gap):
+    text = ORDER.replace(*change)
+    assert text != ORDER
+    assert any(gap in line for line in find_gaps(draft(text).terms))
+    with pytest.raises(ContractIncompleteError, match="."):
+        sealed(text)
 
 
-def test_an_issue_never_confirms_even_with_every_term():
-    agreed = contract(source="issue")
-    assert not agreed.gaps and not agreed.confirmed
+@pytest.mark.parametrize("by", ["", "web:agent", "web:builder", "telegram:1", "cli:ana", "agent"])
+def test_only_a_person_in_kband_confirms(by):
+    with pytest.raises(ContractConflictError):
+        seal(
+            draft(), agree("encargo", CONFIG, brief=ORDER, by=by),
+            source_revision(ORDER, None, None), at="x",
+        )
 
 
-@pytest.mark.parametrize("brief", [None, "Cambia el valor", ORDER])
-def test_only_a_complete_contract_merges_automatically(tmp_path, monkeypatch, brief):
+def test_an_issue_is_never_confirmed(tmp_path):
+    lab = Lab(tmp_path)
+    with pytest.raises(ContractConflictError):
+        lab.orch.enqueue_task(
+            lab.repo, "encargo", lab.cfg, context_brief=ORDER, source_issue_number=7,
+            agreement=agree("encargo", lab.cfg, brief=ORDER),
+        )
+    assert lab.store.list_tasks() == []
+
+
+def test_what_changed_since_it_was_shown_launches_nothing(tmp_path):
+    repo, cfg, store, _, _, backlog = _setup_services(tmp_path, [])
+    item = backlog.create_item(repo_alias="demo", repo_path=repo, title="encargo", details_md=ORDER)
+    seen = agree("encargo", cfg, item=item)
+    backlog.update_item(item.item_id, details_md=ORDER + "\nOtra cosa.")
+    with pytest.raises(ContractConflictError):
+        backlog.launch_item(item.item_id, config=cfg, agreement=seen)
+    item = backlog.get_item(item.item_id)
+    budget = replace(cfg, budget=replace(cfg.budget, max_order_calls=99))
+    with pytest.raises(ContractConflictError):
+        backlog.launch_item(item.item_id, config=budget, agreement=agree("encargo", cfg, item=item))
+    assert store.list_tasks() == [] and backlog.get_item(item.item_id).task_id is None
+
+
+def test_edited_terms_are_what_is_frozen(tmp_path):
+    repo, cfg, store, _, _, backlog = _setup_services(tmp_path, [])
+    item = backlog.create_item(repo_alias="demo", repo_path=repo, title="encargo", details_md=ORDER)
+    shown, rev = backlog.preview_contract(item, cfg)
+    edited = replace(shown, terms=replace(shown.terms, allowed=("app.py",)))
+    agreement = replace(
+        agree("encargo", cfg, item=item), terms=dump_terms(edited.terms), digest=edited.digest
+    )
+    assert agreement.source_rev == rev
+    _, task = backlog.launch_item(item.item_id, config=cfg, agreement=agreement)
+    agreed = frozen(store, task.task_id)
+    assert agreed.confirmed and agreed.terms.allowed == ("app.py",)
+
+
+# CA-5 -----------------------------------------------------------------------------------------
+
+
+def test_repeating_the_same_confirmation_returns_the_same_task(tmp_path):
+    repo, cfg, store, _, _, backlog = _setup_services(tmp_path, [])
+    item = backlog.create_item(repo_alias="demo", repo_path=repo, title="encargo", details_md=ORDER)
+    agreement = agree("encargo", cfg, item=item)
+    found, errors, gate = [], [], threading.Barrier(4)
+
+    def launch():
+        gate.wait()
+        try:
+            found.append(backlog.launch_item(item.item_id, config=cfg, agreement=agreement)[1])
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=launch) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors and len({task.task_id for task in found}) == 1
+    backlog._store = SqliteTaskStore(cfg.db_path)
+    again = backlog.launch_item(item.item_id, config=cfg, agreement=agreement)[1]
+    assert again.task_id == found[0].task_id and len(store.list_tasks()) == 1
+    with pytest.raises(ValueError):
+        backlog.launch_item(
+            item.item_id, config=cfg, agreement=replace(agreement, digest="0" * 64)
+        )
+
+
+def test_a_confirmed_conversation_does_not_accept_another_contract(tmp_path):
+    repo, cfg, store, _, discovery, backlog = _setup_services(tmp_path, [discovery_brief()])
+    item = backlog.create_item(repo_alias="demo", repo_path=repo, title="encargo")
+    item, session, _ = backlog.start_discovery_from_item(item.item_id, config=cfg)
+    seen = agree("encargo", cfg, item=item, session=session)
+    launch = {"session_id": session.session_id, "config": cfg}
+    _, task = discovery.confirm_session(**launch, agreement=seen)
+    assert frozen(store, task.task_id).confirmed
+    assert discovery.confirm_session(**launch, agreement=seen)[1].task_id == task.task_id
+    with pytest.raises(ContractConflictError):
+        discovery.confirm_session(**launch, agreement=replace(seen, digest="0" * 64))
+
+
+# CA-6 -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("brief", "confirm"), [(None, False), ("Cambia el valor", False), (ORDER, False), (ORDER, True)]
+)
+def test_only_a_confirmed_contract_can_merge_automatically(tmp_path, monkeypatch, brief, confirm):
     lab = Lab(tmp_path)
     start = lab.start
     seen = permissive(lab, monkeypatch)
-    task = start(brief=brief)
-    complete = brief == ORDER
-    assert task.status == TaskStatus.COMPLETED
-    assert seen == [complete]
-    evidence = deserialize_verification_evidence(
-        lab.store.get_task(lab.task_id).verification_evidence_json
-    )
-    assert ("contract:assisted" in evidence.triggered_risk_rules) is not complete
+    # Assisted work also runs to the end and prepares its delivery.
+    assert start(brief=brief, confirm=confirm).status == TaskStatus.COMPLETED
+    assert seen == [confirm]
+    assert ("contract:assisted" in rules_of(lab)) is not confirm
 
 
-def test_an_issue_is_never_merged_alone_even_with_every_term(tmp_path, monkeypatch):
+def test_confirming_does_not_turn_on_the_merge_policy(tmp_path, monkeypatch):
     lab = Lab(tmp_path)
+    start = lab.start
     seen = permissive(lab, monkeypatch)
-    lab.task_id = lab.orch.enqueue_task(
-        lab.repo, "encargo", lab.cfg, context_brief=ORDER, source_issue_number=7
-    ).task_id
-    assert lab.go().status == TaskStatus.COMPLETED
-    assert not frozen(lab, lab.task_id).gaps and seen == [False]
+    lab.cfg = replace(lab.cfg, risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=False))
+    start(brief=ORDER, confirm=True)
+    assert not any(seen)
 
 
-@pytest.mark.parametrize("brief", ["Cambia el valor", ORDER])
-def test_retrying_only_the_delivery_keeps_the_same_rule(tmp_path, monkeypatch, brief):
+@pytest.mark.parametrize("confirm", [False, True])
+def test_retrying_only_the_delivery_keeps_the_same_rule(tmp_path, monkeypatch, confirm):
     lab = Lab(tmp_path)
     start = lab.start
     seen = permissive(lab, monkeypatch)
@@ -239,17 +431,69 @@ def test_retrying_only_the_delivery_keeps_the_same_rule(tmp_path, monkeypatch, b
         )
 
     monkeypatch.setattr(lab.orch, "_finalize_completed", undelivered)
-    start(brief=brief)
+    start(brief=ORDER, confirm=confirm)
     lab.orch.retry_task(lab.task_id, target_stage="delivery", config=lab.cfg)
     lab.go()
-    assert seen == [brief == ORDER]
+    assert seen == [confirm]
 
 
-def test_assisted_work_is_not_interrupted_when_nothing_merges_alone(tmp_path):
-    assert Lab(tmp_path).start(brief="Cambia el valor").status == TaskStatus.COMPLETED
+def with_delivery(lab):
+    calls = []
+
+    def deliver_pr(**kwargs):
+        calls.append(kwargs)
+        return PrDeliveryResult(kwargs["branch_name"], "https://github.com/a/b/pull/1")
+
+    lab.orch._pr_delivery = SimpleNamespace(deliver_pr=deliver_pr)
+    lab.cfg = replace(lab.cfg, delivery=DeliveryConfig(enabled=True))
+    return calls
 
 
-# CA-4 -----------------------------------------------------------------------------------------
+def test_the_factory_itself_needs_approval_even_with_a_confirmed_contract(tmp_path):
+    lab = Lab(tmp_path)
+    origin = "https://github.com/org/compass-factory.git"
+    subprocess.run(["git", "remote", "add", "origin", origin], cwd=lab.repo, check=True)
+    calls = with_delivery(lab)
+    lab.cfg = replace(
+        lab.cfg,
+        risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=True),
+        governance=GovernanceConfig(protected_repos=("github.com/org/compass-factory",)),
+        # No network in tests.
+        git_sync=replace(
+            lab.cfg.git_sync, fetch_before_worktree=False, merge_before_push=False
+        ),
+    )
+    done = lab.start(brief=ORDER, confirm=True)
+    assert done.status == TaskStatus.AWAITING_APPROVAL, done.error
+    assert lab.orch._contract(lab.store.get_task(lab.task_id)).confirmed
+    assert not any(call["auto_merge"] for call in calls)
+    for actor, revision in (("agent:builder", "HEAD"), ("web:operator", None)):
+        with pytest.raises(MergeAuthorizationError):
+            lab.orch.approve_task(
+                lab.task_id, merge=True, config=lab.cfg, approved_by=actor,
+                expected_revision=revision,
+            )
+    assert not any(call["auto_merge"] for call in calls)
+
+
+@pytest.mark.parametrize(("name", "merges"), [("src/ok.py", True), ("extra.py", False)])
+def test_solving_a_conflict_cannot_leave_the_scope_and_merge(tmp_path, monkeypatch, name, merges):
+    lab = Lab(tmp_path)
+    start = lab.start
+    permissive(lab, monkeypatch)
+    calls = with_delivery(lab)
+
+    def sync(task, worktree, config, **_):
+        (worktree / name).parent.mkdir(exist_ok=True)
+        (worktree / name).write_text("X = 1\n")
+        return True, None, None
+
+    monkeypatch.setattr(lab.orch, "_sync_before_push", sync)
+    start(brief=ORDER, confirm=True)
+    assert calls[-1]["auto_merge"] is merges
+
+
+# CA-7 -----------------------------------------------------------------------------------------
 
 WEAKER = {
     "reworded": "- Criterio (CA-1): el valor puede cambiar\n"
@@ -286,7 +530,8 @@ def test_plan_cannot_weaken_an_agreed_criterion(tmp_path, workflow, plan):
 
     lab.run = run
     lab.task_id = lab.orch.enqueue_task(
-        lab.repo, "encargo", lab.cfg, context_brief=ORDER, workflow_name=workflow
+        lab.repo, "encargo", lab.cfg, context_brief=ORDER, workflow_name=workflow,
+        agreement=agree("encargo", lab.cfg, brief=ORDER),
     ).task_id
     lab.go()
     task = lab.store.get_task(lab.task_id)
@@ -295,138 +540,79 @@ def test_plan_cannot_weaken_an_agreed_criterion(tmp_path, workflow, plan):
     assert kept.criterion == "el valor guardado cambia"
     assert kept.essential and kept.vehicle_kind.value == "new-seam-test"
     restored = [s for s in lab.store.list_step_runs(lab.task_id) if s.status == "restored"]
-    # A plan that does not mention it changes nothing, so there is nothing to report.
-    assert bool(restored) is (plan != "dropped")
-    assert all("CA-1" in step.summary for step in restored)
+    assert restored and all("CA-1" in step.summary for step in restored)
 
 
-def test_criterion_known_only_to_the_contract_reaches_the_plan(tmp_path):
-    kept, restored = protect_criteria(contract(), parse_criteria_markdown(WEAKER["dropped"]))
+def test_criterion_known_only_to_the_contract_reaches_the_plan():
+    agreed = EffectiveContract(sealed())
+    kept, restored = protect_criteria(agreed, parse_criteria_markdown(WEAKER["dropped"]))
     assert {c.id for c in kept.criteria} == {"CA-1", "CA-9"} and restored == ("CA-1",)
+
+
+def planned(vehicle: str):
+    return parse_criteria_markdown(
+        "- Criterio (CA-1): el valor guardado cambia\n"
+        f"  Vehículo: {vehicle}\n  Esencial: sí\n",
+        available_invariants=("saldo", "otro"),
+    )
 
 
 @pytest.mark.parametrize("vehicle", ["visual-check", "manual-only", "invariant:otro"])
 def test_automatic_proof_cannot_become_a_look_or_another_invariant(vehicle):
-    text = ORDER.replace("new-seam-test (tests/test_app.py)", "invariant:saldo")
-    agreed = contract(text, invariants=("saldo", "otro"))
-    plan = parse_criteria_markdown(
-        text.replace("invariant:saldo", vehicle), available_invariants=("saldo", "otro")
+    agreed = EffectiveContract(
+        draft(ORDER.replace("prueba: new-seam-test", "prueba: invariant:saldo"))
     )
-    kept, restored = protect_criteria(agreed, plan)
+    kept, restored = protect_criteria(agreed, planned(vehicle))
     assert restored == ("CA-1",) and kept.criteria[0].invariant_id == "saldo"
-    plan = parse_criteria_markdown(ORDER.replace("new-seam-test (tests/test_app.py)", vehicle))
-    kept, _ = protect_criteria(contract(), plan)
-    assert vehicle.startswith("invariant") or kept.criteria[0].target == "tests/test_app.py"
 
 
 def test_plan_may_choose_a_better_test_without_being_corrected():
-    plan = parse_criteria_markdown(
-        "- Criterio (CA-1): el valor guardado cambia\n"
-        "  Vehículo: existing-test (tests/test_otro.py)\n  Esencial: sí\n",
-        source_stage="spec",
+    kept, restored = protect_criteria(
+        EffectiveContract(sealed()), planned("existing-test (tests/test_otro.py)")
     )
-    kept, restored = protect_criteria(contract(), plan)
-    assert restored == ()
-    assert kept.criteria[0].target == "tests/test_otro.py"
+    assert restored == () and kept.criteria[0].target == "tests/test_otro.py"
 
 
-# CA-5 -----------------------------------------------------------------------------------------
+# CA-8 -----------------------------------------------------------------------------------------
 
 
-def test_only_declared_surfaces_and_process_files_are_authorized():
-    changed = [
-        "app.py", "src/a/b.py", "app.pyc", "srcx/a.py", "specs/1/spec.md",
-        "docs/brain/handoff.md", "docs/brain/architecture.md", "docs/brain/decisions/0001.md",
+def rules(changed, text=ORDER):
+    return contract_rules(EffectiveContract(draft(text)), changed, autonomous=False)
+
+
+def test_scope_compares_whole_paths_and_the_forbidden_prevails():
+    assert rules(["app.py", "src/a.py"]) == ()
+    assert rules(["src2/a.py"]) == ("contract:outside-scope:src2/a.py",)
+    text = ORDER.replace("prohibir: []", "prohibir: [src/secreto, docs/brain/, specs/9]")
+    changed = ["src/a.py", "src/secreto/b.py", "docs/brain/handoff.md", "specs/9/spec.md"]
+    assert rules(changed, text) == (
+        "contract:forbidden:docs/brain/handoff.md",
+        "contract:forbidden:specs/9/spec.md",
+        "contract:forbidden:src/secreto/b.py",
+    )
+
+
+def test_process_documents_never_cover_code_nor_protected_surfaces():
+    assert rules(["specs/1/spec.md", "odd/tasks/x.md", "docs/brain/handoff.md"]) == ()
+    outside = [
+        "docs/brain/architecture.md", "docs/brain/decisions/0001-x.md", "odd/run.sh", "specs/x.py",
     ]
-    assert outside_surfaces(contract(), changed) == (
-        "app.pyc", "docs/brain/architecture.md", "docs/brain/decisions/0001.md", "srcx/a.py",
-    )
+    assert rules(outside) == tuple(f"contract:outside-scope:{path}" for path in outside)
 
 
-BOUNDARY = "`test_feature.py`\n"
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "**No tocar:** `core/auth.py`",
-        "**Superficies prohibidas**: `core/auth.py`",
-        "\nHoy `core/auth.py` lo hace a mano y no se toca.",
-        "\n- `core/auth.py`",
-        "<!-- antes\n**Superficies permitidas:** `core/auth.py` -->",
-        "> **Superficies permitidas:** `core/auth.py`",
-        "~~~\n**Superficies permitidas:** `core/auth.py`\n~~~",
-    ],
-)
-def test_a_mentioned_path_is_not_a_permission(text):
-    agreed = contract(ORDER.replace(BOUNDARY, f"{BOUNDARY}{text}\n"))
-    assert agreed.confirmed, agreed.gaps
-    assert agreed.surfaces == contract().surfaces
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "`app.py`, nunca `core/auth.py`",
-        "todo menos `core/a.py`",
-        "`app.py` No tocar `core/a.py`",
-        "> `core/a.py`",
-    ],
-)
-def test_surfaces_with_other_words_are_reported_and_grant_nothing(text):
-    agreed = contract(ORDER.replace(BOUNDARY, f"{BOUNDARY}{text}\n"))
-    assert not agreed.confirmed and text in " ".join(agreed.gaps)
-    assert agreed.surfaces == contract().surfaces
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "## Superficies permitidas\n\n`app.py` y `src/`.\n\n## Otra\n`no.py`",
-        "**Superficies permitidas:**\n\n- `app.py`\n\n- `src/`\n\nTexto con `no.py`.",
-        "Superficies permitidas: app.py, src/",
-    ],
-)
-def test_usual_ways_to_write_surfaces_still_work(text):
-    assert contract(text).surfaces == ("app.py", "src/")
-
-
-@pytest.mark.parametrize(
-    "start",
-    [
-        "## Superficies permitidas\n\n- `app.py`",
-        "**Superficies permitidas:**\n- `app.py`",
-        "Superficies permitidas: app.py",
-    ],
-)
-@pytest.mark.parametrize("gap", ["\n", "\n\n"])
-@pytest.mark.parametrize(
-    "word",
-    ["Excluidas:", "Nunca:", "- Excepto:", "No se toca:", "**No tocar:**", "### Prohibidas",
-     "> No:", "| no |", "Excluidas"],
-)
-@pytest.mark.parametrize("path", ["\n- `extra.py`", "\n\n- `extra.py`", "\n  - extra.py"])
-def test_nothing_after_an_unknown_word_is_granted(start, gap, word, path):
-    text = ORDER.split("**Superficies permitidas:**")[0]
-    assert "extra.py" not in contract(f"{text}\n{start}{gap}{word}{path}\n").surfaces
-
-
-@pytest.mark.parametrize("text", ["No tocar: `extra.py`", "Excluidas:\n- `extra.py`"])
-def test_a_forbidden_path_is_not_merged_alone(tmp_path, monkeypatch, text):
+@pytest.mark.parametrize("autonomous", [True, False])
+@pytest.mark.parametrize("confirm", [True, False])
+@pytest.mark.parametrize("rule", ["outside-scope", "forbidden"])
+def test_change_out_of_bounds_waits_for_a_person(tmp_path, autonomous, confirm, rule):
     lab = Lab(tmp_path)
-    start = lab.start
-    permissive(lab, monkeypatch)
-    agent = lab.run
-
-    def run(req):
-        result = agent(req)
-        if lab.calls[-1] == "build":
-            (req.workspace_dir / "extra.py").write_text("X = 1\n")
-        return result
-
-    lab.run = run
-    brief = ORDER.replace(BOUNDARY, f"{BOUNDARY}{text}\n")
-    assert start(brief=brief).status == TaskStatus.AWAITING_APPROVAL
+    lab.cfg = replace(
+        lab.cfg, risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=autonomous)
+    )
+    also_writes(lab, "extra.py")
+    brief = ORDER if rule == "outside-scope" else ORDER.replace("ir: []", "ir: [extra.py]")
+    assert lab.start(brief=brief, confirm=confirm).status == TaskStatus.AWAITING_APPROVAL
+    code = f"contract:{rule}:extra.py"
+    assert code in rules_of(lab) and "extra.py" in explain_risk_rule(code).explanation
 
 
 @pytest.mark.parametrize("target", ["/etc", "missing", "app.py"])
@@ -438,52 +624,14 @@ def test_a_new_link_counts_as_a_changed_file(tmp_path, target):
     assert "link" in {d.path for d in inspect_worktree_diff_details(lab.repo)}
 
 
-def test_an_explicit_delivery_target_needs_a_person():
-    agreed = contract(ORDER + "\n**Destino de entrega:** solo PR, sin fusionar\n")
-    assert not agreed.confirmed and "sin fusionar" in agreed.delivery
-    assert any("destino" in gap for gap in agreed.gaps)
-
-
-@pytest.mark.parametrize("autonomous", [True, False])
-def test_change_outside_the_agreed_surfaces_waits_for_a_person(tmp_path, autonomous):
-    lab = Lab(tmp_path)
-    lab.cfg = replace(
-        lab.cfg, risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=autonomous)
-    )
-    agent = lab.run
-
-    def run(req):
-        result = agent(req)
-        if lab.calls[-1] == "spec":
-            return replace(
-                result,
-                output="SPEC_DECISION: PROCEED\n**Superficies permitidas:** `extra.py`\n",
-            )
-        if lab.calls[-1] == "build":
-            (req.workspace_dir / "extra.py").write_text("X = 1\n")
-        return result
-
-    lab.run = run
-    task = lab.start(brief=ORDER)
-    assert task.status == TaskStatus.AWAITING_APPROVAL
-    evidence = deserialize_verification_evidence(
-        lab.store.get_task(lab.task_id).verification_evidence_json
-    )
-    assert "contract:outside-scope:extra.py" in evidence.triggered_risk_rules
-    assert "extra.py" in explain_risk_rule("contract:outside-scope:extra.py").explanation
-
-
-# CA-6 -----------------------------------------------------------------------------------------
+# CA-9 -----------------------------------------------------------------------------------------
 
 
 def test_well_defined_order_reaches_the_builder_without_questions(tmp_path):
     lab = Lab(tmp_path)
-    assert lab.start(brief=ORDER).status == TaskStatus.COMPLETED
+    assert lab.start(brief=ORDER, confirm=True).status == TaskStatus.COMPLETED
     assert lab.calls[:2] == ["spec", "build"]
     assert "Frozen order contract" in lab.prompts["build"][0]
-
-
-UNDECIDED = ORDER.replace("Por decidir:** ninguna", "Por decidir:** ¿se guarda el historial?")
 
 
 def test_open_decision_is_answered_once_before_paying_for_a_build(tmp_path):
@@ -499,53 +647,6 @@ def test_open_decision_is_answered_once_before_paying_for_a_build(tmp_path):
     assert "sin historial" in lab.prompts["build"][0]
 
 
-@pytest.mark.parametrize("none", ["ninguna por ahora", "no", "(ninguna)", "ninguna\n\nOtra cosa."])
-def test_nothing_open_is_not_a_question(none):
-    assert contract(ORDER.replace("decidir:** ninguna", f"decidir:** {none}")).confirmed
-
-
-QUESTION = "¿CSV o JSON?"
-
-
-@pytest.mark.parametrize("title", ["**Por decidir:**", "## Por decidir\n", "Por decidir:"])
-@pytest.mark.parametrize(
-    "body",
-    [
-        f"\n**Formato:** {QUESTION}",
-        f"\n\n**Formato:** {QUESTION}",
-        f"\n> {QUESTION}",
-        f"\n\n{QUESTION}",
-        f" lo siguiente:\n\n- {QUESTION}",
-        f"\nUn párrafo.\n\nOtro.\n\n{QUESTION}",
-        f"\n```\n{QUESTION}\n```",
-        f"\n#### Detalle\n{QUESTION}",
-        f"\n- Resumen: {QUESTION}",
-    ],
-)
-def test_an_open_question_is_never_lost(title, body):
-    text = ORDER.replace("**Por decidir:** ninguna\n", "")
-    agreed = contract(f"{text}\n{title}{body}\n")
-    assert not agreed.confirmed
-    assert any(QUESTION in question for question in agreed.open_decisions)
-
-
-def test_a_question_in_the_title_counts_and_an_empty_section_is_a_gap():
-    text = ORDER.replace("**Por decidir:** ninguna\n", "")
-    assert contract(f"{text}\n## Por decidir {QUESTION}\n").open_decisions
-    assert "vacío" in " ".join(contract(f"{text}\n**Por decidir:**\n").gaps)
-
-
-def test_an_unclosed_comment_does_not_hide_the_rest():
-    text = ORDER.replace("**Por decidir:** ninguna\n", "")
-    text = f"{text}\nUsa `<!--` al empezar.\n\n**Por decidir:** {QUESTION}\n<!-- fin -->\n"
-    assert contract(text).open_decisions == (QUESTION,)
-
-
-def test_a_commented_criterion_is_not_agreed():
-    extra = "- Criterio (CA-9): oculto\n  Vehículo: new-seam-test (tests/test_x.py)\n  Esencial: sí"
-    assert contract(f"{ORDER}\n<!--\n{extra}\n-->\n").criteria == contract().criteria
-
-
 def test_telegram_does_not_offer_to_approve_without_answering(tmp_path):
     lab = Lab(tmp_path)
     lab.start(brief=UNDECIDED)
@@ -558,7 +659,7 @@ def test_telegram_does_not_offer_to_approve_without_answering(tmp_path):
 
 def test_answer_reaches_every_agent_without_agreed_criteria(tmp_path):
     lab = Lab(tmp_path)
-    lab.start(brief="Cambia el valor.\n\n**Por decidir:** ¿se guarda el historial?")
+    lab.start(brief=f'```contrato\ndecisiones: [{{pregunta: "{QUESTION}"}}]\n```')
     lab.orch.approve_task(lab.task_id, note="sin historial", config=lab.cfg)
     assert lab.go().status == TaskStatus.COMPLETED
     for stage in ("build", "code_audit"):
@@ -633,8 +734,7 @@ def test_reply_to_something_else_is_not_an_answer(tmp_path):
             stage_id="spec", runner="human_governance", status="approved", summary="más saldo"
         ),
     )
-    steps = lab.store.list_step_runs(lab.task_id)
-    assert awaits_open_decisions(contract(UNDECIDED), steps)
+    assert lab.orch._contract(lab.store.get_task(lab.task_id)).awaiting
 
 
 def test_build_first_workflow_cannot_ask_and_stays_assisted(tmp_path, monkeypatch):
@@ -669,138 +769,56 @@ def test_unanswered_decision_cannot_be_skipped_by_retrying_the_build(tmp_path):
     assert "build" not in lab.calls
 
 
-# CA-7 -----------------------------------------------------------------------------------------
+# CA-11 ----------------------------------------------------------------------------------------
+
+
+def step(n, runner, status, summary):
+    counts = (0.0, 0, 0, 0, 0.0)
+    return StepRunRecord(
+        n, "t", "spec", None, runner, None, 1, 0, status, *counts, summary, None, ""
+    )
+
+
+def test_an_answer_extends_the_contract_without_changing_the_original():
+    raw = serialize_contract(draft(UNDECIDED))
+    before = effective_contract(raw)
+    asked = step(1, "order_contract", "open_decisions", QUESTION)
+    after = effective_contract(raw, [asked, step(2, "human_governance", "approved", "sin él")])
+    assert before.awaiting and not after.awaiting
+    assert after.original == before.original and after.revision != before.revision
+    stale = contract_rules(after, ["app.py"], autonomous=False, evidence_revision=before.revision)
+    assert stale == ("contract:stale-evidence",)
+    assert not contract_rules(
+        after, ["app.py"], autonomous=False, evidence_revision=after.revision
+    )
+
+
+def test_checks_record_the_contract_they_were_made_for(tmp_path):
+    lab = Lab(tmp_path)
+    lab.start(brief=UNDECIDED)
+    lab.orch.approve_task(lab.task_id, note="sin historial", config=lab.cfg)
+    assert lab.go().status == TaskStatus.COMPLETED
+    task = lab.store.get_task(lab.task_id)
+    evidence = deserialize_verification_evidence(task.verification_evidence_json)
+    assert evidence.contract_revision == lab.orch._contract(task).revision
+    assert evidence.contract_revision != load_contract(task.contract_json).digest
+
+
+# CA-12 ----------------------------------------------------------------------------------------
 
 
 def test_changed_item_is_shown_and_never_replaces_the_frozen_order(tmp_path):
     repo, cfg, store, _, _, backlog = _setup_services(tmp_path, [])
     item = backlog.create_item(repo_alias="demo", repo_path=repo, title="encargo", details_md=ORDER)
-    _, task = backlog.launch_item(item.item_id, config=cfg)
+    agreement = agree("encargo", cfg, item=item)
+    _, task = backlog.launch_item(item.item_id, config=cfg, agreement=agreement)
     orch = backlog._orchestrator
     assert orch.order_change(store.get_task(task.task_id)) is None
     backlog.update_item(item.item_id, details_md=ORDER.replace("un entero", "texto"))
     task = store.get_task(task.task_id)
     change = orch.order_change(task)
-    assert "-- usar un entero" in change and "+- usar texto" in change
-    assert "usar un entero" in task.context_brief
-    assert load_contract(task.contract_json).decisions == ("usar un entero",)
-
-
-# CA-8 -----------------------------------------------------------------------------------------
-
-
-def part(title: str, text: str = "") -> BacklogSplitProposal:
-    return BacklogSplitProposal(title=title, details_md=text)
-
-
-def split_lab(tmp_path, details: str = ORDER):
-    repo, cfg, store, runner, discovery, backlog = _setup_services(tmp_path, ["listo"])
-    phase = backlog.create_item(
-        repo_alias="demo", repo_path=repo, title="fase", kind=BacklogItemKind.PHASE
-    )
-    item = backlog.create_item(
-        repo_alias="demo", repo_path=repo, title="encargo", details_md=details,
-        parent_id=phase.item_id,
-    )
-    _, session, _ = backlog.start_discovery_from_item(item.item_id, config=cfg)
-    return cfg, store, discovery, backlog, item, session
-
-
-def test_discovery_splits_by_result_and_keeps_inseparable_changes_together(tmp_path):
-    prompt = build_discovery_prompt(tmp_path, "idea", (), "hola")
-    assert "Never split by file" in prompt.replace("\n", " ")
-    assert "**Superficies permitidas:**" in prompt and "**Por decidir:**" in prompt
-
-
-def test_single_item_splits_into_siblings_and_leaves_the_queue(tmp_path):
-    cfg, store, discovery, backlog, item, session = split_lab(tmp_path)
-    origin, parts = backlog.apply_discovery_split(
-        session.session_id, proposals=[part("política", AGREED), part("canales", "Avisos")]
-    )
-    assert origin.status == BacklogItemStatus.ARCHIVED
-    assert [p.parent_id for p in parts] == [item.parent_id] * 2
-    assert all(f"`{item.item_id}`" in p.details_md for p in parts)
-    with pytest.raises(InvalidStateTransitionError):
-        backlog.apply_discovery_split(session.session_id, proposals=[part("otra", AGREED)])
-    with pytest.raises((InvalidStateTransitionError, ValueError)):
-        discovery.confirm_session(session_id=session.session_id, config=cfg)
-    assert store.list_tasks() == []
-
-
-def test_split_that_loses_an_essential_criterion_changes_nothing(tmp_path):
-    _, store, _, backlog, item, session = split_lab(tmp_path)
-    before = len(store.list_backlog_items(include_archived=True))
-    with pytest.raises(ValueError, match="título"):
-        backlog.apply_discovery_split(
-            session.session_id, proposals=[part("a", AGREED), part(" ", "")]
-        )
-    for lost in ("", AGREED.replace("el valor guardado cambia", "otra cosa")):
-        with pytest.raises(ValueError, match="CA-1"):
-            backlog.apply_discovery_split(session.session_id, proposals=[part("a", lost)])
-    assert len(store.list_backlog_items(include_archived=True)) == before
-    assert backlog.get_item(item.item_id).status != BacklogItemStatus.ARCHIVED
-
-
-def test_split_names_a_criterion_that_cannot_be_compared(tmp_path):
-    broken = f"{ORDER}\n- Criterio (CA-2): se avisa\n  Esencial: sí\n"
-    _, _, _, backlog, item, session = split_lab(tmp_path, broken)
-    with pytest.raises(ValueError, match="CA-2"):
-        backlog.apply_discovery_split(session.session_id, proposals=[part("a", AGREED)])
-    assert backlog.get_item(item.item_id).status != BacklogItemStatus.ARCHIVED
-
-
-@pytest.mark.parametrize("silent", ["", "**Por decidir:**\n"])
-def test_open_decision_is_not_lost_by_omission(tmp_path, silent):
-    text = AGREED.replace("**Por decidir:** ninguna\n", silent)
-    refined = contract(UNDECIDED, refined=text)
-    assert refined.open_decisions == ("¿se guarda el historial?",)
-    _, _, _, backlog, _, session = split_lab(tmp_path, UNDECIDED)
-    _, parts = backlog.apply_discovery_split(
-        session.session_id, proposals=[part("a", text), part("b", AGREED)]
-    )
-    opened = [contract(p.details_md).open_decisions for p in parts]
-    assert opened == [("¿se guarda el historial?",), ()]
-
-
-# CA-9 -----------------------------------------------------------------------------------------
-
-
-def test_report_adds_up_the_parts_of_an_order(tmp_path):
-    cfg, store, _, backlog, item, session = split_lab(tmp_path)
-    _, parts = backlog.apply_discovery_split(
-        session.session_id, proposals=[part("a", AGREED), part("b", "**Encargo de origen:** `x`")]
-    )
-    tasks = [backlog.launch_item(p.item_id, config=cfg)[1] for p in parts]
-    assert [frozen(store, t.task_id).origin for t in tasks] == [item.item_id] * 2
-    with store._connect() as conn:
-        conn.execute("UPDATE tasks SET total_cost_usd = 1.5, total_output_tokens = 10")
-        for task, risk in zip(tasks, ("low_risk", "high_risk"), strict=True):
-            conn.execute(
-                "UPDATE tasks SET verification_evidence_json = ? WHERE task_id = ?",
-                (json.dumps({"risk_level": risk}), task.task_id),
-            )
-    result = CliRunner().invoke(app, ["evals-report", "--db", str(cfg.db_path), "--json"])
-    (order,) = json.loads(result.output)["delivery"]["orders"]
-    assert order["origin"] == item.item_id and len(order["parts"]) == 2
-    assert order["totals"]["known_cost_usd"] == 3 and order["risk"] == "high_risk"
-    text = CliRunner().invoke(app, ["evals-report", "--db", str(cfg.db_path)]).output
-    assert "2 partes" in text
-
-
-@pytest.mark.parametrize("fake", ["Encargo de origen: otro", "## Encargo de origen\n\n`otro`"])
-def test_proposal_cannot_change_its_origin(tmp_path, fake):
-    _, _, _, backlog, item, session = split_lab(tmp_path)
-    _, (child,) = backlog.apply_discovery_split(
-        session.session_id, proposals=[part("a", f"{AGREED}\n{fake}\n")]
-    )
-    assert contract(child.details_md).origin == item.item_id
-
-
-def test_splitting_a_part_keeps_the_first_order(tmp_path):
-    details = f"{ORDER}\n**Encargo de origen:** `raiz`\n"
-    _, _, _, backlog, _, session = split_lab(tmp_path, details)
-    _, (child,) = backlog.apply_discovery_split(session.session_id, proposals=[part("a", AGREED)])
-    assert contract(child.details_md).origin == "raiz"
+    assert "-    respuesta: un entero" in change and "+    respuesta: texto" in change
+    assert load_contract(task.contract_json).terms.decisions[0].answer == "un entero"
 
 
 def test_contract_notes_are_not_counted_as_paid_calls(tmp_path):

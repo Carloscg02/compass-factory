@@ -1,23 +1,41 @@
-# Cómo escribir una ficha que pueda completarse sola
+# Cómo preparar un encargo
 
-kband indica al lanzar si el contrato está completo. Si falta algo, la ficha se lanza igual, pero no se fusiona sin ti.
+No hace falta escribir nada especial. Cuéntale la idea a Discovery y prepara el contrato en la misma respuesta. Al pulsar **Lanzar a fábrica**, kband enseña el resultado, cómo se comprueba, las decisiones, el alcance, el presupuesto y la entrega.
 
-```markdown
-**Resultado esperado:** el informe se descarga en CSV desde el móvil.
+- **Confirmar y lanzar.** Congela exactamente lo que ves. Si alguien cambió la ficha mientras la leías, kband avisa y no lanza nada.
+- **Lanzar asistida.** Sirve cuando falta algo. Trabaja igual y prepara la entrega, pero nunca se fusiona sin ti.
+- **Decisiones.** Se contestan en esa misma pantalla. Si lanzas con una pendiente, la tarea se detiene antes de construir y te la pregunta.
+- **Detalles.** Las rutas, los identificadores y el tipo de prueba están en «Ver y editar los detalles».
 
-- Criterio (CA-1): el archivo contiene una fila por venta
-  Vehículo: new-seam-test (tests/test_export.py)
-  Esencial: sí
+Confirmar autoriza a trabajar, no a fusionar. Factory y Harness siempre piden tu aprobación de la revisión exacta.
 
-**Decisiones:** separador de coma
-**Por decidir:** ninguna
-**Superficies permitidas:** `src/export/`, `tests/test_export.py`
+Desde Telegram, la terminal o una incidencia de GitHub la tarea sale siempre asistida.
+
+## Escribirlo a mano
+
+Una ficha puede llevar el borrador en un bloque. Es opcional y no concede nada hasta que lo confirmas en kband.
+
+````markdown
+```contrato
+version: 2
+resultado: el informe se descarga en CSV desde el móvil
+criterios:
+  - id: CA-1
+    texto: el archivo contiene una fila por venta
+    prueba: new-seam-test
+    objetivo: tests/test_export.py
+    esencial: sí
+decisiones:
+  - pregunta: ¿Qué separador se usa?
+    respuesta: coma
+alcance:
+  permitir: [src/export/, tests/test_export.py]
+  prohibir: [src/export/claves.py]
+dependencias: []
 ```
+````
 
-- **Superficies permitidas:** rutas concretas, sin comodines. Escribe solo la lista: `app.py` y `tests/`, sin aclaraciones como «`app.py` (código)». Si aparece otra palabra, kband avisa y no lee lo que venga detrás. Una carpeta incluye lo que contiene. Lo que quede fuera necesitará tu aprobación.
-- **Por decidir:** lo que escribas aquí detiene la tarea después de la especificación y antes de construir. Si no queda nada, escribe «ninguna». kband te pedirá la respuesta. Por terminal o Telegram, escríbela en la nota al aprobar.
-- **Entrada** orienta sobre qué leer. No concede permiso.
-- **Destino de entrega** es opcional. Si lo escribes, la fusión la decides tú.
-- **Requiere** informa a los agentes. La fábrica no comprueba que esté terminado.
-
-Discovery propone estos apartados. Revísalos antes de confirmar, porque quedan congelados.
+- Solo valen esos campos. Con uno desconocido o mal escrito se descarta el bloque entero y kband dice por qué.
+- `prueba` admite `existing-test`, `new-seam-test`, `visual-check`, `manual-only` o `invariant:<id>`.
+- Las rutas son relativas y sin comodines. Una carpeta incluye lo que contiene. Lo prohibido manda sobre lo permitido.
+- Una pregunta sin respuesta queda pendiente. Lo que escribas fuera del bloque orienta a los agentes, pero no es un permiso.

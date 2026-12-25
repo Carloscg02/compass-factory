@@ -6,6 +6,8 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
+from order_contract_support import confirmed
+
 from compass_factory.adapters.config_loader import load_factory_config
 from compass_factory.adapters.git_worktree import GitWorktreeManager
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
@@ -336,11 +338,14 @@ def test_sdd_pipeline_refines_propagates_and_checks_auto_merge(tmp_path: Path) -
         repo,
         "Refinar criterios con test en seam",
         config,
-        context_brief=(
-            "Title: Refinar criterios\n"
-            "**Resultado esperado:** el cálculo se repite igual\n"
-            "- [CA-1] Cálculo determinista | vehículo: manual-only | esencial: sí\n"
-            "**Superficies permitidas:** `app.py`\n"
+        **confirmed(
+            "Refinar criterios con test en seam",
+            config,
+            "```contrato\n"
+            "resultado: el cálculo se repite igual\n"
+            "criterios: [{id: CA-1, texto: Cálculo determinista, prueba: manual-only}]\n"
+            "alcance: {permitir: [app.py]}\n"
+            "```",
         ),
     )
     final = orchestrator.run_task(task.task_id, repo, config, auto_commit=True)

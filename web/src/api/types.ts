@@ -570,6 +570,7 @@ export interface DiscoveryReplyResponse {
 }
 
 export interface DiscoveryConfirmBody {
+  contract?: ContractSubmission;
   pause_after_spec?: boolean;
   workflow_name?: string | null;
   model_preset?: string | null;
@@ -619,15 +620,46 @@ export interface BacklogDetailResponse {
   item: BacklogItem;
   children: BacklogItem[];
   linked_task_diagnostics?: TaskRetryDiagnostics | null;
-  /** What launching it now would freeze. Absent when it cannot be launched. */
-  contract?: OrderContract | null;
 }
 
-export interface OrderContract {
-  confirmed: boolean;
+export interface ContractCriterion {
+  id: string;
+  texto: string;
+  prueba: string;
+  objetivo: string;
+  esencial: boolean;
+}
+
+/** Same closed fields as the `contrato` block of an item. */
+export interface ContractTerms {
+  version: number;
+  resultado: string;
+  criterios: ContractCriterion[];
+  decisiones: { pregunta: string; respuesta: string }[];
+  alcance: { permitir: string[]; prohibir: string[] };
+  dependencias: string[];
+}
+
+export type ContractSource = { item_id: string } | { session_id: string };
+
+export interface ContractPreview {
+  title: string;
+  terms: ContractTerms;
+  digest: string;
+  source_rev: string;
   gaps: string[];
-  open_decisions: string[];
-  surfaces?: string[];
+  notes: string[];
+  max_calls: number;
+  delivery: string;
+  automatic_merge: boolean;
+}
+
+/** Exactly what was shown. The server rejects it if anything changed. */
+export interface ContractSubmission {
+  terms: ContractTerms;
+  digest: string;
+  source_rev: string;
+  confirm: boolean;
 }
 
 export interface CreateBacklogItemBody {
@@ -668,6 +700,7 @@ export interface DiscussBacklogResponse {
 }
 
 export interface LaunchBacklogBody {
+  contract?: ContractSubmission;
   workflow_name?: string | null;
   model_preset?: string | null;
   role_overrides?: Record<string, RoleRouting> | null;

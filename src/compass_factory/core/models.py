@@ -1405,6 +1405,7 @@ class VerificationEvidence:
     criteria: CriteriaContract | None = None
     base_red: BaseRedReceipt | None = None
     merge_governance: MergeGovernanceReceipt | None = None
+    contract_revision: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

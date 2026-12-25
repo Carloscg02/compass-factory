@@ -37,6 +37,14 @@ from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.backlog_link import content_rev
 from compass_factory.core.call_budget import BudgetStop, balance
+from compass_factory.core.contract import (
+    Agreement,
+    dump_terms,
+    find_gaps,
+    parse_terms,
+    without_block,
+)
+from compass_factory.core.criteria import active_acceptance_scenarios
 from compass_factory.core.decision_gate import deserialize_human_decision
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
@@ -220,7 +228,27 @@ class _DiscoveryMessageBody(BaseModel):
     message: NonEmptyStr
 
 
+class _ContractPreviewBody(BaseModel):
+    item_id: str | None = None
+    session_id: str | None = None
+    terms: dict[str, Any] | None = None
+
+
+class _ContractBody(BaseModel):
+    """Exactly what kband showed, and whether the person confirms it."""
+
+    terms: dict[str, Any]
+    digest: NonEmptyStr
+    source_rev: NonEmptyStr
+    confirm: bool = False
+
+    def agreement(self) -> Agreement:
+        # The only place that creates a confirmation, behind the web credential.
+        return Agreement(self.terms, self.digest, self.source_rev, self.confirm, "web:operator")
+
+
 class _DiscoveryConfirmBody(BaseModel):
+    contract: _ContractBody | None = None
     pause_after_spec: bool = False
     workflow_name: str | None = None
     model_preset: str | None = None
@@ -254,6 +282,7 @@ class _DiscussBacklogBody(BaseModel):
 
 
 class _LaunchBacklogBody(BaseModel):
+    contract: _ContractBody | None = None
     workflow_name: str | None = None
     model_preset: str | None = None
     role_overrides: dict[str, _RoleOverrideBody] | None = None
@@ -445,6 +474,8 @@ def _serialize_session(
     item_kinds: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     payload = dict(_to_jsonable(session))
+    if session.latest_brief:
+        payload["latest_brief"] = without_block(session.latest_brief)
     kind: str | None = None
     if session.backlog_item_id:
         if item_kinds is not None:
@@ -922,25 +953,9 @@ def _build_backlog_detail_payload(
                 linked_task_diagnostics = _to_jsonable(diag)
         except Exception:
             linked_task_diagnostics = None
-    contract = None
-    if (
-        ctx is not None
-        and item.kind == BacklogItemKind.FEATURE
-        and item.status in {BacklogItemStatus.OPEN, BacklogItemStatus.IN_DISCOVERY}
-    ):
-        preview = backlog_service.preview_contract(
-            item, _resolve_repo_config(ctx, Path(item.repo_path))
-        )
-        contract = {
-            "confirmed": preview.confirmed,
-            "gaps": list(preview.gaps),
-            "open_decisions": list(preview.open_decisions),
-            "surfaces": list(preview.surfaces),
-        }
     return {
         "item": serialized,
         "children": children,
-        "contract": contract,
         "linked_task_diagnostics": linked_task_diagnostics,
     }
 
@@ -1677,6 +1692,7 @@ def create_web_app(
                     workflow_name=body.workflow_name,
                     model_preset=body.model_preset,
                     role_overrides=overrides,
+                    agreement=body.contract.agreement() if body.contract else None,
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
@@ -1932,6 +1948,40 @@ def create_web_app(
                 "reply": reply,
             }
 
+    @app.post("/api/contracts/preview", dependencies=[Depends(_authenticate)])
+    def preview_contract(body: _ContractPreviewBody) -> dict[str, Any]:
+        """Contract that launching now would freeze, with the terms as edited so far."""
+        try:
+            if body.session_id:
+                session = ctx.discovery_service.get_session(body.session_id)
+                if session is None:
+                    raise LookupError(f"Discovery session '{body.session_id}' not found.")
+                cfg = _resolve_repo_config(ctx, Path(session.repo_path))
+                draft, source_rev = ctx.discovery_service.preview_contract(session, cfg)
+            elif body.item_id:
+                item = backlog_service.get_item(body.item_id)
+                cfg = _resolve_repo_config(ctx, Path(item.repo_path))
+                draft, source_rev = backlog_service.preview_contract(item, cfg)
+            else:
+                raise ValueError("Indica una ficha o una conversación.")
+            if body.terms is not None:
+                draft = replace(draft, terms=parse_terms(body.terms))
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        invariants = [s.id for s in active_acceptance_scenarios(cfg.acceptance)]
+        return {
+            "title": draft.title,
+            "terms": dump_terms(draft.terms),
+            "digest": draft.digest,
+            "source_rev": source_rev,
+            "gaps": list(find_gaps(draft.terms, invariants)),
+            "notes": list(draft.notes),
+            "max_calls": draft.max_calls,
+            "delivery": draft.delivery,
+            # A policy of the project. Confirming a contract neither turns it on nor replaces it.
+            "automatic_merge": cfg.risk_policy.auto_merge_low_risk,
+        }
+
     @app.post("/api/backlog/{item_id}/launch", dependencies=[Depends(_authenticate)])
     def launch_backlog_item(
         item_id: str,
@@ -1954,6 +2004,7 @@ def create_web_app(
                     role_overrides=overrides,
                     pause_after_spec=payload.pause_after_spec,
                     depends_on_task_id=payload.depends_on_task_id,
+                    agreement=payload.contract.agreement() if payload.contract else None,
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc

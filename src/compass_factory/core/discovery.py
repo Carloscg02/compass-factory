@@ -16,6 +16,18 @@ import yaml
 
 from compass_factory.core.backlog_link import compose_item_context_brief
 from compass_factory.core.call_budget import run_budgeted
+from compass_factory.core.contract import (
+    CONTRACT_TEMPLATE,
+    Agreement,
+    ContractConflictError,
+    TaskContract,
+    contract_block,
+    draft_contract,
+    load_contract,
+    repeats,
+    source_revision,
+    without_block,
+)
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
     format_discovery_invariants_context,
@@ -131,22 +143,18 @@ def build_discovery_prompt(
             "---DISCOVERY_BRIEF---\n"
             "Title: <concise imperative task/PR title in repo language>\n"
             "<concise technical summary and likely files>\n"
-            "**Resultado esperado:** <observable result>\n"
-            "- Criterio (CA-1): <...> (vehicle and essential flag as defined below)\n"
-            "**Decisiones:** <choices the user made>\n"
-            "**Por decidir:** <product choices still open, or ninguna>\n"
-            "**Superficies permitidas:** <only a list of `paths` the user agreed can change>\n"
+            f"{CONTRACT_TEMPLATE}\n"
             "---END_DISCOVERY_BRIEF---\n"
-            "The labelled lines become the frozen contract of the task. Write only what the user "
-            "has agreed and ask for what is missing. Keep the wording of criteria already present "
-            "in the idea."
+            "The `contrato` YAML block is a draft that the user reviews and confirms. Use exactly "
+            "those fields, quote texts that contain `:` or `#`, and write them in the language of "
+            "the user, in plain words. Write only what the user has agreed. Every product choice "
+            "still open is a `pregunta` with an empty `respuesta`. Never answer it yourself. "
+            "`permitir` and `prohibir` take concrete files or folders, without wildcards. Keep "
+            "the ids and the wording of criteria already present in the idea."
         ),
         (
-            "6. Propose a split when the work holds independent deliveries whose results can be "
-            "checked on their own (for example a policy, its delivery and its channels). Never "
-            "split by file, and keep changes that only work together in one spec. Every "
-            "essential criterion must stay word for word in one of the parts. Then emit an "
-            "ordered YAML list block:\n"
+            "6. If this is a large Phase or the user asks to split the initiative into multiple "
+            "specs, you may also emit an ordered YAML list block:\n"
             "---BACKLOG_SPLIT---\n"
             "- title: <concise spec title>\n"
             "  priority: P1\n"
@@ -234,9 +242,12 @@ def parse_discovery_response_full(
     else:
         without_blocks = without_split.strip()
 
-    visible = sanitize_mobile_text(without_blocks)
+    if (block := contract_block(without_blocks)) and not contract_block(brief_text):
+        # The agent answered in the right format but outside the brief.
+        latest_brief = f"{brief_text}\n\n{block}".strip()
+    visible = sanitize_mobile_text(without_block(without_blocks))
     if not visible:
-        visible = brief_text or (
+        visible = without_block(brief_text) or (
             "Split proposal updated." if latest_split else "Brief updated. Ready to launch."
         )
     return visible, latest_brief, latest_split
@@ -1126,8 +1137,12 @@ class DiscoveryService:
         workflow_name: str | None = None,
         model_preset: str | None = None,
         role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
+        agreement: Agreement | None = None,
     ) -> tuple[DiscoverySessionRecord, TaskRecord]:
-        """Synthesize brief and enqueue a pipeline task from an ACTIVE Discovery session."""
+        """Synthesize brief and enqueue a pipeline task from an ACTIVE Discovery session.
+
+        Without `agreement` the task is assisted: launching is not confirming its contract.
+        """
         session = self._store.get_discovery_session(session_id)
         if session is None:
             raise LookupError(f"Discovery session '{session_id}' not found.")
@@ -1168,6 +1183,7 @@ class DiscoveryService:
                 raise InvalidStateTransitionError(
                     "Confirmed task belongs to another backlog item."
                 )
+            self._require_same_agreement(task, agreement)
             return session, task
         if session.status != DiscoveryStatus.ACTIVE:
             raise InvalidStateTransitionError(
@@ -1213,12 +1229,38 @@ class DiscoveryService:
             role_overrides=role_overrides,
             origin_item=item,
             origin_session=session,
+            agreement=agreement,
         )
+        self._require_same_agreement(task, agreement)
         self._session_ops_bundles.pop(session_id, None)
         completed = self._store.get_discovery_session(session_id)
         if completed is None:
             raise LookupError(f"Discovery session '{session_id}' disappeared.")
         return completed, task
+
+    @staticmethod
+    def _require_same_agreement(task: TaskRecord, agreement: Agreement | None) -> None:
+        """An earlier launch must not pass for the confirmation of something else."""
+        if agreement is None or repeats(task.contract_json, agreement):
+            return
+        frozen = load_contract(task.contract_json)
+        if agreement.confirm or frozen is None or frozen.digest != agreement.digest:
+            raise ContractConflictError(
+                f"Esta conversación ya lanzó la tarea {task.task_id} con otro contrato."
+            )
+
+    def preview_contract(
+        self, session: DiscoverySessionRecord, config: FactoryConfig
+    ) -> tuple[TaskContract, str]:
+        """Draft that launching this session now would freeze, and the revision of its texts."""
+        get_item = getattr(self._store, "get_backlog_item", None)
+        linked = session.backlog_item_id and callable(get_item)
+        item = get_item(session.backlog_item_id) if linked else None
+        title = (
+            item.title if item else _synthesize_title(session.initial_idea, session.latest_brief)
+        )
+        draft = draft_contract(title, None, config, item=item, session=session)
+        return draft, source_revision(None, item, session)
 
     def discard_session(self, session_id: str) -> DiscoverySessionRecord:
         """Discard an ACTIVE Discovery session without enqueuing a task."""
