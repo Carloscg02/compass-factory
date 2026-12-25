@@ -86,7 +86,7 @@ class ChatAgent:
     billed: Callable[[], bool] = lambda: False
     # Whether it can be asked. One without its account is not offered.
     ready: Callable[[], bool] = lambda: True
-    # What to set in each session. Without ``mode`` it does not start: it is what limits it.
+    # What to set in each session. Without its ``mode`` or its ``model`` it is not asked.
     options: dict[str, str] = field(default_factory=dict)
     # What goes with ``session/new`` and ``session/resume``.
     meta: Row = field(default_factory=dict)
@@ -684,11 +684,14 @@ class ChatEngine:
                 await session.process.request(
                     "session/set_config_option", place, timeout=REQUEST_TIMEOUT
                 )
-            except AgentError:
-                if name == "mode":
-                    raise
-                # A model that is no longer there: better the usual one than no answer.
+            except AgentError as exc:
                 log.warning("%s does not accept %s=%s", agent.name, name, value)
+                # Without its mode it could do more than read. With another model, cost more.
+                if name in ("mode", "model"):
+                    said = "el modo de solo lectura" if name == "mode" else f"el modelo «{value}»"
+                    raise AgentError(
+                        f"El agente no acepta {said}. No se le ha preguntado."
+                    ) from exc
             else:
                 session.model = value if name == "model" else session.model
 

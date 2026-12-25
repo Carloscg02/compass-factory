@@ -40,6 +40,13 @@ _READ_ONLY_POLICY = {
 }
 
 
+# opencode without an account: its own provider, with the key it uses when it has none.
+_ONLY_FREE = {
+    "enabled_providers": ["opencode"],
+    "provider": {"opencode": {"options": {"apiKey": "public"}}},
+}
+
+
 def jail(
     binary: Path,
     args: list[str],
@@ -97,13 +104,20 @@ async def _finish(argv: list[str], timeout: float) -> tuple[int | None, bytes]:
 
 
 def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
+    account = home / ".local/share/opencode/auth.json"
+
+    def billed() -> bool:
+        return account.is_file() and account.stat().st_size > 2
+
     def command(args: list[str], repo: Path) -> list[str]:
+        config = {"permission": _READ_ONLY_POLICY, "share": "disabled", "autoupdate": False}
+        if not billed():
+            # A key in any of its files would be used without anybody counting the messages.
+            config |= _ONLY_FREE
         env = {
             # The repository is what is being asked about, not a source of plugins or permissions.
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
-            "OPENCODE_CONFIG_CONTENT": json.dumps(
-                {"permission": _READ_ONLY_POLICY, "share": "disabled", "autoupdate": False}
-            ),
+            "OPENCODE_CONFIG_CONTENT": json.dumps(config),
         }
         # This server runs npm on this folder: the agent must not write in it.
         mounts = {}
@@ -145,9 +159,6 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
         return _pick(_models(output.decode(errors="replace")), current)
 
     home.mkdir(parents=True, exist_ok=True)
-    account = home / ".local/share/opencode/auth.json"
-    # Without an account it only has the free models of opencode.
-    billed = lambda: account.is_file() and account.stat().st_size > 2  # noqa: E731
     return ChatAgent("opencode", "opencode", launch, forget, sees, billed)
 
 
@@ -175,6 +186,8 @@ class Installed:
         node = self.node(folder)
         if node is None:
             raise RuntimeError(f"node is required to run {self.name}")
+        # Also after somebody deletes it to take the account away.
+        home.mkdir(parents=True, exist_ok=True, mode=0o700)
         inside = f"{PACKAGE_IN_JAIL}/node_modules/{script}"
         mounts = {PACKAGE_IN_JAIL: folder}
         return jail(node, [inside, *args], repo=repo, home=home, env=self.env, mounts=mounts)
@@ -184,7 +197,6 @@ class Installed:
         script = f"{self.package}/dist/index.js"
         if not (folder / "node_modules" / script).is_file() or self.node(folder) is None:
             return None
-        home.mkdir(parents=True, exist_ok=True, mode=0o700)
 
         def launch(repo: Path) -> Launch:
             return Launch(self.command(folder, home, repo, script), REPO_IN_JAIL, {})
@@ -196,7 +208,7 @@ class Installed:
                 if self.delete:
                     argv = self.command(folder, home, Path(nothing), *self.delete, session_id)
                     code, _ = await _finish(argv, _FORGET_TIMEOUT)
-                    if code and any(home.rglob(f"*{session_id}*")):
+                    if code and any(home.rglob(f"*{session_id}*.jsonl")):
                         raise RuntimeError(f"{self.name} ended with code {code}")
                     return
                 process = AcpProcess(
@@ -231,6 +243,8 @@ CODEX = Installed(
     ".codex/auth.json",
     # It starts in ``agent``, where it can approve itself.
     {"mode": "read-only", "model": "gpt-6-luna", "reasoning_effort": "low"},
+    # Otherwise the adapter trusts the repository, and runs the programs that it configures.
+    env={"CODEX_CONFIG": json.dumps({"projects": {REPO_IN_JAIL: {"trust_level": "untrusted"}}})},
     delete=(_CODEX, "delete", "--force"),
 )
 CLAUDE = Installed(
@@ -250,7 +264,6 @@ INSTALLED = {agent.name: agent for agent in (CODEX, CLAUDE)}
 
 def codex_login(folder: Path, home: Path) -> int:
     """Codex shows an address and a code, and waits for the person to use them."""
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory() as nothing:
         login = (_CODEX, "login", "--device-auth")
         argv = CODEX.command(folder, home, Path(nothing), *login)

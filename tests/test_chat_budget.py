@@ -105,9 +105,16 @@ def test_each_message_uses_a_call_before_the_agent_is_asked(world):
     # The person decides that this month there are more, and only for the chat.
     world.calls = 5
     assert http.get("/api/chat/budget").json()["remaining"] == 0
-    grant = ["budget-grant", account, "--extra", "1", "--decision", "una-mas", "--db", world.db]
+    where = ["--db", str(world.db)]
+    grant = ["budget-grant", account, "--extra", "1", "--decision", "una-mas", *where]
     for _ in range(2):
-        assert CliRunner().invoke(cli, [str(word) for word in grant]).exit_code == 0
+        assert CliRunner().invoke(cli, grant).exit_code == 0
+    grant[1] = "chat-2026-13"
+    assert CliRunner().invoke(cli, grant).exit_code != 0
+    config = world.db.with_name("cuenta.yaml")
+    config.write_text("budget:\n  max_order_calls: 6\n  max_month_calls: 6\n  chat_calls: 2\n")
+    look = ["budget", account, "--json", "--global-config", str(config), *where]
+    assert json.loads(CliRunner().invoke(cli, look).stdout)["order_remaining"] == 1
     assert http.get("/api/chat/budget").json() == left | {"remaining": 1}
     assert http.post(path, json={"client_id": uuid.uuid4().hex, "text": "otra"}).status_code == 202
     wait_idle(http, "/api/chat", tid)
@@ -195,6 +202,82 @@ def test_the_chat_and_the_factory_share_the_month(tmp_path):
     assert store.call_balance("task-9", config)["month_remaining"] == 0
 
 
+def test_a_refused_message_leaves_no_trace(tmp_path):
+    store = SqliteTaskStore(tmp_path / "factory.db")
+    store.initialize()
+    service = lambda *asked: {"agents": [{"name": "a", "billed": True}]}  # noqa: E731
+
+    def refused(paid):
+        raise HTTPException(409, "ocupado")
+
+    small = BudgetConfig(max_order_calls=6, max_month_calls=5, chat_calls=1)
+    with pytest.raises(HTTPException):
+        ChatBudget(store, small).pay(service, "a", refused)
+    # Its limits would stay for the whole month, for the chat and for the factory.
+    assert not store.has_call_limits("task-1")
+    more = replace(small, max_month_calls=30, chat_calls=10)
+    assert ChatBudget(store, more).balance(service)["remaining"] == 10
+    # Those of the calls that were used do stay.
+    two = replace(small, chat_calls=2)
+    used = ChatBudget(store, two).pay(service, "a", lambda paid: paid)["charge"]
+    with pytest.raises(HTTPException):
+        ChatBudget(store, more).pay(service, "a", refused)
+    assert ChatBudget(store, more).balance(service)["remaining"] == 1
+    # And the factory's are not the chat's to ask about.
+    store.reserve_call("task-1", two)
+    assert store.open_calls(f"chat-{datetime.now(UTC):%Y-%m}") == [used]
+    store.finish_call(used, 5)
+    assert store.open_calls(f"chat-{datetime.now(UTC):%Y-%m}") == []
+
+
+def test_months_races_and_an_older_service(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.CRITICAL)
+    store = SqliteTaskStore(tmp_path / "factory.db")
+    store.initialize()
+    # The bag of the experiments is not for talking.
+    config = BudgetConfig(
+        max_order_calls=6, max_month_calls=9, chat_calls=1, experiment_calls=1, experiment=True
+    )
+    budget, tokens = ChatBudget(store, config), {}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls.moment.astimezone(tz)
+
+    def service(method, path, body=None):
+        if path == "meta":
+            return {"agents": [{"name": "a", "billed": True}]}
+        if tokens is None:
+            raise HTTPException(404, "No existe.")
+        return {charge: tokens[charge] for charge in body["charges"] if charge in tokens}
+
+    monkeypatch.setattr("compass_factory.adapters.chat_budget.datetime", Clock)
+    # Still November in UTC.
+    Clock.moment = datetime.fromisoformat("2026-12-01T00:59:59+01:00")
+    last = budget.pay(service, "a", lambda paid: paid)["charge"]
+    assert budget.balance(service)["remaining"] == 0
+    with closing(sqlite3.connect(tmp_path / "factory.db")) as db:
+        read = "SELECT root,pool,tokens FROM budget_calls ORDER BY rowid"
+        assert db.execute(read).fetchall() == [("chat-2026-11", "regular", None)]
+        Clock.moment = datetime.fromisoformat("2026-12-31T12:00:00+00:00")
+        tokens[last] = 42
+        assert budget.balance(service)["remaining"] == 1
+        assert db.execute(read).fetchall() == [("chat-2026-11", "regular", 42)]
+
+    # Two at once see the last call. An older service does not know about tokens.
+    monkeypatch.setattr(ChatBudget, "_balance", lambda *_: {"reason": None})
+    budget.pay(service, "a", lambda paid: paid)
+    tokens = None
+
+    def second(paid):
+        raise HTTPException(402, "sin reserva") if not paid else AssertionError("paid twice")
+
+    with pytest.raises(HTTPException) as refused:
+        budget.pay(service, "a", second)
+    assert refused.value.status_code == 409
+
+
 def test_only_the_operator_decides_how_much():
     base = BudgetConfig()
     given = {"max_order_calls": 6, "max_month_calls": 30, "experiment_calls": 5}
@@ -203,8 +286,9 @@ def test_only_the_operator_decides_how_much():
     for wrong in (26, -1, True, "5"):
         with pytest.raises(ConfigLoadError):
             _parse_budget(base, given | {"chat_calls": wrong}, global_layer=True)
-    with pytest.raises(ConfigLoadError):
-        _parse_budget(base, {"chat_calls": 1}, global_layer=False)
+    allowed = _parse_budget(base, given, global_layer=True)
+    with pytest.raises(ConfigLoadError, match="global"):
+        _parse_budget(allowed, {"chat_calls": 1}, global_layer=False)
 
 
 @async_test
@@ -259,24 +343,45 @@ async def test_it_starts_in_the_mode_that_limits_it_or_not_at_all(tmp_path, capl
         await engine.release(tid)
         await ask(engine, tid, "sigue")
         assert len((tmp_path / "options.jsonl").read_text().splitlines()) == 6
-        # A model that is gone is not the end; a mode that is gone is.
-        for name, status in (("model", "done"), ("mode", "failed")):
+        # Another mode could do more, and another model cost more. The rest is not so important.
+        for name, said in (("effort", None), ("model", "«no-existe»"), ("mode", "solo lectura")):
             engine.agents["fake"] = replace(engine.agents["fake"], options={name: "no-existe"})
             await engine.release(tid)
             engine.send(tid, uuid.uuid4().hex, "sigue")
             await idle(engine, tid)
-            assert engine.store.page(tid)[-1]["status"] == status
+            end = engine.store.page(tid)[-1]
+            assert end["status"] == ("failed" if said else "done")
+            assert said is None or said in end["data"]["detail"]
 
 
+@async_test
+async def test_it_says_that_the_account_is_not_valid(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        tid = await begin(engine, "sin-cuenta")
+        assert "cuenta válida" in engine.store.page(tid)[-1]["data"]["detail"]
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
 def test_opencode_costs_money_when_it_has_an_account(tmp_path):
     agent = opencode_agent(Path("/usr/bin/true"), tmp_path / "home", tmp_path / "no")
     assert not agent.billed()
+
+    def config() -> dict:
+        argv = agent.launch(tmp_path).argv
+        return json.loads(argv[argv.index("OPENCODE_CONFIG_CONTENT") + 1])
+
+    # A key left in its configuration is not used: nobody would count those messages.
+    free = config()
+    assert free["enabled_providers"] == ["opencode"]
+    assert free["provider"]["opencode"]["options"] == {"apiKey": "public"}
     account = tmp_path / "home/.local/share/opencode/auth.json"
     account.parent.mkdir(parents=True)
     account.write_text("{}")
     assert not agent.billed()
     account.write_text('{"openai": {"type": "api"}}')
     assert agent.billed()
+    assert not config().keys() & {"enabled_providers", "provider"}
+    assert config()["permission"] == free["permission"]
 
 
 def installed(folder: Path, package: str, script: str) -> Path:
@@ -322,6 +427,9 @@ async def test_codex_deletes_a_session_instead_of_putting_it_away(tmp_path):
     program.write_text('echo "$*" >>~/asked; [ ! -e ~/broken ] || exit 1; rm ~/rollout-$3.jsonl')
     home, session = tmp_path / "home", str(uuid.uuid4())
     agent = CODEX.agent(folder, home)
+    home.mkdir()
+    # It leaves this one behind, which has nothing of the conversation.
+    (home / f"{session}.sh").touch()
     talk = home / f"rollout-{session}.jsonl"
     talk.write_text("hola")
     (home / "broken").touch()
@@ -336,6 +444,44 @@ async def test_codex_deletes_a_session_instead_of_putting_it_away(tmp_path):
     for wrong in ("--all", "-" * 36, "*" * 36):
         with pytest.raises(ValueError):
             await agent.forget(wrong)
+
+
+TALKS = """
+import json, os, sys
+for line in sys.stdin:
+    asked = json.loads(line)
+    with open(os.path.expanduser("~/asked"), "a") as file:
+        print(asked["method"], asked["params"].get("sessionId"), dict(os.environ), file=file)
+    print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": {}}), flush=True)
+"""
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
+@async_test
+async def test_claude_deletes_a_session_when_asked_to(tmp_path):
+    folder = installed(tmp_path / "claude", CLAUDE.package, TALKS)
+    (folder / "node").unlink()
+    (folder / "node").symlink_to("/usr/bin/python3")
+    agent, session = CLAUDE.agent(folder, tmp_path / "home"), str(uuid.uuid4())
+    await agent.forget(session)
+    asked = (tmp_path / "home/asked").read_text()
+    assert f"session/delete {session}" in asked
+    assert "'CLAUDE_CODE_MAX_RETRIES': '2'" in asked
+    # Its folder may have been deleted to take the account away.
+    shutil.rmtree(tmp_path / "home")
+    await agent.forget(session)
+
+
+def test_a_repository_gives_no_orders(tmp_path):
+    """Tried with the real programs: otherwise they run what its configuration says."""
+    claude = CLAUDE.agent(installed(tmp_path / "claude", CLAUDE.package, ""), tmp_path / "home")
+    assert claude.meta == {"claudeCode": {"options": {"settingSources": ["user"]}}}
+    if shutil.which("bwrap"):
+        codex = CODEX.agent(installed(tmp_path / "codex", CODEX.package, ""), tmp_path / "home")
+        argv = codex.launch(tmp_path).argv
+        trusted = json.loads(argv[argv.index("CODEX_CONFIG") + 1])
+        assert trusted == {"projects": {"/repo": {"trust_level": "untrusted"}}}
+        assert (tmp_path / "home").stat().st_mode & 0o777 == 0o700
 
 
 def test_what_is_not_installed_is_not_there(tmp_path):

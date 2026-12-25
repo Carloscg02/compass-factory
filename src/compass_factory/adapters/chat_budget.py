@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
@@ -70,8 +70,8 @@ class ChatBudget:
         if not found["order_remaining"]:
             # As in the orders, the limit is fixed by the first call: raising it takes a decision.
             left["reason"] = (
-                "El chat ya ha usado sus llamadas de pago de este mes. Para ampliarlas:"
-                f" factory budget-grant {_account(now)}."
+                "El chat ya ha usado sus llamadas de pago de este mes."
+                " Se amplían en el servidor con factory budget-grant."
             )
         elif found["reason"]:
             left["reason"] = "kband ya ha usado las llamadas de este mes, contando la fábrica."
@@ -79,8 +79,13 @@ class ChatBudget:
 
     def _settle(self, service: Service) -> None:
         """Write down what each answer used. It changes nothing in what is left."""
+        now = datetime.now(UTC)
+        # The last answers of a month end, or are asked about, in the next one.
+        before = now.replace(day=1) - timedelta(days=1)
         try:
-            waiting = self._store.open_calls(_account(datetime.now(UTC)))
+            waiting = [
+                charge for day in (now, before) for charge in self._store.open_calls(_account(day))
+            ][:100]
             if waiting:
                 for charge, tokens in service("POST", "spent", {"charges": waiting}).items():
                     self._store.finish_call(charge, tokens)

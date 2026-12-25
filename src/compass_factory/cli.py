@@ -574,9 +574,15 @@ def _require_task_with_steps(db: Path, task_id: str) -> tuple[TaskRecord, list[S
     return task, store.list_step_runs(task_id)
 
 
+# The agents of the chat that cost money, in one month.
+_CHAT_ACCOUNT = re.compile(r"chat-\d{4}-(0[1-9]|1[0-2])")
+
+
 def _budget_owner(db: Path, owner: str) -> tuple[SqliteTaskStore, Path]:
     store = SqliteTaskStore(db)
     store.initialize()
+    if _CHAT_ACCOUNT.fullmatch(owner):
+        return store, Path.cwd()
     item = store.get_task(owner) or store.get_discovery_session(owner)
     if item is None:
         try:
@@ -618,7 +624,10 @@ def budget_command(
     """Inspect call limits for a task or Discovery with the worker's global configuration."""
     store, repo = _budget_owner(db, owner)
     cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
-    state = balance(store, owner, cfg.budget)
+    limits = cfg.budget
+    if _CHAT_ACCOUNT.fullmatch(owner):
+        limits = replace(limits, max_order_calls=limits.chat_calls, experiment=False)
+    state = balance(store, owner, limits)
     if json_output:
         typer.echo(json.dumps(state))
         return
@@ -638,11 +647,7 @@ def budget_grant_command(
     db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
 ) -> None:
     """Record an explicit order extension. Never changes the monthly pool or runs a task."""
-    if re.fullmatch(r"chat-\d{4}-\d{2}", owner):  # The paid agents of the chat in that month.
-        store = SqliteTaskStore(db)
-        store.initialize()
-    else:
-        store, _ = _budget_owner(db, owner)
+    store, _ = _budget_owner(db, owner)
     try:
         granted = store.grant_calls(owner, extra, decision)
     except ValueError as exc:

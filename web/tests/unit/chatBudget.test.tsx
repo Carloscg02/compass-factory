@@ -16,6 +16,8 @@ const thread = (agent: string): ChatThread => ({
 });
 const ANSWER = { id: "i", pos: 1, rev: 1, kind: "text", body: "Hola", status: "done", client_id: null, thread_id: ID, data: {} };
 
+const FAILED = { ...ANSWER, id: "f", pos: 3, kind: "end", body: "", status: "failed", data: { reason: "silent" } };
+
 let asked: number;
 
 function open(path: string, budget: ChatBudget, agent = "codex") {
@@ -31,7 +33,7 @@ function open(path: string, budget: ChatBudget, agent = "codex") {
       return HttpResponse.json(budget);
     }),
     http.get("/api/chat/threads", () => HttpResponse.json([thread(agent)])),
-    http.get(`/api/chat/threads/${ID}`, () => HttpResponse.json({ thread: thread(agent), items: [ANSWER], more: false, rev: 4 })),
+    http.get(`/api/chat/threads/${ID}`, () => HttpResponse.json({ thread: thread(agent), items: [ANSWER, FAILED], more: false, rev: 4 })),
   );
   const client = createAppQueryClient({ onUnauthorized: () => undefined });
   const router = createMemoryRouter(
@@ -85,12 +87,14 @@ describe("agents that cost money", () => {
     await write();
     expect(sendButton()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Crear ficha" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Reintentar" })).toBeNull();
   });
 
   it("does not ask for a free one", async () => {
     open(`/chat/${ID}`, { remaining: 1, reason: null }, "opencode");
     await write();
     await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Reintentar" })).toBeEnabled();
     expect(asked).toBe(0);
   });
 });

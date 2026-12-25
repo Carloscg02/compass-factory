@@ -224,8 +224,22 @@ class SqliteBudgetMixin:
     def cancel_call(self, reservation_id: str) -> None:
         """Only when it is certain that nobody was asked with it: a failure is still charged."""
         with self._connect(write=True) as conn:
+            call = conn.execute(
+                "DELETE FROM budget_calls WHERE id = ? AND tokens IS NULL RETURNING root, month",
+                (reservation_id,),
+            ).fetchone()
+            if call is None:
+                return
+            # The first call fixes the limits of its order and its month. This one never was.
             conn.execute(
-                "DELETE FROM budget_calls WHERE id = ? AND tokens IS NULL", (reservation_id,)
+                "DELETE FROM budget_orders WHERE root = :id"
+                " AND NOT EXISTS (SELECT 1 FROM budget_calls WHERE root = :id)",
+                {"id": call[0]},
+            )
+            conn.execute(
+                "DELETE FROM budget_months WHERE month = :id"
+                " AND NOT EXISTS (SELECT 1 FROM budget_calls WHERE month = :id)",
+                {"id": call[1]},
             )
 
     def open_calls(self, owner: str) -> list[str]:

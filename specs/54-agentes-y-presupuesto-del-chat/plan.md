@@ -14,6 +14,7 @@ Si el servicio rechaza el mensaje, o contesta que ya lo tenía, la reserva se re
 - **Los gratuitos no cuentan**: con 30 llamadas al mes, contarlos pararía la fábrica por conversaciones que no cuestan nada.
 - **Los paquetes se instalan aparte** en una carpeta de root (`agents/codex`, `agents/claude`), que la jaula ve en solo lectura.
 - **Codex borra con `codex delete`**: el borrado de ACP solo archiva la conversación.
+- **Si el agente no acepta su modelo, no contesta**: seguir con otro podría salir más caro sin que nadie lo sepa.
 - **Modelo por defecto, el más barato**: `haiku` y `gpt-6-luna`. Se cambia al arrancar el servicio.
 
 ## Archivos compartidos con los bloques 3 y 4

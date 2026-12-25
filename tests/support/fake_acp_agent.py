@@ -74,6 +74,9 @@ def prompt(rid, sid, text, images):
         CANCEL.wait(20)
         send({"id": rid, "error": {"code": -1, "message": "abortado"}})
         return
+    elif word == "sin-cuenta":
+        send({"id": rid, "error": {"code": -32000, "message": "Authentication required"}})
+        return
     elif word == "ruta":
         root = json.loads((STATE / "cwd.json").read_text())
         update(

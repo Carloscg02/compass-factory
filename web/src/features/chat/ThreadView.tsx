@@ -217,7 +217,7 @@ export function ThreadView({
                   <MessageRow
                     key={item.id}
                     item={item}
-                    onRetry={item === last && unfinished && !running && !outgoing && (canSee || !shown) ? retry : undefined}
+                    onRetry={item === last && unfinished && !running && !outgoing && !spent && (canSee || !shown) ? retry : undefined}
                     onReview={setReviewing}
                     onView={setViewing}
                   />

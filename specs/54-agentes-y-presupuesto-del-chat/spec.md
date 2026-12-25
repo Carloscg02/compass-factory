@@ -14,7 +14,7 @@ Codex y Claude quedan preparados en la misma jaula. Aparecen para elegir cuando 
 - **CA-2** · `budget.chat_calls` vale 0 mientras no se configure: sin decisión de la persona, ningún agente de pago contesta. Solo se lee de la configuración global. Vehículo: `new-seam-test`.
 - **CA-3** · Repetir un envío no gasta otra llamada. Uno que el chat rechaza sin preguntar al agente, tampoco. Ante la duda, se cuenta. Vehículo: `new-seam-test`.
 - **CA-4** · El servicio de chat no pregunta a un agente de pago sin una reserva de kband. El navegador no puede inventarla. Vehículo: `new-seam-test`.
-- **CA-5** · Los modelos gratuitos de opencode no gastan. Si opencode tiene una cuenta configurada, cuenta como de pago. Vehículo: `new-seam-test`.
+- **CA-5** · Los modelos gratuitos de opencode no gastan. Si opencode tiene una cuenta (`opencode auth login`), cuenta como de pago; sin ella no puede usar otros modelos. Vehículo: `new-seam-test`.
 - **CA-6** · Un agente solo se ofrece si está instalado y con la cuenta puesta. Codex y Claude arrancan en la jaula en su modo de solo lectura y sin obedecer la configuración del repositorio. Vehículo: `new-seam-test` y `existing-command`, ensayo sin cuenta.
 - **CA-7** · Al elegir un agente de pago se ve cuánto queda este mes. Sin saldo no se envía y se dice por qué. Se ve bien a 375 y 1280 px, en claro y oscuro. Vehículo: `visual-check`.
 - **CA-8** · Una respuesta real de Codex y de Claude. Vehículo: `manual-only`: necesita la cuenta de la persona.
