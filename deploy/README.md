@@ -64,5 +64,32 @@ sudo bash /opt/kband-chat/chat.sh on
 - `check` solo mira. `install` deja el chat en marcha dentro del servidor sin cambiar kband. Repetirlo con otro commit lo actualiza y corta la respuesta en curso; si la versión nueva no arranca, sigue la anterior. Para actualizar también el guion o las unidades hay que copiarlos de nuevo. Si se corta la conexión, la instalación se para y se puede repetir; `Ctrl-C` espera a que acabe la descarga en curso.
 - `on` reinicia la web de kband unos segundos, no el worker. Si no arranca con el chat, o si el guion se corta, lo deshace. `off` lo oculta y lo para. Los dos usan el cerrojo de la entrega automática: esperan a la que esté en curso y ninguna empieza mientras tanto.
 - `remove` retira el servicio y conserva la cuenta y los datos de `/var/lib/kband-chat`, con los hilos. `remove --with-threads` los borra también. En los dos casos queda lo copiado en `/opt/kband-chat`.
+
+### Agentes de pago del chat (opcional)
+
+Codex y Claude no se instalan solos ni contestan hasta que se cumplen las tres cosas. Cada mensaje gasta una llamada del presupuesto mensual de kband.
+
+1. **El paquete**, en `/opt/kband-chat/agents/codex` o `/opt/kband-chat/agents/claude`, propiedad de root. Ocupa unos 430 MB. Se prepara en otro equipo para la arquitectura del servidor y se copia entero, con un ejecutable `node` 22 o posterior de esa arquitectura dentro de la carpeta si el servidor no lo tiene:
+
+```bash
+npm install --prefix codex --ignore-scripts --cpu=arm64 --os=linux --libc=glibc @agentclientprotocol/codex-acp@2.18.0
+```
+
+```bash
+npm install --prefix claude --ignore-scripts --cpu=arm64 --os=linux --libc=glibc @agentclientprotocol/claude-agent-acp@0.119.2
+```
+
+2. **La cuenta.** Codex enseña una dirección y un código para entrar desde el móvil. Claude pide una clave de API de Claude Console, no la suscripción: es lo que piden [sus condiciones](https://code.claude.com/docs/en/legal-and-compliance) para una aplicación propia. Reinicia el chat y corta la respuesta en curso:
+
+```bash
+sudo bash /opt/kband-chat/chat.sh login codex
+```
+
+3. **El presupuesto**: `budget.chat_calls` en la configuración global de kband, con cuántas llamadas del mes son para el chat. Vale 0 si no se pone. El primer mensaje del mes lo fija; para ampliarlo después: `factory budget-grant chat-AAAA-MM --extra N --decision <motivo> --db <factory.db>`.
+
+La cuenta queda en los datos del chat, donde el propio agente puede leerla. Para quitarla, borrar `/var/lib/kband-chat/data/codex-home` o `claude-home` y revocarla en el proveedor.
+
+### Repositorios del chat
+
 - **Cada alias debe ser el mismo que en `web.repos` de kband, o en `telegram.repos` si no existe.** Las URL no admiten credenciales: el agente vería las que hubiera en el repositorio.
 - El agente ve todo lo que hay en esos clones. Un temporizador los actualiza cada 10 minutos.

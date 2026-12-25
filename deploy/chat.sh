@@ -3,11 +3,12 @@
 #
 #   chat.sh check                                    look only, change nothing
 #   chat.sh install <git-url> <commit> alias=url...  or a newer commit, with the chat on or off
+#   chat.sh login codex|claude                       give a paid agent its account
 #   chat.sh on | off                                 show or hide the chat in kband
 #   chat.sh remove [--with-threads]                  the conversations stay unless told otherwise
 #
 # It runs from /opt/kband-chat, owned by root, next to the three kband-chat units, bin/uv and
-# bin/opencode (and opencode-config, when the server has no npm). It never touches the worker, the
+# bin/opencode (and opencode-config, when the server has no npm; and agents/, for the paid ones). It never touches the worker, the
 # task database, the proxy or the firewall.
 #
 # The account of the chat is not trusted: root never writes inside its folders, runs anything it
@@ -40,7 +41,7 @@ code() { curl -s -o /dev/null -m 5 -w '%{http_code}' "$@" || true; }
 # it leaves running ends with it, also when the connection is lost.
 as_chat() {
   unshare --pid --fork --kill-child runuser -u "$ACCOUNT" -- setsid -w env -i HOME="$DATA" PATH="$PATH" LANG=C.UTF-8 \
-    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null "$@" </dev/null 8>&- 9>&-
+    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null "$@" <"${INPUT:-/dev/null}" 8>&- 9>&-
 }
 
 answers() { # <expected code> <url>: wait up to WAIT seconds, half a minute by default
@@ -171,6 +172,23 @@ CHAT_REPOS=\"${repos# }\""
   say "el chat responde dentro del servidor. En kband está $([ -e "$DROPIN" ] && echo encendido || echo apagado)."
 }
 
+login() {
+  local agent=${1:-} key=""
+  [[ $agent =~ ^(codex|claude)$ ]] || die "uso: chat.sh login codex|claude"
+  [ -L $BASE/current ] || die "el chat no está instalado"
+  [ -d "$BASE/agents/$agent/node_modules" ] || die "falta $BASE/agents/$agent (ver README.md)"
+  alone
+  if [ "$agent" = claude ]; then
+    # Never as an argument: everybody in the server can read those.
+    read -rsp "Clave de API de Claude Console (no se ve al pegarla): " key; echo
+  fi
+  INPUT=<(printf '%s\n' "$key") as_chat "$(readlink -f $BASE/current)/venv/bin/factory" chat-login "$agent" \
+    --data-dir $DATA/data --agents-dir $BASE/agents || die "«$agent» sigue sin cuenta"
+  # It looks for the installed agents when it starts.
+  ! systemctl is-active -q $NAME || start_chat || die "el chat no responde. Mira: journalctl -u $NAME -n 40"
+  say "cada mensaje a «$agent» gasta una llamada de budget.chat_calls, que vale 0 si no se configura."
+}
+
 restart_kband() {
   systemctl reset-failed compass-serve.service 2>/dev/null || true
   systemctl daemon-reload && systemctl restart compass-serve.service && answers 200 "$KBAND/api/health"
@@ -242,6 +260,7 @@ remove() {
 case "${1:-}" in
   check | on | off) "$1" ;;
   install) shift; install_ "$@" ;;
+  login) shift; login "$@" ;;
   remove) shift; remove "$@" ;;
-  *) sed -n '2,8p' "$HERE/chat.sh"; exit 2 ;;
+  *) sed -n '2,9p' "$HERE/chat.sh"; exit 2 ;;
 esac

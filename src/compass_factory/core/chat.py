@@ -82,6 +82,14 @@ class ChatAgent:
     # Which model to use for images, given the one in use: that one if it can see, another, or
     # None if there is none. An agent without this cannot be sent images.
     sees: Callable[[str], Awaitable[str | None]] | None = None
+    # Whether each message costs money: then it needs a reservation of kband.
+    billed: Callable[[], bool] = lambda: False
+    # Whether it can be asked. One without its account is not offered.
+    ready: Callable[[], bool] = lambda: True
+    # What to set in each session. Without ``mode`` it does not start: it is what limits it.
+    options: dict[str, str] = field(default_factory=dict)
+    # What goes with ``session/new`` and ``session/resume``.
+    meta: Row = field(default_factory=dict)
 
 
 Connect = Callable[[Launch, UpdateHandler, PermissionHandler], AgentProcessPort]
@@ -93,6 +101,10 @@ class Busy(Exception):
 
 class _NoSight(Exception):
     """The message brings images and no model can see them. The agent was not asked."""
+
+
+class Unpaid(Exception):
+    """The agent costs money and the message brings no reservation."""
 
 
 class NoCapacity(Exception):
@@ -182,6 +194,8 @@ class Turn:
     images: list[str] = field(default_factory=list)
     # The thread has images and no model can see them now.
     blind: bool = False
+    # The reservation of kband that pays for it.
+    charge: str | None = None
     state_mark: str = ""
     # The note that says the agent has been given it.
     state_note: str | None = None
@@ -305,7 +319,8 @@ class ChatEngine:
     # -- commands ----------------------------------------------------------------------------
 
     def available(self, thread: Row) -> bool:
-        return thread["agent"] in self.agents and thread["repo"] in self.repos
+        agent = self.agents.get(thread["agent"])
+        return agent is not None and agent.ready() and thread["repo"] in self.repos
 
     def open_thread(
         self,
@@ -316,6 +331,7 @@ class ChatEngine:
         about: Row | None = None,
         state: Row | None = None,
         images: Sequence[str] = (),
+        charge: str | None = None,
     ) -> Row:
         """Create a thread with its first message, once per client_id.
 
@@ -331,7 +347,7 @@ class ChatEngine:
                 thread_id = self.store.create_thread(agent, repo, title)["id"]
                 if about:
                     self.store.link(thread_id, "about", about)
-                previous = self._save(thread_id, client_id, text, images=images)
+                previous = self._save(thread_id, client_id, text, images=images, charge=charge)
             self._begin(previous, text, "", state=state)
         thread = self.store.thread(previous["thread_id"])
         assert thread is not None
@@ -344,9 +360,12 @@ class ChatEngine:
         text: str,
         state: Row | None = None,
         images: Sequence[str] = (),
+        charge: str | None = None,
     ) -> Row:
         """Accept a message once per client_id and start its turn. KeyError if an image is gone."""
-        return self._accept(thread_id, client_id, text, text, state=state, images=images)
+        return self._accept(
+            thread_id, client_id, text, text, state=state, images=images, charge=charge
+        )
 
     def draft(
         self,
@@ -357,6 +376,7 @@ class ChatEngine:
         card: Row | None = None,
         base_rev: str = "",
         context: str = "",
+        charge: str | None = None,
     ) -> Row:
         """Ask the agent for a backlog item: a new one, or ``card`` with what was decided."""
         draft: Row = {"mode": mode}
@@ -373,7 +393,13 @@ class ChatEngine:
             }
             draft |= {"item_id": about["item_id"], "base_rev": base_rev}
         return self._accept(
-            thread_id, client_id, _DRAFT_LABEL[mode], draft_prompt(card), draft, about
+            thread_id,
+            client_id,
+            _DRAFT_LABEL[mode],
+            draft_prompt(card),
+            draft,
+            about,
+            charge=charge,
         )
 
     def _accept(
@@ -386,6 +412,7 @@ class ChatEngine:
         about: Row | None = None,
         state: Row | None = None,
         images: Sequence[str] = (),
+        charge: str | None = None,
     ) -> Row:
         previous = self.store.by_client_id(client_id)
         if previous:
@@ -397,7 +424,7 @@ class ChatEngine:
             history = self.store.transcript(thread_id, CONTEXT_CHARS)
             if about:
                 self.store.link(thread_id, "about", about)
-            item = self._save(thread_id, client_id, text, draft, images)
+            item = self._save(thread_id, client_id, text, draft, images, charge)
         self._begin(item, prompt, history, draft, state)
         return item
 
@@ -432,8 +459,14 @@ class ChatEngine:
         text: str,
         draft: Row | None = None,
         images: Sequence[str] = (),
+        charge: str | None = None,
     ) -> Row:
         data: Row = {"draft": draft["mode"]} if draft else {}
+        thread = self.store.thread(thread_id)
+        if thread and self.agents[thread["agent"]].billed():
+            if charge is None:
+                raise Unpaid
+            data["charge"] = charge
         if images:
             self.store.attach(thread_id, images)
             data["images"] = list(images)
@@ -456,7 +489,10 @@ class ChatEngine:
         """Start the turn of a message that is already saved."""
         thread_id = item["thread_id"]
         turn = self._turns[thread_id] = Turn(
-            draft=draft, state=state, images=item["data"].get("images", [])
+            draft=draft,
+            state=state,
+            images=item["data"].get("images", []),
+            charge=item["data"].get("charge"),
         )
         self._spawn(self._run(thread_id, turn, prompt, history))
         self._publish_item(item)
@@ -539,6 +575,8 @@ class ChatEngine:
             self._sweep = True
         except AgentError as exc:
             reason, detail = "agent_error", clean(str(exc))[:500]
+            if "authentication required" in detail.lower():
+                detail = "El agente no tiene una cuenta válida en el servidor."
         except asyncio.CancelledError:
             reason = "server_restart"
             raise
@@ -608,7 +646,8 @@ class ChatEngine:
 
         thread = self.store.thread(thread_id)
         assert thread is not None
-        launch = self.agents[thread["agent"]].launch(self.repos[thread["repo"]])
+        agent = self.agents[thread["agent"]]
+        launch = agent.launch(self.repos[thread["repo"]])
         process = self._connect(
             launch,
             lambda session_id, update: self._on_update(thread_id, session_id, update),
@@ -616,7 +655,9 @@ class ChatEngine:
         )
         session = self._sessions[thread_id] = Session(process, launch.cwd)
         await process.start()
-        place = {"cwd": launch.cwd, "mcpServers": []}
+        place: Row = {"cwd": launch.cwd, "mcpServers": []}
+        if agent.meta:
+            place["_meta"] = agent.meta
         if thread["session_id"]:
             can = (process.capabilities.get("sessionCapabilities") or {}).get("resume") is not None
             method = "session/resume" if can else "session/load"
@@ -625,13 +666,31 @@ class ChatEngine:
                 # session/load replays old messages; they are ignored: session.turn is None.
                 result = await process.request(method, params, timeout=REQUEST_TIMEOUT)
                 session.session_id, session.model = thread["session_id"], _model(result)
-                return session
             except AgentError:
                 log.info("%s failed; continuing with kband's own history", method)
+            else:
+                await self._set_options(session, agent)
+                return session
         result = await process.request("session/new", place, timeout=REQUEST_TIMEOUT)
         session.session_id, session.model = result["sessionId"], _model(result)
         session.fresh, session.needs_history = True, has_history
+        await self._set_options(session, agent)
         return session
+
+    async def _set_options(self, session: Session, agent: ChatAgent) -> None:
+        for name, value in agent.options.items():
+            place = {"sessionId": session.session_id, "configId": name, "value": value}
+            try:
+                await session.process.request(
+                    "session/set_config_option", place, timeout=REQUEST_TIMEOUT
+                )
+            except AgentError:
+                if name == "mode":
+                    raise
+                # A model that is no longer there: better the usual one than no answer.
+                log.warning("%s does not accept %s=%s", agent.name, name, value)
+            else:
+                session.model = value if name == "model" else session.model
 
     async def _look(self, thread_id: str, session: Session) -> bool:
         """Use a model that can see: the others make up what is there. False if there is none."""
@@ -752,6 +811,8 @@ class ChatEngine:
             data["draft"] = "missing"
         if detail:
             data["detail"] = detail
+        if turn.charge:
+            data["charge"] = turn.charge
         status = "done" if ok or reason == "cancelled" else "failed"
         with self.store.transaction():
             end = self.store.add_item(thread_id, "end", data=data, status=status)

@@ -19,6 +19,7 @@ export function Composer({
   images,
   canSee,
   onView,
+  note,
 }: {
   draft: string;
   onDraft: (text: string) => void;
@@ -33,6 +34,8 @@ export function Composer({
   /** Whether the agent can be shown images. Undefined while it is not known. */
   canSee: boolean | undefined;
   onView: (image: string) => void;
+  /** What to know before sending. */
+  note?: ReactNode;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -73,6 +76,7 @@ export function Composer({
     <div className="shrink-0 border-t border-border-subtle bg-surface pb-safe pl-safe pr-safe">
       {actions && <div className="mx-auto flex max-w-reading flex-wrap gap-2 px-4 pt-2.5 lg:px-6">{actions}</div>}
       <div className="mx-auto flex max-w-reading flex-col gap-2 px-4 pt-2.5 empty:hidden lg:px-6">
+        {note}
         <AttachedImages images={images} onView={onView} />
         {wrong && (
           <p role="alert" className="text-dense text-signal-fail lg:text-meta">

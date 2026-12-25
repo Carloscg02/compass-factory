@@ -50,10 +50,18 @@ export class ChatStack {
   private down = false;
   url = "";
 
+  /** The calls of the month for an agent that costs money, which is only there with them. */
+  private readonly paid: number;
+
+  constructor(paid = 0) {
+    this.paid = paid;
+  }
+
   async start(): Promise<void> {
     fs.mkdirSync(path.join(this.data, "repo"));
     // The same name on both sides: it is how kband and the chat agree on a repository.
-    fs.writeFileSync(path.join(this.data, "factory.yaml"), `web:\n  repos:\n    demo: ${this.data}/repo\n`);
+    const budget = this.paid && `budget:\n  max_order_calls: 6\n  max_month_calls: 30\n  chat_calls: ${this.paid}\n`;
+    fs.writeFileSync(path.join(this.data, "factory.yaml"), `web:\n  repos:\n    demo: ${this.data}/repo\n${budget || ""}`);
     [this.chatPort, this.kbandPort] = [await freePort(), await freePort()];
     await Promise.all([this.startChat(), this.startKband()]);
     this.proxy = net.createServer((client) => {
@@ -80,6 +88,7 @@ export class ChatStack {
       env: {
         ...process.env,
         COMPASS_CHAT_TOKEN: TOKEN,
+        CHAT_PAID: this.paid ? "1" : "",
         COMPASS_CHAT_URL: `http://127.0.0.1:${this.chatPort}`,
       },
     });
@@ -160,12 +169,11 @@ export class ChatStack {
   }
 }
 
-export const test = base.extend<{ stack: ChatStack }>({
-  // Playwright requires the destructuring even when nothing is used.
-  // eslint-disable-next-line no-empty-pattern
-  stack: async ({}, provide, testInfo) => {
+export const test = base.extend<{ stack: ChatStack; paid: number }>({
+  paid: [0, { option: true }],
+  stack: async ({ paid }, provide, testInfo) => {
     testInfo.skip(!fs.existsSync(path.join(BIN, "factory")), "needs the Python environment in .venv");
-    const stack = new ChatStack();
+    const stack = new ChatStack(paid);
     await stack.start();
     await provide(stack);
     await stack.stop();

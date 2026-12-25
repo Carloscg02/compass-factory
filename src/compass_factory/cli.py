@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -636,7 +638,11 @@ def budget_grant_command(
     db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
 ) -> None:
     """Record an explicit order extension. Never changes the monthly pool or runs a task."""
-    store, _ = _budget_owner(db, owner)
+    if re.fullmatch(r"chat-\d{4}-\d{2}", owner):  # The paid agents of the chat in that month.
+        store = SqliteTaskStore(db)
+        store.initialize()
+    else:
+        store, _ = _budget_owner(db, owner)
     try:
         granted = store.grant_calls(owner, extra, decision)
     except ValueError as exc:
@@ -2876,6 +2882,45 @@ def serve_command(
     )
 
 
+@app.command("chat-login")
+def chat_login_command(
+    agent: Annotated[str, typer.Argument(help="codex or claude.")],
+    data_dir: Annotated[
+        Path, typer.Option("--data-dir", help="The private directory of the chat service.")
+    ],
+    agents_dir: Annotated[
+        Path,
+        typer.Option(
+            "--agents-dir", envvar="COMPASS_CHAT_AGENTS", help="Where the agents are installed."
+        ),
+    ],
+) -> None:
+    """Give an agent of the chat its account. Each message to it uses a call of the budget."""
+    from compass_factory.adapters import chat_agents
+
+    installed = chat_agents.INSTALLED.get(agent)
+    folder = agents_dir.expanduser().resolve() / agent
+    home = data_dir.expanduser().resolve() / f"{agent}-home"
+    if installed is None or installed.agent(folder, home) is None:
+        typer.echo(f"Error: '{agent}' no está instalado en {agents_dir}.", err=True)
+        raise typer.Exit(code=1)
+    if agent == "codex":
+        if chat_agents.codex_login(folder, home):
+            typer.echo("Error: Codex no ha terminado la entrada.", err=True)
+            raise typer.Exit(code=1)
+    else:
+        if sys.stdin.isatty():
+            typer.echo("Una clave de API de Claude Console, no la suscripción.")
+            key = typer.prompt("Clave", hide_input=True).strip()
+        else:
+            key = sys.stdin.readline().strip()
+        if not re.fullmatch(r"[\x21-\x7e]{20,500}", key):
+            typer.echo("Error: eso no parece una clave.", err=True)
+            raise typer.Exit(code=1)
+        chat_agents.claude_login(home, key)
+    typer.echo(f"{installed.label} ya se puede elegir en el chat.")
+
+
 @app.command("chat-serve")
 def chat_serve_command(
     repo: Annotated[
@@ -2897,6 +2942,17 @@ def chat_serve_command(
     silence: Annotated[
         float, typer.Option("--silence", min=1, help="Seconds without news before giving up.")
     ] = 120,
+    agents_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--agents-dir",
+            envvar="COMPASS_CHAT_AGENTS",
+            help="Where codex/ and claude/ are installed. The agent must not be able to write it.",
+        ),
+    ] = None,
+    model: Annotated[
+        list[str] | None, typer.Option("--model", help="agent=model, instead of the cheapest one.")
+    ] = None,
 ) -> None:
     """Start the read-only chat service. kband relays to it when COMPASS_CHAT_URL is set."""
     try:
@@ -2941,6 +2997,15 @@ def chat_serve_command(
         if warning:
             typer.echo(f"Warning: {warning}", err=True)
         agents["opencode"] = chat_agents.opencode_agent(opencode, data_dir / "agent-home", prepared)
+
+    models = dict(entry.split("=", 1) for entry in model or [] if "=" in entry)
+    if len(models) != len(model or []) or not models.keys() <= chat_agents.INSTALLED.keys():
+        raise fail(f"--model must be agent=model, with one of: {', '.join(chat_agents.INSTALLED)}.")
+    for name, installed in chat_agents.INSTALLED.items() if agents_dir else ():
+        folder = agents_dir.expanduser().resolve() / name
+        agent = installed.agent(folder, data_dir / f"{name}-home", models.get(name, ""))
+        if agent is not None:
+            agents[name] = agent
 
     limits = ChatLimits(max_live=max_live, idle_close=idle_close, silence_timeout=silence)
     uvicorn.run(

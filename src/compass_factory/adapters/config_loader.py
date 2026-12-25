@@ -1527,12 +1527,12 @@ def _parse_operational_context(
 def _parse_budget(base: BudgetConfig, raw_value: Any, *, global_layer: bool) -> BudgetConfig:
     if not isinstance(raw_value, dict):
         raise ConfigLoadError("'budget' must be a mapping.")
-    trusted = {"max_order_calls", "max_month_calls", "experiment_calls", "experiment"}
+    trusted = {"max_order_calls", "max_month_calls", "experiment_calls", "experiment", "chat_calls"}
     if not global_layer and trusted.intersection(raw_value):
         raise ConfigLoadError("Call limits and experiment allocation require global configuration.")
     values = {}
     for key in ("max_task_tokens", "max_cooldown_retries", "max_order_calls",
-                "max_month_calls", "experiment_calls"):
+                "max_month_calls", "experiment_calls", "chat_calls"):
         value = raw_value.get(key, getattr(base, key))
         if type(value) is not int or not 0 <= value < 2**63:
             raise ConfigLoadError(f"'budget.{key}' must be a non-negative integer.")
@@ -1547,6 +1547,8 @@ def _parse_budget(base: BudgetConfig, raw_value: Any, *, global_layer: bool) -> 
         budget.experiment and not budget.experiment_calls
     ):
         raise ConfigLoadError("Invalid budget.experiment_calls allocation.")
+    if budget.chat_calls > budget.max_month_calls - budget.experiment_calls:
+        raise ConfigLoadError("budget.chat_calls must fit in the calls that are not experiments.")
     return budget
 
 

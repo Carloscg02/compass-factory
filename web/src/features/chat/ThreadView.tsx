@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown } from "lucide-react";
 import {
   useCallback,
@@ -15,7 +16,8 @@ import { Button, ButtonLink } from "@/ui/Button";
 import { EmptyState, ErrorState, SkeletonBar } from "@/ui/States";
 import { TelemetryGlyph } from "@/ui/Status";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
-import { useChatMeta } from "./api";
+import { chatKeys, useChatBudget, useChatMeta } from "./api";
+import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
 import { DraftSheet } from "./DraftSheet";
 import { ImageSheet } from "./Images";
@@ -60,7 +62,12 @@ export function ThreadView({
   const meta = useChatMeta();
   // Unknown until the service says it.
   const agents = thread ? meta.data?.agents : undefined;
-  const canSee = agents && (agents.find(({ name }) => name === thread?.agent)?.images ?? false);
+  const agent = agents?.find(({ name }) => name === thread?.agent);
+  const billed = agent?.billed ?? false;
+  const budget = useChatBudget(billed).data;
+  const spent = billed && budget?.reason != null;
+  const queryClient = useQueryClient();
+  const canSee = agents && (agent?.images ?? false);
   const [viewing, setViewing] = useState<string | null>(null);
   const [away, setAway] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -127,6 +134,10 @@ export function ThreadView({
 
   const last = items.at(-1);
   const request = lastRequest(items);
+  // Each message uses one, and one that was refused may be the news that none is left.
+  useEffect(() => {
+    if (billed) void queryClient.invalidateQueries({ queryKey: chatKeys.budget });
+  }, [billed, request?.id, outgoing?.error, queryClient]);
   const asked = request?.data.draft;
   const text = request?.body;
   const shown = request?.data.images;
@@ -278,20 +289,21 @@ export function ThreadView({
         }}
         onStop={() => void store.cancel()}
         running={running}
-        blocked={phase !== "ready" || outgoing !== null}
+        blocked={phase !== "ready" || outgoing !== null || spent}
         autoFocus
         images={images}
         canSee={canSee}
+        note={billed && <BudgetNote budget={budget} />}
         onView={setViewing}
         actions={
           answered && (
             <>
               {itemId && !gone && (
-                <Button size="sm" disabled={running || outgoing !== null} onClick={() => propose("update")}>
+                <Button size="sm" disabled={running || outgoing !== null || spent} onClick={() => propose("update")}>
                   Actualizar ficha
                 </Button>
               )}
-              <Button size="sm" disabled={running || outgoing !== null} onClick={() => propose("create")}>
+              <Button size="sm" disabled={running || outgoing !== null || spent} onClick={() => propose("create")}>
                 {itemId ? "Crear otra ficha" : "Crear ficha"}
               </Button>
             </>

@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ApiError, request } from "@/api/client";
 import type {
   Card,
+  ChatBudget,
   ChatItem,
   ChatMeta,
   ChatPage,
@@ -57,6 +58,7 @@ export const chatApi = {
 export const chatKeys = {
   status: ["chat", "status"] as const,
   meta: ["chat", "meta"] as const,
+  budget: ["chat", "budget"] as const,
   threads: ["chat", "threads"] as const,
   notices: (key: string) => ["chat", "notices", key] as const,
   search: (text: string) => ["chat", "threads", "search", text] as const,
@@ -79,6 +81,16 @@ export function useChatMeta() {
     queryKey: chatKeys.meta,
     queryFn: () => request<ChatMeta>("/chat/meta"),
     staleTime: 60_000,
+  });
+}
+
+/** Only for an agent that costs money. */
+export function useChatBudget(enabled: boolean) {
+  return useQuery({
+    queryKey: chatKeys.budget,
+    queryFn: () => request<ChatBudget>("/chat/budget"),
+    enabled,
+    refetchOnWindowFocus: "always",
   });
 }
 

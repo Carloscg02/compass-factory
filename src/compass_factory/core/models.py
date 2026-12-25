@@ -310,6 +310,8 @@ class BudgetConfig:
     max_order_calls: int = 0
     max_month_calls: int = 0
     experiment_calls: int = 0
+    # The part of the month for agents that cost money in the chat.
+    chat_calls: int = 0
     experiment: bool = False
     require_call_limits: bool = False
 

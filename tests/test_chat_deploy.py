@@ -317,3 +317,23 @@ def test_a_failed_or_wrong_install_changes_nothing(server):
     assert shown(out) == [False] and "inactive" in out, log
     assert "releases" not in out
     assert "otro repositorio" in out[-2], log
+
+
+def test_a_paid_agent_gets_its_account_without_showing_it(server):
+    code = server.root / "opt/kband-chat/agents/claude/node_modules"
+    code /= "@agentclientprotocol/claude-agent-acp/dist/index.js"
+    code.parent.mkdir(parents=True)
+    code.touch()
+    script(code.parents[4] / "node", "exit 1")
+    out, log = server(
+        """key() { echo sk-ant-de-mentira-0123456789 | chat login $1; }
+        key claude; chat install $URL $SHA demo=$URL; chat on; status meta
+        key otro; key codex; echo corta | chat login claude; key claude; status meta
+        cat /var/lib/kband-chat/data/claude-home/.kband-key"""
+    )
+    assert codes(out) == [1, 0, 0, 1, 1, 1, 0], log
+    metas = [line for line in out if '"repos"' in line]
+    assert ["claude" in meta for meta in metas] == [False, True], log
+    assert out[-1] == "sk-ant-de-mentira-0123456789"
+    assert "sk-ant" not in (server.root / "run/as-chat.log").read_text()
+    assert log.count("sk-ant") == 1

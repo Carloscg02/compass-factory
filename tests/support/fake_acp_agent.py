@@ -216,6 +216,11 @@ Saber que una tarea ha acabado sin mirar la pantalla.
 FICHA>>>"""
 
 
+def note(what):
+    with (STATE / "options.jsonl").open("a") as file:
+        file.write(json.dumps(what) + "\n")
+
+
 def options(model):
     (STATE / "model.txt").write_text(model)
     return {
@@ -230,6 +235,8 @@ def main():
     for line in sys.stdin:
         frame = json.loads(line)
         method, params, rid = frame.get("method"), frame.get("params") or {}, frame.get("id")
+        if "_meta" in params:
+            note({"_meta": params["_meta"]})
         if method == "initialize":
             time.sleep(float(os.environ.get("FAKE_START_DELAY", "0")))
             send(
@@ -247,10 +254,13 @@ def main():
             (STATE / f"fake-{sid}.json").write_text("[]")
             send({"id": rid, "result": {"sessionId": sid, **options("fake/ciego")}})
         elif method == "session/set_config_option":
+            note([params["configId"], params["value"]])
             if params["value"] == "no-existe":
                 send({"id": rid, "error": {"code": -32602, "message": "unknown value"}})
-            else:
+            elif params["configId"] == "model":
                 send({"id": rid, "result": options(params["value"])})
+            else:
+                send({"id": rid, "result": {}})
         elif method == "session/resume":
             if (STATE / f"fake-{params['sessionId']}.json").exists():
                 send({"id": rid, "result": options("fake/ciego")})

@@ -221,6 +221,23 @@ class SqliteBudgetMixin:
                 (tokens, reservation_id),
             )
 
+    def cancel_call(self, reservation_id: str) -> None:
+        """Only when it is certain that nobody was asked with it: a failure is still charged."""
+        with self._connect(write=True) as conn:
+            conn.execute(
+                "DELETE FROM budget_calls WHERE id = ? AND tokens IS NULL", (reservation_id,)
+            )
+
+    def open_calls(self, owner: str) -> list[str]:
+        """The reservations whose tokens are not known yet, the newest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM budget_calls WHERE root = ? AND tokens IS NULL"
+                " ORDER BY rowid DESC LIMIT 100",
+                (_root(conn, owner),),
+            )
+            return [str(row[0]) for row in rows]
+
     def grant_calls(self, owner: str, extra: int, decision: str) -> bool:
         if (
             type(extra) is not int

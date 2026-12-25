@@ -8,12 +8,13 @@
 - [Spec 35](../../specs/35-telemetria-entrega/spec.md) añade [medición local](modules/delivery-telemetry.md). Ensayo de 3.2 sobre copia aislada. El rescate externo solo se anotó en la copia. 3.1 desplegada en `a51637d` con 45 fichas, sin conflictos y con revisión pública y PWA verificadas. No usar costes desconocidos como saldo disponible.
 - 3.2 se desplegó en `83d78d1`. No relanzar `task-b78432e682`. Su ficha `bl-bc4c65e8f2` consta como DONE y la sesión `disc-e4255c0e` conserva la relación con el intento FAILED. Usar primero `factory backlog repair-link` en seco. Reparar con `--apply` solo tras aprobación específica.
 
-## Chat con agentes · Specs 40, 41, 42 y 50 a 53
+## Chat con agentes · Specs 40, 41, 42 y 50 a 54
 - [Módulo](modules/chat.md) y [ADR 0004](decisions/0004-agent-chat-and-model-gateway.md). Encendido en el VPS desde el 24 de diciembre de 2026 ([Spec 42](../../specs/42-activar-chat-en-servidor/spec.md), guion `deploy/chat.sh`). Falta probarlo en un iPhone y mientras la fábrica trabaja. Lanzar desde un hilo (fase C) espera a la 3.3.
 - [Spec 50](../../specs/50-asistente-de-proyectos/spec.md) en `claude/50-asistente-de-proyectos`, sobre la rama 42 y `a75c727`: el chat sabe cómo van las tareas y el backlog. Sin fusionar ni instalar.
 - [Spec 51](../../specs/51-gestionar-conversaciones/spec.md) en `claude/51-gestionar-conversaciones`, encima de la 50: buscar, renombrar y borrar hilos.
 - [Spec 52](../../specs/52-avisos-del-chat/spec.md) en `claude/52-avisos-en-el-movil`, encima de la 51: aviso en el móvil al terminar una respuesta. Falta un iPhone real.
 - [Spec 53](../../specs/53-adjuntar-capturas/spec.md) en `claude/53-adjuntar-capturas`, encima de la 52: enseñar capturas al agente.
+- [Spec 54](../../specs/54-agentes-y-presupuesto-del-chat/spec.md) en `claude/54-agentes-y-presupuesto`, encima de la 53: Codex y Claude preparados y sus mensajes dentro del presupuesto. Falta la cuenta del operador y `budget.chat_calls`.
 - Al activarlas, actualizar primero el servicio con `deploy/chat.sh install` y después desplegar kband.
 
 ## Decisiones para los bloques 3 y 4 · 22 de diciembre de 2026

@@ -86,11 +86,17 @@ export interface ChatPage {
 }
 
 export interface ChatMeta {
-  /** `images`: it can be shown images. An older service does not say it. */
-  agents: { name: string; label: string; images?: boolean }[];
+  /** `images`: it can be shown images. `billed`: it costs money. An older service says neither. */
+  agents: { name: string; label: string; images?: boolean; billed?: boolean }[];
   repos: string[];
   /** The key its notices are signed with. An older service has none. */
   push_key?: string | null;
+}
+
+/** The messages of this month for agents that cost money. `reason`: why none can be sent. */
+export interface ChatBudget {
+  remaining: number;
+  reason: string | null;
 }
 
 export interface NewChatThread {

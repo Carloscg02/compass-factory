@@ -322,6 +322,16 @@ class SqliteChatStore:
         )
         self._untrimmed = self._untrimmed or cursor.rowcount > 0
 
+    def spent(self, charges: Collection[str]) -> dict[str, int]:
+        """The tokens of the answers that were charged with these reservations."""
+        rows = self._db.execute(
+            "SELECT json_extract(data,'$.charge'),json_extract(data,'$.tokens') FROM items"
+            " WHERE kind='end' AND json_extract(data,'$.tokens')>0"
+            " AND json_extract(data,'$.charge') IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(charges)),),
+        )
+        return {row[0]: row[1] for row in rows}
+
     def devices(self) -> list[tuple[str, str]]:
         """The address of each one, and the contact its service was given."""
         return [tuple(row) for row in self._db.execute("SELECT endpoint,contact FROM devices")]

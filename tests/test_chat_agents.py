@@ -113,7 +113,8 @@ def test_the_agent_cannot_change_what_is_prepared_for_it(tmp_path):
         path.mkdir()
     (prepared / "package.json").write_text("{}")
     script = "cat $XDG_CONFIG_HOME/opencode/package.json; echo x > $XDG_CONFIG_HOME/opencode/.npmrc"
-    argv = jail(Path("/usr/bin/bash"), ["-c", script], repo=repo, home=home, prepared=prepared)
+    (repo / "acp").write_text(script)  # A shell instead of opencode, which is told to do ``acp``.
+    argv = opencode_agent(Path("/usr/bin/bash"), home, prepared).launch(repo).argv
     done = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)
     assert done.stdout == "{}"
     assert [path.name for path in prepared.iterdir()] == ["package.json"]

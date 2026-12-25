@@ -9,7 +9,8 @@ import { SelectField } from "@/ui/Field";
 import { RowButton, RowList } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
-import { chatApi, chatErrorMessage, chatKeys, useChatMeta } from "./api";
+import { chatApi, chatErrorMessage, chatKeys, useChatBudget, useChatMeta } from "./api";
+import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
 import { ImageSheet } from "./Images";
 import { useImages } from "./images";
@@ -169,7 +170,10 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   );
   const [draft, setDraft] = useDraft(place, topic?.question);
   const images = useImages(place);
-  const canSee = meta.agents.find(({ name }) => name === agent)?.images ?? false;
+  const chosen = meta.agents.find(({ name }) => name === agent);
+  const billed = chosen?.billed ?? false;
+  const budget = useChatBudget(billed).data;
+  const spent = billed && budget?.reason != null;
   const [viewing, setViewing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -200,6 +204,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
       setError(chatErrorMessage(reason));
       // Asking for the list again takes an expired session to the login page.
       void queryClient.invalidateQueries({ queryKey: chatKeys.threads });
+      if (billed) void queryClient.invalidateQueries({ queryKey: chatKeys.budget });
       setBusy(false);
     }
   }
@@ -217,7 +222,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
             <RowList label="Preguntas rápidas">
               {QUICK.map((question) => (
                 <li key={question} className="min-w-0">
-                  <RowButton title={question} disabled={busy} onClick={() => void start(question)} />
+                  <RowButton title={question} disabled={busy || spent} onClick={() => void start(question)} />
                 </li>
               ))}
             </RowList>
@@ -239,7 +244,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
                 label="Agente"
                 value={agent}
                 onChange={(event) => setAgent(event.target.value)}
-                options={meta.agents.map(({ name, label }) => ({ value: name, label }))}
+                options={meta.agents.map(({ name, label, billed }) => ({ value: name, label: billed ? `${label} · de pago` : label }))}
                 disabled={busy}
               />
             )}
@@ -257,10 +262,11 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
         onSend={() => void start(draft.trim(), images.ids)}
         onStop={() => undefined}
         running={false}
-        blocked={busy}
+        blocked={busy || spent}
         autoFocus
         images={images}
-        canSee={canSee}
+        canSee={chosen?.images ?? false}
+        note={billed && <BudgetNote budget={budget} />}
         onView={setViewing}
       />
       <ImageSheet id={viewing} onClose={() => setViewing(null)} />

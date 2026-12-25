@@ -98,22 +98,24 @@ def build_cards_router(
     def discuss(item_id: _ItemId, body: _Discuss) -> Any:
         item = item_of(item_id)
         about = {"title": item.title[:MAX_TITLE], "context": context_of(item)}
-        return service(
-            "POST",
-            f"cards/{item_id}/threads",
-            {
-                **body.message(),
-                "repo": item.repo_alias,
-                **about,
-                "state": state.read(body.time_zone),
-            },
+        given = {
+            **body.message(),
+            "repo": item.repo_alias,
+            **about,
+            "state": state.read(body.time_zone),
+        }
+        return state.budget.pay(
+            service,
+            body.agent,
+            lambda paid: service("POST", f"cards/{item_id}/threads", given | paid),
         )
 
     @router.post("/threads/{thread_id}/drafts", status_code=202)
     def ask(thread_id: ThreadId, body: _Ask) -> Any:
         extra: dict[str, Any] = {}
+        thread = service("GET", f"threads/{thread_id}?limit=1")["thread"]
         if body.mode == "update":
-            about = service("GET", f"threads/{thread_id}?limit=1")["thread"]["about"]
+            about = thread["about"]
             if about is None or "item_id" not in about:
                 raise HTTPException(422, "Este hilo no trata de ninguna ficha.")
             item = item_of(about["item_id"])
@@ -136,7 +138,12 @@ def build_cards_router(
                 "base_rev": content_rev(item),
                 "context": context_of(item),
             }
-        return service("POST", f"threads/{thread_id}/drafts", {**body.model_dump(), **extra})
+        given = {**body.model_dump(), **extra}
+        return state.budget.pay(
+            service,
+            thread["agent"],
+            lambda paid: service("POST", f"threads/{thread_id}/drafts", given | paid),
+        )
 
     @router.post("/threads/{thread_id}/drafts/{draft_id}/save")
     def save(thread_id: ThreadId, draft_id: ThreadId, body: _Reviewed) -> Any:

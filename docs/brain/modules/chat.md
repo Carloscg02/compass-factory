@@ -1,6 +1,6 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`)
 
-> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md) y [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md)
+> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md), [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md) y [54 · agentes y presupuesto](../../../specs/54-agentes-y-presupuesto-del-chat/spec.md)
 
 Chat en vivo y de solo lectura sobre un repositorio, con hilos propios de kband e independiente del agente. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
 
@@ -77,9 +77,19 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **La página las vuelve a dibujar**: pesan menos y pierden los datos ocultos de una foto, como el lugar.
 - No pasan a las fichas: al agente que ejecuta la tarea no le llegan.
 
+## Agentes de pago y presupuesto
+- **Un agente `billed` no recibe un mensaje sin una reserva de kband** (`charge`). La hace `chat_budget.py` en `factory.db`, porque el servicio de chat no la ve. Sin ella el servicio contesta 402.
+- **La cuenta es un encargo por mes**, `chat-AAAA-MM`, con `budget.chat_calls` de tope (0 por defecto) y dentro del total mensual del [presupuesto](call-budget.md).
+- **Solo se devuelve la llamada si consta que nadie preguntó al agente**: rechazo del servicio, o mensaje que ya había llegado. Si el servicio no contesta, queda cobrada.
+- Los tokens llegan después: kband los pide (`spent`) antes de cada reserva y al enseñar el saldo.
+- **Los modelos gratuitos de opencode no cuentan.** Con una cuenta puesta, opencode cuenta entero.
+- **Codex y Claude** (`Installed` en `chat_agents.py`) solo aparecen si root copió su paquete y tienen cuenta. Arrancan con un modo fijo; si el agente no lo acepta, el turno falla. Los dos traen por defecto un modo que se aprueba a sí mismo.
+- **Claude ejecuta los ganchos que traiga el repositorio** salvo que se le diga `settingSources: ["user"]`.
+- La cuenta está en la carpeta del agente, que él puede leer: un repositorio hostil podría intentar sacarla.
+
 ## Pendiente
-- **Las llamadas del chat no cuentan en el [presupuesto](call-budget.md) de la 3.5b.** Resolverlo antes de conectar un agente de pago.
-- iPhone real, convivencia con una tarea de la fábrica y agentes distintos de opencode.
+- Una respuesta real de Codex y de Claude, y su memoria en el servidor: falta la cuenta.
+- iPhone real y convivencia con una tarea de la fábrica.
 
 ## Configuración
 `COMPASS_CHAT_URL` y `COMPASS_CHAT_TOKEN` en `factory serve`; `COMPASS_CHAT_TOKEN` en `factory chat-serve`. Una configuración errónea desactiva el chat con un aviso, sin impedir que arranque kband. Instalación con [`deploy/chat.sh`](../../../deploy/README.md#chat-opcional) ([Spec 42](../../../specs/42-activar-chat-en-servidor/spec.md)), ensayada en `tests/test_chat_deploy.py`.

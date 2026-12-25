@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi import Path as PathParam
 from pydantic import BaseModel, Field
 
+from compass_factory.adapters.chat_budget import ChatBudget
 from compass_factory.adapters.chat_proxy import ChatLink, ask_service
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.call_budget import balance
@@ -67,6 +68,10 @@ class StateSource:
     repos: Callable[[], dict[str, Path]]
     diagnose: Callable[[TaskRecord], TaskRetryDiagnostics]
     diff: Callable[[TaskRecord], str | None]
+
+    @property
+    def budget(self) -> ChatBudget:
+        return ChatBudget(self.store, self.config.budget)
 
     def alias(self, repo_path: str) -> str:
         path = Path(repo_path)
@@ -146,15 +151,27 @@ def build_state_router(
             raise HTTPException(404, "No existe.")
         return ask_service(link, method, path, body)
 
+    @router.get("/budget")
+    def budget() -> Any:
+        return source.budget.balance(service)
+
     @router.post("/threads", status_code=201)
     def new_thread(body: _NewThread) -> Any:
-        return service("POST", "threads", body.message() | {"state": source.read(body.time_zone)})
+        given = body.message() | {"state": source.read(body.time_zone)}
+        return source.budget.pay(
+            service, body.agent, lambda paid: service("POST", "threads", given | paid)
+        )
 
     @router.post("/threads/{thread_id}/messages", status_code=202)
     def send(thread_id: ThreadId, body: Asked) -> Any:
-        about = service("GET", f"threads/{thread_id}?limit=1")["thread"]["about"] or {}
-        state = source.read(body.time_zone, about.get("task_id"))
-        return service("POST", f"threads/{thread_id}/messages", body.message() | {"state": state})
+        thread = service("GET", f"threads/{thread_id}?limit=1")["thread"]
+        state = source.read(body.time_zone, (thread["about"] or {}).get("task_id"))
+        given = body.message() | {"state": state}
+        return source.budget.pay(
+            service,
+            thread["agent"],
+            lambda paid: service("POST", f"threads/{thread_id}/messages", given | paid),
+        )
 
     @router.get("/tasks/{task_id}/threads")
     def task_threads(task_id: _TaskId) -> Any:
@@ -170,6 +187,11 @@ def build_state_router(
             "title": task.title[:MAX_TITLE],
             "state": source.read(body.time_zone, task_id),
         }
-        return service("POST", f"tasks/{task_id}/threads", body.message() | given)
+        given |= body.message()
+        return source.budget.pay(
+            service,
+            body.agent,
+            lambda paid: service("POST", f"tasks/{task_id}/threads", given | paid),
+        )
 
     return router

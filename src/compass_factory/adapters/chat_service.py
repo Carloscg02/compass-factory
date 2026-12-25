@@ -33,6 +33,7 @@ from compass_factory.core.chat import (
     ChatEngine,
     ChatLimits,
     NoCapacity,
+    Unpaid,
 )
 from compass_factory.ports.chat import NoRoom, Row
 
@@ -60,6 +61,8 @@ class _Message(BaseModel):
     # Empty only when there are images.
     text: str = Field(max_length=20_000)
     images: list[ImageId] = Field(default=[], max_length=MAX_IMAGES)
+    # The reservation of kband that pays for it, when the agent costs money.
+    charge: ImageId | None = None
     # What kband knows about the projects. It comes from kband, never from the browser.
     state: _State | None = None
 
@@ -91,6 +94,11 @@ class _Draft(BaseModel):
     card: _Card | None = None
     base_rev: str = Field("", max_length=64)
     context: str = Field("", max_length=MAX_CONTEXT)
+    charge: ImageId | None = None
+
+
+class _Spent(BaseModel):
+    charges: list[ImageId] = Field(max_length=100)
 
 
 class _Search(BaseModel):
@@ -209,8 +217,14 @@ def create_chat_app(
     async def meta(engine: _Engine) -> Row:
         return {
             "agents": [
-                {"name": a.name, "label": a.label, "images": a.sees is not None}
+                {
+                    "name": a.name,
+                    "label": a.label,
+                    "images": a.sees is not None,
+                    "billed": a.billed(),
+                }
                 for a in engine.agents.values()
+                if a.ready()
             ],
             "repos": sorted(engine.repos),
             "now": time.time(),
@@ -256,6 +270,10 @@ def create_chat_app(
             raise HTTPException(404, "Esta imagen ya no existe.")
         return Response(found[1], media_type=found[0])
 
+    @app.post("/api/spent")
+    async def spent(body: _Spent, engine: _Engine) -> dict[str, int]:
+        return engine.store.spent(body.charges)
+
     @app.get("/api/threads")
     async def threads(engine: _Engine) -> list[Row]:
         return [_public(thread) for thread in engine.store.threads()]
@@ -287,13 +305,17 @@ def create_chat_app(
         return _open(engine, body, {"task_id": task_id, "title": body.title})
 
     def _open(engine: ChatEngine, body: _NewThread, about: Row | None = None) -> Row:
-        if body.agent not in engine.agents:
+        if body.agent not in engine.agents or not engine.agents[body.agent].ready():
             raise HTTPException(422, "Este agente no está disponible.")
         if body.repo not in engine.repos:
             raise HTTPException(422, "Este repositorio no está disponible.")
-        given = (_clean(body), about, _state(body), body.images)
+        given = (_clean(body), about, _state(body), body.images, body.charge)
         try:
-            return _public(engine.open_thread(body.agent, body.repo, body.client_id, *given))
+            made = _public(engine.open_thread(body.agent, body.repo, body.client_id, *given))
+            first = engine.store.by_client_id(body.client_id)
+            return made | {"charge": first["data"].get("charge") if first else None}
+        except Unpaid as exc:
+            raise _unpaid() from exc
         except NoCapacity as exc:
             raise _full() from exc
         except KeyError as exc:
@@ -326,18 +348,21 @@ def create_chat_app(
 
     @app.post("/api/threads/{thread_id}/messages", status_code=202)
     async def send(body: _Message, thread: _Thread, engine: _Engine) -> Row:
-        given = (_clean(body), _state(body), body.images)
-        return _ask(engine, thread, lambda: engine.send(thread["id"], body.client_id, *given))
+        given = (_clean(body), _state(body), body.images, body.charge)
+        item = _ask(engine, thread, lambda: engine.send(thread["id"], body.client_id, *given))
+        return _with_charge(item)
 
     @app.post("/api/threads/{thread_id}/drafts", status_code=202)
     async def draft(body: _Draft, thread: _Thread, engine: _Engine) -> Row:
         given = body.model_dump(exclude={"client_id", "mode"}) if body.mode == "update" else {}
+        given["charge"] = body.charge
         try:
-            return _ask(
+            item = _ask(
                 engine,
                 thread,
                 lambda: engine.draft(thread["id"], body.client_id, body.mode, **given),
             )
+            return _with_charge(item)
         except ValueError as exc:
             raise HTTPException(422, "Este hilo no trata de ninguna ficha.") from exc
 
@@ -358,6 +383,8 @@ def create_chat_app(
             raise HTTPException(409, "Este hilo todavía está respondiendo.") from exc
         except NoCapacity as exc:
             raise _full() from exc
+        except Unpaid as exc:
+            raise _unpaid() from exc
         except KeyError as exc:
             raise _lost_image() from exc
 
@@ -399,6 +426,14 @@ def _image_type(start: bytes) -> str | None:
     if start.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     return "image/webp" if start[:4] == b"RIFF" and start[8:12] == b"WEBP" else None
+
+
+def _with_charge(item: Row) -> Row:
+    return item | {"charge": item["data"].get("charge")}
+
+
+def _unpaid() -> HTTPException:
+    return HTTPException(402, "Este agente es de pago y kband no ha reservado la llamada.")
 
 
 def _lost_image() -> HTTPException:
