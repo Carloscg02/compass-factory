@@ -10,4 +10,5 @@
   - **Prueba Observada**: `playwright test chat-images` → 6 pasan a 375 y 1280 px, en claro y oscuro. Una foto con lugar oculto llega sin él. Capturas revisadas.
 - [x] T5 · Ensayo con opencode real (CA-9)
   - **Prueba Observada**: leyó «Error E-4471: la tarjeta terminada en 8820 ha caducado» en 6,6 s, cambiando de `big-pickle` a `hy4-flash-free`, y contestó «8820» a la pregunta siguiente.
-- [ ] T6 · Suite completa, auditoría independiente y cerebro
+- [x] T6 · Suite completa, auditoría independiente y cerebro
+  - **Prueba Observada**: suite Python completa sin fallos y `playwright test` → 159 pasan, 1 saltada ajena. Auditoría independiente: `APPROVED` en la tercera pasada, tras corregir tres fallos con prueba.
