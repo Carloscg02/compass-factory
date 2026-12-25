@@ -186,12 +186,25 @@ def test_older_database_gains_the_column_and_its_tasks_stay_assisted(tmp_path):
         ORDER + TERMS,
         ORDER.removesuffix("```\n"),
         ORDER.replace("```contrato", "```yaml"),
+        ORDER.replace("dependencias: []", "alcance: {permitir: [src/]}"),
+        ORDER.replace("version: 2", "version: [2]"),
+        ORDER.replace("esencial: sí", "esencial: [sí]"),
+        ORDER.replace("dependencias: []", "dependencias: &a [x]\nresultado: *a"),
         ORDER.replace("resultado: la", "resultado: " + "x" * 3000),
     ],
 )
 def test_text_outside_the_closed_fields_is_never_a_term(text):
     terms = draft(text).terms
     assert not terms.allowed and not terms.outcome and find_gaps(terms)
+
+
+def test_a_short_block_cannot_expand_into_a_huge_one():
+    levels = ["a0: &a0 [x, x]"] + [
+        f"a{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 10)}]" for n in range(1, 9)
+    ]
+    bomb = ORDER.replace("version: 2", "\n".join([*levels, "version: *a8"]))
+    terms, note = read_block(bomb)
+    assert terms is None and len(note) < 200
 
 
 def test_a_discarded_block_says_why_and_plain_text_says_nothing():
@@ -259,6 +272,19 @@ def test_discovery_cannot_drop_what_restricts_the_item(tmp_path):
     assert QUESTION in shown.terms.open_questions
     notes = " ".join(shown.notes)
     assert "deploy/" in notes and "CA-1" in notes
+
+
+def test_an_answer_written_by_discovery_is_pointed_out(tmp_path):
+    answered = UNDECIDED.replace(f'"{QUESTION}"', f'"{QUESTION}"\n    respuesta: sí')
+    block = answered[answered.index("```contrato"):]
+    repo, cfg, _, _, _, backlog = _setup_services(tmp_path, [discovery_brief(block)])
+    item = backlog.create_item(
+        repo_alias="demo", repo_path=repo, title="encargo", details_md=UNDECIDED
+    )
+    item, _, _ = backlog.start_discovery_from_item(item.item_id, config=cfg)
+    shown, _ = backlog.preview_contract(item, cfg)
+    assert QUESTION not in shown.terms.open_questions
+    assert any(QUESTION in note and "sí" in note for note in shown.notes)
 
 
 def test_question_in_the_prose_is_pointed_out_but_does_not_block():
@@ -476,21 +502,103 @@ def test_the_factory_itself_needs_approval_even_with_a_confirmed_contract(tmp_pa
     assert not any(call["auto_merge"] for call in calls)
 
 
-@pytest.mark.parametrize(("name", "merges"), [("src/ok.py", True), ("extra.py", False)])
-def test_solving_a_conflict_cannot_leave_the_scope_and_merge(tmp_path, monkeypatch, name, merges):
+def git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def with_remote(lab, tmp_path, theirs):
+    """Real remote whose main branch advances while the task is being built."""
+    git(tmp_path, "init", "--bare", "remote.git")
+    git(lab.repo, "branch", "-M", "main")
+    git(lab.repo, "remote", "add", "origin", str(tmp_path / "remote.git"))
+    git(lab.repo, "push", "-u", "origin", "main")
+    lab.cfg = replace(lab.cfg, delivery=replace(lab.cfg.delivery, base_branch="main"))
+    agent, other = lab.run, tmp_path / "other"
+
+    def run(req):
+        if "Stage: " not in req.prompt:  # Solves the conflict and touches something else.
+            (req.workspace_dir / "app.py").write_text("VALUE = 5\n")
+            (req.workspace_dir / "extra.py").write_text("X = 1\n")
+            git(req.workspace_dir, "add", ".")
+            # Moving the reference must not hide what was added.
+            git(req.workspace_dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+            return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="ok")
+        result = agent(req)
+        if lab.calls[-1] == "build":
+            git(tmp_path, "clone", "-b", "main", "remote.git", "other")
+            (other / theirs).write_text("VALUE = 7\n")
+            git(other, "add", ".")
+            git(other, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-m", "x")
+            git(other, "push", "origin", "main")
+        return result
+
+    lab.run = run
+
+
+def test_what_others_merged_meanwhile_does_not_belong_to_the_task(tmp_path, monkeypatch):
     lab = Lab(tmp_path)
     start = lab.start
     permissive(lab, monkeypatch)
     calls = with_delivery(lab)
+    with_remote(lab, tmp_path, "elsewhere.py")
+    assert start(brief=ORDER, confirm=True).status == TaskStatus.COMPLETED
+    assert calls[-1]["auto_merge"] is True
 
-    def sync(task, worktree, config, **_):
-        (worktree / name).parent.mkdir(exist_ok=True)
-        (worktree / name).write_text("X = 1\n")
-        return True, None, None
 
-    monkeypatch.setattr(lab.orch, "_sync_before_push", sync)
-    start(brief=ORDER, confirm=True)
-    assert calls[-1]["auto_merge"] is merges
+@pytest.mark.parametrize("confirm", [True, False])
+@pytest.mark.parametrize("rule", ["outside-scope", "forbidden"])
+def test_leaving_the_limits_when_solving_a_conflict_waits_and_says_it(
+    tmp_path, monkeypatch, confirm, rule
+):
+    lab = Lab(tmp_path)
+    start = lab.start
+    permissive(lab, monkeypatch)
+    calls = with_delivery(lab)
+    with_remote(lab, tmp_path, "app.py")
+    brief = ORDER if rule == "outside-scope" else ORDER.replace("ir: []", "ir: [extra.py]")
+    assert start(brief=brief, confirm=confirm).status == TaskStatus.AWAITING_APPROVAL
+    assert not any(call["auto_merge"] for call in calls)
+    assert f"contract:{rule}:extra.py" in rules_of(lab)
+    assert "extra.py" in lab.events[-1].message
+    done = lab.orch.approve_task(lab.task_id, config=lab.cfg, approved_by="web:operator")
+    assert done.status == TaskStatus.COMPLETED
+
+
+@pytest.mark.parametrize("merge", [True, None])
+def test_an_approval_does_not_cover_what_a_later_conflict_adds(tmp_path, monkeypatch, merge):
+    lab = Lab(tmp_path)
+    start = lab.start
+    permissive(lab, monkeypatch)
+    calls = with_delivery(lab)
+    lab.cfg = replace(
+        lab.cfg,
+        delivery=replace(lab.cfg.delivery, draft_on_high_risk=False, merge_on_human_approval=True),
+    )
+    also_writes(lab, "other.py")
+    with_remote(lab, tmp_path, "app.py")
+    brief = ORDER.replace("ir: []", "ir: [extra.py]")
+    assert start(brief=brief, confirm=True).status == TaskStatus.AWAITING_APPROVAL
+    assert calls == []
+
+    def approve():
+        return lab.orch.approve_task(
+            lab.task_id, merge=merge, config=lab.cfg, approved_by="web:operator"
+        )
+
+    with pytest.raises(MergeAuthorizationError, match="extra.py") as refused:
+        approve()
+    assert refused.value.status_code == 409 and calls == []
+    assert lab.store.get_task(lab.task_id).status == TaskStatus.AWAITING_APPROVAL
+    assert "contract:forbidden:extra.py" in rules_of(lab)
+    assert approve().status == TaskStatus.COMPLETED and calls[-1]["auto_merge"] is True
+
+
+def test_a_stage_after_the_gate_cannot_leave_the_limits_without_delivery(tmp_path):
+    lab = Lab(tmp_path)
+    lab.cfg = replace(lab.cfg, stages=tuple(s for s in lab.cfg.stages if s.id != "risk_gate"))
+    also_writes(lab, "extra.py")
+    assert lab.start(brief=ORDER, confirm=True).status == TaskStatus.AWAITING_APPROVAL
+    assert "contract:outside-scope:extra.py" in rules_of(lab)
 
 
 # CA-7 -----------------------------------------------------------------------------------------
@@ -590,6 +698,14 @@ def test_scope_compares_whole_paths_and_the_forbidden_prevails():
         "contract:forbidden:specs/9/spec.md",
         "contract:forbidden:src/secreto/b.py",
     )
+
+
+@pytest.mark.parametrize(
+    "spelling", ["./src/a.py", "././src/a.py", "src/./a.py", "src//a.py", "src/a.py/."]
+)
+def test_every_spelling_of_a_forbidden_path_forbids_it(spelling):
+    text = ORDER.replace("prohibir: []", f"prohibir: [{spelling}]")
+    assert rules(["src/a.py"], text) == ("contract:forbidden:src/a.py",)
 
 
 def test_process_documents_never_cover_code_nor_protected_surfaces():

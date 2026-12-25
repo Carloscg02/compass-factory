@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import type { BacklogItem, MetaResponse, RoleRouting } from "@/api/types";
 import { LaunchActions, LaunchError, OrderContractView } from "@/features/contract/OrderContractView";
@@ -35,7 +35,6 @@ function BacklogLaunchForm({
   meta?: MetaResponse;
   onClose: () => void;
 }) {
-  const formId = useId();
   const navigate = useNavigate();
   const launchMutation = useLaunchBacklogItem();
   const tasksQuery = useTasks({ repo: item.repo_alias, limit: 50 });
@@ -112,14 +111,13 @@ function BacklogLaunchForm({
     }
   }
 
-  function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    if (contract.canConfirm) void launch(true);
-  }
 
   return (
     <>
-      <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4 px-4 py-4 lg:px-6">
+      <form
+        onSubmit={(event) => event.preventDefault()}
+        className="flex flex-col gap-4 px-4 py-4 lg:px-6"
+      >
         <OrderContractView contract={contract} disabled={busy} />
         <Disclosure summary="Opciones de ejecución" open={optionsOpen} onOpenChange={setOptionsOpen}>
           <div className="flex min-w-0 flex-col gap-4 pb-2">
@@ -162,9 +160,9 @@ function BacklogLaunchForm({
         />
       </form>
       <LaunchActions
-        formId={formId}
         contract={contract}
         submitting={submitting}
+        onConfirm={() => void launch(true)}
         onAssisted={() => void launch(false)}
       />
     </>

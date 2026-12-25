@@ -1017,9 +1017,13 @@ class GitWorktreeManager:
             )
 
         target_ref = f"{clean_remote}/{detected_branch}"
+        # Read before any agent touches the merge: it is the base of what the task itself changes.
+        target_sha = _resolve_commit_sha(resolved_wt, target_ref)
         ancestor_proc = _run_git(resolved_wt, ["merge-base", "--is-ancestor", target_ref, "HEAD"])
         if ancestor_proc.returncode == 0:
-            return MergeSyncResult(status=MergeSyncStatus.UP_TO_DATE, target_ref=target_ref)
+            return MergeSyncResult(
+                status=MergeSyncStatus.UP_TO_DATE, target_ref=target_ref, target_sha=target_sha
+            )
 
         merge_proc = _run_git(
             resolved_wt,
@@ -1031,6 +1035,7 @@ class GitWorktreeManager:
             return MergeSyncResult(
                 status=MergeSyncStatus.MERGED,
                 target_ref=target_ref,
+                target_sha=target_sha,
                 commit_sha=sha,
             )
 
@@ -1043,6 +1048,7 @@ class GitWorktreeManager:
             return MergeSyncResult(
                 status=MergeSyncStatus.CONFLICT,
                 target_ref=target_ref,
+                target_sha=target_sha,
                 conflicted_files=conflicted,
                 detail=detail,
             )

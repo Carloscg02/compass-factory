@@ -43,6 +43,8 @@ El alcance de la ficha 3.3 no cambia. Se entrega en dos partes, A y B.
 - La confirmación acredita una sesión de kband, no a una persona concreta. Los agentes no reciben el token web. Un agente ejecutado sin contenedor con el mismo usuario del sistema podría alterar la base de datos.
 - `Dependencias` se congela y llega a los agentes. La fábrica no comprueba que estén terminadas (3.5c).
 - Un flujo que empieza por construir no tiene dónde preguntar. Con decisiones abiertas queda asistido.
+- Una prohibición con comodines o absoluta impide confirmar. En un encargo asistido no coincide con ningún archivo, y kband lo señala solo si se abre allí.
+- Repetir el Risk Gate después de sincronizar puede pedir aprobación por archivos que fusionaron otros.
 - La calidad de los contratos que propone un modelo real no está medida.
 - La relación entre criterio y prueba ejecutada corresponde a la 3.4.
 - Ampliar alcance o presupuesto con la tarea en marcha corresponde a la 3.5. Aquí solo existe la respuesta a una decisión abierta.

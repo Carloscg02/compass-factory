@@ -447,6 +447,7 @@ class MergeSyncResult:
     status: MergeSyncStatus
     target_ref: str
     commit_sha: str | None = None
+    target_sha: str | None = None
     conflicted_files: tuple[str, ...] = ()
     detail: str = ""
 

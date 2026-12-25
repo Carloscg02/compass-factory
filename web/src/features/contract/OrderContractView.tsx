@@ -293,14 +293,15 @@ export function LaunchError({ error, onReload }: { error: unknown; onReload: () 
 
 /** Always in view: the person can confirm without looking for the button. */
 export function LaunchActions({
-  formId,
   contract,
   submitting,
+  onConfirm,
   onAssisted,
 }: {
-  formId: string;
   contract: OrderContractState;
   submitting: "confirm" | "assisted" | null;
+  /** Only this button confirms. Pressing Enter in a field does not. */
+  onConfirm: () => void;
   onAssisted: () => void;
 }) {
   const busy = submitting !== null;
@@ -310,9 +311,8 @@ export function LaunchActions({
         Lanzar asistida
       </Button>
       <Button
-        type="submit"
-        form={formId}
         variant="primary"
+        onClick={onConfirm}
         disabled={!contract.canConfirm || busy}
         busy={submitting === "confirm"}
       >

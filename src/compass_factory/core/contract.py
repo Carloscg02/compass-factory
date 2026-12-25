@@ -78,6 +78,22 @@ _PROCESS = ("specs", "odd", "docs/brain")
 _YES = {"true": True, "sí": True, "si": True, "false": False, "no": False}
 
 
+class _BlockLoader(yaml.BaseLoader):
+    """Every scalar stays as text: `respuesta: no` is an answer, not a boolean."""
+
+    def compose_node(self, parent, index):
+        # An alias can turn a short block into gigabytes.
+        if self.check_event(yaml.AliasEvent):
+            raise ContractFormatError("no se admiten alias de YAML.")
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node, deep=False):
+        found = super().construct_mapping(node, deep=deep)
+        if len(found) != len(node.value):
+            raise ContractFormatError("hay un campo repetido.")
+        return found
+
+
 class ContractFormatError(ValueError):
     """The terms do not have the agreed fields. Nothing of them is used."""
 
@@ -197,14 +213,20 @@ def _text(data: object, where: str) -> str:
     return "".join(c for c in " ".join(data.split()) if c.isprintable())
 
 
+def _path(path: str) -> str:
+    """One spelling per path, or a prohibition could miss the file that it names."""
+    folder = "/" if path.endswith(("/", "/.")) and path.strip("./") else ""
+    return f"{PurePosixPath(path)}{folder}" if path else ""
+
+
 def _paths(data: object, where: str) -> tuple[str, ...]:
-    paths = (_text(item, where).removeprefix("./") for item in _items(data, where))
+    paths = (_path(_text(item, where)) for item in _items(data, where))
     return tuple(sorted({path for path in paths if path}))
 
 
 def _essential(data: object) -> bool:
-    value = data if isinstance(data, bool) else _YES.get(str(data).strip().casefold())
-    if value is None:
+    value = _YES.get(data.strip().casefold()) if isinstance(data, str) else data
+    if not isinstance(value, bool):
         raise ContractFormatError("«esencial» solo admite sí o no.")
     return value
 
@@ -213,8 +235,8 @@ def parse_terms(data: object) -> Terms:
     """Read the closed fields. One unknown field or wrong type discards everything."""
     known = {"version", "resultado", "criterios", "decisiones", "alcance", "dependencias"}
     data = _fields(data, known, "el contrato")
-    if str(data.get("version", VERSION)) != str(VERSION):
-        raise ContractFormatError(f"Versión de contrato no admitida: {data['version']}.")
+    if data.get("version", VERSION) not in (VERSION, str(VERSION)):
+        raise ContractFormatError("Versión de contrato no admitida.")
     criteria = []
     for row in _items(data.get("criterios"), "«criterios»"):
         row = _fields(row, {"id", "texto", "prueba", "objetivo", "esencial"}, "un criterio")
@@ -287,8 +309,7 @@ def read_block(text: str) -> tuple[Terms | None, str]:
     if len(found[0]) > _MAX_BLOCK:
         return None, "El bloque de contrato es demasiado largo y no se usa."
     try:
-        # Every scalar stays as text: `respuesta: no` is an answer, not a boolean.
-        return parse_terms(yaml.load(found[0], Loader=yaml.BaseLoader)), ""
+        return parse_terms(yaml.load(found[0], Loader=_BlockLoader)), ""
     except (yaml.YAMLError, ContractFormatError, RecursionError) as exc:
         reason = str(exc) if isinstance(exc, ContractFormatError) else "no se puede leer."
         return None, f"El bloque de contrato no se usa: {reason}"
@@ -321,6 +342,12 @@ def _combine(own: Terms, proposed: Terms) -> tuple[Terms, tuple[str, ...]]:
         added = [path for path in proposed.allowed if not _within(path, own.allowed)]
         if added:
             notes.append(f"Discovery amplía el alcance de la ficha: {', '.join(added)}.")
+    answers = {d.question: d.answer for d in proposed.decisions}
+    notes.extend(
+        f"Discovery da por respondido «{question}»: {answers[question]}"
+        for question in own.open_questions
+        if answers.get(question)
+    )
     now = {c.id: c for c in proposed.criteria}
     changed = [c.id for c in own.criteria if c.essential and now.get(c.id) != c]
     if changed:

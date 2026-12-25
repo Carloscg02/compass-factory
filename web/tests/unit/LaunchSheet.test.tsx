@@ -118,7 +118,9 @@ describe("LaunchSheet", () => {
     const { router } = renderLaunchSheet();
     expect(await screen.findByText(OPEN.gaps![0])).toBeInTheDocument();
     expect(confirmButton()).toBeDisabled();
-    await user.type(screen.getByLabelText("¿Qué moneda se usa?"), "Euros");
+    // Enter closes the answer. Confirming needs the button.
+    await user.type(screen.getByLabelText("¿Qué moneda se usa?"), "Euros{Enter}");
+    expect(bodies).toEqual([]);
     await user.click(confirmButton());
     await waitFor(() => expect(router.state.location.pathname).toBe("/tasks/t-1/thread"));
     expect(sent.at(-1)?.decisiones[0].respuesta).toBe("Euros");

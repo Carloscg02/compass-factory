@@ -166,6 +166,7 @@ from compass_factory.core.verification import (
     build_verification_evidence,
     deserialize_verification_evidence,
     diff_snapshot_changed_paths,
+    explain_risk_rule,
     format_auditor_verification_context,
     format_consolidate_verification_context,
     format_evidence_compact_summary,
@@ -223,6 +224,11 @@ def _read_optional_text(path: Path) -> str | None:
     except OSError:
         return None
     return None
+
+
+def _describe_broken_limits(rules: Sequence[str]) -> str:
+    explained = " ".join(explain_risk_rule(rule).explanation for rule in rules)
+    return f"El cambio se sale de lo acordado. {explained}"
 
 
 def _load_worktree_decision_context(worktree_path: Path) -> str | None:
@@ -630,6 +636,8 @@ class SddPipelineOrchestrator:
         self._acceptance = AcceptanceGate(store, worktree_manager)
         self._notifier = notifier
         self._pr_delivery = pr_delivery
+        # Main branch merged by the last synchronization of each task, read before any agent runs.
+        self._synced_bases: dict[str, str] = {}
         self._workflow_loader = workflow_loader
         self._global_workflows_dir = global_workflows_dir
         self._artifact_store = artifact_store
@@ -1555,7 +1563,13 @@ class SddPipelineOrchestrator:
             post_gov_required = bool(
                 final_gov_eval.requires_explicit_merge_approval or gov_required
             )
+            _, broken = self._recheck_contract(task, Path(task.worktree_path), post_files)
             try:
+                if broken:
+                    raise MergeAuthorizationError(
+                        f"{_describe_broken_limits(broken)} Revísalo y aprueba de nuevo.",
+                        reason_code="contract_limits_changed",
+                    )
                 if should_merge and post_gov_required:
                     if not final_gov_eval.identity_verified:
                         raise MergeAuthorizationError(
@@ -2015,6 +2029,41 @@ class SddPipelineOrchestrator:
     def _contract(self, task: TaskRecord) -> EffectiveContract | None:
         """What was agreed at launch plus what a person added later."""
         return effective_contract(task.contract_json, self._store.list_step_runs(task.task_id))
+
+    def _recheck_contract(
+        self, task: TaskRecord, worktree_path: Path, changed_files: Sequence[str]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Files of the task itself and the limits broken since a person was last told.
+
+        Later stages and solved conflicts can add files after the gate. What others merged into
+        the main branch meanwhile does not belong to the task.
+        """
+        own = tuple(changed_files)
+        if base := self._synced_bases.pop(task.task_id, None):
+            try:
+                own = tuple(self._worktree_manager.inspect_diff(worktree_path, base_ref=base)[0])
+            except Exception:
+                own = tuple(changed_files)
+        evidence = self._load_task_evidence(self._store.get_task(task.task_id))
+        known = evidence.triggered_risk_rules if evidence is not None else ()
+        broken = tuple(
+            rule
+            for rule in contract_rules(self._contract(task), own, autonomous=False)
+            if rule not in known
+        )
+        if broken:
+            evidence = evidence or build_verification_evidence(
+                stage_id=task.current_stage, checks=()
+            )
+            self._save_task_evidence(
+                task.task_id,
+                replace(
+                    evidence,
+                    risk_level=RiskLevel.HIGH_RISK,
+                    triggered_risk_rules=(*known, *broken),
+                ),
+            )
+        return own, broken
 
     def order_change(self, task: TaskRecord) -> str | None:
         """What the linked item says now that the frozen order does not."""
@@ -4127,6 +4176,9 @@ class SddPipelineOrchestrator:
                             for_merge=False,
                             diff_inspection_failed=post_sync_failed,
                         )
+                        _, broken = self._recheck_contract(task, worktree_path, post_sync_files)
+                        if broken:
+                            notify_msg = f"{notify_msg}\n{_describe_broken_limits(broken)}"
                         gate_head_sha = (
                             repo_identity.head_sha if repo_identity is not None else gate_head_sha
                         )
@@ -4278,6 +4330,7 @@ class SddPipelineOrchestrator:
         allow_cooldown_pause: bool,
     ) -> tuple[bool, TaskRecord | None, str | None]:
         """Safely merge remote default branch before pushing; resolve conflicts boundedly."""
+        self._synced_bases.pop(task.task_id, None)
         if not config.git_sync.merge_before_push:
             return True, None, None
 
@@ -4307,6 +4360,8 @@ class SddPipelineOrchestrator:
             )
             return False, None, err_msg
 
+        if merge_res.target_sha:
+            self._synced_bases[task.task_id] = merge_res.target_sha
         if merge_res.status in {MergeSyncStatus.SKIPPED_NO_REMOTE, MergeSyncStatus.UP_TO_DATE}:
             return True, None, None
 
@@ -4654,13 +4709,18 @@ class SddPipelineOrchestrator:
                 post_files, post_diff_failed = self._inspect_changed_files_for_governance(
                     current_task, worktree_path
                 )
+                own_files, broken = self._recheck_contract(
+                    current_task, worktree_path, post_files
+                )
+                if broken:
+                    evidence = self._load_task_evidence(self._store.get_task(task_id))
                 if auto_merge and contract_rules(
                     self._contract(current_task),
-                    post_files,
+                    own_files,
                     autonomous=True,
                     evidence_revision=evidence.contract_revision if evidence else None,
                 ):
-                    auto_merge = False  # Solving a conflict may have left the agreed scope.
+                    auto_merge = False
                 gov_eval, repo_identity = self._evaluate_task_merge_governance(
                     task=current_task,
                     config=config,
@@ -4706,7 +4766,7 @@ class SddPipelineOrchestrator:
                     body=pr_body,
                     delivery_config=config.delivery,
                     draft=(
-                        gov_eval.requires_explicit_merge_approval
+                        (gov_eval.requires_explicit_merge_approval or bool(broken))
                         and config.delivery.draft_on_high_risk
                     ),
                     auto_merge=auto_merge,
@@ -4765,6 +4825,7 @@ class SddPipelineOrchestrator:
                     gov_receipt,
                     triggered_rules=gov_eval.triggered_reasons,
                 )
+            if gov_eval.requires_explicit_merge_approval or broken:
                 awaiting = self._store.transition_task(
                     task_id,
                     TaskStatus.AWAITING_APPROVAL,
@@ -4775,18 +4836,34 @@ class SddPipelineOrchestrator:
                     awaiting,
                     "task_awaiting_approval",
                     (
-                        f"Merge requires explicit human authorization "
-                        f"({gov_eval.classification}).\n"
-                        f"{format_evidence_compact_summary(evidence)}"
+                        (
+                            f"{_describe_broken_limits(broken)}\n" if broken
+                            else f"Merge requires explicit human authorization "
+                            f"({gov_eval.classification}).\n"
+                        )
+                        + format_evidence_compact_summary(evidence)
                     ),
                     evidence=evidence,
                     candidate_head_sha=final_head_sha,
-                    merge_governance_required=True,
+                    merge_governance_required=gov_eval.requires_explicit_merge_approval,
                 )
                 return awaiting
 
         elif current_task:
             evidence = self._delivery_evidence(current_task, config, worktree_path, pushing=False)
+            files, _ = self._inspect_changed_files_for_governance(current_task, worktree_path)
+            _, broken = self._recheck_contract(current_task, worktree_path, files)
+            if broken:
+                awaiting = self._store.transition_task(
+                    task_id,
+                    TaskStatus.AWAITING_APPROVAL,
+                    current_stage=final_stage or current_task.current_stage,
+                )
+                self._emit_notification(
+                    awaiting, "task_awaiting_approval", _describe_broken_limits(broken),
+                    evidence=self._load_task_evidence(awaiting),
+                )
+                return awaiting
         completed = self._store.transition_task(
             task_id,
             TaskStatus.COMPLETED,
