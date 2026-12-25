@@ -2889,7 +2889,7 @@ def serve_command(
 
 @app.command("chat-login")
 def chat_login_command(
-    agent: Annotated[str, typer.Argument(help="codex or claude.")],
+    agent: Annotated[str, typer.Argument(help="codex, or claude with a key of its API.")],
     data_dir: Annotated[
         Path, typer.Option("--data-dir", help="The private directory of the chat service.")
     ],
@@ -2900,29 +2900,29 @@ def chat_login_command(
         ),
     ],
 ) -> None:
-    """Give an agent of the chat its account. Each message to it uses a call of the budget."""
-    from compass_factory.adapters import chat_agents
+    """Give an agent of the chat its account from here. From the chat all can be connected."""
+    from compass_factory.adapters import chat_installed
 
-    installed = chat_agents.INSTALLED.get(agent)
+    installed = chat_installed.INSTALLED.get(agent) if agent != "agy" else None
     folder = agents_dir.expanduser().resolve() / agent
     home = data_dir.expanduser().resolve() / f"{agent}-home"
-    if installed is None or installed.agent(folder, home) is None:
+    if installed is None or not installed.installed(folder):
         typer.echo(f"Error: '{agent}' no está instalado en {agents_dir}.", err=True)
         raise typer.Exit(code=1)
     if agent == "codex":
-        if chat_agents.codex_login(folder, home):
+        if chat_installed.codex_login(folder, home):
             typer.echo("Error: Codex no ha terminado la entrada.", err=True)
             raise typer.Exit(code=1)
     else:
         if sys.stdin.isatty():
-            typer.echo("Una clave de API de Claude Console, no la suscripción.")
+            typer.echo("Una clave de API. La suscripción se conecta desde el chat.")
             key = typer.prompt("Clave", hide_input=True).strip()
         else:
             key = sys.stdin.readline().strip()
         if not re.fullmatch(r"[\x21-\x7e]{20,500}", key):
             typer.echo("Error: eso no parece una clave.", err=True)
             raise typer.Exit(code=1)
-        chat_agents.claude_login(home, key)
+        chat_installed.claude_key(home, key)
     typer.echo(f"{installed.label} ya se puede elegir en el chat.")
 
 
@@ -2952,7 +2952,7 @@ def chat_serve_command(
         typer.Option(
             "--agents-dir",
             envvar="COMPASS_CHAT_AGENTS",
-            help="Where codex/ and claude/ are installed. The agent must not be able to write it.",
+            help="Where codex/, claude/ and agy/ are installed. No agent may be able to write it.",
         ),
     ] = None,
     model: Annotated[
@@ -2963,7 +2963,7 @@ def chat_serve_command(
     try:
         import uvicorn
 
-        from compass_factory.adapters import chat_agents, chat_service
+        from compass_factory.adapters import chat_agents, chat_installed, chat_login, chat_service
     except ImportError as exc:
         typer.echo(
             'Error: Web dependencies are not installed. Run: pip install -e ".[web]"', err=True
@@ -3004,13 +3004,16 @@ def chat_serve_command(
         agents["opencode"] = chat_agents.opencode_agent(opencode, data_dir / "agent-home", prepared)
 
     models = dict(entry.split("=", 1) for entry in model or [] if "=" in entry)
-    if len(models) != len(model or []) or not models.keys() <= chat_agents.INSTALLED.keys():
-        raise fail(f"--model must be agent=model, with one of: {', '.join(chat_agents.INSTALLED)}.")
-    for name, installed in chat_agents.INSTALLED.items() if agents_dir else ():
-        folder = agents_dir.expanduser().resolve() / name
-        agent = installed.agent(folder, data_dir / f"{name}-home", models.get(name, ""))
+    known = chat_installed.INSTALLED
+    if len(models) != len(model or []) or not models.keys() <= known.keys():
+        raise fail(f"--model must be agent=model, with one of: {', '.join(known)}.")
+    accounts = {}
+    for name, installed in known.items() if agents_dir else ():
+        folder, home = agents_dir.expanduser().resolve() / name, data_dir / f"{name}-home"
+        agent = installed.agent(folder, home, models.get(name, ""))
         if agent is not None:
             agents[name] = agent
+            accounts[name] = chat_login.Account(installed, folder, home)
 
     limits = ChatLimits(max_live=max_live, idle_close=idle_close, silence_timeout=silence)
     uvicorn.run(
@@ -3018,6 +3021,7 @@ def chat_serve_command(
             lambda: chat_service.build_chat_engine(data_dir, agents, repos, limits),
             token,
             data_dir / "push-key.pem",
+            accounts,
         ),
         host=host,
         port=port,

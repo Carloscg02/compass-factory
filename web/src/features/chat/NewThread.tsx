@@ -10,6 +10,7 @@ import { RowButton, RowList } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
 import { chatApi, chatErrorMessage, chatKeys, useChatBudget, useChatMeta } from "./api";
+import { Accounts } from "./Accounts";
 import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
 import { ImageSheet } from "./Images";
@@ -162,7 +163,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [before] = useState(() => lastAttempt(place));
-  const [agent, setAgent] = useState(
+  const [wanted, setAgent] = useState(
     () => (meta.agents.find(({ name }) => name === before.agent) ?? meta.agents[0]).name,
   );
   const [repo, setRepo] = useState(
@@ -170,8 +171,10 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   );
   const [draft, setDraft] = useDraft(place, topic?.question);
   const images = useImages(place);
-  const chosen = meta.agents.find(({ name }) => name === agent);
-  const billed = chosen?.billed ?? false;
+  // The one that was chosen may have been disconnected meanwhile.
+  const chosen = meta.agents.find(({ name }) => name === wanted) ?? meta.agents[0];
+  const agent = chosen.name;
+  const billed = chosen.billed ?? false;
   const budget = useChatBudget(billed).data;
   const spent = billed && budget?.reason != null;
   const [viewing, setViewing] = useState<string | null>(null);
@@ -244,7 +247,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
                 label="Agente"
                 value={agent}
                 onChange={(event) => setAgent(event.target.value)}
-                options={meta.agents.map(({ name, label, billed }) => ({ value: name, label: billed ? `${label} · de pago` : label }))}
+                options={meta.agents.map(({ name, label, billed }) => ({ value: name, label: billed ? `${label} · tu cuenta` : label }))}
                 disabled={busy}
               />
             )}
@@ -254,6 +257,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
               </p>
             )}
           </div>
+          <Accounts />
         </div>
       </div>
       <Composer
@@ -265,7 +269,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
         blocked={busy || spent}
         autoFocus
         images={images}
-        canSee={chosen?.images ?? false}
+        canSee={chosen.images ?? false}
         note={billed && <BudgetNote budget={budget} />}
         onView={setViewing}
       />

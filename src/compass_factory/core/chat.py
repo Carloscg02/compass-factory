@@ -308,6 +308,15 @@ class ChatEngine:
             closing.add_done_callback(self._closing.discard)
             await asyncio.shield(closing)
 
+    async def release_agent(self, name: str) -> None:
+        """End every process of an agent. Busy if one is answering."""
+        threads = {tid: self.store.thread(tid) for tid in {*self._sessions, *self._turns}}
+        mine = [tid for tid, thread in threads.items() if thread and thread["agent"] == name]
+        if any(tid in self._turns for tid in mine):
+            raise Busy
+        for thread_id in mine:
+            await self.release(thread_id)
+
     @property
     def busy(self) -> bool:
         return bool(self._turns)

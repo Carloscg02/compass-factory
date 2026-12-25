@@ -18,7 +18,10 @@ const INSIDE = /^\/(tasks|backlog)\/[\w-]+$/;
 
 const LINKS = {
   a: ({ href, children }: { href?: string; children?: React.ReactNode }) =>
-    href && INSIDE.test(href) ? (
+    // Without an address: one that is not of the web, such as a file of the server.
+    !href ? (
+      <code>{children}</code>
+    ) : INSIDE.test(href) ? (
       <Link to={href}>{children}</Link>
     ) : (
       <a href={href} target="_blank" rel="noopener noreferrer">

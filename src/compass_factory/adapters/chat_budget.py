@@ -62,7 +62,8 @@ class ChatBudget:
         left = {"remaining": 0, "reason": None}
         if not self._limit:
             return left | {
-                "reason": "El chat no tiene llamadas de pago asignadas. Pon budget.chat_calls en"
+                "reason": "El chat no tiene llamadas asignadas para tus agentes."
+                " Pon budget.chat_calls en"
                 " la configuración global de kband."
             }
         found = self._store.call_balance(_account(now), self._config, now=now)
@@ -70,7 +71,7 @@ class ChatBudget:
         if not found["order_remaining"]:
             # As in the orders, the limit is fixed by the first call: raising it takes a decision.
             left["reason"] = (
-                "El chat ya ha usado sus llamadas de pago de este mes."
+                "El chat ya ha usado las llamadas de este mes para tus agentes."
                 " Se amplían en el servidor con factory budget-grant."
             )
         elif found["reason"]:

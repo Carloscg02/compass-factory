@@ -6,7 +6,7 @@ export function BudgetNote({ budget }: { budget: ChatBudget | undefined }) {
   const { remaining, reason } = budget;
   return (
     <p role="status" className="text-dense text-text-secondary lg:text-meta">
-      {reason ?? `Agente de pago: ${remaining === 1 ? "queda 1 mensaje" : `quedan ${remaining} mensajes`} este mes.`}
+      {reason ?? `Usa tu cuenta: ${remaining === 1 ? "queda 1 mensaje" : `quedan ${remaining} mensajes`} este mes.`}
     </p>
   );
 }

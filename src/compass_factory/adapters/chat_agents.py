@@ -10,18 +10,15 @@ import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from compass_factory.adapters.acp_process import AcpProcess
 from compass_factory.core.chat import ChatAgent, Launch
 
 REPO_IN_JAIL = "/repo"
 HOME_IN_JAIL = "/home/agent"
 CONFIG_IN_JAIL = "/run/config"
-PACKAGE_IN_JAIL = "/run/package"
-_FORGET_TIMEOUT = 60
+FORGET_TIMEOUT = 60
 _MODELS_TIMEOUT = 20
 # Free models that read a screenshot well when they were tried, the best first.
 _TRUSTED = (
@@ -48,11 +45,13 @@ def jail(
     home: Path,
     env: dict[str, str] | None = None,
     mounts: dict[str, Path] | None = None,
+    hide: tuple[str, ...] = (),
 ) -> list[str]:
     """Run `binary` seeing only the system, a read-only repo and its own private home.
 
-    ``mounts`` are more folders to see, read-only too, by the path they have inside. No secret goes
-    in ``env``: everybody in the server can read the arguments of a process.
+    ``mounts`` are more folders to see, read-only too, by the path they have inside. ``hide`` are
+    folders of the repository that look empty. No secret goes in ``env``: everybody in the server
+    can read the arguments of a process.
     """
     bwrap = shutil.which("bwrap")
     if bwrap is None:
@@ -72,13 +71,16 @@ def jail(
     argv += ["--ro-bind", str(binary), "/run/agent", "--chdir", REPO_IN_JAIL]
     for inside, outside in (mounts or {}).items():
         argv += ["--ro-bind", str(outside), inside]
+    for name in hide:
+        if (repo / name).is_dir():
+            argv += ["--tmpfs", f"{REPO_IN_JAIL}/{name}", "--remount-ro", f"{REPO_IN_JAIL}/{name}"]
     usual = {"HOME": HOME_IN_JAIL, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
     for key, value in (usual | (env or {})).items():
         argv += ["--setenv", key, value]
     return [*argv, "/run/agent", *args]
 
 
-async def _finish(argv: list[str], timeout: float) -> tuple[int | None, bytes]:
+async def finish(argv: list[str], timeout: float) -> tuple[int | None, bytes]:
     """Run something to its end: its code and what it complained about."""
     process = await asyncio.create_subprocess_exec(
         *argv,
@@ -136,7 +138,7 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
             raise ValueError("not a session but an option")
         with tempfile.TemporaryDirectory() as nothing:
             argv = command(["session", "delete", session_id], Path(nothing))
-            code, output = await _finish(argv, _FORGET_TIMEOUT)
+            code, output = await finish(argv, FORGET_TIMEOUT)
         if code and b"Session not found" not in output:
             raise RuntimeError(f"opencode ended with code {code}")
 
@@ -162,134 +164,6 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
 
     home.mkdir(parents=True, exist_ok=True)
     return ChatAgent("opencode", "opencode", launch, forget, sees, billed)
-
-
-@dataclass(frozen=True, slots=True)
-class Installed:
-    """An agent of npm that speaks ACP: where root installed it and where it keeps its account."""
-
-    name: str
-    label: str
-    package: str
-    # What it writes when it has an account.
-    account: str
-    options: dict[str, str]
-    meta: dict[str, Any] = field(default_factory=dict)
-    env: dict[str, str] = field(default_factory=dict)
-    # What deletes a session, when asking for it in ACP only puts it away.
-    delete: tuple[str, ...] = ()
-
-    def node(self, folder: Path) -> Path | None:
-        """The one that comes with it, or the one of the system."""
-        found = shutil.which("node", path=f"{folder}{os.pathsep}{os.environ.get('PATH', '')}")
-        return Path(found).resolve() if found else None
-
-    def command(self, folder: Path, home: Path, repo: Path, script: str, *args: str) -> list[str]:
-        node = self.node(folder)
-        if node is None:
-            raise RuntimeError(f"node is required to run {self.name}")
-        # Also after somebody deletes it to take the account away.
-        home.mkdir(parents=True, exist_ok=True, mode=0o700)
-        inside = f"{PACKAGE_IN_JAIL}/node_modules/{script}"
-        mounts = {PACKAGE_IN_JAIL: folder}
-        return jail(node, [inside, *args], repo=repo, home=home, env=self.env, mounts=mounts)
-
-    def agent(self, folder: Path, home: Path, model: str = "") -> ChatAgent | None:
-        """None when it is not installed."""
-        script = f"{self.package}/dist/index.js"
-        if not (folder / "node_modules" / script).is_file() or self.node(folder) is None:
-            return None
-
-        def launch(repo: Path) -> Launch:
-            return Launch(self.command(folder, home, repo, script), REPO_IN_JAIL, {})
-
-        async def forget(session_id: str) -> None:
-            if not re.fullmatch(r"[0-9a-f-]{36}", session_id) or session_id.startswith("-"):
-                raise ValueError("not a session")
-            with tempfile.TemporaryDirectory() as nothing:
-                if self.delete:
-                    argv = self.command(folder, home, Path(nothing), *self.delete, session_id)
-                    code, _ = await _finish(argv, _FORGET_TIMEOUT)
-                    if code and any(home.rglob(f"*{session_id}*.jsonl*")):
-                        raise RuntimeError(f"{self.name} ended with code {code}")
-                    return
-                process = AcpProcess(
-                    launch(Path(nothing)), Path(nothing, "log"), lambda *_: None, _refuse
-                )
-                try:
-                    await process.start()
-                    where = {"sessionId": session_id}
-                    await process.request("session/delete", where, timeout=_FORGET_TIMEOUT)
-                finally:
-                    await process.close()
-
-        async def sees(current: str) -> str:
-            return current  # All of theirs do.
-
-        options = self.options | ({"model": model} if model else {})
-        ready = (home / self.account).is_file
-        return ChatAgent(
-            self.name, self.label, launch, forget, sees, lambda: True, ready, options, self.meta
-        )
-
-
-async def _refuse(request: dict[str, Any]) -> None:
-    return None
-
-
-_CODEX = "@openai/codex/bin/codex.js"
-CODEX = Installed(
-    "codex",
-    "Codex",
-    "@agentclientprotocol/codex-acp",
-    ".codex/auth.json",
-    # It starts in ``agent``, where it can approve itself.
-    {"mode": "read-only", "model": "gpt-6-luna", "reasoning_effort": "low"},
-    # Otherwise the adapter trusts the repository, and runs the programs that it configures.
-    env={"CODEX_CONFIG": json.dumps({"projects": {REPO_IN_JAIL: {"trust_level": "untrusted"}}})},
-    delete=(_CODEX, "delete", "--force"),
-)
-CLAUDE = Installed(
-    "claude",
-    "Claude",
-    "@agentclientprotocol/claude-agent-acp",
-    ".kband-key",
-    # It starts in ``auto``, where it decides by itself. Here it asks, and is told no.
-    {"mode": "default", "model": "haiku"},
-    # Otherwise it runs the hooks that a repository brings.
-    {"claudeCode": {"options": {"settingSources": ["user"]}}},
-    # With a key that is not valid it would try for minutes without a word.
-    {"CLAUDE_CODE_MAX_RETRIES": "2"},
-)
-INSTALLED = {agent.name: agent for agent in (CODEX, CLAUDE)}
-
-
-def codex_login(folder: Path, home: Path) -> int:
-    """Codex shows an address and a code, and waits for the person to use them."""
-    with tempfile.TemporaryDirectory() as nothing:
-        login = (_CODEX, "login", "--device-auth")
-        argv = CODEX.command(folder, home, Path(nothing), *login)
-        return subprocess.run(argv, env={}, stdin=subprocess.DEVNULL, check=False).returncode
-
-
-def claude_login(home: Path, key: str) -> None:
-    """Claude reads the key of the API from a file of its home: never from its arguments."""
-    folder = home / ".claude"
-    if folder.is_symlink():
-        raise OSError(f"{folder} is a link")
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    folder.mkdir(exist_ok=True, mode=0o700)
-    helper = {"apiKeyHelper": f"cat {HOME_IN_JAIL}/{CLAUDE.account}"}
-    # The agent can write here: what it left in these places is replaced, never followed.
-    for path, text in (
-        (folder / "settings.json", json.dumps(helper)),
-        (home / CLAUDE.account, key),
-    ):
-        half = path.with_name(f"{path.name}.new")
-        half.unlink(missing_ok=True)
-        with open(os.open(half, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-            file.write(text)
-        os.replace(half, path)
 
 
 def _models(text: str) -> dict[str, dict[str, Any]]:

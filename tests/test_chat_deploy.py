@@ -321,11 +321,9 @@ def test_a_failed_or_wrong_install_changes_nothing(server):
 
 
 def test_a_paid_agent_gets_its_account_without_showing_it(server):
-    code = server.root / "opt/kband-chat/agents/claude/node_modules"
-    code /= "@agentclientprotocol/claude-agent-acp/dist/index.js"
-    code.parent.mkdir(parents=True)
-    code.touch()
-    script(code.parents[4] / "node", "exit 1")
+    program = server.root / "opt/kband-chat/agents/claude/claude"
+    program.parent.mkdir(parents=True)
+    script(program, "exit 1")
     out, log = server(
         """key() { echo sk-ant-de-mentira-0123456789 | chat login $1; }
         key claude; chat install $URL $SHA demo=$URL; chat on; status meta

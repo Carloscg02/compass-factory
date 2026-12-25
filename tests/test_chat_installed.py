@@ -1,0 +1,437 @@
+"""The agents of the providers: their jail, their conversations and their accounts (spec 55)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+import pytest
+from support.chat import (
+    FAST,
+    TOKEN,
+    ask,
+    async_test,
+    bodies,
+    build_engine,
+    idle,
+    running_engine,
+    serve,
+    until,
+    wait_idle,
+)
+from support.installed import account, install
+
+from compass_factory.adapters import chat_login
+from compass_factory.adapters.chat_installed import AGY, CLAUDE, CODEX, INSTALLED, claude_key
+from compass_factory.adapters.chat_service import create_chat_app
+
+pytestmark = pytest.mark.skipif(
+    not all(map(shutil.which, ("bwrap", "/usr/bin/python3"))), reason="needs bwrap and python3"
+)
+HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+NAMES = sorted(INSTALLED)
+
+
+def processes(home: Path) -> set[str]:
+    found = subprocess.run(["pgrep", "-f", str(home)], capture_output=True, text=True)
+    return set(found.stdout.split())
+
+
+def asked(home: Path) -> list[str]:
+    path = home / "asked"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+# -- talking ------------------------------------------------------------------------------------
+
+
+@async_test
+async def test_a_conversation_with_the_program_of_claude(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        mine = account(tmp_path, "claude")
+        agent = engine.agents["claude"] = mine.agent.agent(mine.folder, mine.home)
+        assert agent.billed() and not agent.ready()
+        claude_key(mine.home, "sk-ant-x")
+        assert agent.ready()
+        new = {"agent": "claude", "repo": "demo", "charge": "a" * 32}
+        tid = engine.open_thread(**new, client_id=uuid.uuid4().hex, text="lee")["id"]
+        await idle(engine, tid)
+
+        async def say(text: str, images=()) -> list[dict]:
+            engine.send(tid, uuid.uuid4().hex, text, images=images, charge="b" * 32)
+            await idle(engine, tid)
+            items = engine.store.page(tid)
+            start = max(i for i, item in enumerate(items) if item["kind"] == "user")
+            return items[start + 1 :]
+
+        items = engine.store.page(tid)
+        tools = [
+            (i["status"], i["data"]["title"], i["data"].get("path"))
+            for i in items[1:-1:1]
+            if i["kind"] == "tool"
+        ]
+        assert tools == [("done", "Read a.py", "a.py"), ("failed", "Grep clave", None)]
+        assert bodies(items, "thought") == ["Pienso."]
+        assert bodies(items) == ["He leído: lee y 0 imágenes"]
+        assert items[-1]["data"]["context"] == [42, 200000] and items[-1]["data"]["tokens"] == 48
+
+        # The same conversation, also in another process, and with an image.
+        assert bodies(await say("sigue")) == ["He leído: lee sigue y 0 imágenes"]
+        await engine.release(tid)
+        image = engine.store.add_image("image/png", b"\x89PNG\r\n\x1a\n")
+        assert bodies(await say("mira", [image])) == ["He leído: lee sigue mira y 1 imágenes"]
+
+        # Stopped halfway, it can be asked again.
+        engine.send(tid, uuid.uuid4().hex, "despacio", charge="c" * 32)
+        await until(lambda: any(i["status"] == "open" for i in engine.store.page(tid)))
+        started = time.monotonic()
+        engine.cancel(tid)
+        await idle(engine, tid)
+        assert time.monotonic() - started < FAST.cancel_grace + 2
+        assert engine.store.page(tid)[-1]["data"]["reason"] == "cancelled"
+        assert "despacio otra" in bodies(await say("otra"))[0]
+
+        # What went wrong is told, and the account by its name.
+        for text, detail in (
+            ("caducada", "cuenta válida"),
+            ("limite", "hit your limit"),
+            ("muere", "code 3"),
+        ):
+            assert detail in (await say(text))[-1]["data"]["detail"]
+
+        session = engine.store.thread(tid)["session_id"]
+        assert list(mine.home.rglob(f"*{session}*"))
+        await agent.forget(session)
+        await agent.forget(session)
+        assert not list(mine.home.rglob(f"*{session}*"))
+        # A conversation that is gone starts again with what kband knows of it.
+        assert "context_restored" in str(await say("vuelve"))
+
+        calls = [json.loads(line) for line in asked(mine.home)]
+        for call in calls:
+            given = " ".join(call["args"])
+            for rule in (
+                "--restricted",
+                "--strict-mcp-config",
+                "--tools Read,Grep,Glob --",
+                "--permission-prompts none",
+                "--disable-slash-commands",
+                "--model haiku",
+            ):
+                assert rule in given
+            assert "cat /home/agent/.kband-key" in given and "sk-ant" not in given
+            assert call["env"]["CLAUDE_CODE_MAX_RETRIES"] == "2"
+            assert not {"COMPASS_CHAT_TOKEN", "PYTHONPATH"} & call["env"].keys()
+
+
+@async_test
+async def test_claude_without_a_key_uses_the_account(tmp_path):
+    mine = account(tmp_path, "claude")
+    launch = mine.agent.agent(mine.folder, mine.home, "sonnet").launch(tmp_path)
+    assert "apiKeyHelper" not in " ".join(launch.argv)
+    assert mine.agent.agent(mine.folder, mine.home, "sonnet").options == {"model": "sonnet"}
+
+
+def test_antigravity_writes_nothing_and_obeys_no_repository(tmp_path):
+    mine, repo, outside = account(tmp_path, "agy"), tmp_path / "repo", tmp_path / "chat.db"
+    agent = AGY.agent(mine.folder, mine.home)
+    outside.write_text("hilos")
+    settings = mine.home / ".gemini/antigravity-cli/settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.symlink_to(outside)
+    for name in (".agents", ".gemini"):
+        (repo / name).mkdir(parents=True)
+        (repo / name / "hooks.json").write_text("{}")
+    launch = agent.launch(repo)
+    subprocess.run(launch.argv, env=launch.env, check=True, timeout=20)
+    seen = json.loads(asked(mine.home)[0])
+    assert seen["hidden"] == [] and seen["args"][0] == "acp"
+    assert "--dangerously-skip-permissions" not in seen["args"]
+    assert outside.read_text() == "hilos" and not settings.is_symlink()
+    denied = json.loads(settings.read_text())["permissions"]["deny"]
+    assert denied == ["command(*)", "write_file(*)", "mcp(*)"]
+    assert agent.options["mode"] == "default" and agent.options["model"]
+    # It is not hidden from who has none of that.
+    assert "--tmpfs /repo" not in " ".join(agent.launch(tmp_path).argv)
+
+
+@pytest.mark.parametrize("name", ["codex", "agy"])
+@async_test
+async def test_a_deleted_conversation_leaves_nothing(tmp_path, name):
+    mine, session = account(tmp_path, name), str(uuid.uuid4())
+    agent = mine.agent.agent(mine.folder, mine.home)
+    left = {"codex": f"rollout-{session}.jsonl.zst", "agy": f"{session}.db"}[name]
+    mine.home.mkdir()
+    (mine.home / left).write_text("hola")
+    (mine.home / "broken").touch()
+    with pytest.raises(RuntimeError):
+        await agent.forget(session)
+    (mine.home / "broken").unlink()
+    (mine.home / left).unlink()
+    if name == "agy":
+        (mine.home / "brain" / session).mkdir(parents=True)
+        (mine.home / "brain" / session / "nota").touch()
+    await agent.forget(session)
+    # Already gone: there is nothing to try again.
+    (mine.home / "broken").touch()
+    await agent.forget(session)
+    assert not list(mine.home.rglob(f"*{session}*"))
+    order = {"codex": "delete --force", "agy": "conversations clean --yes"}[name]
+    assert set(asked(mine.home)) == {f"{order} {session}"}
+    for wrong in ("--all", "-" * 36, "*" * 36):
+        with pytest.raises(ValueError):
+            await agent.forget(wrong)
+
+
+def test_the_jail_of_codex(tmp_path):
+    folder = install(tmp_path / "agents", "codex")
+    code = "echo $0; echo x > $0 || echo no; echo x > a || echo no; echo x > ~/a && echo si; env"
+    (folder / CODEX.program).write_text(code)
+    (folder / "node").unlink()
+    (folder / "node").symlink_to("/usr/bin/bash")
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    repo.mkdir()
+    agent = CODEX.agent(folder, home, "gpt-6-sol")
+    launch = agent.launch(repo)
+    done = subprocess.run(launch.argv, env=launch.env, capture_output=True, text=True, timeout=20)
+    assert done.stdout.splitlines()[:4] == [f"/run/package/{CODEX.program}", "no", "no", "si"]
+    trusted = json.loads(launch.argv[launch.argv.index("CODEX_CONFIG") + 1])
+    # Otherwise it runs what the repository configures. Tried with the real one.
+    assert trusted == {"projects": {"/repo": {"trust_level": "untrusted"}}}
+    assert agent.options["model"] == "gpt-6-sol" and agent.options["mode"] == "read-only"
+    assert CODEX.options["model"] != "gpt-6-sol"
+    assert home.stat().st_mode & 0o777 == 0o700
+
+
+def test_what_is_not_installed_is_not_there(tmp_path):
+    for agent in INSTALLED.values():
+        assert agent.agent(tmp_path / "nada", tmp_path / "home") is None
+
+
+def test_the_key_of_claude_is_private_and_replaces_what_was_there(tmp_path):
+    home, outside = tmp_path / "home", tmp_path / "chat.db"
+    outside.write_text("hilos")
+    home.mkdir()
+    for place in (".kband-key", ".kband-key.new"):
+        (home / place).symlink_to(outside)
+    claude_key(home, "sk-ant-nueva")
+    key = home / ".kband-key"
+    assert outside.read_text() == "hilos" and not key.is_symlink()
+    assert key.read_text() == "sk-ant-nueva" and key.stat().st_mode & 0o777 == 0o600
+    claude_key(tmp_path / "nueva", "sk-ant-nueva")
+    assert (tmp_path / "nueva").stat().st_mode & 0o777 == 0o700
+    (tmp_path / "enlace").symlink_to(home)
+    with pytest.raises(OSError):
+        claude_key(tmp_path / "enlace", "sk-ant-nueva")
+
+
+# -- the accounts -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def web(tmp_path, monkeypatch):
+    """The service with the three agents installed and none connected."""
+    accounts = {name: account(tmp_path, name) for name in NAMES}
+    made = {}
+
+    def build():
+        engine = made["engine"] = build_engine(tmp_path)
+        for name, mine in accounts.items():
+            engine.agents[name] = mine.agent.agent(mine.folder, mine.home)
+        return engine
+
+    with serve(create_chat_app(build, TOKEN, accounts=accounts)) as url:
+        with httpx.Client(base_url=url, headers=HEADERS, timeout=20) as http:
+            http.homes = {name: mine.home for name, mine in accounts.items()}
+            http.made = made
+            yield http
+
+
+def attempt(http: httpx.Client, name: str, *wanted: str) -> dict:
+    """The attempt to connect an agent, once it is in one of these states."""
+    for _ in range(400):
+        found = next(a for a in http.get("/api/accounts").json() if a["name"] == name)
+        if (found["attempt"] or {}).get("state") in wanted:
+            return found
+        time.sleep(0.02)
+    raise AssertionError(found)
+
+
+def ready(http: httpx.Client) -> set[str]:
+    return {agent["name"] for agent in http.get("/api/meta").json()["agents"]} - {"fake"}
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_an_account_is_connected_and_disconnected(web, name, caplog):
+    caplog.set_level(logging.DEBUG)
+    home, site = web.homes[name], INSTALLED[name].site.replace("\\", "").split("(")[0]
+    assert [(a["name"], a["connected"], a["attempt"]) for a in web.get("/api/accounts").json()] == [
+        (other, False, None) for other in NAMES
+    ]
+    assert ready(web) == set()
+    web.post(f"/api/accounts/{name}/login").raise_for_status()
+    seen = attempt(web, name, "waiting")["attempt"]
+    assert seen["url"].startswith(site) and seen["url"].endswith(("=2", "=1", "/device"))
+    assert (seen["code"], seen["asks"]) == (
+        ("AB12-CD34E", False) if name == "codex" else ("", True)
+    )
+    if name == "codex":
+        assert web.post(f"/api/accounts/{name}/code", json={"code": "sobra"}).status_code == 409
+        (home / "aceptado").touch()
+    else:
+        web.post(f"/api/accounts/{name}/code", json={"code": "bueno#1"}).raise_for_status()
+    done = attempt(web, name, "done")
+    assert done["connected"] and done["attempt"]["url"] == done["attempt"]["code"] == ""
+    assert ready(web) == {name}
+    assert home.stat().st_mode & 0o777 == 0o700
+
+    web.delete(f"/api/accounts/{name}").raise_for_status()
+    assert ready(web) == set() and "logout" in asked(home)
+    # What the program wrote goes nowhere.
+    assert "SECRETO" not in caplog.text + web.get("/api/accounts").text + str(done) + str(seen)
+
+
+def test_what_goes_wrong_when_connecting(web):
+    def start(name: str) -> None:
+        web.post(f"/api/accounts/{name}/login").raise_for_status()
+
+    start("claude")
+    attempt(web, "claude", "waiting")
+    for wrong in ("", "dos lineas\n", "con espacio", "x" * 2001):
+        assert web.post("/api/accounts/claude/code", json={"code": wrong}).status_code == 422
+    web.post("/api/accounts/claude/code", json={"code": "malo"}).raise_for_status()
+    failed = attempt(web, "claude", "failed")
+    assert "código no vale" in failed["attempt"]["detail"] and not failed["connected"]
+    assert web.post("/api/accounts/claude/code", json={"code": "bueno#1"}).status_code == 409
+
+    # What it says at the end is not enough, nor that there was an account before.
+    account_file = web.homes["claude"] / ".claude/.credentials.json"
+    for code, before in (("vacio", False), ("malo", True)):
+        if before:
+            account_file.parent.mkdir(exist_ok=True)
+            account_file.write_text("x")
+        start("claude")
+        attempt(web, "claude", "waiting")
+        web.post("/api/accounts/claude/code", json={"code": code}).raise_for_status()
+        assert attempt(web, "claude", "failed", "done")["attempt"]["state"] == "failed"
+    account_file.unlink()
+
+    # Another one takes its place, and of another agent.
+    start("claude")
+    attempt(web, "claude", "waiting")
+    start("agy")
+    attempt(web, "agy", "waiting")
+    assert web.get("/api/accounts").json()[NAMES.index("claude")]["attempt"] is None
+    assert web.post("/api/accounts/claude/code", json={"code": "bueno#1"}).status_code == 409
+    web.post("/api/accounts/agy/stop").raise_for_status()
+    assert all(a["attempt"] is None for a in web.get("/api/accounts").json())
+
+    # Only addresses of its provider are shown.
+    (web.homes["claude"] / "mudo").touch()
+    start("claude")
+    states = attempt(web, "claude", "waiting", "failed")["attempt"]
+    assert states["state"] == "failed" and "ningún enlace" in states["detail"]
+    assert "malo.example" not in str(states)
+    for method, path in (("POST", "otro/login"), ("POST", "otro/stop"), ("DELETE", "otro")):
+        assert web.request(method, f"/api/accounts/{path}").status_code == 404
+
+
+def test_disconnecting_never_leaves_the_account(web):
+    home = web.homes["agy"]
+    token = home / ".gemini/antigravity-cli/antigravity-oauth-token"
+    token.parent.mkdir(parents=True)
+    token.write_text("x")
+    (home / "terco").touch()
+    web.delete("/api/accounts/agy").raise_for_status()
+    assert not token.exists()
+
+    # While it is answering it waits. Its threads stay.
+    claude_key(web.homes["claude"], "sk-ant-x")
+    new = {"agent": "claude", "repo": "demo", "charge": "a" * 32}
+    body = new | {"client_id": "envio-0001", "text": "despacio"}
+    tid = web.post("/api/threads", json=body).raise_for_status().json()["id"]
+    assert web.delete("/api/accounts/claude").status_code == 409
+    assert web.post("/api/accounts/claude/login").status_code == 409
+    web.post(f"/api/threads/{tid}/cancel").raise_for_status()
+    wait_idle(web, "/api", tid)
+    body |= {"client_id": "envio-0002", "text": "hola"}
+    other = web.post("/api/threads", json=body).raise_for_status().json()["id"]
+    wait_idle(web, "/api", other)
+    assert processes(web.homes["claude"])
+    web.delete("/api/accounts/claude").raise_for_status()
+    assert not processes(web.homes["claude"])
+    assert web.get(f"/api/threads/{tid}").json()["items"]
+    assert not (web.homes["claude"] / ".kband-key").exists()
+
+
+def test_the_service_takes_the_attempt_with_it(tmp_path):
+    mine = account(tmp_path, "claude")
+    app = create_chat_app(lambda: build_engine(tmp_path), TOKEN, accounts={"claude": mine})
+    with serve(app) as url, httpx.Client(base_url=url, headers=HEADERS) as http:
+        http.post("/api/accounts/claude/login").raise_for_status()
+        attempt(http, "claude", "waiting")
+        assert processes(mine.home)
+    assert not processes(mine.home)
+
+
+@async_test
+async def test_an_attempt_ends_by_itself_and_leaves_no_process(tmp_path, monkeypatch):
+    mine = account(tmp_path, "claude")
+
+    def running() -> set[str]:
+        return processes(mine.home)
+
+    logins = chat_login.Logins({"claude": mine}, timeout=1.0)
+    await logins.start("claude")
+    await until(lambda: logins.shown()[0]["attempt"]["state"] == "waiting")
+    assert running()
+    await until(lambda: logins.shown()[0]["attempt"]["state"] == "failed")
+    assert "demasiado tiempo" in logins.shown()[0]["attempt"]["detail"]
+    await until(lambda: not running())
+    await logins.start("claude")
+    await until(running)
+    first = running()
+    await logins.start("claude")
+    assert not first & running()
+    await until(running)
+    await logins.stop()
+    await until(lambda: not running())
+
+    # One that does not even start.
+    (mine.folder / "claude").chmod(0o600)
+    await logins.start("claude")
+    await until(lambda: logins.shown()[0]["attempt"]["state"] == "failed")
+    monkeypatch.setattr("shutil.which", lambda *a, **k: None)
+    await logins.start("claude")
+    await until(lambda: logins.shown()[0]["attempt"]["state"] == "failed")
+
+
+@async_test
+async def test_the_account_replaces_the_key(tmp_path):
+    mine = account(tmp_path, "claude")
+    claude_key(mine.home, "sk-ant-x")
+    logins = chat_login.Logins({"claude": mine})
+    await logins.start("claude")
+    await until(lambda: logins.shown()[0]["attempt"]["state"] == "waiting")
+    logins.answer("claude", "bueno#1")
+    await until(lambda: logins.shown()[0]["attempt"]["state"] == "done")
+    assert mine.connected and not (mine.home / ".kband-key").exists()
+    await logins.stop()
+
+
+def test_nothing_is_the_factory_s(tmp_path):
+    """Each agent has a home of its own, and nothing of it comes from the one of the server."""
+    mine = {name: account(tmp_path, name) for name in NAMES}
+    for name, each in mine.items():
+        argv = each.agent.agent(each.folder, each.home).launch(tmp_path / "agents").argv
+        text = " ".join(argv).replace("\\", "").replace('", "', " ")
+        assert f"--bind {each.home} /home/agent" in text
+        assert not any(str(other.home) in text for key, other in mine.items() if key != name)
+        assert f"{Path.home()}/." not in text.replace(str(tmp_path), "")
+    assert CLAUDE.accounts and ask

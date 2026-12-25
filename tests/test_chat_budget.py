@@ -6,7 +6,6 @@ import json
 import logging
 import shutil
 import sqlite3
-import subprocess
 import uuid
 from contextlib import closing
 from dataclasses import replace
@@ -25,10 +24,11 @@ from support.chat import (
     running_engine,
     wait_idle,
 )
+from support.installed import install
 from typer.testing import CliRunner
 
-from compass_factory.adapters import chat_agents
-from compass_factory.adapters.chat_agents import CLAUDE, CODEX, claude_login, opencode_agent
+from compass_factory.adapters import chat_agents, chat_installed
+from compass_factory.adapters.chat_agents import opencode_agent
 from compass_factory.adapters.chat_budget import ChatBudget
 from compass_factory.adapters.chat_state import StateSource
 from compass_factory.adapters.config_loader import ConfigLoadError, _parse_budget
@@ -398,136 +398,10 @@ def test_opencode_costs_money_when_it_has_an_account(tmp_path):
     assert config()["permission"] == free["permission"]
 
 
-def installed(folder: Path, package: str, script: str) -> Path:
-    """An agent installed with npm, whose node is a shell."""
-    path = folder / "node_modules" / package / "dist/index.js"
-    path.parent.mkdir(parents=True)
-    path.write_text(script)
-    (folder / "node").symlink_to("/usr/bin/bash")
-    return folder
-
-
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
-def test_the_jail_of_an_installed_agent(tmp_path):
-    script = "echo $0; echo x > $0 || echo no; echo x > a || echo no; echo x > ~/a && echo si; env"
-    folder = installed(tmp_path / "codex", CODEX.package, script)
-    agent = CODEX.agent(folder, tmp_path / "home", "gpt-6-sol")
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    launch = agent.launch(repo)
-    done = subprocess.run(launch.argv, env=launch.env, capture_output=True, text=True, timeout=20)
-    said = done.stdout.splitlines()
-    assert said[:4] == [
-        f"/run/package/node_modules/{CODEX.package}/dist/index.js",
-        "no",
-        "no",
-        "si",
-    ]
-    assert "OPENCODE" not in done.stdout
-    assert agent.options["model"] == "gpt-6-sol" and agent.options["mode"] == "read-only"
-    assert CODEX.options["model"] != "gpt-6-sol"
-    assert agent.billed() and not agent.ready()
-    (tmp_path / "home/.codex").mkdir()
-    (tmp_path / "home/.codex/auth.json").write_text("{}")
-    assert agent.ready()
-
-
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
-@async_test
-async def test_codex_deletes_a_session_instead_of_putting_it_away(tmp_path):
-    folder = installed(tmp_path / "codex", CODEX.package, "")
-    program = folder / "node_modules/@openai/codex/bin/codex.js"
-    program.parent.mkdir(parents=True)
-    program.write_text(
-        'echo "$*" >>~/asked; [ ! -e ~/broken ] || exit 1; rm ~/rollout-$3.jsonl.zst'
-    )
-    home, session = tmp_path / "home", str(uuid.uuid4())
-    agent = CODEX.agent(folder, home)
-    home.mkdir()
-    # It leaves this one behind, which has nothing of the conversation.
-    (home / f"{session}.sh").touch()
-    talk = home / f"rollout-{session}.jsonl.zst"
-    talk.write_text("hola")
-    (home / "broken").touch()
-    with pytest.raises(RuntimeError):
-        await agent.forget(session)
-    (home / "broken").unlink()
-    await agent.forget(session)
-    assert not talk.exists()
-    # Already gone: there is nothing to try again.
-    await agent.forget(session)
-    assert set((home / "asked").read_text().splitlines()) == {f"delete --force {session}"}
-    for wrong in ("--all", "-" * 36, "*" * 36):
-        with pytest.raises(ValueError):
-            await agent.forget(wrong)
-
-
-TALKS = """
-import json, os, sys
-for line in sys.stdin:
-    asked = json.loads(line)
-    with open(os.path.expanduser("~/asked"), "a") as file:
-        print(asked["method"], asked["params"].get("sessionId"), dict(os.environ), file=file)
-    print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": {}}), flush=True)
-"""
-
-
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
-@async_test
-async def test_claude_deletes_a_session_when_asked_to(tmp_path):
-    folder = installed(tmp_path / "claude", CLAUDE.package, TALKS)
-    (folder / "node").unlink()
-    (folder / "node").symlink_to("/usr/bin/python3")
-    agent, session = CLAUDE.agent(folder, tmp_path / "home"), str(uuid.uuid4())
-    await agent.forget(session)
-    asked = (tmp_path / "home/asked").read_text()
-    assert f"session/delete {session}" in asked
-    assert "'CLAUDE_CODE_MAX_RETRIES': '2'" in asked
-    # Its folder may have been deleted to take the account away.
-    shutil.rmtree(tmp_path / "home")
-    await agent.forget(session)
-
-
-def test_a_repository_gives_no_orders(tmp_path):
-    """Tried with the real programs: otherwise they run what its configuration says."""
-    claude = CLAUDE.agent(installed(tmp_path / "claude", CLAUDE.package, ""), tmp_path / "home")
-    assert claude.meta == {"claudeCode": {"options": {"settingSources": ["user"]}}}
-    if shutil.which("bwrap"):
-        codex = CODEX.agent(installed(tmp_path / "codex", CODEX.package, ""), tmp_path / "home")
-        argv = codex.launch(tmp_path).argv
-        trusted = json.loads(argv[argv.index("CODEX_CONFIG") + 1])
-        assert trusted == {"projects": {"/repo": {"trust_level": "untrusted"}}}
-        assert (tmp_path / "home").stat().st_mode & 0o777 == 0o700
-
-
-def test_what_is_not_installed_is_not_there(tmp_path):
-    assert CLAUDE.agent(tmp_path / "nada", tmp_path / "home") is None
-
-
-def test_the_key_of_claude_is_private_and_replaces_what_was_there(tmp_path):
-    home, outside = tmp_path / "home", tmp_path / "chat.db"
-    outside.write_text("hilos")
-    (home / ".claude").mkdir(parents=True)
-    for place in (".claude/settings.json", ".claude/settings.json.new", CLAUDE.account):
-        (home / place).symlink_to(outside)
-    claude_login(home, "sk-ant-nueva")
-    assert outside.read_text() == "hilos"
-    claude_login(tmp_path / "nueva", "sk-ant-nueva")
-    assert (tmp_path / "nueva").stat().st_mode & 0o777 == 0o700
-    key = home / CLAUDE.account
-    assert key.read_text() == "sk-ant-nueva" and key.stat().st_mode & 0o777 == 0o600
-    settings = json.loads((home / ".claude/settings.json").read_text())
-    assert settings == {"apiKeyHelper": f"cat /home/agent/{CLAUDE.account}"}
-    shutil.rmtree(home / ".claude")
-    (home / ".claude").symlink_to(tmp_path)
-    with pytest.raises(OSError):
-        claude_login(home, "sk-ant-nueva")
-
-
 def test_the_commands(tmp_path, monkeypatch):
     agents, data = tmp_path / "agents", tmp_path / "data"
-    installed(agents / "claude", CLAUDE.package, "")
-    installed(agents / "codex", CODEX.package, "")
+    install(agents, "claude")
+    install(agents, "codex")
 
     def login(name: str, given: str = ""):
         where = ["--data-dir", str(data), "--agents-dir", str(agents)]
@@ -536,12 +410,12 @@ def test_the_commands(tmp_path, monkeypatch):
     key = "sk-ant-" + "k" * 40
     done = login("claude", f"{key}\n")
     assert done.exit_code == 0 and key not in done.output
-    assert (data / "claude-home" / CLAUDE.account).read_text() == key
+    assert (data / "claude-home" / ".kband-key").read_text() == key
     assert login("claude", "corta\n").exit_code == 1
-    assert login("otro").exit_code == 1
-    monkeypatch.setattr(chat_agents, "codex_login", lambda folder, home: 0)
+    assert login("otro").exit_code == login("agy").exit_code == 1
+    monkeypatch.setattr(chat_installed, "codex_login", lambda folder, home: 0)
     assert login("codex").exit_code == 0
-    monkeypatch.setattr(chat_agents, "codex_login", lambda folder, home: 1)
+    monkeypatch.setattr(chat_installed, "codex_login", lambda folder, home: 1)
     assert login("codex").exit_code == 1
 
     # And what the service offers with them.
@@ -564,6 +438,6 @@ def test_the_commands(tmp_path, monkeypatch):
         "codex": False,
         "claude": True,
     }
-    assert offered["claude"].options == {"mode": "default", "model": "sonnet"}
+    assert offered["claude"].options == {"model": "sonnet"}
     for wrong in ("claude", "otro=x"):
         assert CliRunner().invoke(cli, [*serve, "--model", wrong]).exit_code == 1

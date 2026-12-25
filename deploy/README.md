@@ -65,29 +65,27 @@ sudo bash /opt/kband-chat/chat.sh on
 - `on` reinicia la web de kband unos segundos, no el worker. Si no arranca con el chat, o si el guion se corta, lo deshace. `off` lo oculta y lo para. Los dos usan el cerrojo de la entrega automática: esperan a la que esté en curso y ninguna empieza mientras tanto.
 - `remove` retira el servicio y conserva la cuenta y los datos de `/var/lib/kband-chat`, con los hilos. `remove --with-threads` los borra también. En los dos casos queda lo copiado en `/opt/kband-chat`.
 
-### Agentes de pago del chat (opcional)
+### Codex, Claude y Antigravity en el chat (opcional)
 
-Codex y Claude no se instalan solos ni contestan hasta que se cumplen las tres cosas. Cada mensaje gasta una llamada del presupuesto mensual de kband.
+Usan la cuenta y la cuota de quien los conecta. No contestan hasta que se cumplen las tres cosas.
 
-1. **El paquete**, en `/opt/kband-chat/agents/codex` o `/opt/kband-chat/agents/claude`, propiedad de root. Ocupa unos 430 MB. Se prepara en otro equipo para la arquitectura del servidor y se copia entero, con un ejecutable `node` 22 o posterior de esa arquitectura dentro de la carpeta si el servidor no lo tiene:
+1. **El programa oficial**, sin modificar y para la arquitectura del servidor, propiedad de root. El chat ofrece los que encuentra al arrancar (`sudo systemctl restart kband-chat`):
+
+| Agente | Qué copiar en `/opt/kband-chat/agents/` | Ocupa |
+|---|---|---|
+| Claude | `claude/claude`, el ejecutable del paquete npm `@anthropic-ai/claude-code-linux-arm64` | 350 MB |
+| Antigravity | `agy/agy`, el ejecutable de su instalador | 160 MB |
+| Codex | `codex/`, con lo que deja la orden de abajo y un ejecutable `node` 22 o posterior dentro si el servidor no lo tiene | 435 MB |
 
 ```bash
 npm install --prefix codex --ignore-scripts --cpu=arm64 --os=linux --libc=glibc @agentclientprotocol/codex-acp@2.18.0
 ```
 
-```bash
-npm install --prefix claude --ignore-scripts --cpu=arm64 --os=linux --libc=glibc @agentclientprotocol/claude-agent-acp@0.119.2
-```
-
-2. **La cuenta.** Codex enseña una dirección y un código para entrar desde el móvil. Claude pide una clave de API de Claude Console, no la suscripción: es lo que piden [sus condiciones](https://code.claude.com/docs/en/legal-and-compliance) para una aplicación propia. Reinicia el chat y corta la respuesta en curso:
-
-```bash
-sudo bash /opt/kband-chat/chat.sh login codex
-```
+2. **La cuenta**, una sola vez y desde el móvil: Chat → Hilo nuevo → Tus agentes. kband enseña la página del proveedor; no ve ni guarda la contraseña. Sin navegador, `sudo bash /opt/kband-chat/chat.sh login codex`, o `login claude` para usar una clave de API en vez de la suscripción. Es una cuenta aparte de la que use la fábrica.
 
 3. **El presupuesto**: `budget.chat_calls` en la configuración global de kband, con cuántas llamadas del mes son para el chat. Vale 0 si no se pone. El primer mensaje del mes lo fija; para ampliarlo después: `factory budget-grant chat-AAAA-MM --extra N --decision <motivo> --db <factory.db>`.
 
-La cuenta queda en los datos del chat, donde el propio agente puede leerla. Para quitarla, borrar `/var/lib/kband-chat/data/codex-home` o `claude-home` y revocarla en el proveedor.
+La cuenta queda en los datos del chat, en la carpeta de su agente (`/var/lib/kband-chat/data/<agente>-home`), que solo ve ese agente. Se quita desde el mismo sitio, con «Desconectar». Los proveedores permiten el uso propio y corriente de su programa ([Claude](https://code.claude.com/docs/en/legal-and-compliance), [Antigravity](https://antigravity.google/terms)): no se debe compartir una cuenta ni ofrecer este acceso a otras personas.
 
 ### Repositorios del chat
 

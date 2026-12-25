@@ -85,6 +85,22 @@ export interface ChatPage {
   rev: number;
 }
 
+/** An agent of the person and, while it is being connected, how that goes. */
+export interface ChatAccount {
+  name: string;
+  label: string;
+  connected: boolean;
+  attempt: {
+    state: "starting" | "waiting" | "checking" | "done" | "failed";
+    url: string;
+    /** What to type in the page, when `asks` is false. */
+    code: string;
+    detail: string;
+    /** It waits for a code from the page. */
+    asks: boolean;
+  } | null;
+}
+
 export interface ChatMeta {
   /** `images`: it can be shown images. `billed`: it costs money. An older service says neither. */
   agents: { name: string; label: string; images?: boolean; billed?: boolean }[];

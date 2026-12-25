@@ -1,0 +1,205 @@
+"""The program of Claude, unmodified, behind the protocol of the other agents of the chat (ACP).
+
+    python claude_acp.py <folder of its conversations> <its command, in JSON>
+
+It runs outside of the jail and only with the standard library. Each message starts the program
+once, inside of the jail, with the conversation it goes on: nothing stays in memory in between.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+READ_ONLY = (
+    "-p",
+    *("--input-format", "stream-json", "--output-format", "stream-json"),
+    *("--verbose", "--include-partial-messages"),
+    # Nothing of the repository configures it, and there is no tool to run or to write anything.
+    *("--restricted", "--strict-mcp-config", "--disable-slash-commands"),
+    *("--tools", "Read,Grep,Glob", "--permission-prompts", "none"),
+    # The person may have connected another account since the conversation began.
+    "--allow-account-switch",
+)
+_KINDS = {"Read": "read", "Grep": "search", "Glob": "search"}
+_NO_ACCOUNT = ("authentication", "/login", "api key", "oauth token", "401")
+
+
+class Bridge:
+    def __init__(self, talks: Path, command: list[str]) -> None:
+        self._talks, self._command = talks, command
+        self._models: dict[str, str] = {}
+        self._running: subprocess.Popen[bytes] | None = None
+        self._cancelled = False
+        self._lock = threading.Lock()
+
+    # -- the protocol ----------------------------------------------------------------------------
+
+    def serve(self) -> None:
+        for line in sys.stdin.buffer:
+            frame = json.loads(line)
+            method, params = frame.get("method"), frame.get("params") or {}
+            if method == "session/cancel":
+                self._cancel()
+            elif method == "session/prompt":
+                # Apart, to hear that it has to stop.
+                threading.Thread(target=self._try, args=(frame["id"], params)).start()
+            elif "id" in frame:
+                self._answer(frame["id"], str(method), params)
+        self._cancel()
+
+    def _answer(self, request: Any, method: str, params: dict[str, Any]) -> None:
+        session = params.get("sessionId", "")
+        if method == "initialize":
+            can = {"promptCapabilities": {"image": True}, "sessionCapabilities": {"resume": {}}}
+            return self._say(id=request, result={"protocolVersion": 1, "agentCapabilities": can})
+        if method == "session/new":
+            session = str(uuid.uuid4())
+            self._models[session] = ""
+            return self._say(id=request, result={"sessionId": session})
+        if method == "session/resume" and self._talk(session).is_file():
+            self._models[session] = ""
+            return self._say(id=request, result={})
+        if method == "session/set_config_option" and params.get("configId") == "model":
+            self._models[session] = str(params["value"])
+            return self._say(id=request, result={})
+        return self._fail(request, f"{method} is not possible")
+
+    def _say(self, **frame: Any) -> None:
+        with self._lock:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", **frame}) + "\n")
+            sys.stdout.flush()
+
+    def _fail(self, request: Any, message: str) -> None:
+        self._say(id=request, error={"code": -32000, "message": message})
+
+    def _update(self, session: str, update: str, **data: Any) -> None:
+        said = {"sessionUpdate": update, **data}
+        self._say(method="session/update", params={"sessionId": session, "update": said})
+
+    def _talk(self, session: str) -> Path:
+        return self._talks / f"{session}.jsonl"
+
+    # -- a message -------------------------------------------------------------------------------
+
+    def _cancel(self) -> None:
+        self._cancelled = True
+        if self._running:
+            self._running.terminate()
+
+    def _try(self, request: Any, params: dict[str, Any]) -> None:
+        try:
+            self._prompt(request, params)
+        except Exception as exc:  # Without an answer kband would wait for minutes.
+            self._fail(request, f"Claude could not be asked ({type(exc).__name__})")
+            raise
+
+    def _prompt(self, request: Any, params: dict[str, Any]) -> None:
+        self._cancelled = False
+        session = params["sessionId"]
+        goes_on = "--resume" if self._talk(session).is_file() else "--session-id"
+        model = self._models.get(session)
+        argv = [*self._command, goes_on, session, *(["--model", model] if model else [])]
+        message = {"role": "user", "content": [_block(part) for part in params["prompt"]]}
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as running:
+            self._running = running
+            if self._cancelled:  # Told to stop just before there was anything to stop.
+                running.terminate()
+            assert running.stdin and running.stdout
+            try:
+                sent = json.dumps({"type": "user", "message": message})
+                running.stdin.write(sent.encode() + b"\n")
+                running.stdin.close()
+            except OSError:
+                pass  # It ended already: what it said tells why.
+            result = self._listen(session, running)
+        self._running = None
+        if self._cancelled:
+            return self._say(id=request, result={"stopReason": "cancelled"})
+        if result is None:
+            return self._fail(request, f"Claude ended with code {running.returncode}")
+        if result.get("is_error"):
+            return self._fail(request, _why(result))
+        reason = {"max_tokens": "max_tokens", "refusal": "refusal"}.get(result.get("stop_reason"))
+        usage = {"totalTokens": _tokens(result.get("usage") or {})}
+        return self._say(id=request, result={"stopReason": reason or "end_turn", "usage": usage})
+
+    def _listen(self, session: str, running: subprocess.Popen[bytes]) -> dict[str, Any] | None:
+        """Tell what it does as it happens. How it ended, or None if it did not say."""
+        result, message, used = None, "", 0
+        assert running.stdout
+        for line in running.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            kind = event.get("type")
+            if kind == "result":
+                result = event
+                sizes = [m.get("contextWindow") for m in (event.get("modelUsage") or {}).values()]
+                if used and sizes and not event.get("is_error"):
+                    self._update(session, "usage_update", used=used, size=max(filter(None, sizes)))
+            elif kind == "stream_event":
+                event = event["event"]
+                if event["type"] == "message_start":
+                    message = event["message"].get("id", "")
+                    used = _tokens(event["message"].get("usage") or {}) or used
+                elif event["type"] == "content_block_delta":
+                    self._delta(session, message, event["delta"])
+            elif kind in ("assistant", "user"):
+                content = event["message"].get("content")
+                for part in content if isinstance(content, list) else ():
+                    self._tool(session, part)
+        return result
+
+    def _delta(self, session: str, message: str, delta: dict[str, Any]) -> None:
+        for field, kind in (("text", "agent_message_chunk"), ("thinking", "agent_thought_chunk")):
+            if delta.get(field):
+                text = {"type": "text", "text": delta[field]}
+                self._update(session, kind, messageId=message, content=text)
+
+    def _tool(self, session: str, part: dict[str, Any]) -> None:
+        if part.get("type") == "tool_use":
+            given = part.get("input") or {}
+            where = given.get("file_path") or given.get("path")
+            what = given.get("pattern") or where or ""
+            self._update(
+                session,
+                "tool_call",
+                toolCallId=part["id"],
+                title=f"{part['name']} {what}".strip(),
+                kind=_KINDS.get(part["name"], "other"),
+                status="in_progress",
+                locations=[{"path": where}] if where else [],
+            )
+        elif part.get("type") == "tool_result":
+            status = "failed" if part.get("is_error") else "completed"
+            self._update(session, "tool_call_update", toolCallId=part["tool_use_id"], status=status)
+
+
+def _block(part: dict[str, Any]) -> dict[str, Any]:
+    if part["type"] != "image":
+        return {"type": "text", "text": part["text"]}
+    source = {"type": "base64", "media_type": part["mimeType"], "data": part["data"]}
+    return {"type": "image", "source": source}
+
+
+def _tokens(usage: dict[str, Any]) -> int:
+    names = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    return sum(usage.get(name) or 0 for name in (*names, "output_tokens"))
+
+
+def _why(result: dict[str, Any]) -> str:
+    said = str(result.get("result") or "; ".join(map(str, result.get("errors") or [])))
+    if any(mark in said.lower() for mark in _NO_ACCOUNT):
+        return "Authentication required"
+    return said or "Claude did not say why it stopped"
+
+
+if __name__ == "__main__":
+    Bridge(Path(sys.argv[1]), json.loads(sys.argv[2])).serve()

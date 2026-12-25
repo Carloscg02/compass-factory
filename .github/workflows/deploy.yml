@@ -28,6 +28,8 @@ jobs:
           git config --global init.defaultBranch master
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
+          # The tests of the installer of the chat open a jail inside of another.
+          sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
           python -m pytest -q
 
       - uses: actions/setup-node@v4

@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ApiError, request } from "@/api/client";
 import type {
   Card,
+  ChatAccount,
   ChatBudget,
   ChatItem,
   ChatMeta,
@@ -52,6 +53,10 @@ export const chatApi = {
   cancel: (id: string) => post<unknown>(`${thread(id)}/cancel`, {}),
   device: (endpoint: string, wanted: { enabled: boolean; test?: boolean }) =>
     post<void>("/chat/devices", { endpoint, contact: window.location.origin, ...wanted }),
+  connect: (name: string) => post<ChatAccount[]>(`/chat/accounts/${name}/login`, {}),
+  connectCode: (name: string, code: string) => post<ChatAccount[]>(`/chat/accounts/${name}/code`, { code }),
+  connectStop: (name: string) => post<ChatAccount[]>(`/chat/accounts/${name}/stop`, {}),
+  disconnect: (name: string) => request<ChatAccount[]>(`/chat/accounts/${name}`, { method: "DELETE" }),
   eventsUrl: (id: string) => `/api${thread(id)}/events`,
 };
 
@@ -59,6 +64,7 @@ export const chatKeys = {
   status: ["chat", "status"] as const,
   meta: ["chat", "meta"] as const,
   budget: ["chat", "budget"] as const,
+  accounts: ["chat", "accounts"] as const,
   threads: ["chat", "threads"] as const,
   notices: (key: string) => ["chat", "notices", key] as const,
   search: (text: string) => ["chat", "threads", "search", text] as const,
@@ -81,6 +87,18 @@ export function useChatMeta() {
     queryKey: chatKeys.meta,
     queryFn: () => request<ChatMeta>("/chat/meta"),
     staleTime: 60_000,
+  });
+}
+
+/** The agents that can be connected. An older service has none, and that is not worth telling. */
+export function useChatAccounts(watching: boolean) {
+  return useQuery({
+    queryKey: chatKeys.accounts,
+    queryFn: () => request<ChatAccount[]>("/chat/accounts"),
+    retry: false,
+    refetchOnWindowFocus: "always",
+    refetchInterval: ({ state }) =>
+      watching && state.data?.some(({ attempt }) => attempt && !["done", "failed"].includes(attempt.state)) ? 1500 : false,
   });
 }
 

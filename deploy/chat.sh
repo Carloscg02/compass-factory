@@ -3,13 +3,13 @@
 #
 #   chat.sh check                                    look only, change nothing
 #   chat.sh install <git-url> <commit> alias=url...  or a newer commit, with the chat on or off
-#   chat.sh login codex|claude                       give a paid agent its account
+#   chat.sh login codex|claude                       give an agent its account without the browser
 #   chat.sh on | off                                 show or hide the chat in kband
 #   chat.sh remove [--with-threads]                  the conversations stay unless told otherwise
 #
 # It runs from /opt/kband-chat, owned by root, next to the three kband-chat units, bin/uv and
-# bin/opencode (and opencode-config, when the server has no npm; and agents/, for the paid ones). It never touches the worker, the
-# task database, the proxy or the firewall.
+# bin/opencode (and opencode-config, when the server has no npm; and agents/, for those that use the
+# account of the person). It never touches the worker, the task database, the proxy or the firewall.
 #
 # The account of the chat is not trusted: root never writes inside its folders, runs anything it
 # could have changed, nor installs a unit from what it downloaded.
@@ -176,11 +176,11 @@ login() {
   local agent=${1:-} key=""
   [[ $agent =~ ^(codex|claude)$ ]] || die "uso: chat.sh login codex|claude"
   [ -L $BASE/current ] || die "el chat no está instalado"
-  [ -d "$BASE/agents/$agent/node_modules" ] || die "falta $BASE/agents/$agent (ver README.md)"
+  [ -e "$BASE/agents/$agent/claude" ] || [ -d "$BASE/agents/$agent/node_modules" ] || die "falta $BASE/agents/$agent (ver README.md)"
   alone
   if [ "$agent" = claude ]; then
     # Never as an argument: everybody in the server can read those.
-    read -rsp "Clave de API de Claude Console (no se ve al pegarla): " key; echo
+    read -rsp "Clave de API de Claude Console (no se ve al pegarla; la suscripción se conecta desde el chat): " key; echo
   fi
   INPUT=<(printf '%s\n' "$key") as_chat "$(readlink -f $BASE/current)/venv/bin/factory" chat-login "$agent" \
     --data-dir $DATA/data --agents-dir $BASE/agents || die "«$agent» sigue sin cuenta"

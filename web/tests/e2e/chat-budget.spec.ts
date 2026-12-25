@@ -10,19 +10,19 @@ test.describe("An agent that costs money, against the real servers", () => {
       const shot = (name: string) => page.screenshot({ path: `test-results/budget-${name}-${theme}-${info.project.name}.png` });
       await page.addInitScript((value) => localStorage.setItem("kband.theme", value), theme);
       await page.goto(`${stack.url}/chat/nuevo`);
-      await page.getByRole("combobox", { name: "Agente" }).selectOption({ label: "Codex · de pago" });
-      await expect(page.getByText("Agente de pago: quedan 2 mensajes este mes.")).toBeVisible();
+      await page.getByRole("combobox", { name: "Agente" }).selectOption({ label: "Codex · tu cuenta" });
+      await expect(page.getByText("Usa tu cuenta: quedan 2 mensajes este mes.")).toBeVisible();
       await expectHealthyView(page, `budget-new-${theme}`, guard);
       await shot("new");
 
       await send(page, "hola");
       await page.waitForURL(/\/chat\/[0-9a-f]{32}$/);
       await expect(page.getByText(/^Listo/)).toBeVisible();
-      await expect(page.getByText("Agente de pago: queda 1 mensaje este mes.")).toBeVisible();
+      await expect(page.getByText("Usa tu cuenta: queda 1 mensaje este mes.")).toBeVisible();
       await shot("left");
       await send(page, "otra");
       await expect(page.getByText(/^Listo/)).toHaveCount(2);
-      await expect(page.getByText(/ya ha usado sus llamadas de pago de este mes/)).toBeVisible();
+      await expect(page.getByText(/ya ha usado las llamadas de este mes/)).toBeVisible();
       await page.getByRole("textbox", { name: "Mensaje" }).fill("y otra");
       await expect(page.getByRole("button", { name: "Enviar", exact: true })).toBeDisabled();
       await expect(page.getByRole("button", { name: "Crear ficha" })).toBeDisabled();
@@ -35,7 +35,7 @@ test.describe("An agent that costs money, against the real servers", () => {
       await send(page, "hola");
       await page.waitForURL(/\/chat\/[0-9a-f]{32}$/);
       await expect(page.getByText(/^Listo/)).toBeVisible();
-      await expect(page.getByText(/de pago/)).toHaveCount(0);
+      await expect(page.getByText(/Usa tu cuenta/)).toHaveCount(0);
     });
   }
 });

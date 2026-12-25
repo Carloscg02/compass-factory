@@ -167,7 +167,7 @@ def test_opencode_is_asked_to_forget_a_session_in_the_same_jail(tmp_path, ending
 
 @needs_bwrap
 def test_an_opencode_that_does_not_end_is_not_waited_for(tmp_path, monkeypatch):
-    monkeypatch.setattr(chat_agents, "_FORGET_TIMEOUT", 0.5)
+    monkeypatch.setattr(chat_agents, "FORGET_TIMEOUT", 0.5)
     binary = tmp_path / "agente"
     binary.write_text("#!/bin/sh\nsleep 30\n")
     binary.chmod(0o755)

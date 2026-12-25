@@ -63,17 +63,17 @@ describe("agents that cost money", () => {
     open("/chat/nuevo", { remaining: 3, reason: null });
     await write();
     expect(asked).toBe(0);
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Agente" }), "Codex · de pago");
-    expect(await screen.findByText("Agente de pago: quedan 3 mensajes este mes.")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Agente" }), "Codex · tu cuenta");
+    expect(await screen.findByText("Usa tu cuenta: quedan 3 mensajes este mes.")).toBeInTheDocument();
     expect(sendButton()).toBeEnabled();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Agente" }), "opencode");
-    expect(screen.queryByText(/Agente de pago/)).toBeNull();
+    expect(screen.queryByText(/Usa tu cuenta/)).toBeNull();
   });
 
   it("does not send, nor offer questions, when nothing is left", async () => {
     open("/chat/nuevo", { remaining: 0, reason: "El chat ya ha usado sus llamadas." });
     await write();
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Agente" }), "Codex · de pago");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Agente" }), "Codex · tu cuenta");
     expect(await screen.findByText("El chat ya ha usado sus llamadas.")).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
     expect(screen.getByRole("button", { name: "¿Cómo va todo?" })).toBeDisabled();

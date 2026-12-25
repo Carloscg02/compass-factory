@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from compass_factory.adapters.acp_process import AcpProcess
+from compass_factory.adapters.chat_login import Account, Logins
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.adapters.web_push import WebPush, known_service
 from compass_factory.core.chat import (
@@ -109,6 +110,11 @@ class _Name(BaseModel):
     title: str = Field(max_length=80)
 
 
+class _Code(BaseModel):
+    # One line: it goes to the input of a program.
+    code: str = Field(pattern=r"^[\x21-\x7e]{4,2000}$")
+
+
 class _Woken(BaseModel):
     endpoint: str = Field(max_length=2_000)
 
@@ -139,6 +145,20 @@ async def _thread_of(thread_id: str, engine: _Engine) -> Row:
     return thread
 
 
+async def _installed(name: str, request: Request) -> str:
+    if name not in request.app.state.logins.accounts:
+        raise HTTPException(404, "Este agente no está instalado.")
+    return name
+
+
+async def _release(engine: ChatEngine, agent: str) -> None:
+    try:
+        await engine.release_agent(agent)
+    except Busy as exc:
+        raise HTTPException(409, "Este agente está respondiendo. Detenlo antes.") from exc
+
+
+_Installed = Annotated[str, Depends(_installed)]
 _Revision = Annotated[int, Query(ge=0, le=MAX_NUMBER)]
 _Thread = Annotated[Row, Depends(_thread_of)]
 _ItemId = Annotated[str, PathParam(pattern=ITEM_ID)]
@@ -170,12 +190,18 @@ def build_chat_engine(
 
 
 def create_chat_app(
-    build: Callable[[], ChatEngine], token: str, push_key: Path | None = None
+    build: Callable[[], ChatEngine],
+    token: str,
+    push_key: Path | None = None,
+    accounts: dict[str, Account] | None = None,
 ) -> FastAPI:
     """Build the service. ``build`` runs inside the server loop, where SQLite is used.
 
     ``push_key`` is the file with the key that signs the notices; without it there are none.
+    ``accounts`` are those that can be connected from the browser.
     """
+    logins = Logins(accounts or {})
+
     if len(token) < MIN_TOKEN:
         raise ValueError(f"the chat token needs at least {MIN_TOKEN} characters")
     expected = f"Bearer {token}".encode()
@@ -192,10 +218,12 @@ def create_chat_app(
             except (OSError, subprocess.SubprocessError):
                 log.exception("this system cannot sign notices; the chat works without them")
         yield
+        await logins.stop()
         await engine.stop()
         engine.store.close()
 
     app = FastAPI(title="kband chat", lifespan=lifespan, docs_url=None, openapi_url=None)
+    app.state.logins = logins
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError) -> Response:
@@ -230,6 +258,34 @@ def create_chat_app(
             "now": time.time(),
             "push_key": app.state.push.public_key if app.state.push else None,
         }
+
+    @app.get("/api/accounts")
+    async def list_accounts() -> list[Row]:
+        return logins.shown()
+
+    @app.post("/api/accounts/{name}/login")
+    async def login(name: _Installed, engine: _Engine) -> list[Row]:
+        # What is running has the account of before, and could write it again.
+        await _release(engine, name)
+        await logins.start(name)
+        return logins.shown()
+
+    @app.post("/api/accounts/{name}/code")
+    async def login_code(name: _Installed, body: _Code) -> list[Row]:
+        if not logins.answer(name, body.code):
+            raise HTTPException(409, "Este intento ya ha terminado. Empieza otra vez.")
+        return logins.shown()
+
+    @app.post("/api/accounts/{name}/stop")
+    async def login_stop(name: _Installed) -> list[Row]:
+        await logins.stop()
+        return logins.shown()
+
+    @app.delete("/api/accounts/{name}")
+    async def disconnect(name: _Installed, engine: _Engine) -> list[Row]:
+        await _release(engine, name)
+        await logins.disconnect(name)
+        return logins.shown()
 
     @app.post("/api/devices", status_code=204)
     async def device(body: _Device) -> None:
@@ -433,7 +489,7 @@ def _with_charge(item: Row) -> Row:
 
 
 def _unpaid() -> HTTPException:
-    return HTTPException(402, "Este agente es de pago y kband no ha reservado la llamada.")
+    return HTTPException(402, "Este agente gasta tu cuota y kband no ha reservado la llamada.")
 
 
 def _lost_image() -> HTTPException:

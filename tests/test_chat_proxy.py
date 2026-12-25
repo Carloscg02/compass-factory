@@ -42,6 +42,9 @@ def test_without_a_session_nothing_passes(kband, chat):
             ("GET", "threads"),
             ("POST", "threads"),
             ("GET", "threads/" + "a" * 32 + "/events"),
+            ("GET", "accounts"),
+            ("POST", "accounts/claude/login"),
+            ("DELETE", "accounts/claude"),
         ]:
             assert httpx.request(method, f"{url}/api/chat/{path}").status_code == 401
             # The internal token is not a way into kband either.
@@ -95,6 +98,22 @@ def test_only_known_routes_and_json_are_relayed(kband, chat):
         big = {**first_message("hola"), "text": "a" * 300_000}
         assert http.post("/api/chat/threads", json=big).status_code == 422
         assert http.post(f"/api/chat/threads/{tid}/cancel", json=big).status_code == 413
+
+
+def test_the_accounts_go_through_kband(kband, chat):
+    app, _ = kband(chat)
+    with serve(app) as url, session(url) as http:
+        assert http.get("/api/chat/accounts").json() == []
+        for order in ("login", "code", "stop"):
+            path = f"/api/chat/accounts/claude/{order}"
+            answer = http.post(path, json={"code": "abcd"})
+            # The service answers, not kband: there is none installed here.
+            assert answer.json()["detail"] == "Este agente no está instalado."
+            assert http.post(path, content="{}").status_code == 415
+        answer = http.delete("/api/chat/accounts/claude")
+        assert answer.json()["detail"] == "Este agente no está instalado."
+        for path in ("accounts/claude/otra", "accounts/a/b/login", "accounts/A1/login"):
+            assert http.post(f"/api/chat/{path}", json={}).status_code == 404
 
 
 def test_closing_the_page_frees_the_stream(kband, tmp_path):

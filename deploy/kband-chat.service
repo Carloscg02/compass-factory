@@ -14,7 +14,7 @@ User=kbandchat
 EnvironmentFile=/etc/kband-chat.env
 Environment=PATH=/opt/kband-chat/bin:/usr/local/bin:/usr/bin:/bin
 Environment=HOME=/var/lib/kband-chat
-# Los agentes de pago que se hayan copiado. Propiedad de root.
+# Los programas de los proveedores que se hayan copiado. Propiedad de root.
 Environment=COMPASS_CHAT_AGENTS=/opt/kband-chat/agents
 ExecStart=/opt/kband-chat/current/venv/bin/factory chat-serve $CHAT_REPOS \
   --data-dir /var/lib/kband-chat/data
