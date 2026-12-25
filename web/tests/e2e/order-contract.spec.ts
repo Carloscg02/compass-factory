@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import adr from "../fixtures/api/task-adr.json" with { type: "json" };
 import completed from "../fixtures/api/task-completed.json" with { type: "json" };
 import { attachConsoleGuard, captureMobileEvidence, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
@@ -41,10 +42,41 @@ test("launching explains what is missing and which decision will stop the task",
 
 test("a complete contract says so in one line", async ({ page }) => {
   const guard = attachConsoleGuard(page);
-  const contract = await openLaunch(page, { confirmed: true, gaps: [], open_decisions: [] });
+  const contract = await openLaunch(page, {
+    confirmed: true, gaps: [], open_decisions: [], surfaces: ["src/export/", "tests/test_export.py"],
+  });
+  await expect(contract.getByText("src/export/, tests/test_export.py")).toBeVisible();
   await expect(contract.getByText("Contrato completo")).toBeVisible();
   await expect(contract.getByRole("listitem")).toHaveCount(0);
   await expectHealthyView(page, "order-contract-complete", guard);
+});
+
+test("an open decision is answered in words before the build", async ({ page }) => {
+  const id = adr.task.task_id;
+  const pending = {
+    summary: "Falta decidir antes de implementar:\n- ¿Se guarda el historial?",
+    affected_adrs: [], options: [], raw_block: "",
+  };
+  const controller = await mockApi(page, {
+    [`GET /api/tasks/${id}`]: {
+      body: { ...adr, task: { ...adr.task, pending_decision: pending }, pending_decision: pending },
+    },
+    [`POST /api/tasks/${id}/approve`]: { body: adr },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto(`/tasks/${id}/thread`);
+  const block = page.getByRole("article", { name: /^Decisión pendiente/ });
+  const send = block.getByRole("button", { name: "Responder" });
+  await expect(send).toBeDisabled();
+  await block.getByLabel("Tu respuesta").fill("Sin historial");
+  await captureMobileEvidence(page, "open-decision");
+  await expectHealthyView(page, "open-decision", guard);
+  await send.click();
+  await expect
+    .poll(
+      () => controller.requests.find((r) => r.pathname === `/api/tasks/${id}/approve`)?.bodyJson,
+    )
+    .toEqual({ note: "Sin historial" });
 });
 
 test("a task shows how its item changed after launch", async ({ page }) => {

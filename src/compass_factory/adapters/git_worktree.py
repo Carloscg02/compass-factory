@@ -286,10 +286,11 @@ def inspect_worktree_diff(
     untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
     for rel_path in untracked:
         target = resolved_wt / rel_path
-        if not target.is_file():
+        if not (target.is_file() or target.is_symlink()):
             continue
         changed.add(rel_path)
-        data = target.read_bytes()
+        # Git stores where a link points, not the content behind it.
+        data = os.readlink(target).encode() if target.is_symlink() else target.read_bytes()
         if b"\x00" not in data and data:
             added_lines += len(data.splitlines())
 
@@ -385,9 +386,9 @@ def inspect_worktree_diff_details(
     untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
     for rel_path in untracked:
         target = resolved_wt / rel_path
-        if not target.is_file():
+        if not (target.is_file() or target.is_symlink()):
             continue
-        data = target.read_bytes()
+        data = os.readlink(target).encode() if target.is_symlink() else target.read_bytes()
         if b"\x00" in data:
             add_count = 0
             added_content = ()

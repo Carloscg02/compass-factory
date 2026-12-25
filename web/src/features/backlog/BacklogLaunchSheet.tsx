@@ -47,6 +47,14 @@ function ContractSummary({ contract }: { contract: OrderContract }) {
           </ul>
         </>
       )}
+      {contract.surfaces && contract.surfaces.length > 0 && (
+        <p>
+          Podrá cambiar:{" "}
+          <span className="font-mono wrap-anywhere text-text-primary">
+            {contract.surfaces.join(", ")}
+          </span>
+        </p>
+      )}
       {contract.open_decisions.length > 0 && (
         <>
           <p>Se detendrá antes de implementar para que decidas:</p>

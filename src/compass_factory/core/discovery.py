@@ -135,7 +135,7 @@ def build_discovery_prompt(
             "- Criterio (CA-1): <...> (vehicle and essential flag as defined below)\n"
             "**Decisiones:** <choices the user made>\n"
             "**Por decidir:** <product choices still open, or ninguna>\n"
-            "**Superficies permitidas:** <paths the user agreed can change>\n"
+            "**Superficies permitidas:** <only a list of `paths` the user agreed can change>\n"
             "---END_DISCOVERY_BRIEF---\n"
             "The labelled lines become the frozen contract of the task. Write only what the user "
             "has agreed and ask for what is missing. Keep the wording of criteria already present "

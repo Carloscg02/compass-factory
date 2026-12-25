@@ -35,6 +35,7 @@ def test_api_previews_the_contract_only_while_it_can_be_launched(lab):
     url = f"/api/backlog/{item.item_id}"
     assert client.get(url).json()["contract"] == {
         "confirmed": True, "gaps": [], "open_decisions": [],
+        "surfaces": ["app.py", "src/", "tests/", "feature.py", "feature.txt", "test_feature.py"],
     }
     backlog.update_item(item.item_id, details_md="**Por decidir:** el formato")
     shown = client.get(url).json()["contract"]

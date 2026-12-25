@@ -780,6 +780,8 @@ class BacklogService:
         resolved_proposals = tuple(proposals) if proposals is not None else session.latest_split
         if not resolved_proposals:
             raise ValueError("No split proposals available to apply.")
+        if any(not proposal.title.strip() for proposal in resolved_proposals):
+            raise ValueError("Cada parte de la división necesita un título.")
 
         target_phase_id = phase_item_id or session.backlog_item_id
         if not target_phase_id:
@@ -803,8 +805,8 @@ class BacklogService:
             )
             if missing:
                 raise ValueError(
-                    "La división deja sin cubrir criterios esenciales de la ficha: "
-                    + ", ".join(missing)
+                    "La división deja sin cubrir criterios de la ficha, o no se pueden comprobar "
+                    "porque están mal escritos: " + ", ".join(missing)
                 )
         if phase.repo_alias != session.repo_alias:
             raise ValueError(

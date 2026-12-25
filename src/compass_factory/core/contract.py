@@ -58,9 +58,17 @@ _PLAIN = re.compile(r"^\s*(?:[-*]\s+)?([^:*`]{2,40}):\s*(.*)$")
 _CRITERION = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:criterio|criterion)\s*\(", re.IGNORECASE)
 _MIDLINE = re.compile(r"(?<=\S)[ \t]+(?=\*\*([^*\n]+?):?\*\*)")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
-_FENCE = re.compile(r"^[ \t]*```.*?^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+_FENCE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
+_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+_QUOTE = re.compile(r"^[ \t]*>.*$", re.MULTILINE)
+_OTHER_LABEL = re.compile(r"^\s*\*\*[^*]+?(?::\*\*|\*\*\s*:)")
+_ONLY_PATHS = re.compile(r"(?:[\s,;.]|\b(?:y|e|and)\b)*")
 _KEY = re.compile(r"(?:<!--\s*key:\s*|^Source Key:\s*)([a-z0-9][a-z0-9._-]*)", re.I | re.M)
-_EMPTY = re.compile(r"^(?:ning[uú]n[ao]?s?|nada|none|n/?a|no aplica|-)\.?$", re.IGNORECASE)
+_EMPTY = re.compile(
+    r"^\(?(?:ning[uú]n[ao]?s?|nada|none|no|n/?a|no aplica|no hay|-)"
+    r"(?:\s+(?:por ahora|de momento|pendientes?))?\.?\)?\.?$",
+    re.IGNORECASE,
+)
 _PROCESS = ("specs/", "odd/", "docs/brain/")
 _PROCESS_PROTECTED = ("docs/brain/architecture.md", "docs/brain/decisions/")
 
@@ -109,27 +117,40 @@ def _label(text: str) -> str | None:
 
 
 def _sections(text: str) -> dict[str, list[str]]:
-    """Read labelled sections written as headings, bold labels or `Label: value` lines."""
-    plain = _FENCE.sub("", text)
+    """Read labelled sections written as headings, bold labels or `Label: value` lines.
+
+    Loose text never joins a labelled section, because a mention would become an agreement.
+    """
+    plain = _QUOTE.sub("", _FENCE.sub("", _COMMENT.sub("", text)))
     plain = _MIDLINE.sub(lambda m: m[0] if _label(m[1]) is None else "\n", plain)
     found: dict[str, list[str]] = {}
-    current = ""
+    current, titled, inline, gap = "", False, False, False
     for line in plain.splitlines():
+        if not line.strip():
+            gap = True
+            continue
         value = line
         heading = _HEADING.match(line)
         if heading:
-            current, value = _label(heading[1]) or "", ""
+            current, value, titled = _label(heading[1]) or "", "", True
         elif _CRITERION.match(line):
             current = ""
         else:
             match = _BOLD.match(line) or _PLAIN.match(line)
             name = _label(match[1]) if match else None
             if name is not None:
-                current, value = name, match[2]
+                current, value, titled = name, match[2], False
+                inline = bool(value.strip())
+            elif not titled and (
+                _OTHER_LABEL.match(line)
+                or (gap and (inline or (found.get(current) and not _BULLET.match(line))))
+            ):
+                current = ""
+        gap = False
         if current:
             found.setdefault(current, [])
             entry = _BULLET.sub("", value).strip()
-            if entry and not entry.startswith("<!--"):
+            if entry:
                 found[current].append(entry)
     return found
 
@@ -139,10 +160,14 @@ def _entries(values: Sequence[str]) -> tuple[str, ...]:
 
 
 def _surfaces(values: Sequence[str]) -> tuple[tuple[str, ...], list[str]]:
-    """Accept only concrete relative paths. A wildcard would grant everything by accident."""
+    """Accept only lists of concrete relative paths. Any other wording may be forbidding them."""
     paths, rejected = [], []
     for value in _entries(values):
-        named = re.findall(r"`([^`]+)`", value) or re.split(r"\s*,\s*", value.rstrip("."))
+        named = re.findall(r"`([^`]+)`", value)
+        if named and not _ONLY_PATHS.fullmatch(re.sub(r"`[^`]+`", "", value)):
+            rejected.append(value)
+            continue
+        named = named or re.split(r"\s*,\s*", value.rstrip("."))
         for raw in filter(None, named):
             path = re.sub(r"/\*{1,2}$", "/", raw.strip().replace("\\", "/").removeprefix("./"))
             parts = PurePosixPath(path).parts
@@ -154,8 +179,13 @@ def _surfaces(values: Sequence[str]) -> tuple[tuple[str, ...], list[str]]:
 
 
 def _merge(agreed: str, refined: str) -> dict[str, list[str]]:
-    """The confirmed brief refines the item. What it does not mention is still agreed."""
-    return {**_sections(agreed), **_sections(refined)}
+    """The confirmed brief refines the item. What it leaves out or empty is still agreed."""
+    return {**_sections(agreed), **{k: v for k, v in _sections(refined).items() if v}}
+
+
+def _origin(text: str) -> str:
+    """A split writes its marker at the end."""
+    return " ".join(_entries(_sections(text).get("origin", ()))[-1:]).strip("`. ")
 
 
 def build_contract(
@@ -175,7 +205,7 @@ def build_contract(
     issues: list[str] = []
     for text in filter(None, (agreed, refined)):
         parsed = parse_criteria_markdown(
-            text, source_stage="contract", available_invariants=invariants
+            _COMMENT.sub("", text), source_stage="contract", available_invariants=invariants
         )
         merged.update({criterion.id: criterion for criterion in parsed.criteria})
         issues = [i for i in issues if i.split(":", 1)[0] not in merged]
@@ -196,7 +226,9 @@ def build_contract(
     gaps.extend(f"Superficie no válida: {path}" for path in rejected)
     found = _KEY.search(f"{agreed}\n{refined}")
     delivery = " ".join(_entries(sections.get("delivery", ())))
-    if not delivery:
+    if delivery:
+        gaps.append("El destino de entrega es propio. Decide tú cuándo fusionar.")
+    else:
         target = config.delivery
         delivery = f"PR contra {target.base_branch or 'la rama principal'}"
         if not target.enabled:
@@ -213,7 +245,7 @@ def build_contract(
         dependencies=_entries(sections.get("dependencies", ())),
         delivery=delivery,
         max_calls=config.budget.max_order_calls,
-        origin=" ".join(_entries(sections.get("origin", ()))).strip("`. "),
+        origin=_origin(agreed) or _origin(refined),
         order=agreed,
         gaps=tuple(gaps),
     )
@@ -273,15 +305,20 @@ def protect_criteria(
     contract: TaskContract | None, planned: CriteriaContract
 ) -> tuple[CriteriaContract, tuple[str, ...]]:
     """A plan may choose how to test an essential criterion, not weaken or drop it."""
+    kinds = VerificationVehicleKind
+    tests = {kinds.EXISTING_TEST, kinds.NEW_SEAM_TEST, kinds.INVARIANT}
     agreed = {c.id: c for c in contract.criteria if c.essential} if contract else {}
     restored, result = [], []
     for criterion in planned.criteria:
         frozen = agreed.pop(criterion.id, None)
         if frozen is not None:
-            manual = VerificationVehicleKind.MANUAL_ONLY
-            weaker = criterion.vehicle_kind is manual or (
-                frozen.vehicle_kind is VerificationVehicleKind.INVARIANT
-                and criterion.invariant_id != frozen.invariant_id
+            weaker = (
+                criterion.vehicle_kind is kinds.MANUAL_ONLY
+                or (frozen.vehicle_kind in tests and criterion.vehicle_kind not in tests)
+                or (
+                    frozen.vehicle_kind is kinds.INVARIANT
+                    and criterion.invariant_id != frozen.invariant_id
+                )
             )
             kept = frozen if weaker else replace(
                 criterion, criterion=frozen.criterion, essential=True
@@ -339,14 +376,23 @@ def format_contract(
         ("Expected outcome", (contract.outcome,)),
         ("Decisions already taken", contract.decisions),
         ("Allowed surfaces", contract.surfaces),
+        ("Depends on", contract.dependencies),
+        ("Delivery target", (contract.delivery,)),
     ):
         values = tuple(filter(None, values))
         if values:
             lines.append(f"- {label}: {'; '.join(values)}")
     if contract.open_decisions:
         lines.append(f"- Left open at launch: {'; '.join(contract.open_decisions)}")
-        if answer := _answer(contract, steps):
+        if answered := _answer(steps):
+            asked, answer = answered
+            lines.append(f"- Asked to the operator: {asked.summary}")
             lines.append(f"- Operator answer to what was open: {answer.summary}")
+        else:
+            lines.append(
+                "- The factory asks the operator about what is open before the build. Plan around "
+                "it and do not raise it again with NEEDS_HUMAN_DECISION."
+            )
     lines.append(
         "It prevails over any later spec or plan. Essential criteria cannot be dropped, reworded "
         "or made optional, and other surfaces are not authorized. If the order cannot be met "
@@ -355,20 +401,25 @@ def format_contract(
     return "\n".join(lines)
 
 
-def _answer(contract: TaskContract, steps: Sequence[StepRunRecord]) -> StepRunRecord | None:
-    """First reply of the operator after being shown the open decisions."""
-    asked = False
-    for step in steps:
-        if step.runner == RUNNER and step.status == ASKED:
-            asked = True
-        elif asked and step.runner == "human_governance" and step.status in _ANSWERS:
-            return step
+def _answer(steps: Sequence[StepRunRecord]) -> tuple[StepRunRecord, StepRunRecord] | None:
+    """Question and its immediate reply. A later approval answers something else."""
+    for asked, reply in zip(steps, steps[1:], strict=False):
+        if (
+            is_open_question(asked)
+            and reply.runner == "human_governance"
+            and reply.status in _ANSWERS
+        ):
+            return asked, reply
     return None
+
+
+def is_open_question(step: StepRunRecord) -> bool:
+    return step.runner == RUNNER and step.status == ASKED
 
 
 def awaits_open_decisions(contract: TaskContract | None, steps: Sequence[StepRunRecord]) -> bool:
     """The operator has not answered yet what the order left undecided."""
-    return bool(contract and contract.open_decisions) and _answer(contract, steps) is None
+    return bool(contract and contract.open_decisions) and _answer(steps) is None
 
 
 def format_open_decisions(contract: TaskContract) -> str:
@@ -399,18 +450,25 @@ _ORIGIN_LINE = re.compile(r"^\s*\*\*Encargo de origen:?\*\*.*\n?", re.IGNORECASE
 
 def with_origin(details_md: str, item: BacklogItemRecord) -> str:
     """Link a part to its order. Parts of a part keep the first one."""
-    first = " ".join(_entries(_sections(order_text(item)).get("origin", ()))).strip("`. ")
+    sections = _sections(order_text(item))
+    first = _origin(order_text(item))
     details = _ORIGIN_LINE.sub("", details_md).strip()
+    pending = _entries(sections.get("open_decisions", ()))
+    if pending and not _sections(details).get("open_decisions"):
+        # Only an explicit "ninguna" closes what the order left open.
+        details += "\n\n**Por decidir:**\n" + "\n".join(f"- {entry}" for entry in pending)
     marker = f"**Encargo de origen:** `{first or item.source_key or item.item_id}`"
     return f"{details}\n\n{marker}".strip()
 
 
 def uncovered_criteria(origin: str, parts: Sequence[str]) -> tuple[str, ...]:
-    """Essential criteria of an order that no part of its split keeps."""
+    """Criteria of an order that no part of its split keeps, or that nobody can compare."""
 
     def essential(text: str) -> dict[str, str]:
         parsed = parse_criteria_markdown(text).criteria
         return {c.id: " ".join(c.criterion.split()) for c in parsed if c.essential}
 
     kept = {text for part in parts for text in essential(part).values()}
-    return tuple(name for name, text in essential(origin).items() if text not in kept)
+    lost = [name for name, text in essential(origin).items() if text not in kept]
+    invalid = parse_criteria_markdown(origin).validation_issues
+    return tuple(dict.fromkeys([*lost, *(issue.split(":", 1)[0] for issue in invalid)]))

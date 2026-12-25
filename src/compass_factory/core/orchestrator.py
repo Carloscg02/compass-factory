@@ -38,6 +38,7 @@ from compass_factory.core.contract import (
     describe_change,
     format_contract,
     format_open_decisions,
+    is_open_question,
     load_contract,
     protect_criteria,
     serialize_contract,
@@ -1339,6 +1340,15 @@ class SddPipelineOrchestrator:
             raise InvalidStateTransitionError(
                 f"Task '{task_id}' cannot be approved from status {task.status.value}."
             )
+        steps = self._store.list_step_runs(task_id)
+        if steps and is_open_question(steps[-1]):
+            if not (note and note.strip()):
+                raise ValueError("Falta tu respuesta. Escríbela en la nota o como comentario.")
+            if len(steps) > 1 and steps[-2].runner == "semantic_decision_gate":
+                # The plan stopped halfway, so it has to continue with the answer.
+                return self.feedback_task(
+                    task_id, note, target_stage=task.current_stage, config=config
+                )
 
         effective_config: FactoryConfig | None = None
         if config is not None:
@@ -2830,6 +2840,11 @@ class SddPipelineOrchestrator:
                         summary=_summarize_text(pending_decision.summary),
                     ),
                 )
+                asked = self._ask_open_decisions(
+                    task, current_stage, worktree_path, auto_commit, planned=pending_decision
+                )
+                if asked is not None:
+                    return asked
                 if auto_commit:
                     self._worktree_manager.commit_changes(
                         worktree_path, f"factory({task.task_id}): {task.title}"
@@ -2891,8 +2906,12 @@ class SddPipelineOrchestrator:
         stage: PipelineStageConfig,
         worktree_path: Path,
         auto_commit: bool,
+        planned: HumanDecisionPrompt | None = None,
     ) -> TaskRecord | None:
-        """Pause on `stage` while the order still has product decisions to answer."""
+        """Pause on `stage` while the order still has product decisions to answer.
+
+        What the plan asks at the same time joins the same question.
+        """
         contract = load_contract(task.contract_json)
         if contract is None or not awaits_open_decisions(
             contract, self._store.list_step_runs(task.task_id)
@@ -2903,6 +2922,12 @@ class SddPipelineOrchestrator:
                 worktree_path, f"factory({task.task_id}): {task.title}"
             )
         question = HumanDecisionPrompt(summary=format_open_decisions(contract))
+        if planned is not None:
+            question = HumanDecisionPrompt(
+                summary=f"{question.summary}\n\nEl plan también pregunta:\n"
+                + format_decision_for_notification(planned),
+                affected_adrs=planned.affected_adrs,
+            )
         self._store.record_step_run(
             task.task_id,
             StepRunInput(
@@ -3324,6 +3349,7 @@ class SddPipelineOrchestrator:
                     stage_role=criteria_role,
                 )
             )
+        if criteria_role is not None:
             frozen_contract = format_contract(
                 load_contract(task.contract_json), self._store.list_step_runs(task.task_id)
             )

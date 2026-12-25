@@ -14,9 +14,10 @@ kband indica al lanzar si el contrato está completo. Si falta algo, la ficha se
 **Superficies permitidas:** `src/export/`, `tests/test_export.py`
 ```
 
-- **Superficies permitidas:** rutas concretas, sin comodines. Una carpeta incluye lo que contiene. Lo que quede fuera necesitará tu aprobación.
-- **Por decidir:** lo que escribas aquí detiene la tarea después de la especificación y antes de construir. Respóndelo al aprobar, en la nota.
+- **Superficies permitidas:** rutas concretas, sin comodines. Escribe solo la lista, sin frases alrededor. Una carpeta incluye lo que contiene. Lo que quede fuera necesitará tu aprobación.
+- **Por decidir:** lo que escribas aquí detiene la tarea después de la especificación y antes de construir. kband te pedirá la respuesta. Por terminal o Telegram, escríbela en la nota al aprobar.
 - **Entrada** orienta sobre qué leer. No concede permiso.
-- Puedes añadir **Requiere**, **Destino de entrega** y, en una ficha dividida, **Encargo de origen**.
+- **Destino de entrega** es opcional. Si lo escribes, la fusión la decides tú.
+- **Requiere** informa a los agentes. La fábrica no comprueba que esté terminado.
 
 Discovery propone estos apartados. Revísalos antes de confirmar, porque quedan congelados.

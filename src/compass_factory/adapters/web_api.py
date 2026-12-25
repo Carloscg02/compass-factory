@@ -935,6 +935,7 @@ def _build_backlog_detail_payload(
             "confirmed": preview.confirmed,
             "gaps": list(preview.gaps),
             "open_decisions": list(preview.open_decisions),
+            "surfaces": list(preview.surfaces),
         }
     return {
         "item": serialized,

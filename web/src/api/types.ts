@@ -627,6 +627,7 @@ export interface OrderContract {
   confirmed: boolean;
   gaps: string[];
   open_decisions: string[];
+  surfaces?: string[];
 }
 
 export interface CreateBacklogItemBody {
