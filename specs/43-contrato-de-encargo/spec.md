@@ -45,6 +45,9 @@ El alcance de la ficha 3.3 no cambia. Se entrega en dos partes, A y B.
 - Un flujo que empieza por construir no tiene dónde preguntar. Con decisiones abiertas queda asistido.
 - Una prohibición con comodines o absoluta impide confirmar. En un encargo asistido no coincide con ningún archivo, y kband lo señala solo si se abre allí.
 - Repetir el Risk Gate después de sincronizar puede pedir aprobación por archivos que fusionaron otros.
+- En un repositorio sin proteger, la aprobación no dice qué revisión se vio. Si un conflicto añade algo prohibido y se pierde el aviso, repetir la misma petición lo aprueba.
+- En un repositorio protegido, si la rama principal avanza y falla la entrega durante la aprobación, solo se puede aprobar sin fusionar. Ya ocurría antes.
+- Las aprobaciones de límites caducan al construir otra vez con el rol `builder`. Un flujo propio que construya con otro rol las conservaría.
 - La calidad de los contratos que propone un modelo real no está medida.
 - La relación entre criterio y prueba ejecutada corresponde a la 3.4.
 - Ampliar alcance o presupuesto con la tarea en marcha corresponde a la 3.5. Aquí solo existe la respuesta a una decisión abierta.

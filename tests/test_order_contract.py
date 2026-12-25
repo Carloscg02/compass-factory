@@ -41,6 +41,7 @@ from compass_factory.core.contract import (
     source_revision,
 )
 from compass_factory.core.criteria import parse_criteria_markdown
+from compass_factory.core.delivery_report import summarize_delivery
 from compass_factory.core.delivery_usage import summarize_usage
 from compass_factory.core.discovery import build_discovery_prompt, parse_discovery_response_full
 from compass_factory.core.merge_governance import MergeAuthorizationError
@@ -705,15 +706,28 @@ def test_a_protected_merge_can_approve_the_new_exact_revision(tmp_path, monkeypa
             expected_revision=revision,
         )
 
+    def approved_limits():
+        steps = lab.store.list_step_runs(lab.task_id)
+        return [step.summary for step in steps if step.stage_id == "contract_limits"]
+
     first = reviewed()
+    with pytest.raises(MergeAuthorizationError):  # A rejected approval approves no limit.
+        approve("0" * 40)
+    assert approved_limits() == []
     with pytest.raises(MergeAuthorizationError, match="extra.py"):
         approve(first)
     assert calls[-1]["auto_merge"] is False and reviewed() != first
     with pytest.raises(MergeAuthorizationError):  # What was approved before is not this.
         approve(first)
     assert calls[-1]["auto_merge"] is False
-    assert approve(reviewed()).status == TaskStatus.COMPLETED
-    assert calls[-1]["auto_merge"] is True
+    done = approve(reviewed())
+    assert done.status == TaskStatus.COMPLETED and calls[-1]["auto_merge"] is True
+    assert "extra.py" in approved_limits()[-1]
+    # Writing down the limits is not another intervention of the person.
+    report = summarize_delivery([(done, lab.store.list_step_runs(lab.task_id), [], [])])
+    kinds = [event["kind"] for event in report["tasks"][0]["events"]]
+    assert kinds.count("approval") == 1
+    assert kinds.count("assisted") == 1  # Only the approval that had to be repeated.
 
 
 # CA-7 -----------------------------------------------------------------------------------------

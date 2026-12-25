@@ -16,7 +16,8 @@ La primera versión (`41a1705` a `0f9687e`) recibió tres `REQUEST_CHANGES` y se
   - **Prueba Observada**: las mismas suites. La respuesta cambia `revision` y no el original.
 - [x] T6 · CA-13. kband.
   - **Prueba Observada**: `LaunchSheet.test.tsx`, `backlog.test.tsx` y `order-contract.spec.ts` a 375 y 1280 px, claro y oscuro, sin desbordes ni errores de consola.
-- [ ] T7 · Suite completa, auditoría independiente y commit candidato.
+- [x] T7 · Suite completa, auditoría independiente y commit candidato.
+  - **Prueba Observada**: `7b817bd`. 1338 pruebas de Python, 174 de Vitest y 145 de Playwright. APPROVED en la tercera auditoría, tras dos REQUEST_CHANGES.
 
 ## Entrega B
 

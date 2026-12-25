@@ -1420,9 +1420,9 @@ class SddPipelineOrchestrator:
             validated = validate_pipeline_stages(effective_config.stages)
             next_stage = resolve_next_stage(validated, task.current_stage, StageOutcome.SUCCESS)
 
-        if not budget_paused:
-            self._record_approved_limits(task)
         if budget_paused or next_stage is not None:
+            if not budget_paused:
+                self._record_approved_limits(task)
             # Intermediate checkpoints never grant merge authorization.
             self._store.record_step_run(
                 task_id,
@@ -1534,6 +1534,7 @@ class SddPipelineOrchestrator:
                 record_rejection(exc, gov_eval, pre_head_sha)
                 raise
 
+        self._record_approved_limits(task)
         self._store.record_step_run(
             task_id,
             StepRunInput(

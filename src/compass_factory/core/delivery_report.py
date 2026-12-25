@@ -71,7 +71,7 @@ def _events(task: TaskRecord, runs: list[StepRunRecord], recorded: list[dict]) -
             action = (run.summary or "").partition(":")[0]
             if action in _ACTIONS:
                 add(_ACTIONS[action], run.runner, run.created_at)
-        elif run.runner == "human_governance":
+        elif run.runner == "human_governance" and run.stage_id != "contract_limits":
             if run.status == "approved":
                 checkpoints[run.id] = run
             elif run.status == "resolved_manually":
