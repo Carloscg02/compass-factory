@@ -3,7 +3,7 @@
 ## Estabilización de la cola · 3.2c
 - [Spec 38](../../specs/38-freno-bucles-revision/spec.md) en `claude/38-freno-bucles-revision`, desde `a75c727`. [Freno de revisión](modules/review-breaker.md) y [guía de decisión](../../specs/38-freno-bucles-revision/guia.md). Candidata local, pendiente de aprobación para fusionar y desplegar.
 - 4.1 ([Spec 39](../../specs/39-factory-bench-casos-reales/spec.md), [banco](modules/factory-bench.md)) en `claude/39-factory-bench`, sobre la 38. Candidata local.
-- 3.3 ([Spec 43](../../specs/43-contrato-de-encargo/spec.md), [contrato](modules/order-contract.md), [cómo escribir la ficha](../../specs/43-contrato-de-encargo/guia.md)) en `claude/43-contrato-de-encargo`, sobre la 39. Candidata local. Sin contrato completo no hay fusión automática.
+- 3.3 ([Spec 43](../../specs/43-contrato-de-encargo/spec.md), [contrato](modules/order-contract.md), [cómo escribir la ficha](../../specs/43-contrato-de-encargo/guia.md)) en `claude/43-contrato-de-encargo`, sobre la 39. **No fusionar:** tres auditorías pidieron cambios. Queda lo anotado en sus [tareas](../../specs/43-contrato-de-encargo/tasks.md).
 - 3.2b ([Spec 37](../../specs/37-hallazgos-auditoria-verificables/spec.md), [informes](modules/audit-findings.md)) fusionada y desplegada en `a75c727`.
 - [Spec 36](../../specs/36-presupuesto-por-encargo/spec.md) añade [reservas de llamadas](modules/call-budget.md). Antes de lanzar tareas autónomas, comprobar la revisión servida y los límites globales del operador. Sin topes el worker se detiene antes de invocar al agente. La [guía](../../specs/36-presupuesto-por-encargo/guia.md) incluye un ejemplo sin aplicar a producción.
 - 3.2a y 3.2d desplegadas en `d333df4`. Importación automática de 45 fichas sin conflictos, PWA móvil y escritorio comprobadas.
@@ -15,7 +15,7 @@
 
 ## Decisiones para los bloques 3 y 4 · 22 de diciembre de 2026
 - El [backlog](backlog.md) recoge trabajo pendiente. Toda fusión remota, push o despliegue exige aprobación expresa del operador.
-- [Orden de estabilización](ejecucion-bloques-3-4.md): 3.2c, 4.1 y 3.3 pendientes de integración. Sigue **3.3b**.
+- [Orden de estabilización](ejecucion-bloques-3-4.md): 3.2c y 4.1 pendientes de integración. Sigue cerrar **3.3**, de la que dependen 3.3b, 3.4 y 3.5.
 - El corte de 400 líneas sigue vigente (**3.6**, **3.7**, **3.9b**). Cerrar con los ensayos reproducibles de **3.10** y **4.3–4.4**.
 
 ## Monetización · Próxima sesión de investigación
