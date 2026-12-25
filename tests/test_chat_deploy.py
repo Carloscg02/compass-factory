@@ -104,11 +104,12 @@ def server(tmp_path: Path):
     where = "import compass_factory as c; print(c.__file__)"
     found = subprocess.run([sys.executable, "-c", where], cwd="/", capture_output=True, text=True)
     code = Path(found.stdout.strip()).parents[1]
+    for name in ("etc", "opt", "var/lib", "run", "stub", "origin"):
+        jail += ["--bind", str(tmp_path / name), f"/{name}"]
+    # After those: Python may be installed in /opt.
     for path in {ROOT, code, Path(sys.prefix), Path(sys.base_prefix)}:
         if not path.is_relative_to("/usr"):
             jail += ["--ro-bind", str(path), str(path)]
-    for name in ("etc", "opt", "var/lib", "run", "stub", "origin"):
-        jail += ["--bind", str(tmp_path / name), f"/{name}"]
     if os.path.isdir("/etc/alternatives"):
         jail += ["--ro-bind", "/etc/alternatives", "/etc/alternatives"]
     outside = {"PATH": "/stub:/usr/bin:/bin:/usr/sbin", "HOME": "/root", "SECRETO": "de-root"}
