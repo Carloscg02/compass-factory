@@ -361,3 +361,46 @@ def test_approve_task_on_pending_decision_advances_to_build_and_clears_pending(
     jsonl = tmp_path / "events.jsonl"
     JsonlFileNotifier(jsonl).notify(notifier.events[0])
     assert jsonl.is_file()
+
+
+def test_unexplained_decision_pauses_before_build_and_resumes_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    _init_git_repo_with_adrs(repo)
+    config = _make_config(tmp_path)
+
+    def writer_handler(req: RunRequest, call_num: int) -> RunResult:
+        output = "SPEC_DECISION: PROCEED"
+        if call_num == 1:
+            output = "¿Exportamos en CSV o en JSON?\n\nSPEC_DECISION: NEEDS_HUMAN_DECISION"
+        elif call_num == 2:
+            assert "Exporta en CSV" in req.prompt
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output=output)
+
+    writer = FakeAgentRunner("fake-writer", writer_handler)
+    builder = FakeAgentRunner(
+        "fake-builder",
+        lambda _req, _: RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Built"),
+    )
+    auditor = FakeAgentRunner(
+        "fake-auditor",
+        lambda _req, _: RunResult(
+            status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED"
+        ),
+    )
+    agents = (config, writer, builder, auditor, RecordingNotifier())
+    orchestrator, _ = _make_orchestrator(*agents)
+    orchestrator.enqueue_task(repo, "Exportar ventas", config, task_id="task-vague")
+    paused = orchestrator.run_task("task-vague", repo, config)
+    assert paused.status == TaskStatus.AWAITING_APPROVAL
+    assert builder.calls == []
+
+    restarted, store = _make_orchestrator(*agents)
+    question = deserialize_human_decision(store.get_task("task-vague").pending_decision_json)
+    assert "¿Exportamos en CSV o en JSON?" in question.summary and question.options == ()
+    with pytest.raises(ValueError):
+        restarted.approve_task("task-vague", config=config)
+    restarted.approve_task("task-vague", "Exporta en CSV", config=config)
+    assert restarted.run_task("task-vague", repo, config).status == TaskStatus.COMPLETED
+    assert len(builder.calls) == 1
