@@ -27,4 +27,5 @@ La primera versión (`41a1705` a `0f9687e`) recibió tres `REQUEST_CHANGES` y se
   - **Prueba Observada**: la misma suite (CA-16). Cuatro divisiones a la vez dejan dos partes, y un fallo a mitad no deja ninguna.
 - [x] T10 · CA-17. Informe conjunto.
   - **Prueba Observada**: la misma suite (CA-17). El informe dice cuántas partes no tienen riesgo evaluado y si el coste está incompleto.
-- [ ] T11 · Suite completa, auditoría independiente y commit candidato.
+- [x] T11 · Suite completa, auditoría independiente y commit candidato.
+  - **Prueba Observada**: `6212437`. 1382 pruebas de Python, 175 de Vitest y 147 de Playwright. APPROVED en la tercera auditoría, tras dos REQUEST_CHANGES.

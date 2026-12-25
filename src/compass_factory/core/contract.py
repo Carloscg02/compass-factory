@@ -464,13 +464,13 @@ def _whole_order(item: BacklogItemRecord, session: DiscoverySessionRecord) -> Te
         return own
     if changed := _changes(own, proposed):
         remedy = (
-            "Pulsa «Guardar en Backlog» si es lo que quieres, o corrige la ficha,"
+            "Pulsa «Guardar en Backlog» para sustituir la ficha por lo conversado"
             if session.backlog_item_id == item.item_id
             else "Corrige la ficha de destino"
         )
         raise ValueError(
             f"La conversación cambia o quita algo de la ficha: {', '.join(changed)}. "
-            f"{remedy} y divide otra vez."
+            f"{remedy}, o pide a Discovery que lo mantenga, y divide otra vez."
         )
     return proposed
 

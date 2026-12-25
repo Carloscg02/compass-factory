@@ -22,7 +22,7 @@ El alcance de la ficha 3.3 no cambia. Se entrega en dos partes, A y B.
 
 ## Criterios · Entrega B
 
-- CA-14 · new-seam-test · Discovery divide por resultados comprobables. Cada parte cita los criterios que conserva y la fábrica copia su contenido. Si un criterio esencial queda sin parte, no se crea nada y se dice cuál. Discovery puede añadir términos a la ficha. Si cambia o quita alguno, la división se detiene y lo nombra hasta que una persona lo guarde o corrija la ficha.
+- CA-14 · new-seam-test · Discovery divide por resultados comprobables. Cada parte cita los criterios que conserva y la fábrica copia su contenido. Si un criterio esencial queda sin parte, no se crea nada y se dice cuál. Discovery puede añadir términos a la ficha. Si cambia o quita alguno, la división se detiene y lo nombra hasta que una persona lo guarde o pida mantenerlo. El `resultado` no cuenta, porque cada parte tiene el suyo.
 - CA-15 · new-seam-test · Las partes heredan prohibiciones y decisiones abiertas, y su alcance no supera el del original. Nacen sin confirmar.
 - CA-16 · new-seam-test · Cada parte guarda su encargo de origen en un campo que el texto no puede cambiar. La división es atómica y repetirla no duplica partes. Repetir un título con otro contenido se rechaza.
 - CA-17 · new-seam-test · El informe de entrega suma por origen tareas, llamadas, coste conocido y riesgo más alto, incluye la conversación que lo dividió, y distingue lo que no se conoce y lo que falta por lanzar.
