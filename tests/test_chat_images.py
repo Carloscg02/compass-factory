@@ -127,6 +127,34 @@ async def test_it_does_not_go_back_in_silence_to_a_model_that_cannot_see(tmp_pat
         assert memories(tmp_path)[0].count("Quizá no puedas ver") == 1
 
 
+@pytest.mark.parametrize("seen_before", [0, 1])
+@async_test
+async def test_when_a_model_sees_again_it_gets_what_it_missed(tmp_path, seen_before):
+    async with running_engine(tmp_path) as engine:
+        tid = await begin(engine, "hola")
+        for _ in range(seen_before):
+            await look(engine, tid, "la primera", upload(engine))
+        able = engine.agents["fake"]
+        engine.agents["fake"] = replace(able, sees=lambda _: _one(None))
+        await engine.release(tid)
+        engine.send(tid, uuid.uuid4().hex, "la segunda", None, [upload(engine)])
+        await idle(engine, tid)
+        assert engine.store.page(tid)[-1]["status"] == "failed"
+        await ask(engine, tid, "vale, espero")
+        engine.agents["fake"] = able
+        said = await look(engine, tid, "compáralas")
+        assert said.startswith(f"Veo {seen_before + 1} con fake/con-vista")
+        # Once is enough.
+        assert not (await look(engine, tid, "sigue")).startswith("Veo")
+        # And with a new one, that one goes too.
+        engine.agents["fake"] = replace(able, sees=lambda _: _one(None))
+        await engine.release(tid)
+        await ask(engine, tid, "otra vez a ciegas")
+        engine.agents["fake"] = able
+        said = await look(engine, tid, "y esta", upload(engine))
+        assert said.startswith(f"Veo {seen_before + 2} con")
+
+
 @async_test
 async def test_a_thread_that_starts_with_an_image_nobody_sees_goes_on(tmp_path):
     async with running_engine(tmp_path) as engine:

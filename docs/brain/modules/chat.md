@@ -72,7 +72,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 ## Imágenes
 - **Se suben antes de enviar el mensaje**, que solo lleva sus identificadores: se reintenta sin repetir la subida y un borrador sobrevive a una recarga.
 - **Viven en `chat.db`** y se borran con el hilo. Las que no se enviaron, al día siguiente. Tope: 1,5 MB cada una y 300 MB en total.
-- **opencode dice que acepta imágenes aunque su modelo no las vea**, y entonces el modelo se inventa lo que hay. `sees()` lo pregunta con `opencode models --verbose` y cambia ese hilo a un modelo **gratuito** que sí. Si no hay ninguno, un mensaje con imágenes falla con un texto claro, y uno sin ellas en ese hilo se contesta avisando a la persona y al agente de que puede no verlas.
+- **opencode dice que acepta imágenes aunque su modelo no las vea**, y entonces el modelo se inventa lo que hay. `sees()` lo pregunta con `opencode models --verbose` y cambia ese hilo a un modelo **gratuito** que sí. Si no hay ninguno, un mensaje con imágenes falla con un texto claro, y uno sin ellas en ese hilo se contesta avisando a la persona y al agente de que puede no verlas. Cuando vuelve a haber uno, recibe las que se perdió.
 - **El hilo sigue con ese modelo**: el de siempre tampoco entendería la imagen en la siguiente pregunta.
 - **La página las vuelve a dibujar**: pesan menos y pierden los datos ocultos de una foto, como el lugar.
 - No pasan a las fichas: al agente que ejecuta la tarea no le llegan.

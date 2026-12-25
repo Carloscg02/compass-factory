@@ -582,7 +582,11 @@ class ChatEngine:
         if session.needs_history:
             turn.images = self.store.last_images(thread_id, MAX_IMAGES)
         if not session.sees and (asked or self.store.last_images(thread_id, 1)):
+            before = self.store.last_note(thread_id, "sees")
             session.sees = await self._look(thread_id, session)
+            if session.sees and before and before["data"]["model"] is None:
+                # It went on without them, and has not been given them since.
+                turn.images = self.store.last_images(thread_id, MAX_IMAGES)
             if not session.sees:
                 if asked:
                     raise _NoSight("Ahora mismo no hay ningún modelo disponible que vea imágenes.")

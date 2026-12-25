@@ -191,7 +191,7 @@ describe("images in the chat", () => {
     serve();
     localStorage.setItem(`kband.chat.images.${ID}`, [5, 6, 7, 8].map(image).join(" "));
     server.use(http.post(`/api/chat/threads/${ID}/messages`, () => HttpResponse.error(), { once: true }));
-    open();
+    const { unmount } = open();
     await waitFor(() => expect(attached()).toHaveLength(4));
     await waitFor(() => expect(sendButton()).toBeEnabled());
     await userEvent.click(sendButton());
@@ -202,6 +202,10 @@ describe("images in the chat", () => {
     expect(attached()).toHaveLength(6);
     expect(screen.getByText("Caben 4 imágenes en un mensaje. Quita 2 para enviarlo.")).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+    unmount();
+    reloadImages();
+    open();
+    await waitFor(() => expect(attached()).toHaveLength(6));
     await userEvent.click(screen.getByRole("button", { name: "Quitar imagen 1" }));
     expect(screen.getByText("Caben 4 imágenes en un mensaje. Quita 1 para enviarlo.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Quitar imagen 1" }));
@@ -247,10 +251,15 @@ describe("images in the chat", () => {
       item(1, { kind: "user", body: "mira", data: { images: [image(7)] } }),
       item(2, { kind: "end", status: "failed", data: { reason: "silent" } }),
     ], {});
-    open();
+    const { unmount } = open();
     await screen.findByText("mira");
     await waitFor(() => expect(sendButton()).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Reintentar" })).toBeNull();
+    unmount();
+    localStorage.setItem(`kband.chat.outgoing.${ID}`, JSON.stringify({ clientId: "c", text: "mira", images: [image(5)] }));
+    open();
+    expect(await screen.findByRole("button", { name: "Reenviar" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Editar" })).toBeEnabled();
   });
 
   it("asking again after a failure shows them again", async () => {
