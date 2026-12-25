@@ -38,7 +38,6 @@ from compass_factory.core.contract import (
     describe_change,
     format_contract,
     format_open_decisions,
-    is_open_question,
     load_contract,
     protect_criteria,
     serialize_contract,
@@ -1340,11 +1339,13 @@ class SddPipelineOrchestrator:
             raise InvalidStateTransitionError(
                 f"Task '{task_id}' cannot be approved from status {task.status.value}."
             )
-        steps = self._store.list_step_runs(task_id)
-        if steps and is_open_question(steps[-1]):
+        if task.pending_decision_json and not (
+            deserialize_human_decision(task.pending_decision_json).options
+        ):
             if not (note and note.strip()):
                 raise ValueError("Falta tu respuesta. Escríbela en la nota o como comentario.")
-            if len(steps) > 1 and steps[-2].runner == "semantic_decision_gate":
+            last = self._store.list_step_runs(task_id)[-2:]
+            if any(step.runner == "semantic_decision_gate" for step in last):
                 # The plan stopped halfway, so it has to continue with the answer.
                 return self.feedback_task(
                     task_id, note, target_stage=task.current_stage, config=config

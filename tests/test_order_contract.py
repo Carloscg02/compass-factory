@@ -511,6 +511,29 @@ def test_plan_and_order_ask_together_and_only_once(tmp_path):
         assert "JSON y sin historial" in lab.prompts[stage][call]
 
 
+def test_plan_question_without_options_continues_with_the_written_answer(tmp_path):
+    lab = Lab(tmp_path)
+    agent = lab.run
+
+    def run(req):
+        result = agent(req)
+        if lab.calls == ["spec"]:
+            return replace(
+                result,
+                output="SPEC_DECISION: NEEDS_HUMAN_DECISION\n---HUMAN_DECISION---\n"
+                "¿Qué formato?\n---END_HUMAN_DECISION---",
+            )
+        return result
+
+    lab.run = run
+    lab.start(brief=ORDER)
+    with pytest.raises(ValueError, match="Falta tu respuesta"):
+        lab.orch.approve_task(lab.task_id, config=lab.cfg)
+    lab.orch.approve_task(lab.task_id, note="JSON", config=lab.cfg)
+    assert lab.go().status == TaskStatus.COMPLETED
+    assert "JSON" in lab.prompts["spec"][1] and lab.calls.count("spec") == 2
+
+
 @pytest.mark.parametrize("note", [None, "", "  "])
 def test_approving_without_an_answer_does_not_choose(tmp_path, note):
     lab = Lab(tmp_path)
