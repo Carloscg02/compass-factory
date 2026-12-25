@@ -60,6 +60,7 @@ from compass_factory.core.verification import (
     deserialize_verification_evidence,
     explain_risk_rule,
 )
+from compass_factory.ports.pr_delivery import PrDeliveryError
 
 ORDER = f"""<!-- key: guardar-valor -->
 Hay que guardar el valor. **Entrada** `docs/leer.md`.
@@ -447,20 +448,19 @@ def test_confirming_does_not_turn_on_the_merge_policy(tmp_path, monkeypatch):
 def test_retrying_only_the_delivery_keeps_the_same_rule(tmp_path, monkeypatch, confirm):
     lab = Lab(tmp_path)
     start = lab.start
-    seen = permissive(lab, monkeypatch)
-    deliver = lab.orch._finalize_completed
-
-    def undelivered(task_id, *args, **kwargs):
-        monkeypatch.setattr(lab.orch, "_finalize_completed", deliver)
-        return lab.orch._fail_task(
-            task_id, current_stage="risk_gate", error="PR delivery failed: push rejected"
+    permissive(lab, monkeypatch)
+    calls = failing_delivery(lab)
+    lab.cfg = replace(lab.cfg, git_sync=replace(lab.cfg.git_sync, merge_before_push=False))
+    task = start(brief=ORDER, confirm=confirm)
+    if task.status == TaskStatus.AWAITING_APPROVAL:
+        with pytest.raises(PrDeliveryError):
+            lab.orch.approve_task(lab.task_id, config=lab.cfg, approved_by="web:operator")
+        lab.orch._fail_task(
+            lab.task_id, current_stage="risk_gate", error="PR delivery failed: push rejected"
         )
-
-    monkeypatch.setattr(lab.orch, "_finalize_completed", undelivered)
-    start(brief=ORDER, confirm=confirm)
     lab.orch.retry_task(lab.task_id, target_stage="delivery", config=lab.cfg)
     lab.go()
-    assert seen == [confirm]
+    assert [call["auto_merge"] for call in calls] == [confirm]
 
 
 def with_delivery(lab):
@@ -587,7 +587,9 @@ def test_an_approval_does_not_cover_what_a_later_conflict_adds(tmp_path, monkeyp
 
     with pytest.raises(MergeAuthorizationError, match="extra.py") as refused:
         approve()
-    assert refused.value.status_code == 409 and calls == []
+    assert refused.value.status_code == 409
+    assert [call["auto_merge"] for call in calls] == [False]  # Published to be reviewed.
+    assert "extra.py" in calls[0]["body"] and "extra.py" in lab.events[-1].message
     assert lab.store.get_task(lab.task_id).status == TaskStatus.AWAITING_APPROVAL
     assert "contract:forbidden:extra.py" in rules_of(lab)
     assert approve().status == TaskStatus.COMPLETED and calls[-1]["auto_merge"] is True
@@ -599,6 +601,119 @@ def test_a_stage_after_the_gate_cannot_leave_the_limits_without_delivery(tmp_pat
     also_writes(lab, "extra.py")
     assert lab.start(brief=ORDER, confirm=True).status == TaskStatus.AWAITING_APPROVAL
     assert "contract:outside-scope:extra.py" in rules_of(lab)
+
+
+def failing_delivery(lab, failures=1):
+    calls, deliver = with_delivery(lab), lab.orch._pr_delivery.deliver_pr
+    pending = [None] * failures
+
+    def flaky(**kwargs):
+        if pending:
+            pending.pop()
+            raise PrDeliveryError("connection reset")
+        return deliver(**kwargs)
+
+    lab.orch._pr_delivery = SimpleNamespace(deliver_pr=flaky)
+    return calls
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+@pytest.mark.parametrize("gate", [True, False])
+def test_a_failed_delivery_does_not_make_a_broken_limit_known(
+    tmp_path, monkeypatch, confirm, gate
+):
+    lab = Lab(tmp_path)
+    start = lab.start
+    permissive(lab, monkeypatch)
+    calls = failing_delivery(lab, failures=2)
+    if gate:
+        with_remote(lab, tmp_path, "app.py")
+    else:
+        lab.cfg = replace(
+            lab.cfg,
+            stages=tuple(s for s in lab.cfg.stages if s.id != "risk_gate"),
+            git_sync=replace(lab.cfg.git_sync, merge_before_push=False),
+        )
+        also_writes(lab, "extra.py")
+    task = start(brief=ORDER.replace("ir: []", "ir: [extra.py]"), confirm=confirm)
+    for _ in range(2):
+        assert task.status == TaskStatus.FAILED
+        lab.orch.retry_task(lab.task_id, config=lab.cfg)
+        task = lab.go()
+    assert task.status == TaskStatus.AWAITING_APPROVAL
+    assert "extra.py" in lab.events[-1].message and "extra.py" in calls[-1]["body"]
+    assert not any(call["auto_merge"] for call in calls)
+    # The approval does cover it, also when that delivery fails and is repeated.
+    done = lab.orch.approve_task(lab.task_id, config=lab.cfg, approved_by="web:operator")
+    assert done.status == TaskStatus.COMPLETED
+
+
+def test_the_retry_does_not_count_what_others_merged(tmp_path, monkeypatch):
+    lab = Lab(tmp_path)
+    start = lab.start
+    permissive(lab, monkeypatch)
+    calls = failing_delivery(lab)
+    with_remote(lab, tmp_path, "elsewhere.py")
+    assert start(brief=ORDER, confirm=True).status == TaskStatus.FAILED
+    lab.orch.retry_task(lab.task_id, config=lab.cfg)
+    assert lab.go().status == TaskStatus.COMPLETED and calls[-1]["auto_merge"] is True
+
+
+def test_a_protected_merge_can_approve_the_new_exact_revision(tmp_path, monkeypatch):
+    lab = Lab(tmp_path)
+    start = lab.start
+    evaluate = lab.orch._evaluate_task_merge_governance
+    permissive(lab, monkeypatch)
+    monkeypatch.setattr(lab.orch, "_evaluate_task_merge_governance", evaluate)
+    calls = []
+
+    def deliver(**kwargs):
+        calls.append(kwargs)
+        url = "https://github.com/org/compass-factory/pull/1"
+        return PrDeliveryResult(kwargs["branch_name"], url)
+
+    lab.orch._pr_delivery = SimpleNamespace(deliver_pr=deliver)
+    manager = lab.orch._worktree_manager
+    identity, remote = manager.inspect_repo_identity, "github.com/org/compass-factory"
+    monkeypatch.setattr(
+        manager,
+        "inspect_repo_identity",
+        lambda *a, **k: replace(identity(*a, **k), normalized_remote=remote, identity_issues=()),
+    )
+    lab.cfg = replace(
+        lab.cfg,
+        delivery=replace(lab.cfg.delivery, enabled=True),
+        governance=GovernanceConfig(protected_repos=(remote,)),
+    )
+    with_remote(lab, tmp_path, "elsewhere.py")
+    brief = ORDER.replace("ir: []", "ir: [extra.py]")
+    assert start(brief=brief, confirm=True).status == TaskStatus.AWAITING_APPROVAL
+    other = tmp_path / "other"  # The main branch moves again, now with a conflict.
+    (other / "app.py").write_text("VALUE = 9\n")
+    git(other, "add", ".")
+    git(other, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-m", "y")
+    git(other, "push", "origin", "main")
+
+    def reviewed():
+        task = lab.store.get_task(lab.task_id)
+        evidence = deserialize_verification_evidence(task.verification_evidence_json)
+        return evidence.merge_governance.candidate_head_sha
+
+    def approve(revision):
+        return lab.orch.approve_task(
+            lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator",
+            expected_revision=revision,
+        )
+
+    first = reviewed()
+    with pytest.raises(MergeAuthorizationError, match="extra.py"):
+        approve(first)
+    assert calls[-1]["auto_merge"] is False and reviewed() != first
+    with pytest.raises(MergeAuthorizationError):  # What was approved before is not this.
+        approve(first)
+    assert calls[-1]["auto_merge"] is False
+    assert approve(reviewed()).status == TaskStatus.COMPLETED
+    assert calls[-1]["auto_merge"] is True
 
 
 # CA-7 -----------------------------------------------------------------------------------------

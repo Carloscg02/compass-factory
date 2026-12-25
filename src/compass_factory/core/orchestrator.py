@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import re
 import uuid
 from collections import Counter, deque
@@ -202,6 +203,7 @@ _AUDIT_SCOPE_GUIDANCE = (
     "evidence-backed correctness, security, and regression risks, including newly found risks. "
     "Keep blockers in scope."
 )
+_CONTRACT_LIMITS = "contract_limits"
 _NON_AGENT_STEP_RUNNERS: frozenset[str] = frozenset(
     {
         "human_governance",
@@ -224,6 +226,21 @@ def _read_optional_text(path: Path) -> str | None:
     except OSError:
         return None
     return None
+
+
+def _approved_limits(steps: Sequence[StepRunRecord]) -> set[str]:
+    """Limits approved since the last build. A new build needs a new approval."""
+    approved: set[str] = set()
+    for step in reversed(steps):
+        if (
+            step.role == "builder"
+            and step.stage_id != "git_sync"
+            and step.runner not in _NON_AGENT_STEP_RUNNERS
+        ):
+            break
+        if step.stage_id == _CONTRACT_LIMITS and step.runner == "human_governance":
+            approved.update(json.loads(step.summary or "[]"))
+    return approved
 
 
 def _describe_broken_limits(rules: Sequence[str]) -> str:
@@ -1403,6 +1420,8 @@ class SddPipelineOrchestrator:
             validated = validate_pipeline_stages(effective_config.stages)
             next_stage = resolve_next_stage(validated, task.current_stage, StageOutcome.SUCCESS)
 
+        if not budget_paused:
+            self._record_approved_limits(task)
         if budget_paused or next_stage is not None:
             # Intermediate checkpoints never grant merge authorization.
             self._store.record_step_run(
@@ -1564,12 +1583,11 @@ class SddPipelineOrchestrator:
                 final_gov_eval.requires_explicit_merge_approval or gov_required
             )
             _, broken = self._recheck_contract(task, Path(task.worktree_path), post_files)
+            if broken:
+                # Publish it without merging, so that the person can review this exact revision.
+                evidence = self._load_task_evidence(self._store.get_task(task_id))
+                should_merge = False
             try:
-                if broken:
-                    raise MergeAuthorizationError(
-                        f"{_describe_broken_limits(broken)} Revísalo y aprueba de nuevo.",
-                        reason_code="contract_limits_changed",
-                    )
                 if should_merge and post_gov_required:
                     if not final_gov_eval.identity_verified:
                         raise MergeAuthorizationError(
@@ -1581,8 +1599,9 @@ class SddPipelineOrchestrator:
                         current_candidate_digest=final_digest,
                         current_repo_identity=final_gov_eval.target_repo_identity,
                     )
+                headline = _describe_broken_limits(broken) if broken else f"Approved: {summary}"
                 pr_body = (
-                    f"Task ID: {task.task_id}\n\nApproved: {summary}\n\n"
+                    f"Task ID: {task.task_id}\n\n{headline}\n\n"
                     f"{format_pr_evidence_markdown(evidence)}"
                 )
                 res = self._pr_delivery.deliver_pr(
@@ -1614,6 +1633,11 @@ class SddPipelineOrchestrator:
                 record_rejection(exc, final_gov_eval, final_head_sha)
                 raise
             except PrDeliveryError as exc:
+                if broken:
+                    exc = PrDeliveryError(
+                        f"{_describe_broken_limits(broken)} {exc}",
+                        reason_code=exc.reason_code, status_code=exc.status_code,
+                    )
                 if exc.status_code in {403, 409}:
                     denial = MergeAuthorizationError(
                         str(exc), status_code=exc.status_code,
@@ -1630,7 +1654,7 @@ class SddPipelineOrchestrator:
                         error=str(exc),
                     ),
                 )
-                raise
+                raise exc from None
             pr_url = res.pr_url
             delivery_action = res.action
             self._store.record_step_run(
@@ -1643,6 +1667,31 @@ class SddPipelineOrchestrator:
                 ),
             )
             gov_required = post_gov_required
+            if broken:
+                self._persist_governance_receipt(
+                    task_id,
+                    task.current_stage,
+                    build_merge_governance_receipt(
+                        final_gov_eval,
+                        candidate_head_sha=final_head_sha,
+                        candidate_digest=final_digest,
+                        pr_url=pr_url,
+                        decision="blocked",
+                    ),
+                )
+                awaiting = self._store.transition_task(
+                    task_id, TaskStatus.AWAITING_APPROVAL, pr_url=pr_url
+                )
+                message = f"{_describe_broken_limits(broken)} Revísalo y aprueba de nuevo."
+                self._emit_notification(
+                    awaiting,
+                    "task_awaiting_approval",
+                    message,
+                    evidence=self._load_task_evidence(awaiting),
+                    candidate_head_sha=final_head_sha,
+                    merge_governance_required=gov_required,
+                )
+                raise MergeAuthorizationError(message, reason_code="contract_limits_changed")
 
         else:
             evidence = self._delivery_evidence(
@@ -2030,13 +2079,29 @@ class SddPipelineOrchestrator:
         """What was agreed at launch plus what a person added later."""
         return effective_contract(task.contract_json, self._store.list_step_runs(task.task_id))
 
+    def _record_approved_limits(self, task: TaskRecord) -> None:
+        """The person approves the limits that the task was showing, not later ones."""
+        evidence = self._load_task_evidence(task)
+        rules = evidence.triggered_risk_rules if evidence is not None else ()
+        if shown := [rule for rule in rules if rule.startswith("contract:")]:
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id=_CONTRACT_LIMITS,
+                    runner="human_governance",
+                    status="approved",
+                    summary=json.dumps(shown, ensure_ascii=False),
+                ),
+            )
+
     def _recheck_contract(
         self, task: TaskRecord, worktree_path: Path, changed_files: Sequence[str]
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """Files of the task itself and the limits broken since a person was last told.
+        """Files of the task itself and the broken limits that nobody has approved.
 
         Later stages and solved conflicts can add files after the gate. What others merged into
-        the main branch meanwhile does not belong to the task.
+        the main branch meanwhile does not belong to the task. Having detected a limit is not
+        having told it, so a failed delivery does not make it known.
         """
         own = tuple(changed_files)
         if base := self._synced_bases.pop(task.task_id, None):
@@ -2044,14 +2109,15 @@ class SddPipelineOrchestrator:
                 own = tuple(self._worktree_manager.inspect_diff(worktree_path, base_ref=base)[0])
             except Exception:
                 own = tuple(changed_files)
-        evidence = self._load_task_evidence(self._store.get_task(task.task_id))
-        known = evidence.triggered_risk_rules if evidence is not None else ()
+        approved = _approved_limits(self._store.list_step_runs(task.task_id))
         broken = tuple(
             rule
             for rule in contract_rules(self._contract(task), own, autonomous=False)
-            if rule not in known
+            if rule not in approved
         )
         if broken:
+            evidence = self._load_task_evidence(self._store.get_task(task.task_id))
+            known = evidence.triggered_risk_rules if evidence is not None else ()
             evidence = evidence or build_verification_evidence(
                 stage_id=task.current_stage, checks=()
             )
@@ -2060,7 +2126,7 @@ class SddPipelineOrchestrator:
                 replace(
                     evidence,
                     risk_level=RiskLevel.HIGH_RISK,
-                    triggered_risk_rules=(*known, *broken),
+                    triggered_risk_rules=tuple(dict.fromkeys((*known, *broken))),
                 ),
             )
         return own, broken
@@ -2623,12 +2689,6 @@ class SddPipelineOrchestrator:
                 and not (ev.criteria is not None and ev.criteria.auto_merge_veto_reason)
                 and gov_eval.auto_merge_allowed
                 and not reviews_block_merge(self._store.list_step_runs(task.task_id), config.stages)
-                and not contract_rules(
-                    self._contract(task),
-                    retry_files,
-                    autonomous=True,
-                    evidence_revision=ev.contract_revision,
-                )
             )
             return self._finalize_completed(
                 task.task_id,
