@@ -1,37 +1,48 @@
 # 43 · Contrato del encargo y permisos acordados (3.3)
 
-Un encargo llega a la fábrica como texto. Cada etapa lo interpreta, y hoy basta con que el plan repita un identificador para rebajar un criterio esencial. Esta entrega congela lo acordado al encolar y lo usa como referencia hasta la entrega.
+Un encargo llega a la fábrica como texto. La primera versión de esta spec deducía de ese texto qué se podía cambiar y si quedaba algo por decidir. Tres auditorías encontraron formas de escribir una pregunta o una prohibición que el lector no veía. Esta versión separa las dos cosas: **el texto orienta y solo un contrato estructurado, confirmado por una persona, autoriza.**
 
-## Criterios
+El alcance de la ficha 3.3 no cambia. Se entrega en dos partes, A y B.
 
-- CA-1 · new-seam-test · Al encolar se congela un contrato versionado con resultado esperado, criterios, decisiones tomadas y abiertas, superficies permitidas, dependencias, destino de entrega, presupuesto y texto del encargo. Ninguna etapa lo modifica.
-- CA-2 · new-seam-test · El mismo encargo confirmado en Discovery, lanzado desde la ficha o encolado con un archivo local produce el mismo contrato y la misma huella, y conserva clave y requisitos.
-- CA-3 · new-seam-test · Un contrato incompleto explica qué falta y permite trabajar. Sin contrato completo, o si procede de una incidencia de GitHub, no hay fusión automática.
-- CA-4 · new-seam-test · En SDD y ODD, un plan que omite un criterio esencial, cambia su enunciado, lo declara opcional o cambia una prueba automática por una visual o manual no altera lo acordado. El criterio se conserva y, si el plan lo cambiaba, queda anotado.
-- CA-5 · new-seam-test · Un cambio fuera de las superficies permitidas exige aprobación humana y nombra el archivo. Declarar más superficies en el plan no las autoriza, y mencionar una ruta fuera de ese apartado, o tras una palabra que no sea una ruta, tampoco.
-- CA-6 · new-seam-test · Un encargo bien definido llega al Builder sin consultas. Una decisión abierta detiene la tarea tras la especificación y antes del Builder, una sola vez, aunque el plan pregunte a la vez. La respuesta es obligatoria y llega a las etapas siguientes. Ninguna forma de escribir la pregunta dentro de su apartado la hace desaparecer.
-- CA-7 · new-seam-test · Si la ficha cambia después de encolar, el diagnóstico de recuperación y el detalle de la tarea muestran la diferencia. El reintento sigue usando lo congelado.
-- CA-8 · new-seam-test · Discovery propone dividir por resultados comprobables. También se puede dividir una ficha suelta. Si la división deja sin cubrir un criterio esencial del original, o el original tiene criterios que no se pueden comprobar, se rechaza indicando cuál.
-- CA-9 · new-seam-test · Las partes conservan el encargo de origen, y el informe de entrega suma sus tareas, llamadas, coste conocido y riesgo más alto.
-- CA-10 · visual-check · Al lanzar una ficha, kband indica si el contrato está completo o qué le falta, y qué rutas podrá cambiar. Una decisión abierta se responde con texto. A 375 y 1280 px.
+## Criterios · Entrega A
+
+- CA-1 · new-seam-test · Al encolar se congela un contrato versionado con resultado, criterios, decisiones, alcance permitido, prohibiciones, dependencias, presupuesto y destino de entrega. Ninguna etapa lo modifica. Uno ilegible o de otra versión no concede nada.
+- CA-2 · new-seam-test · Ningún texto libre concede permisos. El contrato sale de un bloque con campos cerrados. Un campo desconocido o un bloque mal escrito descarta el borrador entero, sin otra llamada al modelo.
+- CA-3 · new-seam-test · Discovery entrega el borrador en la misma respuesta. La ficha, Telegram, la terminal y una incidencia siguen pudiendo lanzarse sin contrato, como trabajo asistido.
+- CA-4 · new-seam-test · Solo kband, con una persona autenticada, confirma. El servidor comprueba lo mostrado contra su huella y contra la revisión de la ficha y de la conversación. Si algo cambió, no lanza nada. Un texto o un agente que se declare confirmado no lo está.
+- CA-5 · new-seam-test · Repetir la misma confirmación, a la vez o tras un reinicio, devuelve la misma tarea. Repetirla con otro contenido se rechaza.
+- CA-6 · new-seam-test · Confirmar el contrato autoriza a ejecutar, no a fusionar. Un encargo sin confirmar ejecuta el pipeline y prepara la PR, y nunca se fusiona solo. Factory y Harness exigen aprobación humana de la revisión exacta aunque el contrato esté confirmado.
+- CA-7 · new-seam-test · En SDD y ODD, un plan que omite un criterio esencial, cambia su enunciado, lo hace opcional o rebaja su prueba no altera lo acordado, y queda anotado.
+- CA-8 · new-seam-test · Un cambio fuera del alcance o en una ruta prohibida espera a una persona y nombra el archivo, también si aparece al resolver un conflicto antes de entregar. Lo prohibido prevalece sobre lo permitido y sobre las excepciones de `specs/`, `odd/` y `docs/brain/`, que no cubren rutas protegidas.
+- CA-9 · new-seam-test · Con una decisión sin responder no se puede confirmar. Si se lanza así, la tarea se detiene una vez antes de construir, exige respuesta y la entrega a las etapas siguientes.
+- CA-10 · new-seam-test · Si el planificador declara que necesita una decisión pero no la explica bien, la tarea se detiene antes de construir y se puede retomar con una respuesta.
+- CA-11 · new-seam-test · Hay una sola lectura del contrato efectivo: el original más lo que una persona añadió después. Una ampliación no cambia el original y deja sin valor las comprobaciones hechas antes de ella.
+- CA-12 · new-seam-test · Si la ficha cambia después de encolar, el diagnóstico y el detalle de la tarea muestran la diferencia. El reintento usa lo congelado.
+- CA-13 · visual-check · kband muestra resultado, criterios, decisiones, alcance, presupuesto y entrega en lenguaje llano. Rutas, identificadores y pruebas quedan en un desplegable editable. Sin decisiones pendientes se confirma y lanza con una acción. A 375 y 1280 px.
+
+## Criterios · Entrega B
+
+- CA-14 · new-seam-test · Discovery divide por resultados comprobables. Cada parte cita los criterios que conserva y la fábrica copia su contenido. Si un criterio esencial queda sin parte, no se crea nada y se dice cuál.
+- CA-15 · new-seam-test · Las partes heredan prohibiciones y decisiones abiertas, y su alcance no supera el del original. Nacen sin confirmar.
+- CA-16 · new-seam-test · Cada parte guarda su encargo de origen en un campo que el texto no puede cambiar. La división es atómica y repetirla no duplica partes.
+- CA-17 · new-seam-test · El informe de entrega suma por origen tareas, llamadas, coste conocido y riesgo más alto, y distingue lo que no se conoce.
 
 ## Decisiones
 
-- **Un solo punto.** Todas las vías pasan por `enqueue_task`, así que el contrato se construye ahí y no en cada canal.
-- **Trabajo asistido, no bloqueo.** Las fichas actuales no declaran superficies. Siguen funcionando y nunca se fusionan solas.
-- **Entrada no es permiso.** La línea «Entrada» de una ficha orienta la lectura. Solo «Superficies permitidas» concede alcance.
-- **Solo rutas en superficies.** Una frase como «`app.py`, nunca `auth.py`» no se interpreta. Se avisa y no concede nada.
-- **Destino propio, decisión propia.** Si la ficha declara un destino de entrega, la fusión la decide una persona.
-- **Superficies del proceso.** `specs/`, `odd/` y `docs/brain/` están siempre permitidas, salvo `architecture.md` y `decisions/`, porque el propio flujo escribe ahí.
-- **Restaurar en vez de preguntar.** Preguntar al operador ante cada reformulación corresponde a la 3.5.
-- **Dividir una ficha suelta.** Crea fichas hermanas y archiva la original, que se puede reabrir.
+- **Una sola representación.** El bloque `contrato` de una ficha, la respuesta de Discovery y la petición de kband usan los mismos campos. Viaja dentro del Markdown, sin columnas nuevas para borradores.
+- **Borrador no es permiso.** Lo no confirmado puede restringir (alcance, prohibiciones, decisiones abiertas), nunca conceder.
+- **Presupuesto y entrega los pone la fábrica.** Salen de la configuración vigente, se muestran y forman parte de la huella. No se editan aquí ni cambian los topes.
+- **Ejecutar y fusionar son permisos distintos.** El contrato no tiene ningún campo de fusión. La política existente y la gobernanza siguen decidiendo. Activar otra corresponde a la 3.9b.
+- **Las prohibiciones de la ficha se mantienen** aunque Discovery las omita, igual que sus preguntas sin responder. Lo demás que cambie el agente se avisa.
+- **Aviso, no permiso.** Si el texto parece contener una pregunta, kband lo señala. Ese aviso ni concede ni bloquea.
+- **Canales.** La lista de canales que confirman es un dato del dominio. Hoy solo contiene kband.
 
 ## Registro de Cobertura Pendiente
 
-- Un flujo propio que empieza directamente por construir no tiene dónde preguntar. Sus decisiones abiertas no detienen la tarea, que tampoco se fusiona sola.
-- Dividir una ficha cuyo Discovery ya se confirmó sigue bloqueado por la protección de la Spec 33.
-- `Requiere` se congela y llega a los agentes, pero la fábrica no comprueba que esa dependencia esté terminada.
-- La división no es atómica. Una caída a mitad deja partes creadas y la original sin archivar.
-- El informe suma las tareas de las partes. No incluye la conversación de Discovery que propuso la división.
-- La calidad de las divisiones y de los términos que propone un modelo real no está medida.
+- Si una persona confirma sin ver una pregunta escrita en la prosa, la fábrica no lo garantiza. La mitigan el aviso y las preguntas del planificador.
+- La confirmación acredita una sesión de kband, no a una persona concreta. Los agentes no reciben el token web. Un agente ejecutado sin contenedor con el mismo usuario del sistema podría alterar la base de datos.
+- `Dependencias` se congela y llega a los agentes. La fábrica no comprueba que estén terminadas (3.5c).
+- Un flujo que empieza por construir no tiene dónde preguntar. Con decisiones abiertas queda asistido.
+- La calidad de los contratos que propone un modelo real no está medida.
 - La relación entre criterio y prueba ejecutada corresponde a la 3.4.
+- Ampliar alcance o presupuesto con la tarea en marcha corresponde a la 3.5. Aquí solo existe la respuesta a una decisión abierta.
