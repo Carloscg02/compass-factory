@@ -24,7 +24,7 @@ _ROUTES = {
         r"meta|threads|threads/[0-9a-f]{32}(/events)?|cards/[A-Za-z0-9_-]{1,64}/threads"
     ),
     # New threads and messages go through ``chat_state``.
-    "POST": re.compile(r"search|devices|notices|threads/[0-9a-f]{32}/cancel"),
+    "POST": re.compile(r"search|devices|notices|threads/[0-9a-f]{32}/(cancel|seen)"),
     "PATCH": re.compile(r"threads/[0-9a-f]{32}"),
     "DELETE": re.compile(r"threads/[0-9a-f]{32}"),
 }

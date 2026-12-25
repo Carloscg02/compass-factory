@@ -27,7 +27,9 @@ from compass_factory.cli import app as cli
 from compass_factory.core.chat import ChatAgent, ChatEngine, ChatLimits, Launch
 
 FAKE_AGENT = Path(__file__).with_name("fake_acp_agent.py")
-FAST = ChatLimits(max_live=2, idle_close=60, silence_timeout=30, flush=0.01, cancel_grace=0.2)
+FAST = ChatLimits(
+    max_live=2, idle_close=60, silence_timeout=30, flush=0.01, cancel_grace=0.2, seen_grace=0.3
+)
 
 
 def async_test(function: Any) -> Any:

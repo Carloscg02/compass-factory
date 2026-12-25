@@ -134,11 +134,41 @@ describe("notices", () => {
     expect(screen.getByText(/versión nueva/)).toBeVisible();
   });
 
+  it("does not lose them, nor the way to turn them off, while a new version waits", async () => {
+    const { subscribeNow } = browser({ permission: "granted", waiting: true });
+    await subscribeNow({ applicationServerKey: KEY });
+    open();
+    await userEvent.click(await bell("Avisos activados"));
+    expect(screen.getByRole("button", { name: "Desactivar" })).toBeEnabled();
+  });
+
+  it("asks for the permission right after the tap, before anything else", async () => {
+    const { Notification, subscribe } = browser();
+    open();
+    await userEvent.click(await bell());
+    screen.getByRole("button", { name: "Activar" }).click();
+    expect(Notification.requestPermission).toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it("explains a failure of the browser, and replaces what it had", async () => {
+    const { subscribe, subscribeNow } = browser({ permission: "granted" });
+    await subscribeNow({ applicationServerKey: "AAAA" });
+    subscribe.mockRejectedValueOnce(new DOMException("push service error", "AbortError"));
+    open();
+    await userEvent.click(await bell());
+    await userEvent.click(screen.getByRole("button", { name: "Activar" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Comprueba la conexión");
+    expect(told).toEqual([]);
+  });
+
   it.each([
-    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", /pantalla de inicio/],
-    ["Mozilla/5.0 (X11; Linux x86_64)", /no puede recibir/],
-  ])("says what is missing in a browser without them", async (agent, text) => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", /pantalla de inicio/, false],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", /pantalla de inicio/, false],
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 16_1 like Mac OS X)", /iOS 16\.4/, true],
+    ["Mozilla/5.0 (X11; Linux x86_64)", /no puede recibir/, false],
+  ])("says what is missing in a browser without them: %s", async (agent, text, standalone) => {
+    vi.stubGlobal("navigator", { userAgent: agent, maxTouchPoints: agent.includes("X11") ? 0 : 5, standalone });
     open();
     await userEvent.click(await bell());
     expect(screen.getByText(text)).toBeVisible();
@@ -205,21 +235,35 @@ describe("the service worker", () => {
     expect(shown[0][1].data.path).toBe("/chat");
   });
 
+  it("does not wait for kband until the phone loses its patience", async () => {
+    const { send, ask } = worker(() => Promise.resolve([]));
+    const limit = vi.spyOn(AbortSignal, "timeout");
+    await send("push");
+    expect(limit.mock.calls[0][0]).toBeLessThanOrEqual(3000);
+    expect(ask).toHaveBeenCalledWith("/api/chat/notices", expect.objectContaining({ signal: limit.mock.results[0].value }));
+    limit.mockRestore();
+  });
+
   it("opens the thread in the window that has it, in another one, or in a new one", async () => {
     const page = (path: string, navigate = vi.fn(() => Promise.resolve())) => {
       const client = { url: `https://kband.example${path}`, navigate, focus: vi.fn(() => Promise.resolve(client)) };
       return client;
     };
-    const [there, other] = [page("/chat/a1"), page("/tasks")];
-    let sw = worker(() => Promise.resolve([]), [other, there]);
+    const [there, other, task] = [page("/chat/a1"), page("/chat/nuevo"), page("/tasks")];
+    let sw = worker(() => Promise.resolve([]), [task, other, there]);
     await sw.tap("/chat/a1");
     expect(there.focus).toHaveBeenCalled();
     expect(there.navigate).not.toHaveBeenCalled();
     await sw.tap("/chat/b2");
     expect(other.navigate).toHaveBeenCalledWith("/chat/b2");
     expect(sw.openWindow).not.toHaveBeenCalled();
+    // What is half written in another page of kband stays there.
+    sw = worker(() => Promise.resolve([]), [task]);
+    await sw.tap("/chat/a1");
+    expect(task.navigate).not.toHaveBeenCalled();
+    expect(sw.openWindow).toHaveBeenCalledWith("/chat/a1");
 
-    sw = worker(() => Promise.resolve([]), [page("/tasks", vi.fn(() => Promise.reject(new TypeError()))) ]);
+    sw = worker(() => Promise.resolve([]), [page("/chat", vi.fn(() => Promise.reject(new TypeError()))) ]);
     await sw.tap("/chat/a1");
     expect(sw.openWindow).toHaveBeenCalledWith("/chat/a1");
     sw = worker(() => Promise.resolve([]));
@@ -256,6 +300,11 @@ describe("a hidden page", () => {
     );
     const id = "a".repeat(32);
     server.use(http.get(`/api/chat/threads/${id}`, () => HttpResponse.json({ thread: { id }, items: [], more: false, rev: 4 })));
+    let confirmed = 0;
+    server.use(http.post(`/api/chat/threads/${id}/seen`, () => {
+      confirmed += 1;
+      return new HttpResponse(null, { status: 204 });
+    }));
     let visible = "hidden";
     vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visible as DocumentVisibilityState);
     const turn = (to: string) => {
@@ -269,8 +318,16 @@ describe("a hidden page", () => {
     expect(urls).toEqual([]);
     turn("visible");
     expect(urls.at(-1)).toMatch(/since=4$/);
-    sources[0].emit("thread", { id }, "9");
+    sources[0].emit("thread", { id, status: "running" }, "8");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(confirmed).toBe(0);
+    sources[0].emit("thread", { id, status: "idle" }, "9");
+    await waitFor(() => expect(confirmed).toBe(1));
+    // What arrives as the page is being hidden was seen by nobody.
+    sources[0].emit("thread", { id, status: "idle" }, "9");
     turn("hidden");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(confirmed).toBe(1);
     expect(sources[0].closed).toBe(true);
     turn("visible");
     expect(urls.at(-1)).toMatch(/since=9$/);

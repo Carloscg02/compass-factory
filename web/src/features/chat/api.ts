@@ -40,6 +40,7 @@ export const chatApi = {
   rename: (id: string, title: string) =>
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ title }) }),
   remove: (id: string) => request<void>(thread(id), { method: "DELETE" }),
+  seen: (id: string) => post<void>(`${thread(id)}/seen`, {}),
   cancel: (id: string) => post<unknown>(`${thread(id)}/cancel`, {}),
   device: (endpoint: string, wanted: { enabled: boolean; test?: boolean }) =>
     post<void>("/chat/devices", { endpoint, contact: window.location.origin, ...wanted }),

@@ -58,7 +58,7 @@ export class ThreadStore {
   private watchdog: ReturnType<typeof setInterval> | undefined;
   private heardAt = Date.now();
   private stopped = true;
-  /** Nobody is looking, and the service has to know it: it sends a notice when the answer ends. */
+  /** Nobody is looking: nothing is received, and nothing is confirmed as seen. */
   private paused = false;
   private loadingOlder = false;
 
@@ -245,6 +245,9 @@ export class ThreadStore {
     }
     this.set({ items, thread });
     this.settle();
+    const ended = thread?.status === "idle" && events.some(({ type }) => type === "thread");
+    // The service sends a notice of every answer that no page confirms.
+    if (ended && document.visibilityState === "visible") void chatApi.seen(this.id).catch(() => undefined);
   };
 
   /** The outgoing copy disappears once the server's own copy is here. */

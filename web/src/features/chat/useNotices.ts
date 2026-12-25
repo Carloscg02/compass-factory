@@ -4,9 +4,12 @@ import { chatApi, chatErrorMessage, chatKeys, useChatMeta } from "./api";
 
 /**
  * `hidden`: this server cannot send them. `install`: an iPhone only has them on the home screen.
+ * `old`: and only since iOS 16.4.
  * `update`: the version that is open cannot show them yet.
  */
-export type NoticesState = "hidden" | "unsupported" | "install" | "update" | "blocked" | "off" | "on";
+export type NoticesState = "hidden" | "unsupported" | "install" | "old" | "update" | "blocked" | "off" | "on";
+
+const INSTALL_MS = 10_000;
 
 const isApple = () =>
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -22,15 +25,19 @@ const sameKey = (subscription: PushSubscription, key: string) => {
 
 async function look(key: string): Promise<{ state: NoticesState; subscription?: PushSubscription }> {
   if (!("serviceWorker" in navigator && "PushManager" in window && "Notification" in window)) {
-    return { state: isApple() ? "install" : "unsupported" };
+    if (!isApple()) return { state: "unsupported" };
+    return { state: (navigator as { standalone?: boolean }).standalone ? "old" : "install" };
   }
   if (Notification.permission === "denied") return { state: "blocked" };
-  const registration = await navigator.serviceWorker.getRegistration();
+  // On the first visit it is still being installed.
+  const later = new Promise<undefined>((resolve) => setTimeout(resolve, INSTALL_MS));
+  const registration = await Promise.race([navigator.serviceWorker.ready, later]);
   if (!registration) return { state: "unsupported" };
-  if (registration.waiting) return { state: "update" };
   const subscription = await registration.pushManager.getSubscription();
-  if (Notification.permission !== "granted" || !subscription || !sameKey(subscription, key)) return { state: "off" };
-  return { state: "on", subscription };
+  if (Notification.permission === "granted" && subscription && sameKey(subscription, key)) {
+    return { state: "on", subscription };
+  }
+  return { state: registration.waiting ? "update" : "off" };
 }
 
 /** Whether this device is told when an answer is ready, and how to change it. */
@@ -58,7 +65,9 @@ export function useNotices() {
     try {
       await work();
     } catch (reason) {
-      setError(chatErrorMessage(reason));
+      // What a browser says when it cannot reach the service of its maker.
+      const unreachable = reason instanceof DOMException;
+      setError(unreachable ? "No se pudo completar. Comprueba la conexión e inténtalo otra vez." : chatErrorMessage(reason));
     }
     await refetch();
     setBusy(false);

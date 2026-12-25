@@ -11,6 +11,7 @@ const EXPLAINED: Record<Exclude<NoticesState, "hidden">, string> = {
     "Los avisos de kband están bloqueados en este dispositivo. Actívalos en los ajustes del navegador o del teléfono y vuelve aquí.",
   install:
     "En el iPhone hace falta tener kband en la pantalla de inicio: abre esta página en Safari, toca Compartir y «Añadir a pantalla de inicio». Entra desde ese icono y vuelve aquí.",
+  old: "Este dispositivo necesita iOS 16.4 o posterior para recibir avisos.",
   update: "Hay una versión nueva de kband. Recarga con el botón de arriba para poder activar los avisos.",
   unsupported: "Este navegador no puede recibir avisos de kband.",
 };

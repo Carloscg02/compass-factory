@@ -37,13 +37,13 @@ CONTACT = "https://kband.example"
 def service():
     """A push service that keeps what it gets and answers what it is told."""
     app, got = FastAPI(), []
-    fake = SimpleNamespace(got=got, status=201, wait=0.0)
+    fake = SimpleNamespace(got=got, status=201, wait=0.0, to="")
 
     @app.post("/{device}")
     async def push(device: str, request: Request) -> Response:
         got.append((device, dict(request.headers), await request.body()))
         await asyncio.sleep(fake.wait)
-        return Response(status_code=fake.status)
+        return Response(status_code=fake.status, headers={"location": fake.to})
 
     with serve(app) as url:
         fake.url = url
@@ -99,19 +99,113 @@ async def test_what_is_seen_or_stopped_is_not_told(pushing, service):
     async with pushing as world:
         engine = world.engine
         tid = open_thread(engine, "eco 10 5")
-        queue = engine.hub.subscribe(tid)
         await idle(engine, tid)
-        engine.hub.unsubscribe(tid, queue)
+        engine.seen(tid)
         engine.send(tid, uuid.uuid4().hex, "eco 500 10")
         engine.cancel(tid)
         await idle(engine, tid)
-        await asyncio.sleep(0.1)
-        assert service.got == []
+        await asyncio.sleep(0.5)
+        assert service.got == [] and not engine._unseen
         # But one that broke is.
         engine.send(tid, uuid.uuid4().hex, "muere")
         await idle(engine, tid)
         await until(lambda: service.got)
         assert "no pudo" in world.push.take(world.device)[0]["body"]
+
+
+@async_test
+async def test_an_open_channel_does_not_prove_that_somebody_looks(pushing, service):
+    async with pushing as world:
+        tid = open_thread(world.engine, "eco 10 5")
+        world.engine.hub.subscribe(tid)  # A phone that lost its network without a goodbye.
+        await until(lambda: service.got)
+        # Seen too late, or never told: nothing happens.
+        world.engine.seen(tid)
+        world.engine.seen("f" * 32)
+
+
+@async_test
+async def test_a_deleted_thread_and_a_restart_are_not_told(pushing, service):
+    async with pushing as world:
+        gone = await begin(world.engine, "uno")
+        await world.engine.delete(gone)
+        await asyncio.sleep(0.5)
+        assert service.got == []
+        gone = await begin(world.engine, "dos")
+        await until(lambda: service.got)
+        assert len(world.push.take(world.device)) == 1
+        kept = await begin(world.engine, "tres")
+        await until(lambda: len(service.got) == 2)
+        await world.engine.delete(kept)
+        await world.engine.delete(gone)
+        # Neither the one that waits nor the one that would be repeated.
+        assert world.push.take(world.device) == []
+        # systemd ends the agent at the same time as the service: it is not a failure to tell.
+        service.got.clear()
+        tid = open_thread(world.engine, "muere")
+        await idle(world.engine, tid)
+        assert world.engine.store.page(tid)[-1]["status"] == "failed"
+    await asyncio.sleep(0.5)
+    assert service.got == []
+
+
+@async_test
+async def test_two_devices_of_the_same_maker_share_the_signature(pushing, service):
+    async with pushing as world:
+        world.engine.store.add_device(f"{service.url}/tableta", CONTACT)
+        await begin(world.engine, "uno")
+        await until(lambda: len(service.got) == 2)
+        assert len({headers["authorization"] for _, headers, _ in service.got}) == 1
+
+
+@async_test
+async def test_what_a_service_could_not_take_is_tried_again(pushing, service, monkeypatch, caplog):
+    monkeypatch.setattr(web_push, "_RETRY", (0.2, 0.2))
+    caplog.set_level(logging.CRITICAL)
+    async with pushing as world:
+        service.status = 503
+        await begin(world.engine, "uno")
+        await until(lambda: len(service.got) == 3)
+        await asyncio.sleep(0.4)
+        assert len(service.got) == 3
+        # Not when the device already asked for it, nor when it no longer exists.
+        await begin(world.engine, "dos")
+        await until(lambda: len(service.got) == 4)
+        world.push.take(world.device)
+        await asyncio.sleep(0.4)
+        assert len(service.got) == 4
+        service.status = 404
+        await begin(world.engine, "tres")
+        await until(lambda: not world.engine.store.devices())
+        await asyncio.sleep(0.4)
+        assert len(service.got) == 5
+
+
+@async_test
+async def test_it_goes_nowhere_else(pushing, service, caplog):
+    caplog.set_level(logging.CRITICAL)
+    async with pushing as world:
+        service.status, service.to = 307, f"{service.url}/otro"
+        assert not await world.push.enable(world.device, CONTACT, test=True)
+        assert [device for device, _, _ in service.got] == ["movil"]
+        # An address that cannot even be written does not stop the others.
+        assert not await world.push.enable("https://fcm.googleapis.com/\x01", CONTACT, test=True)
+        assert world.engine.store.devices() == []
+
+
+@async_test
+async def test_what_waits_for_a_device_has_a_limit(pushing, service, monkeypatch):
+    monkeypatch.setattr(web_push, "_THREADS", 2)
+    async with pushing as world:
+        for n in (1, 2, 3, 2):
+            thread = {"id": str(n), "title": str(n)}
+            await world.push.answered(thread, True)
+        monkeypatch.setattr(world.push, "_stands", lambda notice: True)
+        # The newest one goes last: it is the one that will be repeated.
+        assert [n["thread_id"] for n in world.push.take(world.device)] == ["3", "2"]
+        for n in range(25):
+            await world.push.enable(f"{service.url}/{n}", CONTACT, test=True)
+        assert len(world.push._waiting) <= 20 and world.device not in world.push._shown
 
 
 @async_test
@@ -159,6 +253,8 @@ def test_numbers_of_any_length_are_signed_as_32_bytes():
 async def test_the_key_is_private_and_stays(tmp_path):
     async with running_engine(tmp_path) as engine:
         path = tmp_path / "push-key.pem"
+        # One that was cut short the last time does not count.
+        path.with_suffix(".new").write_bytes(b"")
         key = WebPush(path, engine.store).public_key
         assert path.stat().st_mode & 0o777 == 0o600
         assert WebPush(path, engine.store).public_key == key
@@ -220,6 +316,14 @@ async def test_only_the_last_devices_are_kept(tmp_path):
         ("https://example.com/#.push.apple.com", False),
         ("https://fcm.googleapis.com@127.0.0.1/x", False),
         ("https://127.0.0.1/x", False),
+        ("https://FCM.googleapis.com/x", False),
+        ("https://fcm.googleapis.com/\x01", False),
+        ("https://fcm.googleapis.com/x y", False),
+        ("https://fcm.googleapis.com\\@127.0.0.1/x", False),
+        ("https://yo@fcm.googleapis.com/x", False),
+        ("https://.push.apple.com/x", False),
+        ("https://a..push.apple.com/x", False),
+        ("https://xn--a.push.apple.com/x", False),
         ("", False),
     ],
 )
@@ -256,6 +360,14 @@ def test_turning_them_on_and_off_through_kband(tmp_path, monkeypatch, service):
             assert time.monotonic() < deadline
             time.sleep(0.02)
         assert http.post("/api/chat/notices", json=woken).json()[0]["thread_id"] == tid
+
+        # The page says that it has the answer.
+        body = {"client_id": uuid.uuid4().hex, "text": "hola"}
+        assert http.post(f"/api/chat/threads/{tid}/messages", json=body).status_code == 202
+        wait_idle(http, "/api/chat", tid)
+        assert http.post(f"/api/chat/threads/{tid}/seen", json={}).status_code == 204
+        time.sleep(0.5)
+        assert len(service.got) == 2
 
         # Said again when the page opens: no more notices.
         assert http.post("/api/chat/devices", json={**turn, "test": False}).status_code == 204

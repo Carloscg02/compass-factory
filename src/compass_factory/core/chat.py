@@ -92,6 +92,8 @@ class ChatLimits:
     silence_timeout: float = 120
     flush: float = 0.05
     cancel_grace: float = 5.0
+    # How long a page has to say that an answer is on its screen.
+    seen_grace: float = 5.0
 
 
 class Hub:
@@ -187,6 +189,8 @@ class ChatEngine:
         self.hub = Hub()
         # Called with the thread, and whether it went well, when nobody was looking at it.
         self.on_unseen: Callable[[Row, bool], Awaitable[None]] | None = None
+        # Threads whose last answer waits for that.
+        self._unseen: dict[str, asyncio.Event] = {}
         self._sessions: dict[str, Session] = {}
         self._turns: dict[str, Turn] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -643,8 +647,28 @@ class ChatEngine:
         self._publish_item(end)
         self._publish_thread(thread)
         stopped = reason in ("cancelled", "server_restart")
-        if self.on_unseen and not stopped and not self.hub.listeners(thread_id):
-            self._spawn(self.on_unseen(thread, ok))
+        if self.on_unseen and not stopped:
+            self._unseen[thread_id] = asyncio.Event()
+            self._spawn(self._tell(thread, ok, self._unseen[thread_id]))
+
+    def seen(self, thread_id: str) -> None:
+        """Somebody has the last answer of this thread in front of them."""
+        if thread_id in self._unseen:
+            self._unseen[thread_id].set()
+
+    async def _tell(self, thread: Row, ok: bool, seen: asyncio.Event) -> None:
+        """Say that an answer ended, unless a page confirms that it is there.
+
+        An open stream proves nothing: it may be that of a phone that lost its network.
+        """
+        try:
+            await asyncio.wait_for(seen.wait(), self.limits.seen_grace)
+        except TimeoutError:
+            if self.on_unseen and self.store.thread(thread["id"]):
+                await self.on_unseen(thread, ok)
+        finally:
+            if self._unseen.get(thread["id"]) is seen:
+                del self._unseen[thread["id"]]
 
     def _propose(self, turn: Turn) -> bool:
         """Turn the last answer that holds a whole item into the proposal."""

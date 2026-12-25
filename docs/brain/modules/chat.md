@@ -63,7 +63,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 ## Avisos en el móvil
 - **El aviso viaja vacío** y el móvil pregunta a kband qué enseñar. Nada de la conversación pasa por Apple, Google o Mozilla, y no hace falta cifrar: solo firmar, con el `openssl` del sistema (`web_push.py`).
 - **Siempre se enseña algo**: Safari retira el permiso a quien recibe un aviso y calla. Sin conexión o sin sesión sale un texto general.
-- **«Nadie mira» es ningún canal en vivo abierto**. Por eso la página cierra el suyo al ocultarse.
+- **«Nadie mira» es que ninguna página visible lo confirme en 5 s** (`seen`). Un canal abierto no lo prueba: el de un móvil sin red sigue abierto muchos minutos.
 - **Solo se llama a los servicios de avisos conocidos** (`SERVICES`): la dirección la manda el navegador.
 - **`push-sw.js` lleva su huella en la dirección**: con el mismo nombre, una caché intermedia serviría el antiguo.
 - **`push-key.pem` está en los datos del chat**. Si se pierde, cada dispositivo tiene que activar los avisos otra vez.

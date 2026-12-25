@@ -322,6 +322,10 @@ def create_chat_app(
         except NoCapacity as exc:
             raise _full() from exc
 
+    @app.post("/api/threads/{thread_id}/seen", status_code=204)
+    async def seen(thread: _Thread, engine: _Engine) -> None:
+        engine.seen(thread["id"])
+
     @app.post("/api/threads/{thread_id}/cancel")
     async def cancel(thread: _Thread, engine: _Engine) -> Row:
         return {"cancelled": engine.cancel(thread["id"])}

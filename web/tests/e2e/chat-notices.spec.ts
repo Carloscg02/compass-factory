@@ -48,8 +48,11 @@ test.describe("Notices, with the real worker and servers", () => {
     expect(enabled).toBe(204);
 
     // Seen: no notice.
+    const confirmed = page.waitForResponse((response) => response.url().endsWith("/seen") && response.status() === 204);
     await send(page, "otra");
     await expect(page.getByText(/^Listo/)).toHaveCount(2);
+    await confirmed;
+    await page.waitForTimeout(2500);
     expect(calls).toHaveLength(0);
 
     await send(page, "eco 60 20");

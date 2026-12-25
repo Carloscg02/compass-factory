@@ -11,6 +11,8 @@ import asyncio
 import base64
 import json
 import logging
+import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -30,18 +32,18 @@ SERVICES = (
     ".notify.windows.com",
 )
 _SIGNED_FOR = 12 * 3600  # Services refuse more than a day; Apple, renewing within the hour.
-_KEEP = 3600  # How long a service holds a message for a device that is off.
+_KEEP = 24 * 3600  # How long a service holds a message for a device that is off.
 _GONE = (404, 410)
+_RETRY = (5, 60)  # Seconds to wait before each new attempt.
+_THREADS = 20  # How many notices wait for a device that never asks for them.
 
 
 def known_service(endpoint: str) -> bool:
-    try:
-        parts = urlsplit(endpoint)
-        host, port = parts.hostname or "", parts.port
-    except ValueError:
-        return False
+    # Only the plainest form: what is odd here could mean another thing to who makes the request.
+    plain = re.fullmatch(r"https://([a-z0-9.-]+)(:443)?/[!-~]*", endpoint)
+    host = plain[1] if plain else ""
     known = any(host == name or (name[0] == "." and host.endswith(name)) for name in SERVICES)
-    return parts.scheme == "https" and known and port in (None, 443) and not parts.username
+    return known and "xn--" not in host and ".." not in host and host[0] not in ".-"
 
 
 def _b64(raw: bytes) -> str:
@@ -71,11 +73,16 @@ class WebPush:
         self._key, self._store = key, store
         if not key.is_file():
             made = _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout")
-            key.touch(mode=0o600)
-            key.write_bytes(made)
+            # Whole or not at all: half a key would leave this server without notices for good.
+            half = key.with_suffix(".new")
+            half.unlink(missing_ok=True)
+            half.touch(mode=0o600)
+            half.write_bytes(made)
+            os.replace(half, key)
         # The key itself is the last 65 bytes of its envelope.
         public = _openssl("ec", "-in", str(key), "-pubout", "-outform", "DER")[-65:]
         self.public_key = _b64(public)
+        self._signing = asyncio.Lock()
         self._signed: dict[tuple[str, str], tuple[float, str]] = {}
         # What each device has yet to show, by thread, and the last thing it was given.
         self._waiting: dict[str, dict[str, Row]] = {}
@@ -84,6 +91,11 @@ class WebPush:
     async def enable(self, endpoint: str, contact: str, test: bool) -> bool:
         """Remember a device. With ``test`` it is sent a notice, and False means it was refused."""
         self._store.add_device(endpoint, contact)
+        # The oldest ones may have been left out.
+        kept = dict(self._store.devices())
+        for known in (self._waiting, self._shown):
+            for gone in known.keys() - kept.keys():
+                del known[gone]
         if not test:
             return True
         hello = "Te avisaré aquí cuando termine una respuesta."
@@ -102,7 +114,16 @@ class WebPush:
         body = "El agente ha respondido." if ok else "El agente no pudo terminar la respuesta."
         notice = {"title": thread["title"], "body": body, "thread_id": thread["id"]}
         devices = self._store.devices()
-        await asyncio.gather(*(self._send(*device, thread["id"], notice) for device in devices))
+        await asyncio.gather(*(self._insist(*device, thread["id"], notice) for device in devices))
+
+    async def _insist(self, endpoint: str, contact: str, topic: str, notice: Row) -> None:
+        for pause in (*_RETRY, None):
+            sent = await self._send(endpoint, contact, topic, notice)
+            if sent or pause is None:
+                return
+            await asyncio.sleep(pause)
+            if notice not in self._waiting.get(endpoint, {}).values():
+                return  # The device is gone, or already has it, or there is a newer one.
 
     def take(self, endpoint: str) -> list[Row]:
         """What a device that was woken up has to show.
@@ -110,17 +131,24 @@ class WebPush:
         One waking may take what several announced. The next ones get the last notice again,
         because a phone that shows nothing loses its permission.
         """
-        found = list(self._waiting.pop(endpoint, {}).values())
+        found = [n for n in self._waiting.pop(endpoint, {}).values() if self._stands(n)]
         if found:
             self._shown[endpoint] = found[-1]
             return [{**notice, "again": False} for notice in found]
-        return [{**self._shown[endpoint], "again": True}] if endpoint in self._shown else []
+        shown = self._shown.get(endpoint)
+        return [{**shown, "again": True}] if shown and self._stands(shown) else []
+
+    def _stands(self, notice: Row) -> bool:
+        """Nothing is said of a thread that was deleted."""
+        return notice["thread_id"] is None or self._store.thread(notice["thread_id"]) is not None
 
     async def _send(self, endpoint: str, contact: str, topic: str, notice: Row) -> bool:
         """Best effort: whatever happens here, the answer is already saved."""
         waiting = self._waiting.setdefault(endpoint, {})
         waiting.pop(topic, None)  # So that the newest is the last one.
         waiting[topic] = notice
+        if len(waiting) > _THREADS:
+            del waiting[next(iter(waiting))]
         try:
             token = await self._token(endpoint, contact)
             headers = {
@@ -131,7 +159,7 @@ class WebPush:
             }
             async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
                 answer = await client.post(endpoint, headers=headers)
-        except (OSError, subprocess.SubprocessError, httpx.HTTPError):
+        except (OSError, subprocess.SubprocessError, httpx.HTTPError, httpx.InvalidURL):
             log.exception("a notice could not be sent")
             return False
         if answer.status_code in _GONE:
@@ -144,6 +172,11 @@ class WebPush:
     async def _token(self, endpoint: str, contact: str) -> str:
         parts = urlsplit(endpoint)
         audience = f"{parts.scheme}://{parts.netloc}"
+        # Two devices of the same maker share it, and are told at the same time.
+        async with self._signing:
+            return await self._signed_for(audience, contact)
+
+    async def _signed_for(self, audience: str, contact: str) -> str:
         until, token = self._signed.get((audience, contact), (0.0, ""))
         if until - time.time() < _SIGNED_FOR / 2:
             until = time.time() + _SIGNED_FOR

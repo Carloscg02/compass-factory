@@ -35,7 +35,9 @@ async function open(path) {
   const there = windows.find((client) => new URL(client.url).pathname === path);
   try {
     if (there) return await there.focus();
-    if (windows.length > 0) return await (await windows[0].focus()).navigate(path);
+    // Another page of kband may hold something half written.
+    const chat = windows.find((client) => new URL(client.url).pathname.startsWith("/chat"));
+    if (chat) return await (await chat.focus()).navigate(path);
   } catch {
     // A window this worker does not control cannot be moved.
   }
