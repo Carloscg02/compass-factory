@@ -119,6 +119,14 @@ async def test_an_open_channel_does_not_prove_that_somebody_looks(pushing, servi
         tid = open_thread(world.engine, "eco 10 5")
         world.engine.hub.subscribe(tid)  # A phone that lost its network without a goodbye.
         await until(lambda: service.got)
+        # Two in a row, and one look at both.
+        service.got.clear()
+        for _ in range(2):
+            world.engine.send(tid, uuid.uuid4().hex, "hola")
+            await idle(world.engine, tid)
+        world.engine.seen(tid)
+        await asyncio.sleep(0.5)
+        assert service.got == []
         # Seen too late, or never told: nothing happens.
         world.engine.seen(tid)
         world.engine.seen("f" * 32)

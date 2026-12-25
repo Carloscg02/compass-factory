@@ -8,5 +8,6 @@
   - **Prueba Observada**: `vitest run chatNotices` → 22 pasan, con el archivo real del service worker.
 - [x] T4 · Recorrido completo en navegador (CA-1, CA-2, CA-9)
   - **Prueba Observada**: `playwright test chat-notices` → 6 pasan a 375 y 1280 px. Respuesta sin mirar, envío, despertar del service worker real y aviso visible con el nombre del hilo. Capturas revisadas.
-- [ ] T5 · Suite completa, auditoría independiente y cerebro
+- [x] T5 · Suite completa, auditoría independiente y cerebro
+  - **Prueba Observada**: suite de Python completa, 210 pruebas de la web y 153 en navegador pasan (1 saltada, ajena). Auditoría independiente: primera pasada con dos fallos (un móvil sin red perdía el aviso; dos dispositivos firmaban dos veces), corregidos; segunda pasada `VERDICT: APPROVED`. Sus dos detalles menores también se han corregido.
 - [ ] T6 · Aviso real en un iPhone (CA-10), por la persona

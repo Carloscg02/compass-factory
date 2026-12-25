@@ -92,7 +92,8 @@ class ChatLimits:
     silence_timeout: float = 120
     flush: float = 0.05
     cancel_grace: float = 5.0
-    # How long a page has to say that an answer is on its screen.
+    # How long a page has to say that an answer is on its screen. More than the service takes to
+    # stop: systemd ends the agent first, and that is not a failure to tell.
     seen_grace: float = 5.0
 
 
@@ -189,8 +190,8 @@ class ChatEngine:
         self.hub = Hub()
         # Called with the thread, and whether it went well, when nobody was looking at it.
         self.on_unseen: Callable[[Row, bool], Awaitable[None]] | None = None
-        # Threads whose last answer waits for that.
-        self._unseen: dict[str, asyncio.Event] = {}
+        # The answers that wait for that, each with its thread.
+        self._unseen: set[tuple[str, asyncio.Event]] = set()
         self._sessions: dict[str, Session] = {}
         self._turns: dict[str, Turn] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -648,27 +649,28 @@ class ChatEngine:
         self._publish_thread(thread)
         stopped = reason in ("cancelled", "server_restart")
         if self.on_unseen and not stopped:
-            self._unseen[thread_id] = asyncio.Event()
-            self._spawn(self._tell(thread, ok, self._unseen[thread_id]))
+            self._spawn(self._tell(thread, ok))
 
     def seen(self, thread_id: str) -> None:
-        """Somebody has the last answer of this thread in front of them."""
-        if thread_id in self._unseen:
-            self._unseen[thread_id].set()
+        """Somebody has the last answers of this thread in front of them."""
+        for waiting, seen in self._unseen:
+            if waiting == thread_id:
+                seen.set()
 
-    async def _tell(self, thread: Row, ok: bool, seen: asyncio.Event) -> None:
+    async def _tell(self, thread: Row, ok: bool) -> None:
         """Say that an answer ended, unless a page confirms that it is there.
 
         An open stream proves nothing: it may be that of a phone that lost its network.
         """
+        waiting = (thread["id"], asyncio.Event())
+        self._unseen.add(waiting)
         try:
-            await asyncio.wait_for(seen.wait(), self.limits.seen_grace)
+            await asyncio.wait_for(waiting[1].wait(), self.limits.seen_grace)
         except TimeoutError:
             if self.on_unseen and self.store.thread(thread["id"]):
                 await self.on_unseen(thread, ok)
         finally:
-            if self._unseen.get(thread["id"]) is seen:
-                del self._unseen[thread["id"]]
+            self._unseen.discard(waiting)
 
     def _propose(self, turn: Turn) -> bool:
         """Turn the last answer that holds a whole item into the proposal."""

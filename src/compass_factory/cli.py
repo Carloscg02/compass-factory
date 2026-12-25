@@ -2952,5 +2952,5 @@ def chat_serve_command(
         host=host,
         port=port,
         log_level="info",
-        timeout_graceful_shutdown=5,
+        timeout_graceful_shutdown=3,
     )
