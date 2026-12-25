@@ -200,6 +200,34 @@ describe("SessionChat Backlog Integration", () => {
     );
   });
 
+  it("says that splitting a single item archives it", async () => {
+    const original = { item_id: "bl-one", kind: "feature", title: "Original", status: "ARCHIVED" };
+    server.use(
+      http.get("/api/discovery/sessions/disc-b38c6153", () =>
+        HttpResponse.json({
+          session: {
+            ...BASE_SESSION,
+            backlog_item_id: "bl-one",
+            backlog_item_kind: "feature",
+            latest_split: [{ title: "Parte A", summary: "", details_md: "", priority: "P1" }],
+          },
+        }),
+      ),
+      http.get("/api/backlog", () => HttpResponse.json({ items: [] })),
+      http.post("/api/discovery/sessions/disc-b38c6153/apply-split", () =>
+        HttpResponse.json({ phase: original, items: [original], session: BASE_SESSION }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderSessionChat();
+    expect(await screen.findByText(/que queda archivada/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Crear 1 spec/ }));
+    expect(await screen.findByRole("link", { name: "Ver ficha original" })).toHaveAttribute(
+      "href",
+      "/backlog/bl-one",
+    );
+  });
+
   it("hides factory launch for active phase Discovery sessions (by kind and fallback list)", async () => {
     const phaseSession: DiscoverySessionRecord = {
       ...BASE_SESSION,

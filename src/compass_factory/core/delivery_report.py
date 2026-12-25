@@ -1,5 +1,6 @@
 """Local delivery evidence. Never infer a merge from pipeline completion."""
 
+import json
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -8,6 +9,7 @@ from compass_factory.core.delivery_usage import summarize_usage
 from compass_factory.core.models import (
     DiscoverySessionRecord,
     DiscoveryStatus,
+    RiskLevel,
     StepRunRecord,
     TaskRecord,
 )
@@ -15,6 +17,7 @@ from compass_factory.core.verification import deserialize_verification_evidence
 
 DeliveryRecord = tuple[TaskRecord, list[StepRunRecord], list[DiscoverySessionRecord], list[dict]]
 _METRICS = ("calls", "input_tokens", "cached_tokens", "output_tokens", "duration_sec")
+_RISK_ORDER = (RiskLevel.HIGH_RISK.value, RiskLevel.LOW_RISK.value)
 _STATES = ("pr_opened", "merge_requested", "merged", "deployed")
 _ACTIONS = {
     "draft_created": "pr_opened",
@@ -155,8 +158,11 @@ def _task(record: DeliveryRecord) -> dict:
         and task.status.value == "COMPLETED"
     ):
         intervention = "autonomous"
+    evidence = deserialize_verification_evidence(task.verification_evidence_json)
     return {
         "task_id": task.task_id,
+        "origin": _origin(task.contract_json),
+        "risk": evidence.risk_level.value if evidence and evidence.risk_level else None,
         "repo": task.repo_path,
         "workflow": task.workflow_name,
         "version": values.get("version"),
@@ -215,6 +221,37 @@ def _cohort(tasks: list[dict]) -> dict:
     }
 
 
+def _origin(raw: str | None) -> str:
+    """Order that a task is a part of. The queue loads this module without third-party packages."""
+    try:
+        return str(json.loads(raw or "{}").get("origin") or "")
+    except (AttributeError, ValueError):
+        return ""
+
+
+def _orders(tasks: list[dict]) -> list[dict]:
+    """Parts of a divided order measured together, so that splitting hides nothing."""
+    groups = defaultdict(list)
+    for task in tasks:
+        if task["origin"]:
+            groups[task["repo"], task["origin"]].append(task)
+    result = []
+    for (repo, origin), parts in groups.items():
+        cohort = _cohort(parts)
+        risks = [part["risk"] for part in parts]
+        result.append(
+            {
+                "repo": repo,
+                "origin": origin,
+                "parts": [part["task_id"] for part in parts],
+                "risk": next((r for r in _RISK_ORDER if r in risks), None),
+                "risk_unknown": risks.count(None),
+                **{key: cohort[key] for key in ("useful", "totals", "cost_complete")},
+            }
+        )
+    return result
+
+
 def summarize_delivery(records: list[DeliveryRecord]) -> dict:
     tasks = [_task(record) for record in records]
     keys = ("repo", "workflow", "version", "preset")
@@ -222,4 +259,4 @@ def summarize_delivery(records: list[DeliveryRecord]) -> dict:
     for task in tasks:
         groups[tuple(task[k] for k in keys)].append(task)
     cohorts = [{**dict(zip(keys, k, strict=True)), **_cohort(v)} for k, v in groups.items()]
-    return {"tasks": tasks, "cohorts": cohorts}
+    return {"tasks": tasks, "cohorts": cohorts, "orders": _orders(tasks)}

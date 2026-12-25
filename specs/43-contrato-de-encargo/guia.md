@@ -11,6 +11,10 @@ Confirmar autoriza a trabajar, no a fusionar. Factory y Harness siempre piden tu
 
 Desde Telegram, la terminal o una incidencia de GitHub la tarea sale siempre asistida.
 
+## Dividir un encargo grande
+
+Si el trabajo tiene resultados que se pueden comprobar por separado, Discovery propone dividirlo y dice qué criterios conserva cada parte. Al aceptarlo, cada parte hereda las prohibiciones y las preguntas pendientes, y se confirma por separado. Si un criterio esencial se quedara fuera, no se crea nada y kband lo nombra.
+
 ## Escribirlo a mano
 
 Una ficha puede llevar el borrador en un bloque. Es opcional y no concede nada hasta que lo confirmas en kband.

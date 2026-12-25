@@ -308,6 +308,8 @@ class _SplitProposalBody(BaseModel):
     summary: str = ""
     details_md: str = ""
     priority: BacklogPriority = BacklogPriority.P2
+    criteria: tuple[str, ...] = ()
+    allowed: tuple[str, ...] = ()
 
 
 class _ApplyDiscoverySplitBody(BaseModel):
@@ -1766,6 +1768,8 @@ def create_web_app(
                             summary=p.summary.strip(),
                             details_md=p.details_md,
                             priority=p.priority,
+                            criteria=p.criteria,
+                            allowed=p.allowed,
                         )
                         for p in payload.proposals
                     ]

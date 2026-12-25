@@ -1066,6 +1066,9 @@ class BacklogSplitProposal:
     summary: str = ""
     details_md: str = ""
     priority: BacklogPriority = BacklogPriority.P2
+    # Ids of the criteria that this part keeps and, optionally, a narrower scope.
+    criteria: tuple[str, ...] = ()
+    allowed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1091,6 +1094,8 @@ class BacklogItemRecord:
     import_base_title: str | None = None
     import_base_details_md: str | None = None
     import_base_priority: BacklogPriority | None = None
+    # First order that this item is a part of. Set only when splitting.
+    origin_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

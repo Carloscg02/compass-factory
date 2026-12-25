@@ -153,14 +153,21 @@ def build_discovery_prompt(
             "the ids and the wording of criteria already present in the idea."
         ),
         (
-            "6. If this is a large Phase or the user asks to split the initiative into multiple "
-            "specs, you may also emit an ordered YAML list block:\n"
+            "6. Propose a split when the work holds independent deliveries whose results can be "
+            "checked on their own (for example a policy, its delivery and its channels). Never "
+            "split by file, and keep changes that only work together in one spec. The brief keeps "
+            "the contract of the whole order. Each part cites the ids of the criteria it keeps, "
+            "every essential criterion belongs to some part, and the factory copies their text. "
+            "`permitir` is optional and can only narrow the scope. Emit an ordered YAML list "
+            "block:\n"
             "---BACKLOG_SPLIT---\n"
             "- title: <concise spec title>\n"
             "  priority: P1\n"
-            "  summary: <short summary>\n"
+            "  summary: <observable result of this part>\n"
+            "  criterios: [CA-1]\n"
+            "  permitir: [<path>]\n"
             "  details_md: |\n"
-            "    <initial requirements and acceptance criteria in Markdown>\n"
+            "    <initial requirements in Markdown, without a `contrato` block>\n"
             "---END_BACKLOG_SPLIT---"
         ),
     ]
@@ -183,6 +190,12 @@ def build_discovery_prompt(
 
 def _strip_all_matches(text: str, pattern: re.Pattern[str]) -> str:
     return pattern.sub("", text)
+
+
+def _names(value: object) -> tuple[str, ...]:
+    """Ids or paths listed by the agent. The factory checks them when splitting."""
+    items = value if isinstance(value, list) else [value] if value else []
+    return tuple(text for item in items if (text := str(item).strip()))
 
 
 def _parse_split_yaml(raw_yaml: str) -> tuple[BacklogSplitProposal, ...] | None:
@@ -215,6 +228,8 @@ def _parse_split_yaml(raw_yaml: str) -> tuple[BacklogSplitProposal, ...] | None:
                 summary=sanitize_mobile_text(str(summary_val).strip()) if summary_val else "",
                 details_md=sanitize_mobile_text(str(details_val).strip()) if details_val else "",
                 priority=priority,
+                criteria=_names(entry.get("criterios")),
+                allowed=_names(entry.get("permitir")),
             )
         )
     return tuple(proposals) if proposals else None

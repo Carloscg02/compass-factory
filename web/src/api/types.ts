@@ -512,6 +512,9 @@ export type BacklogItemStatus = "OPEN" | "IN_DISCOVERY" | "QUEUED" | "DONE" | "A
 export type BacklogPriority = "P0" | "P1" | "P2" | "P3";
 
 export interface BacklogSplitProposal {
+  /** Ids of the criteria of the order that this part keeps. */
+  criteria?: string[];
+  allowed?: string[];
   title: string;
   summary: string;
   details_md: string;

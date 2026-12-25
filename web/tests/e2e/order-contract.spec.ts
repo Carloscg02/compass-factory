@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import adr from "../fixtures/api/task-adr.json" with { type: "json" };
+import session from "../fixtures/api/discovery-session.json" with { type: "json" };
 import completed from "../fixtures/api/task-completed.json" with { type: "json" };
 import contract from "../fixtures/api/contract-preview.json" with { type: "json" };
 import { attachConsoleGuard, captureMobileEvidence, expectHealthyView } from "./helpers/agentEyes";
@@ -127,4 +128,37 @@ test("a task shows how its item changed after launch", async ({ page }) => {
   await expect(page.getByText("usar texto")).toBeVisible();
   await expect(page.getByText(/sigue con el texto que se congeló/)).toBeVisible();
   await expectHealthyView(page, "order-contract-change", guard);
+});
+
+test("dividing an item says what each part keeps and what happens to the original", async ({ page }) => {
+  const id = session.session.session_id;
+  const proposals = [
+    { title: "Guardar el valor", summary: "El valor se conserva", details_md: "", priority: "P1",
+      criteria: ["CA-1", "CA-2"], allowed: ["src/export/"] },
+    { title: "Avisar", summary: "Llega un aviso", details_md: "", priority: "P2",
+      criteria: ["CA-3"], allowed: [] },
+  ];
+  const controller = await mockApi(page, {
+    [`GET /api/discovery/sessions/${id}`]: {
+      body: {
+        session: {
+          ...session.session, status: "ACTIVE", backlog_item_id: item.item_id,
+          backlog_item_kind: "feature", latest_split: proposals,
+        },
+      },
+    },
+    "GET /api/backlog": { body: { items: [item] } },
+    [`POST /api/discovery/sessions/${id}/apply-split`]: {
+      body: { phase: { ...item, status: "ARCHIVED" }, items: [item, item], session: null },
+    },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto(`/discovery/${id}`);
+  await expect(page.getByText("Conserva CA-1, CA-2")).toBeVisible();
+  await expect(page.getByText(/sustituyen a la ficha original/)).toBeVisible();
+  await expectHealthyView(page, "order-split", guard);
+  await page.getByRole("button", { name: "Crear 2 specs en Backlog" }).click();
+  await expect(page.getByRole("link", { name: "Ver ficha original" })).toBeVisible();
+  const sent = controller.requests.find((r) => r.pathname.endsWith("/apply-split"))?.bodyJson;
+  expect(sent).toMatchObject({ proposals });
 });

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -17,6 +19,7 @@ from compass_factory.core.backlog_markdown import (
 from compass_factory.core.contract import (
     Agreement,
     TaskContract,
+    divide,
     draft_contract,
     repeats,
     source_revision,
@@ -808,7 +811,7 @@ class BacklogService:
         proposals: Sequence[BacklogSplitProposal] | None = None,
         phase_item_id: str | None = None,
     ) -> tuple[BacklogItemRecord, tuple[BacklogItemRecord, ...]]:
-        """Create ordered child feature specs under a parent phase from a Discovery split."""
+        """Divide a phase into its specs, or a single item into siblings that replace it."""
         if self._discovery is None:
             raise RuntimeError("DiscoveryService is not configured for BacklogService.")
 
@@ -826,39 +829,69 @@ class BacklogService:
                 "A target phase_item_id (or phase-linked Discovery session) is required."
             )
 
-        phase = self.get_item(target_phase_id)
-        if phase.kind != BacklogItemKind.PHASE:
+        origin = self.get_item(target_phase_id)
+        is_phase = origin.kind == BacklogItemKind.PHASE
+        if not is_phase and origin.item_id != session.backlog_item_id:
             raise ValueError(
-                f"Target item '{phase.item_id}' must have kind 'phase', got '{phase.kind.value}'."
+                f"Target item '{origin.item_id}' must have kind 'phase', "
+                f"got '{origin.kind.value}'."
             )
-        if phase.repo_alias != session.repo_alias:
+        if origin.repo_alias != session.repo_alias:
             raise ValueError(
-                f"Target phase repo '{phase.repo_alias}' does not match session repo "
+                f"Target phase repo '{origin.repo_alias}' does not match session repo "
                 f"'{session.repo_alias}'."
             )
+        titles = [" ".join(proposal.title.split()) for proposal in resolved_proposals]
+        if not all(titles) or len({title.casefold() for title in titles}) != len(titles):
+            raise ValueError("Cada parte de la división necesita un título propio.")
 
-        existing_children = self._store.list_backlog_items(
-            parent_id=phase.item_id,
-            include_archived=True,
-        )
-        next_pos = max((child.position for child in existing_children), default=-1) + 1
-
-        created_children: list[BacklogItemRecord] = []
-        for offset, proposal in enumerate(resolved_proposals):
-            child = self.create_item(
-                repo_alias=phase.repo_alias,
-                repo_path=Path(phase.repo_path),
-                title=proposal.title,
-                kind=BacklogItemKind.FEATURE,
-                parent_id=phase.item_id,
-                summary=proposal.summary,
-                details_md=proposal.details_md,
-                priority=proposal.priority,
-                position=next_pos + offset,
+        # Repeating a split finds its own parts by id instead of creating them again.
+        seeds = (json.dumps([origin.item_id, session_id, title]).encode() for title in titles)
+        ids = [f"bl-{hashlib.sha256(seed).hexdigest()[:10]}" for seed in seeds]
+        existing = {
+            found.item_id: found
+            for found in self._store.list_backlog_items(
+                repo_alias=origin.repo_alias, include_archived=True
             )
-            created_children.append(child)
-
-        return phase, tuple(created_children)
+        }
+        if all(item_id in existing for item_id in ids):
+            return origin, tuple(existing[item_id] for item_id in ids)
+        if not is_phase and origin.status not in {
+            BacklogItemStatus.OPEN,
+            BacklogItemStatus.IN_DISCOVERY,
+        }:
+            raise InvalidStateTransitionError(
+                f"Cannot split backlog item '{origin.item_id}' in status {origin.status.value}."
+            )
+        texts = divide(origin, session, resolved_proposals)
+        return self._store.split_backlog_item(
+            origin,
+            [
+                BacklogItemRecord(
+                    item_id=item_id,
+                    repo_alias=origin.repo_alias,
+                    repo_path=origin.repo_path,
+                    # Parts of a single feature are its siblings. The hierarchy has one level.
+                    parent_id=origin.item_id if is_phase else origin.parent_id,
+                    kind=BacklogItemKind.FEATURE,
+                    title=title,
+                    summary=proposal.summary.strip(),
+                    details_md=text,
+                    priority=proposal.priority,
+                    status=BacklogItemStatus.OPEN,
+                    position=0,
+                    discovery_session_id=None,
+                    task_id=None,
+                    source_key=None,
+                    created_at="",
+                    updated_at="",
+                    origin_key=origin.origin_key or origin.source_key or origin.item_id,
+                )
+                for item_id, title, text, proposal in zip(
+                    ids, titles, texts, resolved_proposals, strict=True
+                )
+            ],
+        )
 
     def _resolve_repo_markdown_path(
         self,

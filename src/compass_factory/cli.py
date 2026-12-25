@@ -579,6 +579,16 @@ def evals_report_command(
             f" · out {usage['output_tokens']} · {usage['duration_sec']:.1f}s"
             f" · {usage['cost_kind']} · quota {usage['quota']}"
         )
+    for order in delivery["orders"]:
+        cost = order["totals"]["known_cost_usd"]
+        unknown = order["risk_unknown"]
+        typer.echo(
+            f"Encargo {order['origin']} · {len(order['parts'])} tareas · {order['useful']} útiles"
+            f" · {order['totals']['calls']} llamadas · riesgo {order['risk'] or 'sin evaluar'}"
+            f"{f' ({unknown} sin evaluar)' if unknown and order['risk'] else ''}"
+            f" · USD {cost if cost is not None else 'n/a'}"
+            f"{'' if order['cost_complete'] else ' (incompleto)'}"
+        )
     for cohort in delivery["cohorts"]:
         ratio = cohort["per_delivery"]
         price = ratio["cost_usd"] if ratio else None

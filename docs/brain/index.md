@@ -116,7 +116,7 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 - [x] **37 · [Hallazgos de auditoría verificables](../../specs/37-hallazgos-auditoria-verificables/spec.md)** · Ficha 3.2b. [Informes por revisión](modules/audit-findings.md) y [guía del operador](../../specs/37-hallazgos-auditoria-verificables/guia.md).
 
 - [x] **38 · [Freno de los bucles de revisión](../../specs/38-freno-bucles-revision/spec.md)** · Ficha 3.2c. [Reglas de la pausa](modules/review-breaker.md) y [guía del operador](../../specs/38-freno-bucles-revision/guia.md).
-- [Contrato del encargo](modules/order-contract.md) — Spec 43, congela lo acordado al encolar y limita la fusión automática a encargos completos. [Cómo escribir la ficha](../../specs/43-contrato-de-encargo/guia.md).
+- [Contrato del encargo](modules/order-contract.md) — Spec 43, contrato estructurado que una persona confirma en kband. Limita el alcance y la fusión automática, y se conserva al dividir. [Guía](../../specs/43-contrato-de-encargo/guia.md).
 - [Banco de la fábrica](modules/factory-bench.md) — Spec 39, `factory bench` compara las reglas actuales con las antiguas sobre incidentes propios, sin inferencia.
 
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*

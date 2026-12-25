@@ -30,6 +30,7 @@ from compass_factory.core.merge_governance import (
 from compass_factory.core.models import (
     AcceptanceCriterion,
     BacklogItemRecord,
+    BacklogSplitProposal,
     CriteriaContract,
     DiscoverySessionRecord,
     FactoryConfig,
@@ -168,6 +169,8 @@ class TaskContract:
     delivery: str
     order: str
     notes: tuple[str, ...] = ()
+    # First order that this one is a part of. Only the factory writes it.
+    origin: str = ""
     confirmation: Confirmation | None = None
     version: int = VERSION
 
@@ -374,6 +377,21 @@ def source_revision(
     return hashlib.sha256(json.dumps(body).encode()).hexdigest()
 
 
+def _draft_terms(text: str, session: DiscoverySessionRecord | None) -> tuple[Terms, list[str]]:
+    """Terms of an order as refined by its conversation, with what a person should know."""
+    terms, note = _terms_of(text)
+    notes = [note]
+    if session is not None:
+        proposed, note = read_block(session.latest_brief or "")
+        notes.append(note)
+        if proposed is not None:
+            terms, changes = _combine(terms, proposed)
+            notes.extend(changes)
+        elif not note:
+            notes.append("Discovery todavía no ha preparado el contrato.")
+    return terms, notes
+
+
 def draft_contract(
     title: str,
     brief: str | None,
@@ -389,18 +407,8 @@ def draft_contract(
         text = order_text(item)
     elif session is not None:
         text = session.initial_idea
-    terms, note = _terms_of(text)
-    notes = [note]
-    prose = [text]
-    if session is not None:
-        prose.append(session.latest_brief or "")
-        proposed, note = read_block(session.latest_brief or "")
-        notes.append(note)
-        if proposed is not None:
-            terms, changes = _combine(terms, proposed)
-            notes.extend(changes)
-        elif not note:
-            notes.append("Discovery todavía no ha preparado el contrato.")
+    terms, notes = _draft_terms(text, session)
+    prose = [text, (session.latest_brief or "") if session is not None else ""]
     # A hint for the person. It neither blocks nor grants.
     hints = [
         line.strip()
@@ -427,7 +435,52 @@ def draft_contract(
         delivery=delivery if target.enabled else "Rama local, sin PR",
         order=text.strip(),
         notes=tuple(dict.fromkeys(filter(None, notes))),
+        origin=(item.origin_key or "") if item is not None else "",
     )
+
+
+def divide(
+    item: BacklogItemRecord,
+    session: DiscoverySessionRecord,
+    parts: Sequence[BacklogSplitProposal],
+) -> tuple[str, ...]:
+    """Text of each part of an order. The agent chooses who keeps what. The factory copies it.
+
+    Every part inherits prohibitions, decisions and dependencies, and is born unconfirmed.
+    """
+    terms, notes = _draft_terms(order_text(item), session)
+    if terms == Terms():
+        if any(contract_block(text) for text in (order_text(item), session.latest_brief or "")):
+            raise ValueError(" ".join(filter(None, notes)))
+        return tuple(part.details_md for part in parts)
+    known = {c.id: c for c in terms.criteria}
+    texts = []
+    for part in parts:
+        if unknown := [name for name in part.criteria if name not in known]:
+            raise ValueError(f"«{part.title}» cita criterios que no existen: {', '.join(unknown)}.")
+        allowed = _paths(list(part.allowed), "«permitir»") or terms.allowed
+        # An invalid path inherited from the order stays as a gap of the part.
+        wider = [
+            path
+            for path in allowed
+            if terms.allowed  # Without a scope to exceed, any part narrows it.
+            and path not in terms.allowed
+            and (_path_problem(path) or not _within(path, terms.allowed))
+        ]
+        if wider:
+            raise ValueError(f"«{part.title}» amplía el alcance del encargo: {', '.join(wider)}.")
+        own = replace(
+            terms,
+            outcome=_text(part.summary, "«resumen»") or part.title,
+            criteria=tuple(known[name] for name in dict.fromkeys(part.criteria)),
+            allowed=allowed,
+        )
+        body = yaml.safe_dump(dump_terms(own), allow_unicode=True, sort_keys=False, width=10**6)
+        texts.append(f"{without_block(part.details_md)}\n\n```contrato\n{body}```".strip())
+    kept = {name for part in parts for name in part.criteria}
+    if lost := [c.id for c in terms.criteria if c.essential and c.id not in kept]:
+        raise ValueError(f"La división deja criterios esenciales sin parte: {', '.join(lost)}.")
+    return tuple(texts)
 
 
 def _path_problem(path: str) -> str:

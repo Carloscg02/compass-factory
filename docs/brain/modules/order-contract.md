@@ -13,6 +13,8 @@
 - **Criterios.** `protect_criteria` conserva los esenciales aunque el plan los omita, cambie o rebaje. Queda un paso `order_contract` con estado `restored`.
 - **Contrato efectivo.** `effective_contract` es la única lectura que usan las etapas: el original más lo que una persona añadió después. Hoy solo existe la respuesta a decisiones abiertas. Cada ampliación cambia `revision`, que se guarda en la evidencia (`contract_revision`). Una evidencia de otra revisión queda obsoleta.
 - **Decisiones abiertas.** Se preguntan una vez antes del Builder, junto con lo que pregunte el plan. Cuenta solo la respuesta inmediata y con texto.
+- **División.** Discovery propone partes que citan identificadores de criterios. `divide` copia su contenido desde el original y añade prohibiciones, decisiones y dependencias. Un criterio esencial sin parte, uno inexistente o un alcance mayor impiden crear nada. Las partes nacen sin confirmar. Una fase conserva sus partes debajo. Una ficha suelta queda archivada y las partes ocupan su lugar.
+- **Origen.** `backlog_items.origin_key` guarda el primer encargo, solo lo escribe `split_backlog_item` y se copia al contrato congelado. Las partes se crean en una transacción y con identificadores que dependen de la ficha, la conversación y el título, así que repetir la división las encuentra. `factory evals-report` las suma por origen y dice qué falta por conocer.
 - **Cambios posteriores.** `order_change` compara la ficha actual con la congelada. Solo informa.
 
 Las versiones de contrato anteriores a la 2 no llegaron a publicarse y se tratan como inexistentes.

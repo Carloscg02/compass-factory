@@ -21,7 +21,10 @@ La primera versión (`41a1705` a `0f9687e`) recibió tres `REQUEST_CHANGES` y se
 
 ## Entrega B
 
-- [ ] T8 · CA-14, CA-15. División que conserva criterios y restricciones.
-- [ ] T9 · CA-16. Origen protegido y división atómica.
-- [ ] T10 · CA-17. Informe conjunto.
+- [x] T8 · CA-14, CA-15. División que conserva criterios y restricciones.
+  - **Prueba Observada**: `tests/test_order_split.py` (CA-14, CA-15). Siete divisiones que pierden o amplían algo no crean ninguna parte.
+- [x] T9 · CA-16. Origen protegido y división atómica.
+  - **Prueba Observada**: la misma suite (CA-16). Cuatro divisiones a la vez dejan dos partes, y un fallo a mitad no deja ninguna.
+- [x] T10 · CA-17. Informe conjunto.
+  - **Prueba Observada**: la misma suite (CA-17). El informe dice cuántas partes no tienen riesgo evaluado y si el coste está incompleto.
 - [ ] T11 · Suite completa, auditoría independiente y commit candidato.
