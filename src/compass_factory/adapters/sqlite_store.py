@@ -576,8 +576,6 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 str(row["name"])
                 for row in conn.execute("PRAGMA table_info(discovery_sessions);").fetchall()
             }
-            if "split_origin" not in disc_columns:
-                conn.execute("ALTER TABLE discovery_sessions ADD COLUMN split_origin TEXT;")
             if "backlog_item_id" not in disc_columns:
                 conn.execute("ALTER TABLE discovery_sessions ADD COLUMN backlog_item_id TEXT;")
             if "latest_split_json" not in disc_columns:
@@ -592,6 +590,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_details_md TEXT;")
             if "origin_key" not in backlog_columns:
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN origin_key TEXT;")
+            if "split_session_id" not in backlog_columns:
+                conn.execute("ALTER TABLE backlog_items ADD COLUMN split_session_id TEXT;")
             if "import_base_priority" not in backlog_columns:
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_priority TEXT;")
 
@@ -630,15 +630,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
         found: dict[tuple[str, str], tuple[list[DiscoverySessionRecord], int]] = {}
         try:
             conn.execute("BEGIN")
-            columns = {
-                (table, row["name"])
-                for table in ("backlog_items", "discovery_sessions")
-                for row in conn.execute(f"PRAGMA table_info({table})")
-            }
-            if not {
-                ("backlog_items", "origin_key"),
-                ("discovery_sessions", "split_origin"),
-            } <= columns:
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(backlog_items)")}
+            if not {"origin_key", "split_session_id"} <= columns:
                 return {}
             for row in conn.execute(
                 "SELECT repo_path, origin_key, SUM(task_id IS NULL AND status <> 'ARCHIVED') "
@@ -646,12 +639,15 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 "GROUP BY repo_path, origin_key"
             ):
                 found[row["repo_path"], row["origin_key"]] = ([], int(row["pending"]))
+            # One conversation can divide several orders. Each one shows what it needed.
             for row in conn.execute(
-                "SELECT * FROM discovery_sessions WHERE split_origin IS NOT NULL "
-                "AND created_task_id IS NULL ORDER BY created_at, session_id"
+                "SELECT DISTINCT i.repo_path AS order_repo, i.origin_key, s.* "
+                "FROM backlog_items i JOIN discovery_sessions s "
+                "ON s.session_id = i.split_session_id WHERE i.origin_key IS NOT NULL "
+                "ORDER BY s.created_at, s.session_id"
             ):
-                key = (row["repo_path"], row["split_origin"])
-                found.setdefault(key, ([], 0))[0].append(_row_to_discovery_session(row))
+                sessions, _ = found[row["order_repo"], row["origin_key"]]
+                sessions.append(_row_to_discovery_session(row))
         finally:
             conn.close()
         wanted = self._normalize_repo_path(repo_path.strip()) if repo_path is not None else None
@@ -2361,7 +2357,9 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 for part in parts
             ]
             for row, part in zip(rows, parts, strict=True):
-                if row and row["details_md"] != part.details_md:
+                if row and (row["details_md"], row["summary"], row["priority"]) != (
+                    part.details_md, part.summary, part.priority.value
+                ):
                     raise InvalidStateTransitionError(
                         f"«{part.title}» ya existe con otro contenido. Edita esa ficha o cambia "
                         "el título de la parte."
@@ -2389,21 +2387,17 @@ class SqliteTaskStore(SqliteBudgetMixin):
                     """
                     INSERT OR IGNORE INTO backlog_items (
                         item_id, repo_alias, repo_path, parent_id, kind, title, summary,
-                        details_md, priority, status, position, origin_key, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        details_md, priority, status, position, origin_key, split_session_id,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         part.item_id, part.repo_alias, part.repo_path, part.parent_id,
                         part.kind.value, part.title, part.summary, part.details_md,
                         part.priority.value, part.status.value, last + offset, part.origin_key,
-                        now, now,
+                        session_id, now, now,
                     ),
                 )
-            # What the conversation cost belongs to the whole order, not to one of its parts.
-            conn.execute(
-                "UPDATE discovery_sessions SET split_origin = ? WHERE session_id = ?;",
-                (parts[0].origin_key, session_id),
-            )
             if origin.kind != BacklogItemKind.PHASE:
                 conn.execute(
                     "UPDATE backlog_items SET status = ?, updated_at = ? WHERE item_id = ?;",

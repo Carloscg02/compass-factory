@@ -207,13 +207,17 @@ def _items(data: object, where: str) -> list:
     return data
 
 
+def _clean(text: str) -> str:
+    """One line without invisible characters. What is not shown must not be agreed."""
+    return "".join(c for c in " ".join(text.split()) if c.isprintable())
+
+
 def _text(data: object, where: str) -> str:
     if data is None:
         return ""
     if not isinstance(data, str) or len(data) > _MAX_TEXT:
         raise ContractFormatError(f"{where} tiene que ser un texto de {_MAX_TEXT} como mucho.")
-    # What is not shown must not be agreed.
-    return "".join(c for c in " ".join(data.split()) if c.isprintable())
+    return _clean(data)
 
 
 def _path(path: str) -> str:
@@ -325,7 +329,9 @@ def _terms_of(text: str) -> tuple[Terms, str]:
         return terms or Terms(), note
     return Terms(
         criteria=tuple(
-            Criterion(c.id, c.criterion, c.vehicle_raw, c.target, c.essential)
+            Criterion(
+                c.id, _clean(c.criterion), _clean(c.vehicle_raw), _clean(c.target), c.essential
+            )
             for c in parse_criteria_markdown(text).criteria
         )
     ), ""
@@ -377,21 +383,6 @@ def source_revision(
     return hashlib.sha256(json.dumps(body).encode()).hexdigest()
 
 
-def _draft_terms(text: str, session: DiscoverySessionRecord | None) -> tuple[Terms, list[str]]:
-    """Terms of an order as refined by its conversation, with what a person should know."""
-    terms, note = _terms_of(text)
-    notes = [note]
-    if session is not None:
-        proposed, note = read_block(session.latest_brief or "")
-        notes.append(note)
-        if proposed is not None:
-            terms, changes = _combine(terms, proposed)
-            notes.extend(changes)
-        elif not note:
-            notes.append("Discovery todavía no ha preparado el contrato.")
-    return terms, notes
-
-
 def draft_contract(
     title: str,
     brief: str | None,
@@ -407,8 +398,18 @@ def draft_contract(
         text = order_text(item)
     elif session is not None:
         text = session.initial_idea
-    terms, notes = _draft_terms(text, session)
-    prose = [text, (session.latest_brief or "") if session is not None else ""]
+    terms, note = _terms_of(text)
+    notes = [note]
+    prose = [text]
+    if session is not None:
+        prose.append(session.latest_brief or "")
+        proposed, note = read_block(session.latest_brief or "")
+        notes.append(note)
+        if proposed is not None:
+            terms, changes = _combine(terms, proposed)
+            notes.extend(changes)
+        elif not note:
+            notes.append("Discovery todavía no ha preparado el contrato.")
     # A hint for the person. It neither blocks nor grants.
     hints = [
         line.strip()
@@ -439,33 +440,39 @@ def draft_contract(
     )
 
 
-def _whole_order(
-    item: BacklogItemRecord, session: DiscoverySessionRecord
-) -> tuple[Terms, tuple[str, ...]]:
-    """What a split has to conserve. The conversation adds to the item, it does not replace it.
+def _changes(own: Terms, proposed: Terms) -> list[str]:
+    """What a conversation removes from an item or says in another way. Adding is not a change."""
+    changed = [c.id for c in own.criteria if c not in proposed.criteria]
+    changed += [f"«{d.question}»" for d in own.decisions if d not in proposed.decisions]
+    if own.allowed and own.allowed != proposed.allowed:
+        changed.append("qué se puede cambiar")
+    changed += [f"la prohibición de {p}" for p in own.forbidden if p not in proposed.forbidden]
+    changed += [f"la dependencia {d}" for d in own.dependencies if d not in proposed.dependencies]
+    return changed
+
+
+def _whole_order(item: BacklogItemRecord, session: DiscoverySessionRecord) -> Terms:
+    """The order to divide. If the item and its conversation disagree, a person decides first.
 
     The item is archived afterwards, so nobody could compare the parts with it when launching.
     """
     own, unreadable = _terms_of(order_text(item))
-    if unreadable:
-        raise ValueError(f"No se puede dividir la ficha. {unreadable}")
     proposed, note = read_block(session.latest_brief or "")
+    if unreadable or note:
+        raise ValueError(f"No se puede dividir. {unreadable or note}")
     if proposed is None:
-        if own == Terms() and note:
-            raise ValueError(f"No se puede dividir. {note}")
-        return own, (note,) if note else ()
-    if own == Terms():
-        return proposed, ()
-    ids = {c.id for c in own.criteria}
-    asked = {d.question for d in own.decisions}
-    return replace(
-        own,
-        criteria=(*own.criteria, *(c for c in proposed.criteria if c.id not in ids)),
-        decisions=(*own.decisions, *(d for d in proposed.decisions if d.question not in asked)),
-        allowed=own.allowed or proposed.allowed,
-        forbidden=tuple(sorted({*own.forbidden, *proposed.forbidden})),
-        dependencies=tuple(dict.fromkeys((*own.dependencies, *proposed.dependencies))),
-    ), _combine(own, proposed)[1]
+        return own
+    if changed := _changes(own, proposed):
+        remedy = (
+            "Pulsa «Guardar en Backlog» si es lo que quieres, o corrige la ficha,"
+            if session.backlog_item_id == item.item_id
+            else "Corrige la ficha de destino"
+        )
+        raise ValueError(
+            f"La conversación cambia o quita algo de la ficha: {', '.join(changed)}. "
+            f"{remedy} y divide otra vez."
+        )
+    return proposed
 
 
 def divide(
@@ -477,7 +484,7 @@ def divide(
 
     Every part inherits prohibitions, decisions and dependencies, and is born unconfirmed.
     """
-    terms, ignored = _whole_order(item, session)
+    terms = _whole_order(item, session)
     if terms == Terms():
         return tuple(part.details_md for part in parts)
     known = {c.id: c for c in terms.criteria}
@@ -488,11 +495,8 @@ def divide(
     if essential := [c.id for c in lost if c.essential]:
         names = ", ".join(essential)
         raise ValueError(f"La división deja criterios esenciales sin parte: {names}.")
-    notes = [f"Al dividir se conservó lo que decía la ficha. {note}" for note in ignored]
-    if lost:
-        names = ", ".join(c.id for c in lost)
-        notes.append(f"Ninguna parte conserva estos criterios opcionales: {names}.")
-    remarks = "".join(f"\n\n> {note}" for note in notes)
+    names = ", ".join(c.id for c in lost)
+    remark = f"\n\n> Ninguna parte conserva estos criterios opcionales: {names}." if lost else ""
     texts = []
     for part in parts:
         if unknown := [name for name in part.criteria if name not in known]:
@@ -515,7 +519,7 @@ def divide(
             allowed=allowed,
         )
         body = yaml.safe_dump(dump_terms(own), allow_unicode=True, sort_keys=False, width=10**6)
-        text = f"{without_block(part.details_md)}{remarks}\n\n```contrato\n{body}```".strip()
+        text = f"{without_block(part.details_md)}{remark}\n\n```contrato\n{body}```".strip()
         copied, problem = read_block(text)
         if copied != own:
             raise ValueError(f"«{part.title}» perdería su contrato. {problem}".strip())

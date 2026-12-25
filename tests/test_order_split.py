@@ -19,7 +19,12 @@ from compass_factory.core.contract import load_contract, read_block
 from compass_factory.core.delivery_report import summarize_delivery
 from compass_factory.core.discovery import build_discovery_prompt, parse_discovery_response_full
 from compass_factory.core.fsm import InvalidStateTransitionError
-from compass_factory.core.models import BacklogItemKind, BacklogItemStatus, BacklogSplitProposal
+from compass_factory.core.models import (
+    BacklogItemKind,
+    BacklogItemStatus,
+    BacklogPriority,
+    BacklogSplitProposal,
+)
 
 TWO = (
     ORDER.replace(
@@ -153,33 +158,53 @@ CA_2 = "  - {id: CA-2, texto: se avisa al guardar, prueba: visual-check}\n"
         (CA_2, "", "CA-2"),
         (CA_2, CA_2.replace("check}", "check, esencial: no}"), "CA-2"),
         (CA_2, CA_2.replace("se avisa", "quizá se avisa"), "CA-2"),
-        ("permitir: [", "permitir: [deploy/, ", "deploy/"),
+        ("esencial: no}", "esencial: sí}", "CA-3"),
+        ("permitir: [", "permitir: [deploy/, ", "qué se puede cambiar"),
+        ("permitir: [", "permitir: [src/] #", "qué se puede cambiar"),
+        ("prohibir: [src/claves.py]", "prohibir: []", "la prohibición de src/claves.py"),
+        ("dependencias: [3.2a]", "dependencias: []", "la dependencia 3.2a"),
+        ("respuesta: un entero", "respuesta: un texto", "«"),
         ('respuesta: ""', "respuesta: no", QUESTION),
     ],
 )
-def test_the_split_conserves_the_item_and_says_what_discovery_changed(tmp_path, old, new, said):
+def test_a_person_settles_what_the_conversation_changed(tmp_path, old, new, said):
     _, store, _, backlog, item, session = split_lab(tmp_path, answer=refined(old, new))
     before = count(store)
-    with pytest.raises(ValueError, match="CA-2"):
-        backlog.apply_discovery_split(session.session_id, proposals=[part("a", ["CA-1"])])
-    with pytest.raises(ValueError, match="deploy/"):
+    with pytest.raises(ValueError, match="Guardar en Backlog") as stopped:
+        backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+    assert said in str(stopped.value) and count(store) == before
+    assert backlog.get_item(item.item_id).status != BacklogItemStatus.ARCHIVED
+
+    # Saving it is the decision. From then on the parts divide what was agreed.
+    saved, _ = backlog.save_discovery_to_backlog(session.session_id)
+    agreed = read_block(saved.details_md)[0]
+    parts = [part(c.id, [c.id]) for c in agreed.criteria]
+    _, children = backlog.apply_discovery_split(session.session_id, proposals=parts)
+    for criterion, child in zip(agreed.criteria, children, strict=True):
+        terms = read_block(child.details_md)[0]
+        assert terms == replace(agreed, outcome=criterion.id, criteria=(criterion,))
+
+
+def test_an_idea_does_not_replace_the_contract_of_the_chosen_phase(tmp_path):
+    repo, cfg, store, _, discovery, backlog = _setup_services(tmp_path, [discovery_brief()])
+    phase = backlog.create_item(
+        repo_alias="demo", repo_path=repo, title="fase", kind=BacklogItemKind.PHASE, details_md=TWO
+    )
+    idea, _ = discovery.start_session(
+        chat_id=1, repo_alias="demo", repo_path=repo, initial_idea="otra cosa", config=cfg
+    )
+    before = count(store)
+    with pytest.raises(ValueError, match="Corrige la ficha de destino"):
         backlog.apply_discovery_split(
-            session.session_id, proposals=[part("a", ["CA-1", "CA-2"], ["deploy/"])]
+            idea.session_id, proposals=PARTS, phase_item_id=phase.item_id
         )
     assert count(store) == before
-    _, parts = backlog.apply_discovery_split(session.session_id, proposals=PARTS)
-    own = read_block(item.details_md)[0]
-    for child in parts:
-        terms = read_block(child.details_md)[0]
-        assert set(terms.criteria) <= set(own.criteria) and terms.open_questions == (QUESTION,)
-        assert set(terms.allowed) <= set(own.allowed) and terms.forbidden == own.forbidden
-        assert said in child.details_md.partition("```contrato")[0]
 
 
 def test_discovery_can_add_to_the_item(tmp_path):
     more = "  - {id: CA-7, texto: se puede deshacer, prueba: visual-check}\n"
     extra = refined(CA_2, CA_2 + more)
-    extra = extra.replace("prohibir: [src/claves.py]", "prohibir: [src/otra.py]")
+    extra = extra.replace("prohibir: [src/claves.py]", "prohibir: [src/claves.py, src/otra.py]")
     _, _, _, backlog, _, session = split_lab(tmp_path, answer=extra)
     with pytest.raises(ValueError, match="CA-7"):
         backlog.apply_discovery_split(session.session_id, proposals=PARTS)
@@ -205,8 +230,7 @@ LONG = "".join(
     ],
 )
 def test_a_part_never_loses_its_contract_in_silence(tmp_path, details, text, named):
-    readable = discovery_brief()
-    _, store, _, backlog, _, session = split_lab(tmp_path, details, answer=readable)
+    _, store, _, backlog, _, session = split_lab(tmp_path, details)
     before = count(store)
     names = [c.id for c in terms.criteria] if (terms := read_block(details)[0]) else ["CA-1"]
     whole = part("a" * 1900, names, details_md=text)
@@ -258,6 +282,23 @@ def test_repeating_or_racing_a_split_does_not_duplicate_parts(tmp_path):
     with pytest.raises((InvalidStateTransitionError, ValueError)):
         discovery.confirm_session(session_id=session.session_id, config=cfg)
     assert store.list_tasks() == []
+
+
+@pytest.mark.parametrize("change", [{"summary": "otro"}, {"priority": BacklogPriority.P0}])
+def test_repeating_a_part_without_contract_compares_all_of_it(tmp_path, change):
+    _, store, _, backlog, _, session = split_lab(tmp_path, "Ideas")
+    backlog.apply_discovery_split(session.session_id, proposals=[part("a")])
+    with pytest.raises(InvalidStateTransitionError, match="«a» ya existe"):
+        backlog.apply_discovery_split(session.session_id, proposals=[part("a", **change)])
+
+
+def test_criteria_written_as_prose_can_be_divided(tmp_path):
+    prose = "- Criterio (CA-1): se  avisa\u00a0al guardar\n  - Vehículo: visual-check"
+    _, _, _, backlog, _, session = split_lab(tmp_path, prose)
+    _, (child,) = backlog.apply_discovery_split(
+        session.session_id, proposals=[part("a", ["CA-1"])]
+    )
+    assert read_block(child.details_md)[0].criteria[0].text == "se avisa al guardar"
 
 
 @pytest.mark.parametrize("kind", list(BacklogItemKind))
@@ -375,8 +416,24 @@ def test_the_report_counts_the_parts_that_nobody_has_launched(tmp_path):
     assert "sin lanzar 1" in output
     assert store.split_orders("/otro") == {}
     with store._connect() as conn:  # A database that nobody has migrated can still be read.
-        conn.execute("ALTER TABLE discovery_sessions DROP COLUMN split_origin")
+        conn.execute("ALTER TABLE backlog_items DROP COLUMN split_session_id")
     assert store.split_orders() == {}
+
+
+def test_a_conversation_that_divides_two_phases_counts_in_both(tmp_path):
+    cfg, store, discovery, backlog, first, session = split_lab(
+        tmp_path, "Ideas", BacklogItemKind.PHASE
+    )
+    second = backlog.create_item(
+        repo_alias="demo", repo_path=first.repo_path, title="otra", kind=BacklogItemKind.PHASE
+    )
+    for phase in (first, second):
+        backlog.apply_discovery_split(
+            session.session_id, proposals=[part("a")], phase_item_id=phase.item_id
+        )
+    found = store.split_orders()
+    assert [len(talks) for talks, _ in found.values()] == [1, 1]
+    assert {origin for _, origin in found} == {first.item_id, second.item_id}
 
 
 def test_kband_applies_the_proposed_split(tmp_path):
