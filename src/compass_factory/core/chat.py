@@ -91,6 +91,10 @@ class Busy(Exception):
     """The thread already has a turn in progress."""
 
 
+class _NoSight(Exception):
+    """The message brings images and no model can see them. The agent was not asked."""
+
+
 class NoCapacity(Exception):
     """Every agent slot is taken by a running turn."""
 
@@ -149,6 +153,12 @@ class Hub:
                     queue.put_nowait(None)
 
 
+_BLIND = (
+    "Quizá no puedas ver las imágenes de esta conversación. Si hacen falta para contestar y no las"
+    " ves, dilo; no describas lo que no has visto."
+)
+
+
 @dataclass
 class Turn:
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
@@ -170,6 +180,8 @@ class Turn:
     state: Row | None = None
     # The images that go with the message.
     images: list[str] = field(default_factory=list)
+    # The thread has images and no model can see them now.
+    blind: bool = False
     state_mark: str = ""
     # The note that says the agent has been given it.
     state_note: str | None = None
@@ -503,6 +515,8 @@ class ChatEngine:
                 parts.insert(0, f"Estado de kband a las {turn.state['at']}.\n{turn.state['text']}")
             else:
                 turn.state = None
+            if turn.blind:
+                parts.insert(0, _BLIND)
             if session.needs_history:
                 parts.insert(
                     0, f"Continúas una conversación ya empezada. Este es su historial:\n\n{history}"
@@ -518,6 +532,11 @@ class ChatEngine:
             reason = await self._prompt(thread_id, session, turn, "\n\n---\n".join(parts))
         except AgentExited:
             reason = "agent_exited"
+        except _NoSight as exc:
+            reason, detail = "agent_error", str(exc)
+            # As when it is stopped before being asked: a new session will get the whole history.
+            self._update_thread(thread_id, session_id=None)
+            self._sweep = True
         except AgentError as exc:
             reason, detail = "agent_error", clean(str(exc))[:500]
         except asyncio.CancelledError:
@@ -559,9 +578,17 @@ class ChatEngine:
 
     async def _get_ready(self, thread_id: str, turn: Turn, has_history: bool) -> Session:
         session = await self._ensure(thread_id, has_history)
+        asked = bool(turn.images)
         if session.needs_history:
             turn.images = self.store.last_images(thread_id, MAX_IMAGES)
-        await self._look(thread_id, session, turn)
+        if not session.sees and (asked or self.store.last_images(thread_id, 1)):
+            session.sees = await self._look(thread_id, session)
+            if not session.sees:
+                if asked:
+                    raise _NoSight("Ahora mismo no hay ningún modelo disponible que vea imágenes.")
+                # Talking goes on without them, but nobody pretends to have seen them.
+                turn.images, turn.blind = [], True
+                self._say_who_sees(thread_id, None)
         return session
 
     async def _ensure(self, thread_id: str, has_history: bool) -> Session:
@@ -602,28 +629,34 @@ class ChatEngine:
         session.fresh, session.needs_history = True, has_history
         return session
 
-    async def _look(self, thread_id: str, session: Session, turn: Turn) -> None:
-        """In a thread with images, use a model that can see: the others make up what is there."""
-        if session.sees or not (turn.images or self.store.last_images(thread_id, 1)):
-            return
+    async def _look(self, thread_id: str, session: Session) -> bool:
+        """Use a model that can see: the others make up what is there. False if there is none."""
         thread = self.store.thread(thread_id)
         sees = self.agents[thread["agent"]].sees if thread else None
         model = await sees(session.model) if sees else None
         if model is None:
-            if turn.images:
-                raise AgentError("Ahora mismo no hay ningún modelo disponible que vea imágenes.")
-            return
-        if model != session.model:
+            return False
+        changed = model != session.model
+        if changed:
             place = {"sessionId": session.session_id, "configId": "model", "value": model}
-            await session.process.request(
-                "session/set_config_option", place, timeout=REQUEST_TIMEOUT
-            )
+            try:
+                await session.process.request(
+                    "session/set_config_option", place, timeout=REQUEST_TIMEOUT
+                )
+            except AgentError:
+                log.warning("the agent does not accept the model %s", model)
+                return False
             session.model = model
-            note = self.store.last_note(thread_id, "sees")
-            if note is None or note["data"]["model"] != model:
-                data = {"reason": "sees", "model": model}
-                self._publish_item(self.store.add_item(thread_id, "note", data=data))
-        session.sees = True
+        # One that could always see needs no note, unless none could before.
+        if changed or self.store.last_note(thread_id, "sees"):
+            self._say_who_sees(thread_id, model)
+        return True
+
+    def _say_who_sees(self, thread_id: str, model: str | None) -> None:
+        note = self.store.last_note(thread_id, "sees")
+        if note is None or note["data"]["model"] != model:
+            data = {"reason": "sees", "model": model}
+            self._publish_item(self.store.add_item(thread_id, "note", data=data))
 
     async def _prompt(self, thread_id: str, session: Session, turn: Turn, text: str) -> str:
         turn.last_update = started = time.monotonic()

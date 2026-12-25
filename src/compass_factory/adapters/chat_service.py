@@ -402,7 +402,9 @@ def _image_type(start: bytes) -> str | None:
 
 
 def _lost_image() -> HTTPException:
-    return HTTPException(422, "Una de las imágenes ya no está. Quítala y adjúntala otra vez.")
+    return HTTPException(
+        422, "Una de las imágenes ya no se puede usar aquí. Quítala y adjúntala otra vez."
+    )
 
 
 def _clean(body: _Message) -> str:

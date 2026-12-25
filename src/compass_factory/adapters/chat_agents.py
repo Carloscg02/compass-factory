@@ -142,19 +142,24 @@ def _models(text: str) -> dict[str, dict[str, Any]]:
 def _pick(models: dict[str, dict[str, Any]], current: str) -> str | None:
     """The current model if it can see. If not, one that can and costs nothing."""
 
+    def part(of: Any, name: str) -> dict[str, Any]:
+        value = of.get(name) if isinstance(of, dict) else None
+        return value if isinstance(value, dict) else {}
+
     def sees(name: str) -> bool:
-        return bool(models[name].get("capabilities", {}).get("input", {}).get("image"))
+        return bool(part(part(models.get(name), "capabilities"), "input").get("image"))
 
     def free(name: str) -> bool:
-        cost = models[name].get("cost", {})
+        cost = part(models[name], "cost")
         return cost.get("input") == 0 and cost.get("output") == 0
 
-    if current in models and sees(current):
+    # It can carry a variant behind: provider/model/high.
+    if sees(current) or sees(current.rpartition("/")[0]):
         return current
     able = [
         name
         for name in models
-        if sees(name) and free(name) and models[name]["capabilities"].get("toolcall")
+        if sees(name) and free(name) and part(models[name], "capabilities").get("toolcall")
     ]
     return min(able, key=lambda n: _TRUSTED.index(n) if n in _TRUSTED else 99, default=None)
 

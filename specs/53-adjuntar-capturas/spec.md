@@ -25,4 +25,6 @@ Documentos y vídeos; guardar la captura en una ficha del backlog; que el agente
 
 ## Registro de Cobertura Pendiente
 - Elegir una foto en un iPhone real.
+- Si se pierde la respuesta al crear un hilo y luego se cambia el texto, la imagen ya es de aquel hilo: se pide adjuntarla otra vez.
+- Si una imagen termina de subir después de borrar su hilo, queda su identificador en el navegador; la imagen se borra al día siguiente.
 - Los modelos gratuitos cambian: la lista se pregunta a opencode, no está escrita en kband, salvo el orden de preferencia.

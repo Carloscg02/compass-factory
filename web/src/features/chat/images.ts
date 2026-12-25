@@ -59,7 +59,7 @@ function read(place: string): Box {
   let box = boxes.get(place);
   if (!box) {
     const ids = readLocal(`images.${place}`).split(" ").filter((id) => /^[0-9a-f]{32}$/.test(id));
-    box = { ids: ids.slice(0, MAX_IMAGES), pending: 0, error: null };
+    box = { ids, pending: 0, error: null };
     boxes.set(place, box);
   }
   return box;
@@ -75,10 +75,12 @@ function change(place: string, patch: Partial<Box>): void {
 /** Forgets what is only in memory, as a reload does. */
 export const reloadImages = () => boxes.clear();
 
-/** Already uploaded: the ones of a message that comes back to be written again. */
+/**
+ * Already uploaded: the ones of a message that comes back to be written again. Together with those
+ * attached since then they can be too many for one message: the person decides which ones go.
+ */
 export function attachUploaded(place: string, ids: string[]): void {
-  const all = [...new Set([...read(place).ids, ...ids])];
-  change(place, { ids: all.slice(0, MAX_IMAGES) });
+  change(place, { ids: [...new Set([...read(place).ids, ...ids])] });
 }
 
 async function attach(place: string, files: File[]): Promise<void> {
@@ -102,8 +104,7 @@ async function attach(place: string, files: File[]): Promise<void> {
 
 export interface Attached extends Box {
   add: (files: File[]) => void;
-  remove: (id: string) => void;
-  clear: () => void;
+  remove: (...ids: string[]) => void;
 }
 
 export function useImages(place: string): Attached {
@@ -111,7 +112,6 @@ export function useImages(place: string): Attached {
   return {
     ...box,
     add: (files) => void attach(place, files),
-    remove: (id) => change(place, { ids: read(place).ids.filter((other) => other !== id), error: null }),
-    clear: () => change(place, { ids: [], error: null }),
+    remove: (...gone) => change(place, { ids: read(place).ids.filter((id) => !gone.includes(id)), error: null }),
   };
 }

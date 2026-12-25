@@ -187,6 +187,72 @@ describe("images in the chat", () => {
     expect(attached()).toEqual([`/api/chat/images/${image(1)}`]);
   });
 
+  it("editing one that did not arrive keeps every image, and the person chooses which go", async () => {
+    serve();
+    localStorage.setItem(`kband.chat.images.${ID}`, [5, 6, 7, 8].map(image).join(" "));
+    server.use(http.post(`/api/chat/threads/${ID}/messages`, () => HttpResponse.error(), { once: true }));
+    open();
+    await waitFor(() => expect(attached()).toHaveLength(4));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await userEvent.click(sendButton());
+    await screen.findByText(/No hay conexión/);
+    await pick(picture("a.png"), picture("b.png"));
+    await waitFor(() => expect(attached()).toHaveLength(2));
+    await userEvent.click(screen.getByRole("button", { name: "Editar" }));
+    expect(attached()).toHaveLength(6);
+    expect(screen.getByText("Caben 4 imágenes en un mensaje. Quita 2 para enviarlo.")).toBeInTheDocument();
+    expect(sendButton()).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Quitar imagen 1" }));
+    expect(screen.getByText("Caben 4 imágenes en un mensaje. Quita 1 para enviarlo.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Quitar imagen 1" }));
+    await userEvent.click(sendButton());
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(new Set(sent[0].images).size).toBe(4);
+  });
+
+  it("counts the ones on their way", async () => {
+    serve();
+    const finish: (() => void)[] = [];
+    server.use(http.post("/api/chat/images", async () => {
+      await new Promise<void>((resolve) => finish.push(resolve));
+      uploads.push({ type: null });
+      return HttpResponse.json({ id: image(uploads.length) }, { status: 201 });
+    }));
+    open();
+    await pick(picture(), picture(), picture());
+    await pick(picture(), picture());
+    expect(await screen.findByText(/Caben 4 imágenes/)).toBeInTheDocument();
+    for (let n = 1; n <= 4; n++) {
+      await waitFor(() => expect(finish.length).toBeGreaterThan(0));
+      expect(sendButton()).toBeDisabled();
+      finish.shift()?.();
+      await waitFor(() => expect(uploads).toHaveLength(n));
+    }
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(attached()).toHaveLength(4);
+  });
+
+  it("does not say that an agent cannot see before knowing it", async () => {
+    localStorage.setItem(`kband.chat.images.${ID}`, image(3));
+    serve();
+    server.use(http.get("/api/chat/meta", () => HttpResponse.json({ detail: "No." }, { status: 503 })));
+    open();
+    expect(await screen.findByText("Comprobando si el agente ve imágenes…")).toBeInTheDocument();
+    expect(screen.queryByText(/no puede ver imágenes/)).toBeNull();
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("does not send them again to an older service, which would lose them in silence", async () => {
+    serve([
+      item(1, { kind: "user", body: "mira", data: { images: [image(7)] } }),
+      item(2, { kind: "end", status: "failed", data: { reason: "silent" } }),
+    ], {});
+    open();
+    await screen.findByText("mira");
+    await waitFor(() => expect(sendButton()).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Reintentar" })).toBeNull();
+  });
+
   it("asking again after a failure shows them again", async () => {
     serve([
       item(1, { kind: "user", data: { images: [image(7)] } }),
@@ -215,6 +281,58 @@ describe("images in the chat", () => {
     await waitFor(() => expect(created).toHaveLength(2));
     expect(created[1]).toEqual(created[0]);
     await waitFor(() => expect(localStorage.getItem("kband.chat.images.new")).toBeNull());
+  });
+
+  it("a new thread is another one with other images, and keeps what was attached meanwhile", async () => {
+    serve();
+    const created: Sent[] = [];
+    let finish = () => {};
+    server.use(http.post("/api/chat/threads", async ({ request }) => {
+      created.push((await request.json()) as Sent);
+      if (created.length === 1) return HttpResponse.error();
+      await new Promise<void>((resolve) => (finish = resolve));
+      return HttpResponse.json(THREAD, { status: 201 });
+    }));
+    open("/chat/nuevo");
+    await userEvent.type(await screen.findByRole("textbox", { name: "Mensaje" }), "mira");
+    await pick(picture());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await userEvent.click(sendButton());
+    await screen.findByText(/No hay conexión/);
+    await pick(picture());
+    await waitFor(() => expect(attached()).toHaveLength(2));
+    await userEvent.click(sendButton());
+    await waitFor(() => expect(created).toHaveLength(2));
+    expect(created[1].client_id).not.toBe(created[0].client_id);
+    await pick(picture());
+    await waitFor(() => expect(attached()).toHaveLength(3));
+    finish();
+    await waitFor(() => expect(localStorage.getItem("kband.chat.images.new")).toBe(image(3)));
+  });
+
+  it("a quick question leaves them where they are", async () => {
+    serve();
+    const created: Sent[] = [];
+    server.use(http.post("/api/chat/threads", async ({ request }) => {
+      created.push((await request.json()) as Sent);
+      return HttpResponse.json(THREAD, { status: 201 });
+    }));
+    open("/chat/nuevo");
+    await pick(picture());
+    await waitFor(() => expect(attached()).toHaveLength(1));
+    await userEvent.click(screen.getByRole("button", { name: "¿Cómo va todo?" }));
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0].images).toEqual([]);
+    expect(localStorage.getItem("kband.chat.images.new")).toBe(image(1));
+  });
+
+  it("a deleted thread hands over also those of a message that did not arrive", async () => {
+    serve();
+    localStorage.setItem(`kband.chat.outgoing.${ID}`, JSON.stringify({ clientId: "c", text: "mira", images: [image(5)] }));
+    server.use(http.get(`/api/chat/threads/${ID}`, () => HttpResponse.json({ detail: "No existe." }, { status: 404 })));
+    open();
+    await userEvent.click(await screen.findByRole("link", { name: "Seguir en un hilo nuevo" }));
+    await waitFor(() => expect(attached()).toEqual([`/api/chat/images/${image(5)}`]));
   });
 
   it("a deleted thread hands them over to a new one", async () => {
@@ -255,6 +373,24 @@ describe("images in the chat", () => {
     serve([item(1, { kind: "note", data: { reason: "sees", model: "opencode/hy4-flash-free" } })]);
     open();
     expect(await screen.findByText("Este hilo sigue con hy4-flash-free, un modelo que ve imágenes.")).toBeInTheDocument();
+  });
+
+  it("says when there is none that can see", async () => {
+    serve([item(1, { kind: "note", data: { reason: "sees", model: null } })]);
+    open();
+    expect(await screen.findByText(/no hay un modelo que vea las imágenes de este hilo/)).toBeInTheDocument();
+  });
+
+  it("puts white behind what is transparent", async () => {
+    const drawn: string[] = [];
+    const paper = {
+      fillStyle: "",
+      fillRect: (...area: number[]) => drawn.push(`${paper.fillStyle} ${area.join()}`),
+      drawImage: () => drawn.push("image"),
+    };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(paper as never);
+    await shrink(picture());
+    expect(drawn).toEqual(["white 0,0,100,200", "image"]);
   });
 
   it("makes them smaller without losing the letters of a long capture", async () => {

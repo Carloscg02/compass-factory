@@ -247,7 +247,10 @@ def main():
             (STATE / f"fake-{sid}.json").write_text("[]")
             send({"id": rid, "result": {"sessionId": sid, **options("fake/ciego")}})
         elif method == "session/set_config_option":
-            send({"id": rid, "result": options(params["value"])})
+            if params["value"] == "no-existe":
+                send({"id": rid, "error": {"code": -32602, "message": "unknown value"}})
+            else:
+                send({"id": rid, "result": options(params["value"])})
         elif method == "session/resume":
             if (STATE / f"fake-{params['sessionId']}.json").exists():
                 send({"id": rid, "result": options("fake/ciego")})

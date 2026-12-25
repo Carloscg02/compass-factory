@@ -42,7 +42,8 @@ export interface ChatItem {
     /** The images sent with a message. */
     images?: string[];
     /** The model that looks at them from now on. */
-    model?: string;
+    /** `null`: none that can see. */
+    model?: string | null;
     /** A proposal: `card` only when it is complete, `saved` once the person saves it. */
     mode?: DraftMode;
     card?: Card;

@@ -1,6 +1,6 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`)
 
-> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md) y [52 · avisos](../../../specs/52-avisos-del-chat/spec.md)
+> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md) y [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md)
 
 Chat en vivo y de solo lectura sobre un repositorio, con hilos propios de kband e independiente del agente. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
 
@@ -72,7 +72,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 ## Imágenes
 - **Se suben antes de enviar el mensaje**, que solo lleva sus identificadores: se reintenta sin repetir la subida y un borrador sobrevive a una recarga.
 - **Viven en `chat.db`** y se borran con el hilo. Las que no se enviaron, al día siguiente. Tope: 1,5 MB cada una y 300 MB en total.
-- **opencode dice que acepta imágenes aunque su modelo no las vea**, y entonces el modelo se inventa lo que hay. `sees()` lo pregunta con `opencode models --verbose` y cambia ese hilo a un modelo **gratuito** que sí. Si no hay ninguno, el turno falla con un texto claro.
+- **opencode dice que acepta imágenes aunque su modelo no las vea**, y entonces el modelo se inventa lo que hay. `sees()` lo pregunta con `opencode models --verbose` y cambia ese hilo a un modelo **gratuito** que sí. Si no hay ninguno, un mensaje con imágenes falla con un texto claro, y uno sin ellas en ese hilo se contesta avisando a la persona y al agente de que puede no verlas.
 - **El hilo sigue con ese modelo**: el de siempre tampoco entendería la imagen en la siguiente pregunta.
 - **La página las vuelve a dibujar**: pesan menos y pierden los datos ocultos de una foto, como el lugar.
 - No pasan a las fichas: al agente que ejecuta la tarea no le llegan.

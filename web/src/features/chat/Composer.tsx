@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, type ClipboardEvent, type KeyboardEvent, type 
 import { cn } from "@/ui/cn";
 import { IconButton } from "@/ui/Button";
 import { AttachedImages } from "./Images";
-import type { Attached } from "./images";
+import { MAX_IMAGES, type Attached } from "./images";
 
 const isTouch = () => window.matchMedia?.("(pointer: coarse)").matches ?? false;
 
@@ -30,15 +30,22 @@ export function Composer({
   /** Buttons above the message box. */
   actions?: ReactNode;
   images: Attached;
-  /** Whether the agent can be shown images. */
-  canSee: boolean;
+  /** Whether the agent can be shown images. Undefined while it is not known. */
+  canSee: boolean | undefined;
   onView: (image: string) => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const blind = images.ids.length > 0 && !canSee;
-  const written = draft.trim() !== "" || images.ids.length > 0;
-  const ready = written && !blind && images.pending === 0 && !blocked && !running;
+  const count = images.ids.length;
+  const wrong =
+    count > 0 && canSee === false
+      ? "Este agente no puede ver imágenes. Quítalas para enviar el mensaje."
+      : count > MAX_IMAGES
+        ? `Caben ${MAX_IMAGES} imágenes en un mensaje. Quita ${count - MAX_IMAGES} para enviarlo.`
+        : null;
+  const unknown = count > 0 && canSee === undefined;
+  const written = draft.trim() !== "" || count > 0;
+  const ready = written && !wrong && !unknown && images.pending === 0 && !blocked && !running;
 
   useLayoutEffect(() => {
     const el = field.current;
@@ -67,9 +74,14 @@ export function Composer({
       {actions && <div className="mx-auto flex max-w-reading flex-wrap gap-2 px-4 pt-2.5 lg:px-6">{actions}</div>}
       <div className="mx-auto flex max-w-reading flex-col gap-2 px-4 pt-2.5 empty:hidden lg:px-6">
         <AttachedImages images={images} onView={onView} />
-        {blind && (
+        {wrong && (
           <p role="alert" className="text-dense text-signal-fail lg:text-meta">
-            Este agente no puede ver imágenes. Quítalas para enviar el mensaje.
+            {wrong}
+          </p>
+        )}
+        {unknown && (
+          <p role="status" className="text-dense text-text-muted lg:text-meta">
+            Comprobando si el agente ve imágenes…
           </p>
         )}
       </div>

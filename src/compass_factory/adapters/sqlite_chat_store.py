@@ -289,7 +289,7 @@ class SqliteChatStore:
 
     def attach(self, thread_id: str, images: Collection[str]) -> None:
         """Make them part of a thread. KeyError if one is gone or belongs to another."""
-        for image_id in images:
+        for image_id in dict.fromkeys(images):
             row = self._db.execute("SELECT thread_id FROM images WHERE id=?", (image_id,))
             found = row.fetchone()
             if found is None or found[0] not in (None, thread_id):
@@ -314,9 +314,11 @@ class SqliteChatStore:
         return found[-limit:]
 
     def drop_unsent_images(self) -> None:
-        """Those whose message never came."""
+        """Those whose message never came, or whose thread was deleted by an older version."""
         cursor = self._db.execute(
-            "DELETE FROM images WHERE thread_id IS NULL AND created_at<?", (time.time() - _UNSENT,)
+            "DELETE FROM images WHERE (thread_id IS NULL AND created_at<?)"
+            " OR (thread_id IS NOT NULL AND thread_id NOT IN (SELECT id FROM threads))",
+            (time.time() - _UNSENT,),
         )
         self._untrimmed = self._untrimmed or cursor.rowcount > 0
 

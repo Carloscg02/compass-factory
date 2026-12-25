@@ -168,7 +168,9 @@ export const MessageRow = memo(function MessageRow({
             ? "No se pudo leer el estado de tus proyectos. El agente lo sabe."
             : `Ha leído el estado de tus proyectos a las ${item.data.at?.split(" ")[0]}.`
           : item.data.reason === "sees"
-            ? `Este hilo sigue con ${item.data.model?.split("/").at(-1)}, un modelo que ve imágenes.`
+            ? item.data.model
+              ? `Este hilo sigue con ${item.data.model.split("/").at(-1)}, un modelo que ve imágenes.`
+              : "Ahora mismo no hay un modelo que vea las imágenes de este hilo. El agente contesta sin ellas."
             : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}
       </p>
     );

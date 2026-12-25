@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import shutil
 import time
 import uuid
 from dataclasses import replace
@@ -22,8 +24,8 @@ from support.chat import (
     wait_idle,
 )
 
-from compass_factory.adapters import chat_service, sqlite_chat_store
-from compass_factory.adapters.chat_agents import _models, _pick
+from compass_factory.adapters import chat_agents, chat_service, sqlite_chat_store
+from compass_factory.adapters.chat_agents import _models, _pick, opencode_agent
 from compass_factory.core.chat import Busy
 from compass_factory.ports.chat import NoRoom
 
@@ -88,8 +90,71 @@ async def test_an_agent_that_cannot_see_does_not_pretend(tmp_path, agent):
         await idle(engine, tid)
         end = engine.store.page(tid)[-1]
         assert end["status"] == "failed" and "vea imágenes" in end["data"]["detail"]
-        # Talking goes on without them.
+        assert notes(engine, tid, "sees") == []
+        # Talking goes on without them: both sides are told, and nothing written is lost.
         assert bodies(await ask(engine, tid, "hola"))[-1] == "Recibido: hola"
+        await ask(engine, tid, "sigue")
+        assert notes(engine, tid, "sees") == [{"reason": "sees", "model": None}]
+        [memory] = [m for m in memories(tmp_path) if "sigue" in m]
+        assert "[usuario]\n(Con 1 imagen.)\nmira" in memory and "Quizá no puedas ver" in memory
+
+
+def memories(tmp_path) -> list[str]:
+    """What the agent was told in each of its sessions."""
+    files = tmp_path.glob("fake-*.json")
+    return ["\n".join(json.loads(file.read_text(encoding="utf-8"))) for file in files]
+
+
+@pytest.mark.parametrize("lost", ["no-model", "refused"])
+@async_test
+async def test_it_does_not_go_back_in_silence_to_a_model_that_cannot_see(tmp_path, lost):
+    async with running_engine(tmp_path) as engine:
+        tid = await begin(engine, "hola")
+        await look(engine, tid, "mira", upload(engine))
+        before = engine.agents["fake"]
+        gone = (lambda _: _one(None)) if lost == "no-model" else (lambda _: _one("no-existe"))
+        engine.agents["fake"] = replace(before, sees=gone)
+        await engine.release(tid)
+        await ask(engine, tid, "¿qué más ponía?")
+        assert engine.store.page(tid)[-1]["status"] == "done"
+        assert [n["model"] for n in notes(engine, tid, "sees")] == ["fake/con-vista", None]
+        assert "Quizá no puedas ver" in memories(tmp_path)[0]
+        engine.agents["fake"] = before
+        await ask(engine, tid, "¿y ahora?")
+        await ask(engine, tid, "¿y ahora?")
+        models = [n["model"] for n in notes(engine, tid, "sees")]
+        assert models == ["fake/con-vista", None, "fake/con-vista"]
+        assert memories(tmp_path)[0].count("Quizá no puedas ver") == 1
+
+
+@async_test
+async def test_a_thread_that_starts_with_an_image_nobody_sees_goes_on(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        engine.agents["fake"] = replace(engine.agents["fake"], sees=None)
+        thread = engine.open_thread("fake", "demo", uuid.uuid4().hex, "a", images=[upload(engine)])
+        await idle(engine, thread["id"])
+        assert engine.store.page(thread["id"])[-1]["status"] == "failed"
+        await ask(engine, thread["id"], "hola")
+        assert engine.store.page(thread["id"])[-1]["status"] == "done"
+
+
+@async_test
+async def test_it_asks_for_a_model_once_for_each_process_and_says_the_one_in_use(tmp_path):
+    asked = []
+
+    async def sees(current: str) -> str:
+        asked.append(current)
+        return "fake/con-vista"
+
+    async with running_engine(tmp_path) as engine:
+        engine.agents["fake"] = replace(engine.agents["fake"], sees=sees)
+        tid = await begin(engine, "hola")
+        await look(engine, tid, "mira", upload(engine))
+        await ask(engine, tid, "sigue")
+        assert asked == ["fake/ciego"]
+        await engine.release(tid)
+        await ask(engine, tid, "sigue")
+        assert asked == ["fake/ciego", "fake/ciego"]
 
 
 @async_test
@@ -112,8 +177,8 @@ async def test_it_can_be_stopped_while_it_looks_for_a_model(tmp_path):
         assert (await look(engine, tid, "sigue")).startswith("Veo 1 con fake/con-vista")
 
 
-async def _one() -> str:
-    return "fake/con-vista"
+async def _one(model: str | None = "fake/con-vista") -> str | None:
+    return model
 
 
 @async_test
@@ -148,6 +213,7 @@ async def test_an_image_belongs_to_one_thread_and_can_be_sent_again_there(tmp_pa
             engine.send(one, uuid.uuid4().hex, "otra", None, [image])
         await idle(engine, one)
         assert (await look(engine, one, "otra vez", image)).startswith("Veo 1")
+        assert (await look(engine, one, "repetida", image, image)).startswith("Veo ")
         before = len(engine.store.page(two))
         for wrong in (image, "f" * 32):
             with pytest.raises(KeyError):
@@ -170,9 +236,16 @@ async def test_they_go_with_the_thread_and_the_unsent_ones_the_next_day(tmp_path
         assert not any(b"ZAFIRO" in path.read_bytes() for path in tmp_path.glob("chat.db*"))
         old = upload(engine)
         engine.store._db.execute("UPDATE images SET created_at=created_at-90000 WHERE id=?", (old,))
-        engine.store.drop_unsent_images()
-        assert engine.store.trim()
-        assert engine.store.image(old) is None
+        # An older version deletes a thread and knows nothing of its images.
+        orphan = upload(engine)
+        engine.store._db.execute("UPDATE images SET thread_id='borrado' WHERE id=?", (orphan,))
+        # Nobody has to ask for it.
+        for _ in range(60):
+            if engine.store.image(old) is None:
+                break
+            await asyncio.sleep(0.1)
+        assert engine.store.image(old) is None and engine.store.image(orphan) is None
+        engine.store.trim()
         assert engine.store.image(keep) == ("image/jpeg", PNG)
         assert not any(b"ZAFIRO" in path.read_bytes() for path in tmp_path.glob("chat.db*"))
         monkeypatch.setattr(sqlite_chat_store, "_ALL_IMAGES", len(PNG) + 10)
@@ -269,11 +342,34 @@ def test_which_model_looks_at_them():
     assert _pick(left | {"anthropic/de-pago": model(True, cost=3)}, "") is None
     assert _pick({}, "opencode/big-pickle") is None
     assert _pick({"a/b": {}}, "a/b") is None
+    # With a variant it is still the one the person chose.
+    assert _pick(models, "anthropic/de-pago/high") == "anthropic/de-pago/high"
+    half = model(True) | {"cost": {"input": 0, "output": 2}}
+    odd = {"a/a": {"capabilities": None}, "a/b": {"capabilities": {"input": None}}, "a/c": half}
+    odd |= {"a/d": model(True) | {"cost": None}}
+    assert _pick(odd, "") is None
+    assert _pick(odd | {"a/e": model(True)}, "") == "a/e"
 
 
 def test_what_opencode_says_of_its_models():
     text = 'aviso\nopencode/uno\n{\n  "cost": {"input": 0}\n}\nopencode/roto\n{ mal\na/dos\n{}\n'
     assert _models(text) == {"opencode/uno": {"cost": {"input": 0}}, "a/dos": {}}
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
+@async_test
+async def test_asking_opencode_for_its_models_does_not_last_for_ever(tmp_path, monkeypatch):
+    binary = tmp_path / "opencode"
+    known = json.dumps(model(True))
+    binary.write_text(f"#!/bin/sh\necho opencode/uno\necho '{known}'\n")
+    binary.chmod(0o755)
+    agent = opencode_agent(binary, tmp_path / "home", tmp_path / "no")
+    assert await agent.sees("otro/ciego") == "opencode/uno"
+    binary.write_text("#!/bin/sh\nsleep 60\n")
+    monkeypatch.setattr(chat_agents, "_MODELS_TIMEOUT", 0.3)
+    started = time.monotonic()
+    assert await agent.sees("otro/ciego") is None
+    assert time.monotonic() - started < 5
 
 
 @async_test

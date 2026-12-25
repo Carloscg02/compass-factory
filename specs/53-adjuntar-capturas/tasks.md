@@ -1,11 +1,11 @@
 # Tareas · Spec 53
 
 - [x] T1 · Guardar, unir al hilo, borrar y limpiar (CA-1, CA-6, CA-7)
-  - **Prueba Observada**: `pytest tests/test_chat_images.py` → 13 pasan. El contenido de la imagen no queda en `chat.db` tras borrar el hilo.
+  - **Prueba Observada**: `pytest tests/test_chat_images.py` → 18 pasan. El contenido de la imagen no queda en `chat.db` tras borrar el hilo.
 - [x] T2 · Modelo que ve imágenes, memoria perdida y parada (CA-1, CA-3, CA-5)
-  - **Prueba Observada**: mismo archivo. Las 24 mutaciones se detectan; una de ellas, el tope de los mensajes, en `test_chat_proxy.py`.
+  - **Prueba Observada**: mismo archivo. Las 24 mutaciones, y otras 15 tras la auditoría, se detectan; una de ellas, el tope de los mensajes, en `test_chat_proxy.py`.
 - [x] T3 · Adjuntar, pegar, quitar, reenviar y ampliar (CA-2, CA-4, CA-8)
-  - **Prueba Observada**: `vitest run chatImages` → 12 pasan.
+  - **Prueba Observada**: `vitest run chatImages` → 21 pasan.
 - [x] T4 · Recorrido en navegador (CA-1, CA-2, CA-4, CA-8)
   - **Prueba Observada**: `playwright test chat-images` → 6 pasan a 375 y 1280 px, en claro y oscuro. Una foto con lugar oculto llega sin él. Capturas revisadas.
 - [x] T5 · Ensayo con opencode real (CA-9)

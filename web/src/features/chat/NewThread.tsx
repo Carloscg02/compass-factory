@@ -189,7 +189,8 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
         : await chatApi.create(attempt);
       // A quick question leaves alone what was being written.
       if (text === draft.trim()) setDraft("");
-      if (shown.length > 0) images.clear();
+      // And what was attached meanwhile.
+      if (shown.length > 0) images.remove(...shown);
       // The next one starts with the same choices.
       writeLocal(`attempt.${place}`, topic ? "" : JSON.stringify({ agent, repo }));
       void queryClient.invalidateQueries({ queryKey: chatKeys.threads });

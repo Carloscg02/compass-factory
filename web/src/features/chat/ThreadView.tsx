@@ -58,7 +58,9 @@ export function ThreadView({
   const [draft, setDraft] = useDraft(id);
   const images = useImages(id);
   const meta = useChatMeta();
-  const canSee = meta.data?.agents.find(({ name }) => name === thread?.agent)?.images ?? false;
+  // Unknown until the service says it.
+  const agents = thread ? meta.data?.agents : undefined;
+  const canSee = agents && (agents.find(({ name }) => name === thread?.agent)?.images ?? false);
   const [viewing, setViewing] = useState<string | null>(null);
   const [away, setAway] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -204,7 +206,7 @@ export function ThreadView({
                   <MessageRow
                     key={item.id}
                     item={item}
-                    onRetry={item === last && unfinished && !running && !outgoing ? retry : undefined}
+                    onRetry={item === last && unfinished && !running && !outgoing && (canSee || !shown) ? retry : undefined}
                     onReview={setReviewing}
                     onView={setViewing}
                   />
@@ -229,7 +231,7 @@ export function ThreadView({
                           >
                             {outgoing.draft ? "Descartar" : "Editar"}
                           </Button>
-                          <Button size="sm" onClick={store.resend}>
+                          <Button size="sm" disabled={outgoing.images.length > 0 && !canSee} onClick={store.resend}>
                             Reenviar
                           </Button>
                         </span>
@@ -272,7 +274,7 @@ export function ThreadView({
           follow.current = true;
           void store.send(draft.trim(), images.ids);
           setDraft("");
-          images.clear();
+          images.remove(...images.ids);
         }}
         onStop={() => void store.cancel()}
         running={running}
