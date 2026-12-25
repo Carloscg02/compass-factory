@@ -7,12 +7,14 @@ from pathlib import Path
 import pytest
 from test_backlog_discovery_integration import _setup_services
 from test_review_breaker import AGREED, Lab, permissive
+from test_telegram_decision_buttons import FakeTelegramClient
 from typer.testing import CliRunner
 
 from compass_factory.adapters.git_worktree import (
     inspect_worktree_diff,
     inspect_worktree_diff_details,
 )
+from compass_factory.adapters.notifiers import TelegramNotifier
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
 from compass_factory.cli import app
@@ -364,7 +366,12 @@ def test_a_mentioned_path_is_not_a_permission(text):
 
 @pytest.mark.parametrize(
     "text",
-    ["`app.py`, nunca `core/auth.py`", "todo menos `core/a.py`", "`app.py` No tocar `core/a.py`"],
+    [
+        "`app.py`, nunca `core/auth.py`",
+        "todo menos `core/a.py`",
+        "`app.py` No tocar `core/a.py`",
+        "> `core/a.py`",
+    ],
 )
 def test_surfaces_with_other_words_are_reported_and_grant_nothing(text):
     agreed = contract(ORDER.replace(BOUNDARY, f"{BOUNDARY}{text}\n"))
@@ -384,7 +391,28 @@ def test_usual_ways_to_write_surfaces_still_work(text):
     assert contract(text).surfaces == ("app.py", "src/")
 
 
-def test_a_forbidden_path_is_not_merged_alone(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "start",
+    [
+        "## Superficies permitidas\n\n- `app.py`",
+        "**Superficies permitidas:**\n- `app.py`",
+        "Superficies permitidas: app.py",
+    ],
+)
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+@pytest.mark.parametrize(
+    "word",
+    ["Excluidas:", "Nunca:", "- Excepto:", "No se toca:", "**No tocar:**", "### Prohibidas",
+     "> No:", "| no |", "Excluidas"],
+)
+@pytest.mark.parametrize("path", ["\n- `extra.py`", "\n\n- `extra.py`", "\n  - extra.py"])
+def test_nothing_after_an_unknown_word_is_granted(start, gap, word, path):
+    text = ORDER.split("**Superficies permitidas:**")[0]
+    assert "extra.py" not in contract(f"{text}\n{start}{gap}{word}{path}\n").surfaces
+
+
+@pytest.mark.parametrize("text", ["No tocar: `extra.py`", "Excluidas:\n- `extra.py`"])
+def test_a_forbidden_path_is_not_merged_alone(tmp_path, monkeypatch, text):
     lab = Lab(tmp_path)
     start = lab.start
     permissive(lab, monkeypatch)
@@ -397,7 +425,7 @@ def test_a_forbidden_path_is_not_merged_alone(tmp_path, monkeypatch):
         return result
 
     lab.run = run
-    brief = ORDER.replace(BOUNDARY, f"{BOUNDARY}**No tocar:** `extra.py`\n")
+    brief = ORDER.replace(BOUNDARY, f"{BOUNDARY}{text}\n")
     assert start(brief=brief).status == TaskStatus.AWAITING_APPROVAL
 
 
@@ -474,6 +502,58 @@ def test_open_decision_is_answered_once_before_paying_for_a_build(tmp_path):
 @pytest.mark.parametrize("none", ["ninguna por ahora", "no", "(ninguna)", "ninguna\n\nOtra cosa."])
 def test_nothing_open_is_not_a_question(none):
     assert contract(ORDER.replace("decidir:** ninguna", f"decidir:** {none}")).confirmed
+
+
+QUESTION = "¿CSV o JSON?"
+
+
+@pytest.mark.parametrize("title", ["**Por decidir:**", "## Por decidir\n", "Por decidir:"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"\n**Formato:** {QUESTION}",
+        f"\n\n**Formato:** {QUESTION}",
+        f"\n> {QUESTION}",
+        f"\n\n{QUESTION}",
+        f" lo siguiente:\n\n- {QUESTION}",
+        f"\nUn párrafo.\n\nOtro.\n\n{QUESTION}",
+        f"\n```\n{QUESTION}\n```",
+        f"\n#### Detalle\n{QUESTION}",
+        f"\n- Resumen: {QUESTION}",
+    ],
+)
+def test_an_open_question_is_never_lost(title, body):
+    text = ORDER.replace("**Por decidir:** ninguna\n", "")
+    agreed = contract(f"{text}\n{title}{body}\n")
+    assert not agreed.confirmed
+    assert any(QUESTION in question for question in agreed.open_decisions)
+
+
+def test_a_question_in_the_title_counts_and_an_empty_section_is_a_gap():
+    text = ORDER.replace("**Por decidir:** ninguna\n", "")
+    assert contract(f"{text}\n## Por decidir {QUESTION}\n").open_decisions
+    assert "vacío" in " ".join(contract(f"{text}\n**Por decidir:**\n").gaps)
+
+
+def test_an_unclosed_comment_does_not_hide_the_rest():
+    text = ORDER.replace("**Por decidir:** ninguna\n", "")
+    text = f"{text}\nUsa `<!--` al empezar.\n\n**Por decidir:** {QUESTION}\n<!-- fin -->\n"
+    assert contract(text).open_decisions == (QUESTION,)
+
+
+def test_a_commented_criterion_is_not_agreed():
+    extra = "- Criterio (CA-9): oculto\n  Vehículo: new-seam-test (tests/test_x.py)\n  Esencial: sí"
+    assert contract(f"{ORDER}\n<!--\n{extra}\n-->\n").criteria == contract().criteria
+
+
+def test_telegram_does_not_offer_to_approve_without_answering(tmp_path):
+    lab = Lab(tmp_path)
+    lab.start(brief=UNDECIDED)
+    client = FakeTelegramClient()
+    TelegramNotifier(client, chat_ids=(1,)).notify(lab.events[-1])
+    sent = client.sent_messages[0]
+    actions = [b.callback_data.split(":")[0] for row in sent["inline_keyboard"] for b in row]
+    assert actions == ["feedback", "cancel"]
 
 
 def test_answer_reaches_every_agent_without_agreed_criteria(tmp_path):

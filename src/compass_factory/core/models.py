@@ -1474,6 +1474,7 @@ class NotificationEvent:
     created_at: str
     pr_url: str | None = None
     decision_options: tuple[str, ...] = ()
+    needs_answer: bool = False
     evidence: VerificationEvidence | None = None
     candidate_head_sha: str | None = None
     merge_governance_required: bool = False

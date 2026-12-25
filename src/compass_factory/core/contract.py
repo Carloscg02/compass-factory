@@ -52,6 +52,7 @@ _LABELS = {
         "",
     ),
 }
+_OPEN = tuple(label for label, name in _LABELS.items() if name == "open_decisions")
 _HEADING = re.compile(r"^\s*#{1,6}\s+(.+?)\s*:?\s*$")
 _BOLD = re.compile(r"^\s*(?:[-*]\s+)?\*\*([^*]+?)\s*:?\*\*\s*:?\s*(.*)$")
 _PLAIN = re.compile(r"^\s*(?:[-*]\s+)?([^:*`]{2,40}):\s*(.*)$")
@@ -59,8 +60,12 @@ _CRITERION = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:criterio|criterion)\s*\(",
 _MIDLINE = re.compile(r"(?<=\S)[ \t]+(?=\*\*([^*\n]+?):?\*\*)")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _FENCE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
-_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-_QUOTE = re.compile(r"^[ \t]*>.*$", re.MULTILINE)
+# An opening that nobody closes must not hide the rest of the order.
+_COMMENT = re.compile(r"<!--(?:(?!<!--).)*?-->", re.DOTALL)
+_QUOTE = re.compile(r"^\s*(?:>\s?)+")
+_PATH = re.compile(r"[\w@+=$.()\[\]/-]+")
+# Permissions and the origin are read literally.
+_STRICT = frozenset({"surfaces", "origin"})
 _OTHER_LABEL = re.compile(r"^\s*\*\*[^*]+?(?::\*\*|\*\*\s*:)")
 _ONLY_PATHS = re.compile(r"(?:[\s,;.]|\b(?:y|e|and)\b)*")
 _KEY = re.compile(r"(?:<!--\s*key:\s*|^Source Key:\s*)([a-z0-9][a-z0-9._-]*)", re.I | re.M)
@@ -113,43 +118,77 @@ class TaskContract:
 
 
 def _label(text: str) -> str | None:
-    return _LABELS.get(" ".join(text.split()).casefold())
+    name = " ".join(text.split()).casefold()
+    # "Por decidir antes de empezar" still announces a question.
+    return "open_decisions" if name.startswith(_OPEN) else _LABELS.get(name)
+
+
+def _visible_lines(text: str) -> list[tuple[str, str]]:
+    """Lines without comments, marked as `quote` or `code` when they only repeat other text."""
+    marked = _FENCE.sub(
+        lambda m: "\n".join("\0" + line for line in m[0].splitlines()[1:-1]),
+        _COMMENT.sub("", text),
+    )
+    lines: list[tuple[str, str]] = []
+    for line in marked.splitlines():
+        if line.startswith("\0"):
+            lines.append((line[1:], "code"))
+            continue
+        quote = _QUOTE.match(line)
+        line = _MIDLINE.sub(lambda m: m[0] if _label(m[1]) is None else "\n", line[quote.end():]
+                            if quote else line)
+        lines.extend((part, "quote" if quote else "") for part in line.split("\n"))
+    return lines
 
 
 def _sections(text: str) -> dict[str, list[str]]:
     """Read labelled sections written as headings, bold labels or `Label: value` lines.
 
-    Loose text never joins a labelled section, because a mention would become an agreement.
+    What grants something ends at the first doubt. Everything else keeps its loose text, because
+    losing a question is worse than asking one too many.
     """
-    plain = _QUOTE.sub("", _FENCE.sub("", _COMMENT.sub("", text)))
-    plain = _MIDLINE.sub(lambda m: m[0] if _label(m[1]) is None else "\n", plain)
     found: dict[str, list[str]] = {}
-    current, titled, inline, gap = "", False, False, False
-    for line in plain.splitlines():
+    current, level, outer = "", 0, 2
+    titled = inline = bulleted = gap = False
+    for line, origin in _visible_lines(text):
         if not line.strip():
             gap = True
             continue
-        value = line
-        heading = _HEADING.match(line)
-        if heading:
-            current, value, titled = _label(heading[1]) or "", "", True
-        elif _CRITERION.match(line):
+        value, bullet = line, bool(_BULLET.match(line))
+        strict = current in _STRICT
+        nothing = bool(found.get(current)) and not _entries(found[current])
+        inside = current == "open_decisions" and not nothing
+        heading = _HEADING.match(line) if origin != "code" else None
+        depth = len(line.lstrip()) - len(line.lstrip().lstrip("#")) if heading else 0
+        match = None if origin == "code" or heading else _BOLD.match(line) or _PLAIN.match(line)
+        name = _label(match[1]) if match else None
+        if heading and (not inside or depth <= level or _label(heading[1])):
+            current, value, level, outer = _label(heading[1]) or "", "", depth, max(depth, 2)
+            titled, inline, bulleted = True, False, False
+            if current == "open_decisions" and _LABELS.get(heading[1].casefold()) != current:
+                value = heading[1]  # The title already asks something.
+        elif origin != "code" and _CRITERION.match(line):
             current = ""
-        else:
-            match = _BOLD.match(line) or _PLAIN.match(line)
-            name = _label(match[1]) if match else None
-            if name is not None:
-                current, value, titled = name, match[2], False
-                inline = bool(value.strip())
-            elif not titled and (
+        elif name is not None and not (inside and bullet and not bulleted):
+            current, value, level, bulleted = name, match[2], outer, bullet
+            titled, inline = False, bool(value.strip())
+        elif (nothing and (gap or _OTHER_LABEL.match(line))) or (
+            strict
+            and not titled
+            and (
                 _OTHER_LABEL.match(line)
-                or (gap and (inline or (found.get(current) and not _BULLET.match(line))))
-            ):
-                current = ""
+                or (gap and (inline or (found.get(current) and not bullet)))
+            )
+        ):
+            current = ""
         gap = False
+        if origin and name in _STRICT:
+            current = ""
         if current:
             found.setdefault(current, [])
             entry = _BULLET.sub("", value).strip()
+            if origin and strict:
+                entry = f"> {entry}"  # Not a path, so nothing after it is granted.
             if entry:
                 found[current].append(entry)
     return found
@@ -160,22 +199,32 @@ def _entries(values: Sequence[str]) -> tuple[str, ...]:
 
 
 def _surfaces(values: Sequence[str]) -> tuple[tuple[str, ...], list[str]]:
-    """Accept only lists of concrete relative paths. Any other wording may be forbidding them."""
-    paths, rejected = [], []
+    """Accept only lists of concrete relative paths.
+
+    Any other wording may be forbidding what follows, so nothing after it counts.
+    """
+    paths: list[str] = []
     for value in _entries(values):
-        named = re.findall(r"`([^`]+)`", value)
-        if named and not _ONLY_PATHS.fullmatch(re.sub(r"`[^`]+`", "", value)):
-            rejected.append(value)
-            continue
-        named = named or re.split(r"\s*,\s*", value.rstrip("."))
-        for raw in filter(None, named):
-            path = re.sub(r"/\*{1,2}$", "/", raw.strip().replace("\\", "/").removeprefix("./"))
+        quoted = re.findall(r"`([^`]+)`", value)
+        if quoted and not _ONLY_PATHS.fullmatch(re.sub(r"`[^`]+`", "", value)):
+            return tuple(dict.fromkeys(paths)), [value]
+        named = quoted or re.split(r"\s*,\s*", value.rstrip("., "))
+        valid = [
+            re.sub(r"/\*{1,2}$", "/", raw.strip().replace("\\", "/").removeprefix("./"))
+            for raw in named
+        ]
+        for raw, path in zip(named, valid, strict=True):
             parts = PurePosixPath(path).parts
-            if not parts or path.startswith("/") or ".." in parts or re.search(r"[*?\s]", path):
-                rejected.append(raw)
-            else:
-                paths.append(path)
-    return tuple(dict.fromkeys(paths)), rejected
+            if (
+                not parts
+                or path.startswith("/")
+                or ".." in parts
+                or not _PATH.fullmatch(path)
+                or not (quoted or "/" in path or "." in path)
+            ):
+                return tuple(dict.fromkeys(paths)), [raw or value]
+        paths.extend(valid)
+    return tuple(dict.fromkeys(paths)), []
 
 
 def _merge(agreed: str, refined: str) -> dict[str, list[str]]:
@@ -221,6 +270,8 @@ def build_contract(
     gaps.extend(f"Criterio sin validar: {issue}" for issue in dict.fromkeys(issues))
     if open_decisions:
         gaps.append("Quedan decisiones abiertas.")
+    elif "open_decisions" in sections and not sections["open_decisions"]:
+        gaps.append("El apartado «Por decidir» está vacío. Escribe «ninguna» si no queda nada.")
     if not surfaces:
         gaps.append("Faltan las superficies permitidas.")
     gaps.extend(f"Superficie no válida: {path}" for path in rejected)

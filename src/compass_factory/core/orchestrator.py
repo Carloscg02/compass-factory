@@ -693,6 +693,7 @@ class SddPipelineOrchestrator:
             created_at=datetime.now(UTC).isoformat(),
             pr_url=task.pr_url,
             decision_options=decision_options,
+            needs_answer=bool(task.pending_decision_json) and not decision_options,
             evidence=evidence,
             candidate_head_sha=effective_sha,
             merge_governance_required=effective_gov_req,

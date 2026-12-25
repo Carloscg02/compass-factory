@@ -7,7 +7,7 @@
 - **Asistido.** Sin contrato confirmado la tarea trabaja igual, con la regla `contract:assisted`, que impide la fusión automática. Las tareas anteriores a esta versión entran aquí.
 - **Criterios.** `protect_criteria` devuelve a su texto los esenciales que un plan cambie. El plan puede elegir otra prueba automática, no pasarla a visual o manual ni cambiar un invariante. Queda un paso `order_contract` con estado `restored`.
 - **Superficies.** Un archivo fuera de lo acordado añade `contract:outside-scope:<ruta>` y espera aprobación. `specs/`, `odd/` y `docs/brain/` se permiten siempre, menos `architecture.md` y `decisions/`.
-- **Apartados.** Una etiqueta desconocida, una línea en blanco seguida de prosa, una cita o un comentario no amplían el apartado anterior. En superficies solo valen listas de rutas.
+- **Apartados.** Se leen con dos criterios opuestos. En superficies solo valen listas de rutas, y nada de lo que sigue a otra palabra se concede. En «Por decidir» se conserva todo hasta el siguiente apartado conocido, aunque sobre alguna pregunta. Un «Por decidir» vacío impide confirmar.
 - **Decisiones abiertas.** Se preguntan una vez antes del Builder, junto con lo que pregunte el plan. Cuenta solo la respuesta inmediata y con texto, y viaja en el prompt de las etapas siguientes. Si el plan también preguntaba, la especificación se completa con ella.
 - **Destino.** Declararlo quita la fusión automática. `Requiere` es informativo.
 - **Cambios posteriores.** `order_change` compara la ficha actual con la congelada. Solo informa.

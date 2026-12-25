@@ -95,7 +95,7 @@ class TelegramNotifier:
     def _format_header(self, event: NotificationEvent) -> str:
         repo_name = Path(event.repo_path).name or event.repo_path
         if event.event_type == "task_awaiting_approval":
-            if event.decision_options:
+            if event.decision_options or event.needs_answer:
                 return f"⏸️ Decisión requerida · {repo_name}"
             if event.stage_id == "risk_gate":
                 return f"⏸️ Revisión requerida (PR en borrador) · {repo_name}"
@@ -189,7 +189,9 @@ class TelegramNotifier:
                         text="❌ Cancelar", callback_data=f"cancel:{event.task_id}"
                     ),
                 )
-                if event.pr_url:
+                if event.needs_answer:
+                    keyboard = (row0[1:],)  # Approving in silence would not answer.
+                elif event.pr_url:
                     effective_sha = event.candidate_head_sha or (
                         event.evidence.merge_governance.candidate_head_sha
                         if event.evidence is not None
