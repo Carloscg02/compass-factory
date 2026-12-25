@@ -19,17 +19,20 @@ from fastapi.responses import StreamingResponse
 
 _MIN_TOKEN = 32
 _MAX_BODY = 256 * 1024
+_MAX_IMAGE = 1_600_000  # The service has the exact limit.
+_IMAGES = ("image/jpeg", "image/png", "image/webp")
 _ROUTES = {
     "GET": re.compile(
-        r"meta|threads|threads/[0-9a-f]{32}(/events)?|cards/[A-Za-z0-9_-]{1,64}/threads"
+        r"meta|images/[0-9a-f]{32}|threads|threads/[0-9a-f]{32}(/events)?|cards/[A-Za-z0-9_-]{1,64}/threads"
     ),
     # New threads and messages go through ``chat_state``.
-    "POST": re.compile(r"search|devices|notices|threads/[0-9a-f]{32}/(cancel|seen)"),
+    "POST": re.compile(r"images|search|devices|notices|threads/[0-9a-f]{32}/(cancel|seen)"),
     "PATCH": re.compile(r"threads/[0-9a-f]{32}"),
     "DELETE": re.compile(r"threads/[0-9a-f]{32}"),
 }
 # The service pings its streams every 15 s: longer silence means it is gone.
 _TIMEOUT = httpx.Timeout(10, read=45)
+_FIXED_HEADERS = {"cache-control": "no-store", "x-content-type-options": "nosniff"}
 _RELAYED_HEADERS = ("content-type", "cache-control", "x-accel-buffering")
 
 
@@ -68,10 +71,13 @@ def build_chat_router(link: ChatLink | None, authenticate: Callable[..., Any]) -
         body = b""
         if request.method in ("POST", "PATCH"):
             # Other content types can be sent from a foreign page without asking permission.
-            if request.headers.get("content-type", "").split(";")[0] != "application/json":
-                raise HTTPException(415, "Se esperaba JSON.")
-            body = await _read_body(request)
-            headers["Content-Type"] = "application/json"
+            kind = request.headers.get("content-type", "").split(";")[0]
+            image = path == "images"
+            if kind not in (_IMAGES if image else ("application/json",)):
+                expected = "una imagen JPEG, PNG o WebP" if image else "JSON"
+                raise HTTPException(415, f"Se esperaba {expected}.")
+            body = await _read_body(request, _MAX_IMAGE if image else _MAX_BODY)
+            headers["Content-Type"] = kind
         elif "last-event-id" in request.headers:
             headers["Last-Event-ID"] = request.headers["last-event-id"]
 
@@ -101,7 +107,7 @@ def build_chat_router(link: ChatLink | None, authenticate: Callable[..., Any]) -
         if answer.status_code in (401, 403) or answer.status_code >= 500:
             # Our own token was refused, or the service broke: not the person's session.
             raise _unavailable()
-        return Response(content, answer.status_code, {**kept, "cache-control": "no-store"})
+        return Response(content, answer.status_code, {**kept, **_FIXED_HEADERS})
 
     return router
 
@@ -125,12 +131,12 @@ def _unavailable() -> HTTPException:
     return HTTPException(503, "El chat no está disponible ahora mismo. El resto de kband funciona.")
 
 
-async def _read_body(request: Request) -> bytes:
+async def _read_body(request: Request, limit: int) -> bytes:
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
-        if len(body) > _MAX_BODY:
-            raise HTTPException(413, "El mensaje es demasiado largo.")
+        if len(body) > limit:
+            raise HTTPException(413, "Es demasiado grande.")
     return bytes(body)
 
 

@@ -17,7 +17,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from compass_factory.ports.chat import Row, StoreError
+from compass_factory.ports.chat import NoRoom, Row, StoreError
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS leftovers (
 );
 -- The highest revision of what was deleted: using it again would make clients skip changes.
 CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK (id=1), rev INTEGER NOT NULL);
+-- What was sent to be looked at. Without a thread: uploaded, and its message not sent yet.
+CREATE TABLE IF NOT EXISTS images (
+  id TEXT PRIMARY KEY, thread_id TEXT, type TEXT NOT NULL, data BLOB NOT NULL,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS images_of ON images (thread_id);
 -- Where to tell the person that an answer is ready.
 CREATE TABLE IF NOT EXISTS devices (
   endpoint TEXT PRIMARY KEY, contact TEXT NOT NULL, seen_at REAL NOT NULL
@@ -63,6 +69,8 @@ _ABOUT = {"card": "item_id", "task": "task_id"}
 _THREAD_FIELDS = frozenset({"session_id", "status"})
 _FOUND = 50
 _DEVICES = 20
+_ALL_IMAGES = 300 * 1024 * 1024
+_UNSENT = 24 * 3600
 
 
 def _fold(text: str) -> str:
@@ -235,6 +243,7 @@ class SqliteChatStore:
             self._leave_session(thread_id, None)
             for table, column in [
                 ("thread_items", "thread_id"),
+                ("images", "thread_id"),
                 ("items", "thread_id"),
                 ("threads", "id"),
             ]:
@@ -265,6 +274,51 @@ class SqliteChatStore:
 
     def drop_leftover(self, agent: str, session_id: str) -> None:
         self._write("DELETE FROM leftovers WHERE agent=? AND session_id=?", (agent, session_id))
+
+    def add_image(self, kind: str, data: bytes) -> str:
+        """Keep an image until its message arrives. NoRoom when there are too many already."""
+        used = self._db.execute("SELECT coalesce(sum(length(data)),0) FROM images").fetchone()[0]
+        if used + len(data) > _ALL_IMAGES:
+            raise NoRoom
+        image_id = uuid.uuid4().hex
+        self._write(
+            "INSERT INTO images (id,type,data,created_at) VALUES (?,?,?,?)",
+            (image_id, kind, data, time.time()),
+        )
+        return image_id
+
+    def attach(self, thread_id: str, images: Collection[str]) -> None:
+        """Make them part of a thread. KeyError if one is gone or belongs to another."""
+        for image_id in images:
+            row = self._db.execute("SELECT thread_id FROM images WHERE id=?", (image_id,))
+            found = row.fetchone()
+            if found is None or found[0] not in (None, thread_id):
+                raise KeyError(image_id)
+            self._write("UPDATE images SET thread_id=? WHERE id=?", (thread_id, image_id))
+
+    def image(self, image_id: str) -> tuple[str, bytes] | None:
+        """Its type and its content."""
+        row = self._db.execute("SELECT type,data FROM images WHERE id=?", (image_id,)).fetchone()
+        return tuple(row) if row else None
+
+    def last_images(self, thread_id: str, limit: int) -> list[str]:
+        """The last ones that were sent, in order."""
+        found: list[str] = []
+        for (data,) in self._db.execute(
+            "SELECT data FROM items WHERE thread_id=? AND kind='user'"
+            " AND json_extract(data,'$.images') IS NOT NULL ORDER BY pos DESC LIMIT ?",
+            (thread_id, limit),
+        ):
+            # A message that was tried again repeats them.
+            found = [i for i in json.loads(data)["images"] if i not in found] + found
+        return found[-limit:]
+
+    def drop_unsent_images(self) -> None:
+        """Those whose message never came."""
+        cursor = self._db.execute(
+            "DELETE FROM images WHERE thread_id IS NULL AND created_at<?", (time.time() - _UNSENT,)
+        )
+        self._untrimmed = self._untrimmed or cursor.rowcount > 0
 
     def devices(self) -> list[tuple[str, str]]:
         """The address of each one, and the contact its service was given."""
@@ -396,13 +450,17 @@ class SqliteChatStore:
     def transcript(self, thread_id: str, max_chars: int) -> str:
         """The conversation as kband knows it. When it does not fit, the newest part is kept."""
         rows = self._db.execute(
-            "SELECT kind,body FROM items WHERE thread_id=? AND kind IN ('user','text','draft')"
-            " AND body<>'' ORDER BY pos DESC",
+            "SELECT kind,body,coalesce(json_array_length(data,'$.images'),0) FROM items"
+            " WHERE thread_id=? AND kind IN ('user','text','draft') ORDER BY pos DESC",
             (thread_id,),
         )
         parts: list[str] = []
         used = 0
-        for kind, body in rows:
+        for kind, body, images in rows:
+            if images:
+                body = f"(Con {images} {'imagen' if images == 1 else 'imágenes'}.)\n{body}"
+            if not body:
+                continue
             part = f"[{'usuario' if kind == 'user' else 'agente'}]\n{body}"
             if parts and used + len(part) > max_chars:
                 break

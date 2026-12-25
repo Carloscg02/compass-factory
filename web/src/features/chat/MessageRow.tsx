@@ -3,6 +3,7 @@ import { cn } from "@/ui/cn";
 import { Button } from "@/ui/Button";
 import { Disclosure } from "@/ui/Disclosure";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
+import { SentImages } from "./Images";
 import { DraftRow } from "./DraftRow";
 import { Prose } from "./Prose";
 import type { ChatItem } from "./types";
@@ -15,7 +16,26 @@ function Answer({ item }: { item: ChatItem }) {
   );
 }
 
-export function UserBubble({ text, faded }: { text: string; faded?: boolean }) {
+export function UserMessage({
+  text,
+  images = [],
+  faded,
+  onView,
+}: {
+  text: string;
+  images?: string[];
+  faded?: boolean;
+  onView: (image: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      {images.length > 0 && <SentImages ids={images} faded={faded} onView={onView} />}
+      {text && <UserBubble text={text} faded={faded} />}
+    </div>
+  );
+}
+
+function UserBubble({ text, faded }: { text: string; faded?: boolean }) {
   return (
     <div
       data-role="user"
@@ -126,13 +146,15 @@ export const MessageRow = memo(function MessageRow({
   item,
   onRetry,
   onReview,
+  onView,
 }: {
   item: ChatItem;
   onRetry?: () => void;
   onReview: (draft: ChatItem) => void;
+  onView: (image: string) => void;
 }) {
   let content;
-  if (item.kind === "user") content = <UserBubble text={item.body} />;
+  if (item.kind === "user") content = <UserMessage text={item.body} images={item.data.images} onView={onView} />;
   else if (item.kind === "text") content = <Answer item={item} />;
   else if (item.kind === "draft") content = <DraftRow item={item} onReview={onReview} />;
   else if (item.kind === "thought") content = <Thought item={item} />;
@@ -145,7 +167,9 @@ export const MessageRow = memo(function MessageRow({
           ? item.data.unread
             ? "No se pudo leer el estado de tus proyectos. El agente lo sabe."
             : `Ha leído el estado de tus proyectos a las ${item.data.at?.split(" ")[0]}.`
-          : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}
+          : item.data.reason === "sees"
+            ? `Este hilo sigue con ${item.data.model?.split("/").at(-1)}, un modelo que ve imágenes.`
+            : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}
       </p>
     );
   return (

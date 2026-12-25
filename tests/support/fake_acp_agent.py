@@ -29,7 +29,7 @@ def say(sid, text, kind="agent_message_chunk", **more):
     update(sid, sessionUpdate=kind, content={"type": "text", "text": text}, **more)
 
 
-def prompt(rid, sid, text):
+def prompt(rid, sid, text, images):
     CANCEL.clear()
     path = STATE / f"fake-{sid}.json"
     memory = json.loads(path.read_text()) if path.exists() else []
@@ -38,7 +38,11 @@ def prompt(rid, sid, text):
     ask = text.rsplit("---\n", 1)[-1].strip()
     word, _, arg = ask.partition(" ")
     stop = "end_turn"
-    if word == "eco":
+    if images:
+        model = (STATE / "model.txt").read_text()
+        kinds = " ".join(f"{i['mimeType']}:{len(i['data'])}" for i in images)
+        say(sid, f"Veo {len(images)} con {model}: {kinds} | {ask}")
+    elif word == "eco":
         # eco <chunks> <ms>
         count, ms = (int(x) for x in arg.split())
         for n in range(count):
@@ -212,6 +216,16 @@ Saber que una tarea ha acabado sin mirar la pantalla.
 FICHA>>>"""
 
 
+def options(model):
+    (STATE / "model.txt").write_text(model)
+    return {
+        "configOptions": [
+            {"id": "mode", "currentValue": "x"},
+            {"id": "model", "currentValue": model},
+        ]
+    }
+
+
 def main():
     for line in sys.stdin:
         frame = json.loads(line)
@@ -231,10 +245,12 @@ def main():
             sid = uuid.uuid4().hex
             (STATE / "cwd.json").write_text(json.dumps(params["cwd"]))
             (STATE / f"fake-{sid}.json").write_text("[]")
-            send({"id": rid, "result": {"sessionId": sid}})
+            send({"id": rid, "result": {"sessionId": sid, **options("fake/ciego")}})
+        elif method == "session/set_config_option":
+            send({"id": rid, "result": options(params["value"])})
         elif method == "session/resume":
             if (STATE / f"fake-{params['sessionId']}.json").exists():
-                send({"id": rid, "result": {}})
+                send({"id": rid, "result": options("fake/ciego")})
             else:
                 send({"id": rid, "error": {"code": -32002, "message": "session not found"}})
         elif method == "session/prompt":
@@ -243,7 +259,7 @@ def main():
             threading.Thread(
                 target=prompt,
                 daemon=True,
-                args=(rid, params["sessionId"], params["prompt"][0]["text"]),
+                args=(rid, params["sessionId"], params["prompt"][0]["text"], params["prompt"][1:]),
             ).start()
         elif method == "session/cancel":
             CANCEL.set()

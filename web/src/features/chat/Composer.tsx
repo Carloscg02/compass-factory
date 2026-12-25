@@ -1,7 +1,9 @@
-import { ArrowUp, Square } from "lucide-react";
-import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowUp, ImagePlus, Square } from "lucide-react";
+import { useLayoutEffect, useRef, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "@/ui/cn";
 import { IconButton } from "@/ui/Button";
+import { AttachedImages } from "./Images";
+import type { Attached } from "./images";
 
 const isTouch = () => window.matchMedia?.("(pointer: coarse)").matches ?? false;
 
@@ -14,6 +16,9 @@ export function Composer({
   blocked,
   autoFocus,
   actions,
+  images,
+  canSee,
+  onView,
 }: {
   draft: string;
   onDraft: (text: string) => void;
@@ -24,9 +29,16 @@ export function Composer({
   autoFocus?: boolean;
   /** Buttons above the message box. */
   actions?: ReactNode;
+  images: Attached;
+  /** Whether the agent can be shown images. */
+  canSee: boolean;
+  onView: (image: string) => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
-  const ready = draft.trim() !== "" && !blocked && !running;
+  const picker = useRef<HTMLInputElement>(null);
+  const blind = images.ids.length > 0 && !canSee;
+  const written = draft.trim() !== "" || images.ids.length > 0;
+  const ready = written && !blind && images.pending === 0 && !blocked && !running;
 
   useLayoutEffect(() => {
     const el = field.current;
@@ -42,10 +54,46 @@ export function Composer({
     if (ready) onSend();
   }
 
+  function onPaste(event: ClipboardEvent) {
+    const pictures = [...event.clipboardData.files].filter(({ type }) => type.startsWith("image/"));
+    // Copying from a document gives its text and a picture of it: the text is what is wanted.
+    if (!canSee || pictures.length === 0 || event.clipboardData.getData("text/plain")) return;
+    event.preventDefault();
+    images.add(pictures);
+  }
+
   return (
     <div className="shrink-0 border-t border-border-subtle bg-surface pb-safe pl-safe pr-safe">
       {actions && <div className="mx-auto flex max-w-reading flex-wrap gap-2 px-4 pt-2.5 lg:px-6">{actions}</div>}
+      <div className="mx-auto flex max-w-reading flex-col gap-2 px-4 pt-2.5 empty:hidden lg:px-6">
+        <AttachedImages images={images} onView={onView} />
+        {blind && (
+          <p role="alert" className="text-dense text-signal-fail lg:text-meta">
+            Este agente no puede ver imágenes. Quítalas para enviar el mensaje.
+          </p>
+        )}
+      </div>
       <div className="mx-auto flex max-w-reading items-end gap-2 px-4 py-2.5 lg:px-6">
+        {canSee && (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              data-testid="image-picker"
+              onChange={(event) => {
+                images.add([...(event.target.files ?? [])]);
+                // The same file can be chosen again after removing it.
+                event.target.value = "";
+              }}
+            />
+            <IconButton label="Adjuntar imágenes" onClick={() => picker.current?.click()} className="lg:size-11">
+              <ImagePlus aria-hidden="true" className="size-5" strokeWidth={1.5} />
+            </IconButton>
+          </>
+        )}
         <textarea
           ref={field}
           rows={1}
@@ -54,6 +102,7 @@ export function Composer({
           autoFocus={autoFocus && !isTouch()}
           onChange={(event) => onDraft(event.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           placeholder="Escribe tu mensaje…"
           // text-title is 17px: below 16px iOS zooms the page when the field gets focus.
           className="max-h-40 min-h-touch min-w-0 flex-1 resize-none rounded-control border border-border-strong bg-surface-subtle px-3 py-2.5 text-title text-text-primary placeholder:text-text-muted lg:text-dense"

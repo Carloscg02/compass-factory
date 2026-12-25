@@ -277,7 +277,7 @@ describe("chat", () => {
         return HttpResponse.json(item(4, { kind: "user", body: "uno", client_id: "uno-00001" }), { status: 202 });
       }),
     );
-    const late = new ThreadStore(THREAD.id).send("uno", "uno-00001");
+    const late = new ThreadStore(THREAD.id).send("uno", [], "uno-00001");
     await waitFor(() => expect(answer).not.toBeUndefined());
     await new Promise((resolve) => setTimeout(resolve, 50));
     localStorage.setItem(`kband.chat.outgoing.${THREAD.id}`, JSON.stringify({ clientId: "dos-00002", text: "dos" }));

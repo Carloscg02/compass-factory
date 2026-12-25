@@ -39,6 +39,10 @@ export interface ChatItem {
     denied?: boolean;
     /** In a request, what was asked for; at the end of a turn, that the agent did not write it. */
     draft?: DraftMode | "missing";
+    /** The images sent with a message. */
+    images?: string[];
+    /** The model that looks at them from now on. */
+    model?: string;
     /** A proposal: `card` only when it is complete, `saved` once the person saves it. */
     mode?: DraftMode;
     card?: Card;
@@ -81,7 +85,8 @@ export interface ChatPage {
 }
 
 export interface ChatMeta {
-  agents: { name: string; label: string }[];
+  /** `images`: it can be shown images. An older service does not say it. */
+  agents: { name: string; label: string; images?: boolean }[];
   repos: string[];
   /** The key its notices are signed with. An older service has none. */
   push_key?: string | null;
@@ -92,6 +97,7 @@ export interface NewChatThread {
   repo: string;
   client_id: string;
   text: string;
+  images: string[];
 }
 
 export interface SavedDraft {

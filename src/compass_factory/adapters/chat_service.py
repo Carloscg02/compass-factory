@@ -26,8 +26,15 @@ from pydantic import BaseModel, Field
 from compass_factory.adapters.acp_process import AcpProcess
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.adapters.web_push import WebPush, known_service
-from compass_factory.core.chat import Busy, ChatAgent, ChatEngine, ChatLimits, NoCapacity
-from compass_factory.ports.chat import Row
+from compass_factory.core.chat import (
+    MAX_IMAGES,
+    Busy,
+    ChatAgent,
+    ChatEngine,
+    ChatLimits,
+    NoCapacity,
+)
+from compass_factory.ports.chat import NoRoom, Row
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +43,8 @@ MIN_TOKEN = 32
 MAX_NUMBER = 2**53
 MAX_CONTEXT = 120_000
 ITEM_ID = r"^[A-Za-z0-9_-]{1,64}$"
+ImageId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+MAX_IMAGE = 1_500_000
 LOOPBACK = frozenset({"127.0.0.1", "::1"})
 
 
@@ -48,7 +57,9 @@ class _State(BaseModel):
 
 class _Message(BaseModel):
     client_id: str = Field(min_length=8, max_length=64)
-    text: str = Field(min_length=1, max_length=20_000)
+    # Empty only when there are images.
+    text: str = Field(max_length=20_000)
+    images: list[ImageId] = Field(default=[], max_length=MAX_IMAGES)
     # What kband knows about the projects. It comes from kband, never from the browser.
     state: _State | None = None
 
@@ -197,7 +208,10 @@ def create_chat_app(
     @app.get("/api/meta")
     async def meta(engine: _Engine) -> Row:
         return {
-            "agents": [{"name": a.name, "label": a.label} for a in engine.agents.values()],
+            "agents": [
+                {"name": a.name, "label": a.label, "images": a.sees is not None}
+                for a in engine.agents.values()
+            ],
             "repos": sorted(engine.repos),
             "now": time.time(),
             "push_key": app.state.push.public_key if app.state.push else None,
@@ -216,6 +230,31 @@ def create_chat_app(
     @app.post("/api/notices")
     async def notices(body: _Woken) -> list[Row]:
         return app.state.push.take(body.endpoint) if app.state.push else []
+
+    @app.post("/api/images", status_code=201)
+    async def add_image(request: Request, engine: _Engine) -> Row:
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_IMAGE:
+                raise HTTPException(413, "La imagen es demasiado grande.")
+        kind = _image_type(bytes(data[:16]))
+        if kind is None:
+            raise HTTPException(415, "Solo se pueden adjuntar imágenes JPEG, PNG o WebP.")
+        try:
+            return {"id": engine.store.add_image(kind, bytes(data))}
+        except NoRoom as exc:
+            detail = "No caben más imágenes en el chat. Borra algún hilo que las tenga."
+            raise HTTPException(409, detail) from exc
+
+    @app.get("/api/images/{image_id}")
+    async def image(
+        image_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{32}$")], engine: _Engine
+    ) -> Response:
+        found = engine.store.image(image_id)
+        if found is None:
+            raise HTTPException(404, "Esta imagen ya no existe.")
+        return Response(found[1], media_type=found[0])
 
     @app.get("/api/threads")
     async def threads(engine: _Engine) -> list[Row]:
@@ -252,13 +291,13 @@ def create_chat_app(
             raise HTTPException(422, "Este agente no está disponible.")
         if body.repo not in engine.repos:
             raise HTTPException(422, "Este repositorio no está disponible.")
-        text = _clean(body.text)
+        given = (_clean(body), about, _state(body), body.images)
         try:
-            return _public(
-                engine.open_thread(body.agent, body.repo, body.client_id, text, about, _state(body))
-            )
+            return _public(engine.open_thread(body.agent, body.repo, body.client_id, *given))
         except NoCapacity as exc:
             raise _full() from exc
+        except KeyError as exc:
+            raise _lost_image() from exc
 
     @app.get("/api/threads/{thread_id}")
     async def read_thread(
@@ -287,10 +326,8 @@ def create_chat_app(
 
     @app.post("/api/threads/{thread_id}/messages", status_code=202)
     async def send(body: _Message, thread: _Thread, engine: _Engine) -> Row:
-        text = _clean(body.text)
-        return _ask(
-            engine, thread, lambda: engine.send(thread["id"], body.client_id, text, _state(body))
-        )
+        given = (_clean(body), _state(body), body.images)
+        return _ask(engine, thread, lambda: engine.send(thread["id"], body.client_id, *given))
 
     @app.post("/api/threads/{thread_id}/drafts", status_code=202)
     async def draft(body: _Draft, thread: _Thread, engine: _Engine) -> Row:
@@ -321,6 +358,8 @@ def create_chat_app(
             raise HTTPException(409, "Este hilo todavía está respondiendo.") from exc
         except NoCapacity as exc:
             raise _full() from exc
+        except KeyError as exc:
+            raise _lost_image() from exc
 
     @app.post("/api/threads/{thread_id}/seen", status_code=204)
     async def seen(thread: _Thread, engine: _Engine) -> None:
@@ -353,9 +392,22 @@ def _state(body: _Message) -> Row | None:
     return body.state.model_dump() if body.state else None
 
 
-def _clean(text: str) -> str:
-    text = text.strip()
-    if not text:
+def _image_type(start: bytes) -> str | None:
+    """What it is, whatever it says it is."""
+    if start.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if start.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return "image/webp" if start[:4] == b"RIFF" and start[8:12] == b"WEBP" else None
+
+
+def _lost_image() -> HTTPException:
+    return HTTPException(422, "Una de las imágenes ya no está. Quítala y adjúntala otra vez.")
+
+
+def _clean(body: _Message) -> str:
+    text = body.text.strip()
+    if not text and not body.images:
         raise HTTPException(422, "Escribe un mensaje.")
     return text
 

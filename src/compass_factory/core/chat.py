@@ -6,12 +6,13 @@ Single asyncio loop. Methods without an ``await`` are atomic, and the engine rel
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from compass_factory.ports.chat import (
 log = logging.getLogger(__name__)
 
 CONTEXT_CHARS = 24_000
+MAX_IMAGES = 4  # In one message.
 REQUEST_TIMEOUT = 30.0
 _COMPLETED = ("end_turn", "max_tokens", "refusal")
 _DRAFT_LABEL = {"create": "Crear ficha", "update": "Actualizar ficha"}
@@ -55,6 +57,12 @@ def _mark(session_id: str, text: str) -> str:
     return hashlib.sha256(f"{session_id}\n{text}".encode()).hexdigest()[:16]
 
 
+def _model(result: Row | None) -> str:
+    """The model an agent says it starts with."""
+    options = (result or {}).get("configOptions") or []
+    return next((o.get("currentValue") or "" for o in options if o.get("id") == "model"), "")
+
+
 @dataclass(frozen=True, slots=True)
 class Launch:
     """How to start an agent. ``cwd`` is the repository path as the agent sees it."""
@@ -71,6 +79,9 @@ class ChatAgent:
     launch: Callable[[Path], Launch]
     # Makes the agent delete its own copy of a session.
     forget: Callable[[str], Awaitable[None]] | None = None
+    # Which model to use for images, given the one in use: that one if it can see, another, or
+    # None if there is none. An agent without this cannot be sent images.
+    sees: Callable[[str], Awaitable[str | None]] | None = None
 
 
 Connect = Callable[[Launch, UpdateHandler, PermissionHandler], AgentProcessPort]
@@ -157,6 +168,8 @@ class Turn:
     answers: list[str] = field(default_factory=list)
     # What kband knew about the projects when the message was sent: text, at and unread.
     state: Row | None = None
+    # The images that go with the message.
+    images: list[str] = field(default_factory=list)
     state_mark: str = ""
     # The note that says the agent has been given it.
     state_note: str | None = None
@@ -173,6 +186,10 @@ class Session:
     fresh: bool = False
     # And there was a conversation before, which has to go in that prompt too.
     needs_history: bool = False
+    # The model in use, as the agent names it.
+    model: str = ""
+    # And whether it is known to see images.
+    sees: bool = False
 
 
 class ChatEngine:
@@ -227,6 +244,7 @@ class ChatEngine:
                 # Turns that ended but could not be saved as such, for example with a full disk.
                 for thread_id in self.store.recover("failed", set(self._turns)):
                     self.hub.close(thread_id)
+                self.store.drop_unsent_images()
                 self.store.trim()
             except Exception:
                 log.exception("threads could not be tidied; it will be tried again")
@@ -285,29 +303,38 @@ class ChatEngine:
         text: str,
         about: Row | None = None,
         state: Row | None = None,
+        images: Sequence[str] = (),
     ) -> Row:
         """Create a thread with its first message, once per client_id.
 
         ``about`` is what it discusses: a backlog item (item_id, title and context for the agent)
         or a task (task_id and title). ``state`` is what kband knows about the projects right now.
+        KeyError if one of the ``images`` is gone.
         """
         previous = self.store.by_client_id(client_id)
         if previous is None:
             self._check_capacity()
             with self.store.transaction():
-                title = " ".join(text.split())[:80]
+                title = " ".join(text.split())[:80] or "Captura"
                 thread_id = self.store.create_thread(agent, repo, title)["id"]
                 if about:
                     self.store.link(thread_id, "about", about)
-                previous = self._save(thread_id, client_id, text)
+                previous = self._save(thread_id, client_id, text, images=images)
             self._begin(previous, text, "", state=state)
         thread = self.store.thread(previous["thread_id"])
         assert thread is not None
         return thread
 
-    def send(self, thread_id: str, client_id: str, text: str, state: Row | None = None) -> Row:
-        """Accept a message once per client_id and start its turn."""
-        return self._accept(thread_id, client_id, text, text, state=state)
+    def send(
+        self,
+        thread_id: str,
+        client_id: str,
+        text: str,
+        state: Row | None = None,
+        images: Sequence[str] = (),
+    ) -> Row:
+        """Accept a message once per client_id and start its turn. KeyError if an image is gone."""
+        return self._accept(thread_id, client_id, text, text, state=state, images=images)
 
     def draft(
         self,
@@ -346,6 +373,7 @@ class ChatEngine:
         draft: Row | None = None,
         about: Row | None = None,
         state: Row | None = None,
+        images: Sequence[str] = (),
     ) -> Row:
         previous = self.store.by_client_id(client_id)
         if previous:
@@ -357,7 +385,7 @@ class ChatEngine:
             history = self.store.transcript(thread_id, CONTEXT_CHARS)
             if about:
                 self.store.link(thread_id, "about", about)
-            item = self._save(thread_id, client_id, text, draft)
+            item = self._save(thread_id, client_id, text, draft, images)
         self._begin(item, prompt, history, draft, state)
         return item
 
@@ -385,8 +413,18 @@ class ChatEngine:
         self._publish_item(item)
         return item
 
-    def _save(self, thread_id: str, client_id: str, text: str, draft: Row | None = None) -> Row:
-        data = {"draft": draft["mode"]} if draft else None
+    def _save(
+        self,
+        thread_id: str,
+        client_id: str,
+        text: str,
+        draft: Row | None = None,
+        images: Sequence[str] = (),
+    ) -> Row:
+        data: Row = {"draft": draft["mode"]} if draft else {}
+        if images:
+            self.store.attach(thread_id, images)
+            data["images"] = list(images)
         item = self.store.add_item(thread_id, "user", body=text, data=data, client_id=client_id)
         self.store.update_thread(thread_id, status="running")
         return item
@@ -405,7 +443,9 @@ class ChatEngine:
     ) -> None:
         """Start the turn of a message that is already saved."""
         thread_id = item["thread_id"]
-        turn = self._turns[thread_id] = Turn(draft=draft, state=state)
+        turn = self._turns[thread_id] = Turn(
+            draft=draft, state=state, images=item["data"].get("images", [])
+        )
         self._spawn(self._run(thread_id, turn, prompt, history))
         self._publish_item(item)
         thread = self.store.thread(thread_id)
@@ -456,7 +496,7 @@ class ChatEngine:
                 self._update_thread(thread_id, session_id=None)
                 self._sweep = True
                 return
-            parts = [text]
+            parts = [text or "Mira la imagen y di qué ves y qué harías."]
             if turn.state:
                 turn.state_mark = _mark(session.session_id, turn.state["text"])
             if turn.state and not self._knows(thread_id, turn.state_mark):
@@ -501,7 +541,7 @@ class ChatEngine:
 
     async def _start_agent(self, thread_id: str, turn: Turn, has_history: bool) -> Session | None:
         """The agent ready to be asked, or None if the person stopped it before that."""
-        work = asyncio.ensure_future(self._ensure(thread_id, has_history))
+        work = asyncio.ensure_future(self._get_ready(thread_id, turn, has_history))
         stop = asyncio.ensure_future(turn.cancel.wait())
         try:
             await asyncio.wait({work, stop}, return_when="FIRST_COMPLETED")
@@ -516,6 +556,13 @@ class ChatEngine:
                 await asyncio.wait({work})
             if not work.cancelled():
                 work.exception()  # Retrieved: nobody else will ask for it after a stop.
+
+    async def _get_ready(self, thread_id: str, turn: Turn, has_history: bool) -> Session:
+        session = await self._ensure(thread_id, has_history)
+        if session.needs_history:
+            turn.images = self.store.last_images(thread_id, MAX_IMAGES)
+        await self._look(thread_id, session, turn)
+        return session
 
     async def _ensure(self, thread_id: str, has_history: bool) -> Session:
         session = self._sessions.get(thread_id)
@@ -545,21 +592,48 @@ class ChatEngine:
             params = {"sessionId": thread["session_id"], **place}
             try:
                 # session/load replays old messages; they are ignored: session.turn is None.
-                await process.request(method, params, timeout=REQUEST_TIMEOUT)
-                session.session_id = thread["session_id"]
+                result = await process.request(method, params, timeout=REQUEST_TIMEOUT)
+                session.session_id, session.model = thread["session_id"], _model(result)
                 return session
             except AgentError:
                 log.info("%s failed; continuing with kband's own history", method)
         result = await process.request("session/new", place, timeout=REQUEST_TIMEOUT)
-        session.session_id = result["sessionId"]
+        session.session_id, session.model = result["sessionId"], _model(result)
         session.fresh, session.needs_history = True, has_history
         return session
 
+    async def _look(self, thread_id: str, session: Session, turn: Turn) -> None:
+        """In a thread with images, use a model that can see: the others make up what is there."""
+        if session.sees or not (turn.images or self.store.last_images(thread_id, 1)):
+            return
+        thread = self.store.thread(thread_id)
+        sees = self.agents[thread["agent"]].sees if thread else None
+        model = await sees(session.model) if sees else None
+        if model is None:
+            if turn.images:
+                raise AgentError("Ahora mismo no hay ningún modelo disponible que vea imágenes.")
+            return
+        if model != session.model:
+            place = {"sessionId": session.session_id, "configId": "model", "value": model}
+            await session.process.request(
+                "session/set_config_option", place, timeout=REQUEST_TIMEOUT
+            )
+            session.model = model
+            note = self.store.last_note(thread_id, "sees")
+            if note is None or note["data"]["model"] != model:
+                data = {"reason": "sees", "model": model}
+                self._publish_item(self.store.add_item(thread_id, "note", data=data))
+        session.sees = True
+
     async def _prompt(self, thread_id: str, session: Session, turn: Turn, text: str) -> str:
         turn.last_update = started = time.monotonic()
+        images = [
+            {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode()}
+            for kind, data in filter(None, map(self.store.image, turn.images))
+        ]
         answer = session.process.call(
             "session/prompt",
-            {"sessionId": session.session_id, "prompt": [{"type": "text", "text": text}]},
+            {"sessionId": session.session_id, "prompt": [{"type": "text", "text": text}, *images]},
         )
         # Remembered only now: a session that never received the history must not be resumed.
         self._remember(thread_id, session)

@@ -15,9 +15,12 @@ import { Button, ButtonLink } from "@/ui/Button";
 import { EmptyState, ErrorState, SkeletonBar } from "@/ui/States";
 import { TelemetryGlyph } from "@/ui/Status";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
+import { useChatMeta } from "./api";
 import { Composer } from "./Composer";
 import { DraftSheet } from "./DraftSheet";
-import { MessageRow, UserBubble, Waiting } from "./MessageRow";
+import { ImageSheet } from "./Images";
+import { attachUploaded, useImages } from "./images";
+import { MessageRow, UserMessage, Waiting } from "./MessageRow";
 import { lastRequest } from "./model";
 import { forgetThread, readLocal, writeLocal } from "./localText";
 import { ThreadStore } from "./threadStore";
@@ -53,6 +56,10 @@ export function ThreadView({
   const state = useSyncExternalStore(store.subscribe, store.getState);
   const { items, thread, outgoing, phase } = state;
   const [draft, setDraft] = useDraft(id);
+  const images = useImages(id);
+  const meta = useChatMeta();
+  const canSee = meta.data?.agents.find(({ name }) => name === thread?.agent)?.images ?? false;
+  const [viewing, setViewing] = useState<string | null>(null);
   const [away, setAway] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -108,11 +115,6 @@ export function ThreadView({
     if (el.scrollTop < el.clientHeight) void store.older();
   }
 
-  function submit(text: string) {
-    follow.current = true;
-    void store.send(text);
-  }
-
   const propose = useCallback(
     (mode: DraftMode) => {
       follow.current = true;
@@ -125,11 +127,12 @@ export function ThreadView({
   const request = lastRequest(items);
   const asked = request?.data.draft;
   const text = request?.body;
+  const shown = request?.data.images;
   const retry = useCallback(() => {
     follow.current = true;
     if (asked === "create" || asked === "update") void store.propose(asked);
-    else if (text) void store.send(text);
-  }, [asked, text, store]);
+    else if (text || shown) void store.send(text ?? "", shown);
+  }, [asked, text, shown, store]);
   const waiting = running && !(last?.status === "open" && (last.kind === "text" || last.kind === "draft"));
   const unfinished = last?.status === "failed" || last?.data.draft === "missing";
 
@@ -149,22 +152,25 @@ export function ThreadView({
 
   if (phase === "gone") {
     const unsent = [outgoing && !outgoing.draft ? outgoing.text : "", draft].filter(Boolean).join("\n\n");
+    const unsentImages = [...(outgoing?.images ?? []), ...images.ids];
+    const something = unsent !== "" || unsentImages.length > 0;
     return (
       <EmptyState
         title="Este hilo ya no existe"
         description={
-          unsent
+          something
             ? "Puede que se borrara desde otra pantalla. Lo que estabas escribiendo sigue aquí."
             : "Puede que se borrara desde aquí o desde otra pantalla."
         }
         action={
           <div className="flex flex-wrap gap-2">
-            {unsent && (
+            {something && (
               <ButtonLink
                 to="/chat/nuevo"
                 variant="primary"
                 onClick={() => {
                   writeLocal("draft.new", [readLocal("draft.new"), unsent].filter(Boolean).join("\n\n"));
+                  attachUploaded("new", unsentImages);
                   forgetThread(id);
                 }}
               >
@@ -200,18 +206,27 @@ export function ThreadView({
                     item={item}
                     onRetry={item === last && unfinished && !running && !outgoing ? retry : undefined}
                     onReview={setReviewing}
+                    onView={setViewing}
                   />
                 ))}
                 {outgoing && (
                   <li>
-                    <UserBubble text={outgoing.text} faded />
+                    <UserMessage text={outgoing.text} images={outgoing.images} faded onView={setViewing} />
                     {outgoing.error && (
                       <div role="alert" className="mt-2 flex flex-col items-end gap-2 text-dense text-signal-fail lg:text-meta">
                         <span>
                           {outgoing.error} {!outgoing.draft && "El mensaje sigue aquí."}
                         </span>
                         <span className="flex gap-2">
-                          <Button size="sm" variant="ghost" onClick={() => setDraft([store.discard(), draft].filter(Boolean).join("\n\n"))}>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              const back = store.discard();
+                              setDraft([back.text, draft].filter(Boolean).join("\n\n"));
+                              attachUploaded(id, back.images);
+                            }}
+                          >
                             {outgoing.draft ? "Descartar" : "Editar"}
                           </Button>
                           <Button size="sm" onClick={store.resend}>
@@ -254,13 +269,18 @@ export function ThreadView({
         draft={draft}
         onDraft={setDraft}
         onSend={() => {
-          submit(draft.trim());
+          follow.current = true;
+          void store.send(draft.trim(), images.ids);
           setDraft("");
+          images.clear();
         }}
         onStop={() => void store.cancel()}
         running={running}
         blocked={phase !== "ready" || outgoing !== null}
         autoFocus
+        images={images}
+        canSee={canSee}
+        onView={setViewing}
         actions={
           answered && (
             <>
@@ -276,6 +296,7 @@ export function ThreadView({
           )
         }
       />
+      <ImageSheet id={viewing} onClose={() => setViewing(null)} />
       {/* Outside the list: a row that scrolls away is not painted, and would take the sheet with it. */}
       {reviewing && thread && (
         <DraftSheet key={reviewing.id} thread={thread} draft={reviewing} onClose={() => setReviewing(null)} />

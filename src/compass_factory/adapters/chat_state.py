@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from compass_factory.adapters.chat_proxy import ChatLink, ask_service
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.call_budget import balance
-from compass_factory.core.chat import clean
+from compass_factory.core.chat import MAX_IMAGES, clean
 from compass_factory.core.chat_draft import MAX_TITLE
 from compass_factory.core.models import FactoryConfig, TaskRecord, TaskRetryDiagnostics, TaskStatus
 from compass_factory.core.project_state import project_state, task_state
@@ -39,7 +39,8 @@ class Asked(BaseModel):
     """What every message has. Anything else the browser sends is dropped."""
 
     client_id: ClientId
-    text: str = Field(min_length=1, max_length=20_000)
+    text: str = Field(max_length=20_000)
+    images: list[ThreadId] = Field(default=[], max_length=MAX_IMAGES)
     # The browser's, so that the agent speaks of hours as the person sees them.
     time_zone: str = Field("UTC", max_length=64)
 

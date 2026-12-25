@@ -8,6 +8,7 @@ import type { ChatDelta, ChatItem, ChatThread, DraftMode } from "./types";
 export interface Outgoing {
   clientId: string;
   text: string;
+  images: string[];
   error: string | null;
   /** Set when it is not a message but a request for a backlog item. */
   draft?: DraftMode;
@@ -75,7 +76,8 @@ export class ThreadStore {
       const saved = JSON.parse(readLocal(`outgoing.${this.id}`)) as Partial<Outgoing> | null;
       if (typeof saved?.clientId !== "string" || typeof saved.text !== "string") return null;
       const { clientId, text, draft } = saved;
-      return { clientId, text, draft, error: "No se pudo confirmar el envío." };
+      const images = Array.isArray(saved.images) ? saved.images : [];
+      return { clientId, text, images, draft, error: "No se pudo confirmar el envío." };
     } catch {
       return null;
     }
@@ -258,20 +260,20 @@ export class ThreadStore {
     }
   }
 
-  send = (text: string, clientId: string = crypto.randomUUID()): Promise<void> =>
-    this.deliver({ clientId, text });
+  send = (text: string, images: string[] = [], clientId: string = crypto.randomUUID()): Promise<void> =>
+    this.deliver({ clientId, text, images });
 
   /** Asks the agent to write a backlog item with what was said. Nothing is saved yet. */
   propose = (draft: DraftMode): Promise<void> =>
-    this.deliver({ clientId: crypto.randomUUID(), text: REQUEST[draft], draft });
+    this.deliver({ clientId: crypto.randomUUID(), text: REQUEST[draft], images: [], draft });
 
   private async deliver(message: Omit<Outgoing, "error">): Promise<void> {
-    const { clientId, text, draft } = message;
+    const { clientId, text, images, draft } = message;
     this.setOutgoing({ ...message, error: null });
     try {
       const item = draft
         ? await chatApi.propose(this.id, clientId, draft)
-        : await chatApi.send(this.id, clientId, text);
+        : await chatApi.send(this.id, clientId, text, images);
       const { items, more } = this.state;
       // It had arrived long ago and is above what is loaded: scrolling up will bring it in order.
       if (more && items.length > 0 && item.pos < items[0].pos) this.clearOutgoing();
@@ -289,15 +291,16 @@ export class ThreadStore {
   /** Same client id: if the first attempt did arrive, the server answers with that message. */
   resend = (): void => {
     const { outgoing } = this.state;
-    if (outgoing) void this.deliver({ clientId: outgoing.clientId, text: outgoing.text, draft: outgoing.draft });
+    if (!outgoing) return;
+    const { clientId, text, images, draft } = outgoing;
+    void this.deliver({ clientId, text, images, draft });
   };
 
-  /** Gives up sending. Returns the text to go on writing, if it was written by hand. */
-  discard = (): string => {
+  /** Gives up sending. Returns what there was to go on writing, if it was written by hand. */
+  discard = (): { text: string; images: string[] } => {
     const { outgoing } = this.state;
-    const text = outgoing && !outgoing.draft ? outgoing.text : "";
     this.clearOutgoing();
-    return text;
+    return outgoing && !outgoing.draft ? outgoing : { text: "", images: [] };
   };
 
   cancel = async (): Promise<void> => {

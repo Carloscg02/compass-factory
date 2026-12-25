@@ -6,10 +6,12 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from compass_factory.core.chat import ChatAgent, Launch
 
@@ -17,6 +19,14 @@ REPO_IN_JAIL = "/repo"
 HOME_IN_JAIL = "/home/agent"
 CONFIG_IN_JAIL = "/run/config"
 _FORGET_TIMEOUT = 60
+_MODELS_TIMEOUT = 20
+# Free models that read a screenshot well when they were tried, the best first.
+_TRUSTED = (
+    "opencode/hy4-flash-free",
+    "opencode/muse-ember-1.1-free",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/mimo-v2.6-flash-free",
+)
 _SYSTEM_PATHS = ("/usr", "/etc", "/bin", "/lib", "/lib64", "/sbin")
 _READ_ONLY_POLICY = {
     "*": "deny",
@@ -96,8 +106,57 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
         if process.returncode and b"Session not found" not in output:
             raise RuntimeError(f"opencode ended with code {process.returncode}")
 
+    async def sees(current: str) -> str | None:
+        # Asked each time: which models are free, and which there are, changes from day to day.
+        with tempfile.TemporaryDirectory() as nothing:
+            process = await asyncio.create_subprocess_exec(
+                *command(["models", "--verbose"], Path(nothing)),
+                env={},
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                output, _ = await asyncio.wait_for(process.communicate(), _MODELS_TIMEOUT)
+            except TimeoutError:
+                return None
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+        return _pick(_models(output.decode(errors="replace")), current)
+
     home.mkdir(parents=True, exist_ok=True)
-    return ChatAgent("opencode", "opencode", launch, forget)
+    return ChatAgent("opencode", "opencode", launch, forget, sees)
+
+
+def _models(text: str) -> dict[str, dict[str, Any]]:
+    """What ``opencode models --verbose`` says: a line with the name and then its JSON."""
+    found, decoder = {}, json.JSONDecoder()
+    for name in re.finditer(r"^([\w.-]+/\S+)\n(?=\{)", text, re.MULTILINE):
+        with contextlib.suppress(ValueError):
+            found[name[1]] = decoder.raw_decode(text, name.end())[0]
+    return found
+
+
+def _pick(models: dict[str, dict[str, Any]], current: str) -> str | None:
+    """The current model if it can see. If not, one that can and costs nothing."""
+
+    def sees(name: str) -> bool:
+        return bool(models[name].get("capabilities", {}).get("input", {}).get("image"))
+
+    def free(name: str) -> bool:
+        cost = models[name].get("cost", {})
+        return cost.get("input") == 0 and cost.get("output") == 0
+
+    if current in models and sees(current):
+        return current
+    able = [
+        name
+        for name in models
+        if sees(name) and free(name) and models[name]["capabilities"].get("toolcall")
+    ]
+    return min(able, key=lambda n: _TRUSTED.index(n) if n in _TRUSTED else 99, default=None)
 
 
 def find_opencode() -> Path | None:

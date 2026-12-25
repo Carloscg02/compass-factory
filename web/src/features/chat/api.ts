@@ -35,8 +35,15 @@ export const chatApi = {
     post<SavedDraft>(`${thread(id)}/drafts/${encodeURIComponent(draftId)}/save`, body),
   page: (id: string, before?: number) =>
     request<ChatPage>(`${thread(id)}${before === undefined ? "" : `?before=${before}`}`),
-  send: (id: string, clientId: string, text: string) =>
-    ask<ChatItem>(`${thread(id)}/messages`, { client_id: clientId, text }),
+  send: (id: string, clientId: string, text: string, images: string[]) =>
+    ask<ChatItem>(`${thread(id)}/messages`, { client_id: clientId, text, images }),
+  upload: (image: Blob) =>
+    request<{ id: string }>("/chat/images", {
+      method: "POST",
+      body: image,
+      headers: { "Content-Type": image.type },
+    }),
+  imageUrl: (id: string) => `/api/chat/images/${id}`,
   rename: (id: string, title: string) =>
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ title }) }),
   remove: (id: string) => request<void>(thread(id), { method: "DELETE" }),

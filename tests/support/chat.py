@@ -50,7 +50,10 @@ def fake_agents(state_dir: Path, start_delay: float = 0) -> dict[str, ChatAgent]
     async def forget(session_id: str) -> None:
         (state_dir / f"fake-{session_id}.json").unlink(missing_ok=True)
 
-    return {"fake": ChatAgent("fake", "Simulado", launch, forget)}
+    async def sees(current: str) -> str | None:
+        return "fake/con-vista"
+
+    return {"fake": ChatAgent("fake", "Simulado", launch, forget, sees)}
 
 
 def build_engine(tmp_path: Path, limits: ChatLimits = FAST) -> ChatEngine:

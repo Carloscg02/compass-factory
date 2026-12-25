@@ -11,6 +11,8 @@ import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
 import { chatApi, chatErrorMessage, chatKeys, useChatMeta } from "./api";
 import { Composer } from "./Composer";
+import { ImageSheet } from "./Images";
+import { useImages } from "./images";
 import type { ChatMeta, ChatThread, NewChatThread } from "./types";
 import { readLocal, writeLocal } from "./localText";
 import { useDraft } from "./useDraft";
@@ -19,6 +21,7 @@ interface Attempt {
   agent: string;
   repo: string;
   text: string;
+  images: string[];
   client_id: string;
 }
 
@@ -165,23 +168,28 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
     () => topic?.repo ?? meta.repos.find((name) => name === before.repo) ?? meta.repos[0],
   );
   const [draft, setDraft] = useDraft(place, topic?.question);
+  const images = useImages(place);
+  const canSee = meta.agents.find(({ name }) => name === agent)?.images ?? false;
+  const [viewing, setViewing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function start(text: string) {
+  async function start(text: string, shown: string[] = []) {
     const last = lastAttempt(place);
     // The same message again keeps its id, even after a reload: if it did arrive, it is one thread.
-    const same = last.agent === agent && last.repo === repo && last.text === text && last.client_id;
-    const attempt = { agent, repo, text, client_id: same || crypto.randomUUID() };
+    const seen = (last.images ?? []).join() === shown.join();
+    const same = last.agent === agent && last.repo === repo && last.text === text && seen && last.client_id;
+    const attempt = { agent, repo, text, images: shown, client_id: same || crypto.randomUUID() };
     writeLocal(`attempt.${place}`, JSON.stringify(attempt));
     setBusy(true);
     setError(null);
     try {
       const thread = topic
-        ? await topic.open({ agent, text, client_id: attempt.client_id })
+        ? await topic.open({ agent, text, images: shown, client_id: attempt.client_id })
         : await chatApi.create(attempt);
       // A quick question leaves alone what was being written.
       if (text === draft.trim()) setDraft("");
+      if (shown.length > 0) images.clear();
       // The next one starts with the same choices.
       writeLocal(`attempt.${place}`, topic ? "" : JSON.stringify({ agent, repo }));
       void queryClient.invalidateQueries({ queryKey: chatKeys.threads });
@@ -245,12 +253,16 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
       <Composer
         draft={draft}
         onDraft={setDraft}
-        onSend={() => void start(draft.trim())}
+        onSend={() => void start(draft.trim(), images.ids)}
         onStop={() => undefined}
         running={false}
         blocked={busy}
         autoFocus
+        images={images}
+        canSee={canSee}
+        onView={setViewing}
       />
+      <ImageSheet id={viewing} onClose={() => setViewing(null)} />
     </>
   );
 }

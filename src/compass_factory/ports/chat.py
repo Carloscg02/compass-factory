@@ -24,6 +24,10 @@ class StoreError(Exception):
     """A change could not be saved. Nothing of it was kept."""
 
 
+class NoRoom(Exception):
+    """There are too many images kept already."""
+
+
 class AgentProcessPort(Protocol):
     """A running agent that speaks the Agent Client Protocol."""
 
@@ -73,6 +77,16 @@ class ChatStorePort(Protocol):
     def leftovers(self) -> list[tuple[str, str]]: ...
 
     def drop_leftover(self, agent: str, session_id: str) -> None: ...
+
+    def add_image(self, kind: str, data: bytes) -> str: ...
+
+    def attach(self, thread_id: str, images: Collection[str]) -> None: ...
+
+    def image(self, image_id: str) -> tuple[str, bytes] | None: ...
+
+    def last_images(self, thread_id: str, limit: int) -> list[str]: ...
+
+    def drop_unsent_images(self) -> None: ...
 
     def devices(self) -> list[tuple[str, str]]: ...
 
