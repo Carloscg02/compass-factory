@@ -547,10 +547,11 @@ def evals_report_command(
     json_output: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Summarize pipeline observations by suite without rerunning evaluations."""
-    records = SqliteTaskStore(db).delivery_records(str(repo.resolve()) if repo else None)
+    store, path = SqliteTaskStore(db), str(repo.resolve()) if repo else None
+    records = store.delivery_records(path)
     runs = (run for _, steps, _, _ in records for run in steps if run.runner == "acceptance")
     report = summarize_acceptance(sorted(runs, key=lambda run: run.id))
-    delivery = summarize_delivery(records)
+    delivery = summarize_delivery(records, store.split_orders(path))
     report["delivery"] = delivery
     if json_output:
         typer.echo(json.dumps(report, indent=2))
@@ -582,9 +583,11 @@ def evals_report_command(
     for order in delivery["orders"]:
         cost = order["totals"]["known_cost_usd"]
         unknown = order["risk_unknown"]
+        risk = {"high_risk": "alto", "low_risk": "bajo"}.get(order["risk"], "sin evaluar")
         typer.echo(
-            f"Encargo {order['origin']} · {len(order['parts'])} tareas · {order['useful']} útiles"
-            f" · {order['totals']['calls']} llamadas · riesgo {order['risk'] or 'sin evaluar'}"
+            f"Encargo {order['origin']} · tareas {len(order['parts'])} · útiles {order['useful']}"
+            f"{f' · sin lanzar {order['pending']}' if order['pending'] else ''}"
+            f" · llamadas {order['totals']['calls']} · riesgo {risk}"
             f"{f' ({unknown} sin evaluar)' if unknown and order['risk'] else ''}"
             f" · USD {cost if cost is not None else 'n/a'}"
             f"{'' if order['cost_complete'] else ' (incompleto)'}"

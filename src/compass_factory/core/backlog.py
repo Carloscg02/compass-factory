@@ -845,24 +845,11 @@ class BacklogService:
         if not all(titles) or len({title.casefold() for title in titles}) != len(titles):
             raise ValueError("Cada parte de la división necesita un título propio.")
 
-        # Repeating a split finds its own parts by id instead of creating them again.
+        # Repeating a split names the same parts, so the store does not create them again.
         seeds = (json.dumps([origin.item_id, session_id, title]).encode() for title in titles)
         ids = [f"bl-{hashlib.sha256(seed).hexdigest()[:10]}" for seed in seeds]
-        existing = {
-            found.item_id: found
-            for found in self._store.list_backlog_items(
-                repo_alias=origin.repo_alias, include_archived=True
-            )
-        }
-        if all(item_id in existing for item_id in ids):
-            return origin, tuple(existing[item_id] for item_id in ids)
-        if not is_phase and origin.status not in {
-            BacklogItemStatus.OPEN,
-            BacklogItemStatus.IN_DISCOVERY,
-        }:
-            raise InvalidStateTransitionError(
-                f"Cannot split backlog item '{origin.item_id}' in status {origin.status.value}."
-            )
+        if session.status == DiscoveryStatus.DISCARDED:
+            raise InvalidStateTransitionError("Esta conversación está descartada.")
         texts = divide(origin, session, resolved_proposals)
         return self._store.split_backlog_item(
             origin,
@@ -891,6 +878,7 @@ class BacklogService:
                     ids, titles, texts, resolved_proposals, strict=True
                 )
             ],
+            session_id=session_id,
         )
 
     def _resolve_repo_markdown_path(

@@ -297,6 +297,11 @@ export function SessionChat({
                               Conserva {proposal.criteria.join(", ")}
                             </span>
                           )}
+                          {proposal.allowed && proposal.allowed.length > 0 && (
+                            <span className="wrap-anywhere text-meta text-text-muted">
+                              Solo cambia {proposal.allowed.join(", ")}
+                            </span>
+                          )}
                         </span>
                       </label>
                     );
@@ -316,7 +321,8 @@ export function SessionChat({
 
                   {session.backlog_item_kind === "feature" && !splitResult && (
                     <p className="text-meta text-text-secondary">
-                      Las partes sustituyen a la ficha original, que queda archivada.
+                      Las partes sustituyen a la ficha original, que queda archivada. Heredan sus
+                      límites y preguntas, y cada una se confirma al lanzarla.
                     </p>
                   )}
 

@@ -47,9 +47,12 @@ class BacklogStorePort(Protocol):
         ...
 
     def split_backlog_item(
-        self, origin: BacklogItemRecord, parts: Sequence[BacklogItemRecord]
+        self, origin: BacklogItemRecord, parts: Sequence[BacklogItemRecord], *, session_id: str
     ) -> tuple[BacklogItemRecord, tuple[BacklogItemRecord, ...]]:
-        """Create every part of an order in one step. Repeating it returns the same parts."""
+        """Create every part of an order in one step. Repeating it returns the same parts.
+
+        A part that exists with another text rejects the whole split.
+        """
         ...
 
     def create_backlog_item(

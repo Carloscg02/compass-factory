@@ -439,6 +439,35 @@ def draft_contract(
     )
 
 
+def _whole_order(
+    item: BacklogItemRecord, session: DiscoverySessionRecord
+) -> tuple[Terms, tuple[str, ...]]:
+    """What a split has to conserve. The conversation adds to the item, it does not replace it.
+
+    The item is archived afterwards, so nobody could compare the parts with it when launching.
+    """
+    own, unreadable = _terms_of(order_text(item))
+    if unreadable:
+        raise ValueError(f"No se puede dividir la ficha. {unreadable}")
+    proposed, note = read_block(session.latest_brief or "")
+    if proposed is None:
+        if own == Terms() and note:
+            raise ValueError(f"No se puede dividir. {note}")
+        return own, (note,) if note else ()
+    if own == Terms():
+        return proposed, ()
+    ids = {c.id for c in own.criteria}
+    asked = {d.question for d in own.decisions}
+    return replace(
+        own,
+        criteria=(*own.criteria, *(c for c in proposed.criteria if c.id not in ids)),
+        decisions=(*own.decisions, *(d for d in proposed.decisions if d.question not in asked)),
+        allowed=own.allowed or proposed.allowed,
+        forbidden=tuple(sorted({*own.forbidden, *proposed.forbidden})),
+        dependencies=tuple(dict.fromkeys((*own.dependencies, *proposed.dependencies))),
+    ), _combine(own, proposed)[1]
+
+
 def divide(
     item: BacklogItemRecord,
     session: DiscoverySessionRecord,
@@ -448,12 +477,22 @@ def divide(
 
     Every part inherits prohibitions, decisions and dependencies, and is born unconfirmed.
     """
-    terms, notes = _draft_terms(order_text(item), session)
+    terms, ignored = _whole_order(item, session)
     if terms == Terms():
-        if any(contract_block(text) for text in (order_text(item), session.latest_brief or "")):
-            raise ValueError(" ".join(filter(None, notes)))
         return tuple(part.details_md for part in parts)
     known = {c.id: c for c in terms.criteria}
+    if len(known) != len(terms.criteria):
+        raise ValueError("Hay criterios con el identificador repetido. Corrígelos antes.")
+    kept = {name for part in parts for name in part.criteria}
+    lost = [c for c in terms.criteria if c.id not in kept]
+    if essential := [c.id for c in lost if c.essential]:
+        names = ", ".join(essential)
+        raise ValueError(f"La división deja criterios esenciales sin parte: {names}.")
+    notes = [f"Al dividir se conservó lo que decía la ficha. {note}" for note in ignored]
+    if lost:
+        names = ", ".join(c.id for c in lost)
+        notes.append(f"Ninguna parte conserva estos criterios opcionales: {names}.")
+    remarks = "".join(f"\n\n> {note}" for note in notes)
     texts = []
     for part in parts:
         if unknown := [name for name in part.criteria if name not in known]:
@@ -476,10 +515,11 @@ def divide(
             allowed=allowed,
         )
         body = yaml.safe_dump(dump_terms(own), allow_unicode=True, sort_keys=False, width=10**6)
-        texts.append(f"{without_block(part.details_md)}\n\n```contrato\n{body}```".strip())
-    kept = {name for part in parts for name in part.criteria}
-    if lost := [c.id for c in terms.criteria if c.essential and c.id not in kept]:
-        raise ValueError(f"La división deja criterios esenciales sin parte: {', '.join(lost)}.")
+        text = f"{without_block(part.details_md)}{remarks}\n\n```contrato\n{body}```".strip()
+        copied, problem = read_block(text)
+        if copied != own:
+            raise ValueError(f"«{part.title}» perdería su contrato. {problem}".strip())
+        texts.append(text)
     return tuple(texts)
 
 

@@ -16,6 +16,7 @@ from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.web_api import create_web_app
 from compass_factory.cli import app
 from compass_factory.core.contract import load_contract, read_block
+from compass_factory.core.delivery_report import summarize_delivery
 from compass_factory.core.discovery import build_discovery_prompt, parse_discovery_response_full
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import BacklogItemKind, BacklogItemStatus, BacklogSplitProposal
@@ -136,6 +137,84 @@ def test_discovery_cites_criteria_in_the_same_answer(tmp_path):
     assert read_block(child.details_md)[0].allowed == ("src/",)
 
 
+def refined(old, new):
+    """What Discovery answers when it changes the contract of the item."""
+    assert old in TWO
+    block = TWO.replace(old, new)
+    return discovery_brief(block[block.index("```contrato") :])
+
+
+CA_2 = "  - {id: CA-2, texto: se avisa al guardar, prueba: visual-check}\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "said"),
+    [
+        (CA_2, "", "CA-2"),
+        (CA_2, CA_2.replace("check}", "check, esencial: no}"), "CA-2"),
+        (CA_2, CA_2.replace("se avisa", "quizá se avisa"), "CA-2"),
+        ("permitir: [", "permitir: [deploy/, ", "deploy/"),
+        ('respuesta: ""', "respuesta: no", QUESTION),
+    ],
+)
+def test_the_split_conserves_the_item_and_says_what_discovery_changed(tmp_path, old, new, said):
+    _, store, _, backlog, item, session = split_lab(tmp_path, answer=refined(old, new))
+    before = count(store)
+    with pytest.raises(ValueError, match="CA-2"):
+        backlog.apply_discovery_split(session.session_id, proposals=[part("a", ["CA-1"])])
+    with pytest.raises(ValueError, match="deploy/"):
+        backlog.apply_discovery_split(
+            session.session_id, proposals=[part("a", ["CA-1", "CA-2"], ["deploy/"])]
+        )
+    assert count(store) == before
+    _, parts = backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+    own = read_block(item.details_md)[0]
+    for child in parts:
+        terms = read_block(child.details_md)[0]
+        assert set(terms.criteria) <= set(own.criteria) and terms.open_questions == (QUESTION,)
+        assert set(terms.allowed) <= set(own.allowed) and terms.forbidden == own.forbidden
+        assert said in child.details_md.partition("```contrato")[0]
+
+
+def test_discovery_can_add_to_the_item(tmp_path):
+    more = "  - {id: CA-7, texto: se puede deshacer, prueba: visual-check}\n"
+    extra = refined(CA_2, CA_2 + more)
+    extra = extra.replace("prohibir: [src/claves.py]", "prohibir: [src/otra.py]")
+    _, _, _, backlog, _, session = split_lab(tmp_path, answer=extra)
+    with pytest.raises(ValueError, match="CA-7"):
+        backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+    _, (child,) = backlog.apply_discovery_split(
+        session.session_id, proposals=[part("a", ["CA-1", "CA-2", "CA-7"])]
+    )
+    assert read_block(child.details_md)[0].forbidden == ("src/claves.py", "src/otra.py")
+    assert "opcionales: CA-3" in child.details_md
+
+
+LONG = "".join(
+    f"  - {{id: CA-{n}, texto: {'x' * 1850}, prueba: visual-check}}\n" for n in range(10, 20)
+)
+
+
+@pytest.mark.parametrize(
+    ("details", "text", "named"),
+    [
+        (TWO.replace("version: 2", "version: 2\notro: x"), "", "otro"),
+        (TWO.replace("id: CA-3", "id: CA-1"), "", "repetido"),
+        (TWO, "```contrato\nversion: 2", "perdería su contrato"),
+        (TWO.replace("decisiones:", LONG + "decisiones:"), "", "demasiado largo"),
+    ],
+)
+def test_a_part_never_loses_its_contract_in_silence(tmp_path, details, text, named):
+    readable = discovery_brief()
+    _, store, _, backlog, _, session = split_lab(tmp_path, details, answer=readable)
+    before = count(store)
+    names = [c.id for c in terms.criteria] if (terms := read_block(details)[0]) else ["CA-1"]
+    whole = part("a" * 1900, names, details_md=text)
+    with pytest.raises(ValueError, match=named):
+        backlog.apply_discovery_split(session.session_id, proposals=[whole])
+    assert count(store) == before
+
+
 # CA-15 ----------------------------------------------------------------------------------------
 
 
@@ -174,10 +253,35 @@ def test_repeating_or_racing_a_split_does_not_duplicate_parts(tmp_path):
         thread.join()
     assert not errors and all(ids == found[0] for ids in found) and count(store) == before + 2
     with pytest.raises(InvalidStateTransitionError):
-        backlog.apply_discovery_split(session.session_id, proposals=[part("otra", ["CA-1"])])
+        other = part("otra", ["CA-1", "CA-2"])
+        backlog.apply_discovery_split(session.session_id, proposals=[other])
     with pytest.raises((InvalidStateTransitionError, ValueError)):
         discovery.confirm_session(session_id=session.session_id, config=cfg)
     assert store.list_tasks() == []
+
+
+@pytest.mark.parametrize("kind", list(BacklogItemKind))
+def test_repeating_a_title_with_other_content_is_rejected(tmp_path, kind):
+    _, store, _, backlog, _, session = split_lab(tmp_path, kind=kind)
+    backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+    before = count(store)
+    moved = [part("guardar", ["CA-1", "CA-2"]), part("atajo", ["CA-3"])]
+    with pytest.raises(InvalidStateTransitionError, match="«guardar» ya existe"):
+        backlog.apply_discovery_split(session.session_id, proposals=moved)
+    assert count(store) == before
+    if kind == BacklogItemKind.PHASE:  # The same parts plus another one only add that one.
+        more = [*PARTS, part("más", ["CA-3"])]
+        backlog.apply_discovery_split(session.session_id, proposals=more)
+        assert count(store) == before + 1
+
+
+def test_a_discarded_conversation_divides_nothing(tmp_path):
+    _, store, discovery, backlog, _, session = split_lab(tmp_path)
+    discovery.discard_session(session.session_id)
+    before = count(store)
+    with pytest.raises(InvalidStateTransitionError, match="descartada"):
+        backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+    assert count(store) == before
 
 
 def test_a_failure_halfway_creates_nothing(tmp_path):
@@ -239,10 +343,14 @@ def test_report_adds_up_the_parts_and_says_what_is_unknown(tmp_path):
         )
     (order,) = json.loads(report("--json"))["delivery"]["orders"]
     assert order["origin"] == item.item_id and len(order["parts"]) == 2
-    assert order["totals"]["known_cost_usd"] == 3 and not order["cost_complete"]
+    talk = order["discovery"]  # What dividing cost belongs to the order too.
+    assert talk["calls"] == 1 and talk["known_cost_usd"] > 0
+    assert order["totals"]["known_cost_usd"] == 3 + talk["known_cost_usd"]
+    assert not order["cost_complete"] and order["pending"] == 0
     assert order["risk"] == "low_risk" and order["risk_unknown"] == 1
     text = report()
-    assert "2 tareas" in text and "(1 sin evaluar)" in text and "(incompleto)" in text
+    assert "tareas 2" in text and "riesgo bajo" in text
+    assert "(1 sin evaluar)" in text and "(incompleto)" in text
     with store._connect() as conn:
         conn.execute(
             "UPDATE tasks SET verification_evidence_json = ? WHERE task_id = ?",
@@ -250,6 +358,25 @@ def test_report_adds_up_the_parts_and_says_what_is_unknown(tmp_path):
         )
     (order,) = json.loads(report("--json"))["delivery"]["orders"]
     assert order["risk"] == "high_risk" and order["risk_unknown"] == 0
+
+
+def test_the_report_counts_the_parts_that_nobody_has_launched(tmp_path):
+    cfg, store, _, backlog, item, session = split_lab(tmp_path)
+    _, parts = backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+
+    def order():
+        records = store.delivery_records(item.repo_path)
+        return summarize_delivery(records, store.split_orders(item.repo_path))["orders"][0]
+
+    assert (order()["parts"], order()["pending"]) == ([], 2) and order()["totals"]["calls"] == 1
+    _, task = backlog.launch_item(parts[0].item_id, config=cfg)
+    assert (order()["parts"], order()["pending"]) == ([task.task_id], 1)
+    output = CliRunner().invoke(app, ["evals-report", "--db", str(cfg.db_path)]).output
+    assert "sin lanzar 1" in output
+    assert store.split_orders("/otro") == {}
+    with store._connect() as conn:  # A database that nobody has migrated can still be read.
+        conn.execute("ALTER TABLE discovery_sessions DROP COLUMN split_origin")
+    assert store.split_orders() == {}
 
 
 def test_kband_applies_the_proposed_split(tmp_path):

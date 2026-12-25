@@ -576,6 +576,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 str(row["name"])
                 for row in conn.execute("PRAGMA table_info(discovery_sessions);").fetchall()
             }
+            if "split_origin" not in disc_columns:
+                conn.execute("ALTER TABLE discovery_sessions ADD COLUMN split_origin TEXT;")
             if "backlog_item_id" not in disc_columns:
                 conn.execute("ALTER TABLE discovery_sessions ADD COLUMN backlog_item_id TEXT;")
             if "latest_split_json" not in disc_columns:
@@ -617,6 +619,43 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 (task_id, kind, source, event["observed_at"], event["revision"], value),
             )
             return cursor.rowcount == 1
+
+    def split_orders(
+        self, repo_path: str | None = None
+    ) -> dict[tuple[str, str], tuple[list[DiscoverySessionRecord], int]]:
+        """Conversations that divided each order and how many of its parts are not launched."""
+        uri = f"{self._db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=30.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        found: dict[tuple[str, str], tuple[list[DiscoverySessionRecord], int]] = {}
+        try:
+            conn.execute("BEGIN")
+            columns = {
+                (table, row["name"])
+                for table in ("backlog_items", "discovery_sessions")
+                for row in conn.execute(f"PRAGMA table_info({table})")
+            }
+            if not {
+                ("backlog_items", "origin_key"),
+                ("discovery_sessions", "split_origin"),
+            } <= columns:
+                return {}
+            for row in conn.execute(
+                "SELECT repo_path, origin_key, SUM(task_id IS NULL AND status <> 'ARCHIVED') "
+                "AS pending FROM backlog_items WHERE origin_key IS NOT NULL "
+                "GROUP BY repo_path, origin_key"
+            ):
+                found[row["repo_path"], row["origin_key"]] = ([], int(row["pending"]))
+            for row in conn.execute(
+                "SELECT * FROM discovery_sessions WHERE split_origin IS NOT NULL "
+                "AND created_task_id IS NULL ORDER BY created_at, session_id"
+            ):
+                key = (row["repo_path"], row["split_origin"])
+                found.setdefault(key, ([], 0))[0].append(_row_to_discovery_session(row))
+        finally:
+            conn.close()
+        wanted = self._normalize_repo_path(repo_path.strip()) if repo_path is not None else None
+        return {key: value for key, value in found.items() if wanted in (None, key[0])}
 
     def delivery_records(
         self, repo_path: str | None = None
@@ -803,7 +842,9 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         "Backlog origin identity changed or conflicts."
                     )
                 if item.status not in {BacklogItemStatus.OPEN, BacklogItemStatus.IN_DISCOVERY}:
-                    raise InvalidStateTransitionError("Backlog item cannot be launched.")
+                    raise InvalidStateTransitionError(
+                        "Esta ficha ya se lanzó, se dividió o se archivó. No se puede lanzar."
+                    )
                 if item.task_id:
                     task_row = conn.execute(
                         "SELECT * FROM tasks WHERE task_id = ?;", (item.task_id,)
@@ -2304,11 +2345,11 @@ class SqliteTaskStore(SqliteBudgetMixin):
             return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
 
     def split_backlog_item(
-        self, origin: BacklogItemRecord, parts: Sequence[BacklogItemRecord]
+        self, origin: BacklogItemRecord, parts: Sequence[BacklogItemRecord], *, session_id: str
     ) -> tuple[BacklogItemRecord, tuple[BacklogItemRecord, ...]]:
         """Create every part of an order or none. A single feature leaves the queue.
 
-        A part that already exists comes from the same split and stays as it is.
+        A part that already exists comes from the same split. It has to say the same.
         """
         now = _utc_now_iso()
         with self._connect(write=True) as conn:
@@ -2319,8 +2360,21 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 ).fetchone()
                 for part in parts
             ]
+            for row, part in zip(rows, parts, strict=True):
+                if row and row["details_md"] != part.details_md:
+                    raise InvalidStateTransitionError(
+                        f"«{part.title}» ya existe con otro contenido. Edita esa ficha o cambia "
+                        "el título de la parte."
+                    )
             if all(rows):
                 return current, tuple(map(_row_to_backlog_item, rows))
+            if origin.kind != BacklogItemKind.PHASE and current.status not in {
+                BacklogItemStatus.OPEN,
+                BacklogItemStatus.IN_DISCOVERY,
+            }:
+                raise InvalidStateTransitionError(
+                    "Esta ficha ya se lanzó, se dividió o se archivó. No se puede dividir."
+                )
             if current != origin:
                 raise InvalidStateTransitionError(
                     "La ficha ha cambiado mientras se dividía. Revísala y vuelve a intentarlo."
@@ -2345,6 +2399,11 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         now, now,
                     ),
                 )
+            # What the conversation cost belongs to the whole order, not to one of its parts.
+            conn.execute(
+                "UPDATE discovery_sessions SET split_origin = ? WHERE session_id = ?;",
+                (parts[0].origin_key, session_id),
+            )
             if origin.kind != BacklogItemKind.PHASE:
                 conn.execute(
                     "UPDATE backlog_items SET status = ?, updated_at = ? WHERE item_id = ?;",

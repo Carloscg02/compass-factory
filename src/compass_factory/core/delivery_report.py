@@ -16,6 +16,8 @@ from compass_factory.core.models import (
 from compass_factory.core.verification import deserialize_verification_evidence
 
 DeliveryRecord = tuple[TaskRecord, list[StepRunRecord], list[DiscoverySessionRecord], list[dict]]
+# Conversations that divided each (repository, order) and its parts still to launch.
+SplitOrders = dict[tuple[str, str], tuple[list[DiscoverySessionRecord], int]]
 _METRICS = ("calls", "input_tokens", "cached_tokens", "output_tokens", "duration_sec")
 _RISK_ORDER = (RiskLevel.HIGH_RISK.value, RiskLevel.LOW_RISK.value)
 _STATES = ("pr_opened", "merge_requested", "merged", "deployed")
@@ -186,9 +188,9 @@ def _sum(rows: list[dict]) -> dict:
     }
 
 
-def _cohort(tasks: list[dict]) -> dict:
+def _cohort(tasks: list[dict], shared: list[dict] | None = None) -> dict:
     useful = sum(t["useful"] for t in tasks)
-    rows = []
+    rows = list(shared or [])
     stages = defaultdict(list)
     repeats = defaultdict(list)
     for t in tasks:
@@ -229,21 +231,26 @@ def _origin(raw: str | None) -> str:
         return ""
 
 
-def _orders(tasks: list[dict]) -> list[dict]:
+def _orders(tasks: list[dict], splits: SplitOrders) -> list[dict]:
     """Parts of a divided order measured together, so that splitting hides nothing."""
     groups = defaultdict(list)
     for task in tasks:
         if task["origin"]:
             groups[task["repo"], task["origin"]].append(task)
     result = []
-    for (repo, origin), parts in groups.items():
-        cohort = _cohort(parts)
+    for repo, origin in dict.fromkeys([*groups, *splits]):
+        parts = groups.get((repo, origin), [])
+        sessions, pending = splits.get((repo, origin), ([], 0))
+        talks = _discovery(sessions, None)
+        cohort = _cohort(parts, [talks] if sessions else [])
         risks = [part["risk"] for part in parts]
         result.append(
             {
                 "repo": repo,
                 "origin": origin,
                 "parts": [part["task_id"] for part in parts],
+                "pending": pending,
+                "discovery": talks,
                 "risk": next((r for r in _RISK_ORDER if r in risks), None),
                 "risk_unknown": risks.count(None),
                 **{key: cohort[key] for key in ("useful", "totals", "cost_complete")},
@@ -252,11 +259,11 @@ def _orders(tasks: list[dict]) -> list[dict]:
     return result
 
 
-def summarize_delivery(records: list[DeliveryRecord]) -> dict:
+def summarize_delivery(records: list[DeliveryRecord], splits: SplitOrders | None = None) -> dict:
     tasks = [_task(record) for record in records]
     keys = ("repo", "workflow", "version", "preset")
     groups = defaultdict(list)
     for task in tasks:
         groups[tuple(task[k] for k in keys)].append(task)
     cohorts = [{**dict(zip(keys, k, strict=True)), **_cohort(v)} for k, v in groups.items()]
-    return {"tasks": tasks, "cohorts": cohorts, "orders": _orders(tasks)}
+    return {"tasks": tasks, "cohorts": cohorts, "orders": _orders(tasks, splits or {})}

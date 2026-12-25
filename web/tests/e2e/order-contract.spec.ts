@@ -155,6 +155,7 @@ test("dividing an item says what each part keeps and what happens to the origina
   const guard = attachConsoleGuard(page);
   await page.goto(`/discovery/${id}`);
   await expect(page.getByText("Conserva CA-1, CA-2")).toBeVisible();
+  await expect(page.getByText("Solo cambia src/export/")).toBeVisible();
   await expect(page.getByText(/sustituyen a la ficha original/)).toBeVisible();
   await expectHealthyView(page, "order-split", guard);
   await page.getByRole("button", { name: "Crear 2 specs en Backlog" }).click();

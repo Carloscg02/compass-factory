@@ -13,7 +13,7 @@ Desde Telegram, la terminal o una incidencia de GitHub la tarea sale siempre asi
 
 ## Dividir un encargo grande
 
-Si el trabajo tiene resultados que se pueden comprobar por separado, Discovery propone dividirlo y dice qué criterios conserva cada parte. Al aceptarlo, cada parte hereda las prohibiciones y las preguntas pendientes, y se confirma por separado. Si un criterio esencial se quedara fuera, no se crea nada y kband lo nombra.
+Si el trabajo tiene resultados que se pueden comprobar por separado, Discovery propone dividirlo y dice qué criterios conserva cada parte. Al aceptarlo, cada parte hereda las prohibiciones y las preguntas pendientes, y se confirma por separado. Si un criterio esencial se quedara fuera, no se crea nada y kband lo nombra. Manda lo que decía tu ficha: si Discovery proponía cambiarla, cada parte lo lleva anotado y decides al confirmarla.
 
 ## Escribirlo a mano
 
