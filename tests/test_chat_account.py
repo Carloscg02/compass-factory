@@ -80,6 +80,8 @@ def test_what_a_program_renews_comes_back(before, after):
         (OPENCODE, {}),
         (OPENCODE, []),
         (CLAUDE, change(CLAUDE, accessToken="", refreshToken=None, expiresAt="2")),
+        (CLAUDE, change(CLAUDE, expiresAt=float("inf"))),
+        (CLAUDE, change(CLAUDE, expiresAt=float("nan"))),
         (CLAUDE, change(CLAUDE, accessToken="x" * 40_000, refreshToken={"a": 1}, expiresAt=True)),
         # Of somebody else, or it cannot be known.
         (codex(), codex("otro", turn=1)),
@@ -155,7 +157,10 @@ def test_what_is_left_in_its_place_is_never_followed(homes, tmp_path):
                 file.write(claude("grande"))
                 file.truncate(1 << 40)
         elif bad == "folder":
-            (own / PLACE / "x").mkdir(parents=True)
+            (own / PLACE / "x/y").mkdir(parents=True)
+            (own / PLACE / "enlace").symlink_to(tmp_path)
+            for closed in ("x/y", "x", ""):
+                (own / PLACE / closed).chmod(0)
         elif bad == "closed":
             (own / ".c").chmod(0)
             own.chmod(0)

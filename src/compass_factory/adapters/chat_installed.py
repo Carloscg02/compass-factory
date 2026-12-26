@@ -89,7 +89,6 @@ class Installed:
 
         def works(copy: Path, own: Path) -> Launch:
             home.mkdir(parents=True, exist_ok=True, mode=0o700)
-            share(own)
             return Launch(_TALK[self.name](folder, own, copy, True), REPO_IN_JAIL, {})
 
         async def forget(session_id: str) -> None:

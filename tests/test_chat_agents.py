@@ -97,6 +97,7 @@ def test_nothing_that_is_left_in_the_home_of_opencode_stops_the_chat(tmp_path):
     own = tmp_path / "own"
     own.mkdir()
     chat_home.write(home, ".local/share/opencode/auth.json", '{"una": "cuenta"}')
+    agent.share(own)
     argv = " ".join(agent.works(tmp_path, own).argv)
     assert f"--bind {own} /home/agent" in argv and f"--bind {home} " not in argv
     assert (own / ".local/share/opencode/auth.json").read_text() == '{"una": "cuenta"}'

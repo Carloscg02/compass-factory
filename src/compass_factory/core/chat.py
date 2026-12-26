@@ -314,6 +314,8 @@ class ChatEngine:
         self._sessions: dict[str, Session] = {}
         # Agents that cannot be asked for a moment: their account is being taken away.
         self.closed: set[str] = set()
+        # Whether the person is connecting another account to one: nothing comes back from copies.
+        self.connecting: Callable[[str], bool] = lambda name: False
         # By agent and model, until when it is worth and what it said.
         self._choices: dict[str, dict[str, tuple[float, list[Row]]]] = {}
         self._asking: dict[str, asyncio.Lock] = {}
@@ -511,6 +513,10 @@ class ChatEngine:
             raise Busy
         for thread_id in mine:
             await self.release(thread_id)
+
+    def _share(self, agent: ChatAgent, copy: str) -> None:
+        if agent.share and self.work:
+            agent.share(self.work.home(copy), not self.connecting(agent.name))
 
     async def account_changed(self, name: str) -> None:
         """The person has connected another one: nothing of the one of before may come back."""
@@ -849,6 +855,7 @@ class ChatEngine:
             work = _NO_COPY | {"copy": copy, "base": base, "told": work.get("told")}
             self._update_thread(thread["id"], work=work)
         copy = work["copy"]
+        self._share(agent, copy)
         return agent.works(self.work.where(copy), self.work.home(copy)), copy
 
     # -- a turn ------------------------------------------------------------------------------
@@ -1007,8 +1014,8 @@ class ChatEngine:
             lambda params: self._on_permission(thread_id, params),
         )
         session = self._sessions[thread_id] = Session(process, launch.cwd, works=bool(copy))
-        if copy and agent.share and self.work:
-            session.share = functools.partial(agent.share, self.work.home(copy))
+        if copy:
+            session.share = functools.partial(self._share, agent, copy)
         await process.start()
         place: Row = {"cwd": launch.cwd, "mcpServers": []}
         if agent.meta:

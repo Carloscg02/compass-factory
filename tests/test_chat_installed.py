@@ -613,10 +613,14 @@ def test_a_new_account_is_that_of_the_copies_at_once(web, tmp_path, monkeypatch)
     tid = web.post("/api/threads", json=body).raise_for_status().json()["id"]
     wait_idle(web, "/api", tid)
     (copy,) = (tmp_path / "work").iterdir()
+    connecting = web.made["engine"].connecting
+    assert not connecting("claude")
     web.post("/api/accounts/claude/login").raise_for_status()
     attempt(web, "claude", "waiting")
+    assert connecting("claude") and not connecting("codex")
     web.post("/api/accounts/claude/code", json={"code": "bueno#1"}).raise_for_status()
     attempt(web, "claude", "done")
+    assert not connecting("claude")
     place = INSTALLED["claude"].accounts[0]
     assert (copy / "home" / place).read_text() == (home / place).read_text()
     assert not (copy / "home/.kband-key").exists()
@@ -632,6 +636,7 @@ def test_only_a_copy_can_be_written_and_the_rest_stays_closed(tmp_path, name):
     place = mine.agent.accounts[0]
     mine.home.mkdir(exist_ok=True)
     chat_home.write(mine.home, place, "la cuenta")
+    agent.share(own)
     reads, works = " ".join(agent.launch(copy).argv), " ".join(agent.works(copy, own).argv)
     assert (own / place).read_text() == "la cuenta"
     if name == "claude":  # Its program goes inside of what is given to the translator.

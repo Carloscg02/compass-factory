@@ -108,7 +108,7 @@ y ejecutar órdenes.
 
 Se descartó escribir en el repositorio de la fábrica, porque chocaría con sus tareas, y guardar en la
 rama principal al aceptar, porque se saltaría la CI. **Riesgo aceptado**: un agente con permiso puede leer su
-propia cuenta y salir a la web. Solo con repositorios de confianza.
+propia cuenta, dejar otra en su lugar y salir a la web. Solo con repositorios de confianza.
 
 ## 3. Descartado
 

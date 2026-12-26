@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import time
 from pathlib import Path, PurePosixPath
@@ -80,11 +81,11 @@ def _take(old: Any, new: Any) -> Any:
 def _alike(old: Any, new: Any) -> bool:
     if isinstance(old, str):
         return isinstance(new, str) and 0 < len(new) <= _LONGEST
-    return type(old) in (int, float) and type(new) in (int, float)
+    return type(old) in (int, float) and type(new) in (int, float) and math.isfinite(new)
 
 
 def _whose(token: Any) -> tuple[Any, Any] | None:
-    """Whom a token is of, when it can be read in it."""
+    """Whom a token says that it is of. It is against a mix-up: who wants to can invent it."""
     parts = token.split(".") if isinstance(token, str) else []
     if len(parts) != 3:
         return None

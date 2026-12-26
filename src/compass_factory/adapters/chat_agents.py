@@ -195,7 +195,6 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
             said = chat_home.read(home, name) if "/" in name else None
             if said:
                 chat_home.write(own, name, said[0])
-        share(own)
         return Launch(command(["acp"], copy, own, write=True), REPO_IN_JAIL, {})
 
     async def forget(session_id: str) -> None:

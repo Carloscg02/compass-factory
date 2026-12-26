@@ -163,6 +163,11 @@ class Logins:
             for name, account in self.accounts.items()
         ]
 
+    def connecting(self, name: str) -> bool:
+        """Whether the account of that agent may be another one at any moment."""
+        attempt = self._attempt
+        return bool(attempt and name == self._name and attempt.state not in ("done", "failed"))
+
     async def start(self, name: str, on_done: OnDone) -> None:
         """In place of any other attempt. ``on_done`` runs once there is a new account."""
         async with self._one:

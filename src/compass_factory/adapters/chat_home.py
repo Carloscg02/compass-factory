@@ -96,4 +96,9 @@ def _unlink(name: str, folder: int) -> None:
     except FileNotFoundError:
         pass
     except IsADirectoryError:
+        os.chmod(name, 0o700, dir_fd=folder)
+        for _, inside, _, at in os.fwalk(name, dir_fd=folder):  # It may have been closed.
+            for each in inside:
+                if stat.S_ISDIR(os.stat(each, dir_fd=at, follow_symlinks=False).st_mode):
+                    os.chmod(each, 0o700, dir_fd=at)
         shutil.rmtree(name, dir_fd=folder)

@@ -288,6 +288,12 @@ async def test_an_account_is_the_same_in_every_copy(tmp_path):
         await engine.account_changed("fake")
         await idle(engine, tid)
         assert [h.read_text() for h in (kept / ".c/cuenta", *homes)] == [THIRD] * 3
+        # Nor does it if it ends just before it is known that there is another one.
+        chat_home.write(kept, ".c/cuenta", SECOND)
+        chat_home.write(homes[0].parent.parent, ".c/cuenta", FIRST, time.time_ns() + 10**12)
+        engine.connecting = lambda name: name == "fake"
+        await ask(engine, tid, "trabaja")
+        assert [h.read_text() for h in (kept / ".c/cuenta", homes[0])] == [SECOND] * 2
         # Without an account there is none in any place.
         (kept / ".c/cuenta").unlink()
         engine.share_account("fake")

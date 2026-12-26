@@ -234,6 +234,7 @@ def create_chat_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = build()
+        engine.connecting = logins.connecting
         await engine.start()
         app.state.engine, app.state.push = engine, None
         if push_key:

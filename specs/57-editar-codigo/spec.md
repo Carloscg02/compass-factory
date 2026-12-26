@@ -24,7 +24,7 @@ La persona da permiso en un hilo. El agente edita y ejecuta órdenes en una copi
 ## Riesgo aceptado
 Un agente con permiso puede leer su propia cuenta y tiene salida a la web: un repositorio malicioso podría intentar sacarla. Usarlo solo con repositorios de confianza. La pantalla lo dice.
 
-De la copia solo vuelven a la cuenta común los códigos que renueva el programa. En Codex se comprueba de quién son; los de Claude no lo dicen, así que un agente malicioso podría dejar en su lugar los de otra cuenta. No le da acceso a otros hilos.
+De la copia solo vuelven a la cuenta común los códigos que renueva el programa. No se puede comprobar del todo de quién son, ni en Claude ni en Codex: un agente malicioso podría dejar en su lugar los de otra cuenta, y las conversaciones siguientes, también las de otros repositorios, irían a ella hasta conectar la propia otra vez. No le permite ejecutar nada en otros hilos.
 
 ## Fuera de alcance
 Fusionar desde kband; pasar la conversación a la fábrica (espera a la 3.3); aceptar solo una parte de los cambios; vista previa de una web en marcha.
