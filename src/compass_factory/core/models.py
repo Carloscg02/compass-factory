@@ -1197,6 +1197,15 @@ class StepRunInput:
     summary: str | None = None
     error: str | None = None
     audit_report: dict | None = None
+    handoff_text: str | None = None
+    full_output: str | None = None
+
+
+def is_legacy_truncated_summary(summary: str | None) -> bool:
+    """Detect historical summaries cut at the legacy 400/3000-char boundaries."""
+    if not summary or not summary.endswith("..."):
+        return False
+    return len(summary) in {403, 3003}
 
 
 @dataclass(frozen=True, slots=True)
@@ -1220,6 +1229,21 @@ class StepRunRecord:
     summary: str | None
     error: str | None
     created_at: str
+    handoff_text: str | None = None
+    has_full_output: bool = False
+    output_char_count: int | None = None
+    summary_truncated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StepRunOutput:
+    """Full persisted output for a single pipeline stage attempt."""
+
+    step_id: int
+    task_id: str
+    stage_id: str
+    output: str
+    char_count: int
 
 
 @dataclass(frozen=True, slots=True)

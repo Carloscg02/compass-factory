@@ -10,6 +10,7 @@ from compass_factory.core.models import (
     BacklogItemRecord,
     DiscoverySessionRecord,
     StepRunInput,
+    StepRunOutput,
     StepRunRecord,
     TaskRecord,
     TaskStatus,
@@ -116,6 +117,10 @@ class TaskStorePort(CallLedger, Protocol):
 
     def list_step_runs(self, task_id: str) -> list[StepRunRecord]:
         """List recorded stage executions for a task in chronological order."""
+        ...
+
+    def get_step_run_output(self, task_id: str, step_id: int) -> StepRunOutput | None:
+        """Fetch the full persisted output for one step of a task, or None."""
         ...
 
     def list_audit_reports(self, task_id: str) -> list[dict]:

@@ -387,6 +387,17 @@ export interface StepRunRecord {
   summary: string | null;
   error: string | null;
   created_at: string;
+  handoff_text?: string | null;
+  has_full_output?: boolean;
+  output_char_count?: number | null;
+  summary_truncated?: boolean;
+}
+
+export interface StepRunOutputResponse {
+  step_id: number;
+  stage_id: string;
+  output: string;
+  char_count: number;
 }
 
 export interface ExplainedRiskRule {

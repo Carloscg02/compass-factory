@@ -42,6 +42,7 @@ import type {
   TaskDiffResponse,
   TaskListFilters,
   TaskListResponse,
+  StepRunOutputResponse,
   TaskQuestionAnswer,
   TaskRetryDiagnostics,
   UpdateBacklogItemBody,
@@ -109,6 +110,15 @@ export function getTask(taskId: string): Promise<TaskDetailResponse> {
 
 export function getTaskDiff(taskId: string): Promise<TaskDiffResponse> {
   return request<TaskDiffResponse>(`/tasks/${encodeURIComponent(taskId)}/diff`);
+}
+
+export function getStepRunOutput(
+  taskId: string,
+  stepId: number,
+): Promise<StepRunOutputResponse> {
+  return request<StepRunOutputResponse>(
+    `/tasks/${encodeURIComponent(taskId)}/steps/${stepId}/output`,
+  );
 }
 
 export function approveTask(

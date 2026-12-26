@@ -146,6 +146,7 @@ from compass_factory.core.operational_context import (
     format_operational_context_for_stage,
     parse_operational_trace_block,
     resolve_operational_context,
+    sanitize_operational_text,
 )
 from compass_factory.core.quota import is_hard_quota_exhausted
 from compass_factory.core.registry import RunnerRegistry
@@ -370,9 +371,9 @@ def _latest_handoff_summary(
             and stage_cfg.handoff_output
             and not expects_audit_verdict(stage_cfg)
             and step.status == "success"
-            and step.summary
+            and (step.handoff_text or step.summary)
         ):
-            latest = step.summary
+            latest = step.handoff_text or step.summary
     return latest
 
 
@@ -552,7 +553,34 @@ def _summarize_text(text: str, limit: int = 400) -> str | None:
         return None
     if len(stripped) <= limit:
         return stripped
-    return f"{stripped[:limit]}..."
+    if limit <= 3:
+        return stripped[:limit]
+    return f"{stripped[: limit - 3]}..."
+
+
+def _output_beyond(summary: str | None, output: str) -> str | None:
+    """Whole output to keep, without credentials. None when the summary already shows it."""
+    text = output.strip()
+    return sanitize_operational_text(text)[0] if text and text != summary else None
+
+
+def _format_command_stage_output(report: StageCheckReport) -> str:
+    """Render the complete command stage output (untruncated stdout/stderr)."""
+    blocks: list[str] = []
+    for item in report.results:
+        blocks.append(
+            "\n".join(
+                [
+                    f"$ {item.command}",
+                    f"exit_code: {item.exit_code}",
+                    "stdout:",
+                    item.stdout,
+                    "stderr:",
+                    item.stderr,
+                ]
+            )
+        )
+    return "\n\n".join(blocks)
 
 
 _BACKLOG_HTML_KEY_RE = re.compile(r"<!--\s*key\s*:\s*([a-zA-Z0-9._-]+)\s*-->")
@@ -3519,6 +3547,10 @@ class SddPipelineOrchestrator:
                 summary=summary,
                 error=error,
                 audit_report=audit_report,
+                handoff_text=(
+                    _summarize_text(result.output, limit=3000) if stage.handoff_output else None
+                ),
+                full_output=_output_beyond(summary, result.output),
             ),
         )
 
@@ -4081,7 +4113,6 @@ class SddPipelineOrchestrator:
         if inconclusive:
             audit_error = f"Auditoría inconclusa: {report['reason']}. Reintente {stage.id}."
         step_status = "success" if outcome == StageOutcome.SUCCESS else outcome.value
-        summary_limit = 3000 if stage.handoff_output else 400
         self._record_agent_step(
             task_id=task.task_id,
             stage=stage,
@@ -4093,7 +4124,7 @@ class SddPipelineOrchestrator:
             summary=(
                 f"{review_summary(report)}\n{scope_summary(report.get('scope'))}".rstrip()
                 if report and not report.get("legacy")
-                else _summarize_text(result.output, limit=summary_limit)
+                else _summarize_text(result.output, limit=400)
             ),
             error=audit_error,
             audit_report=report,
@@ -4469,6 +4500,7 @@ class SddPipelineOrchestrator:
                 duration_sec=duration,
                 summary=f"Executed {len(report.results)} command(s)",
                 error=failure,
+                full_output=_output_beyond(None, _format_command_stage_output(report)),
             ),
         )
         if passed:

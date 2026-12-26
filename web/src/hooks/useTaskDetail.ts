@@ -7,6 +7,7 @@ import {
   createTask,
   feedbackTask,
   getTask,
+  getStepRunOutput,
   getTaskDiff,
   getTaskRetryPlan,
   parkTask,
@@ -20,6 +21,7 @@ import type {
   ParkTaskBody,
   ResolveTaskBody,
   RetryTaskBody,
+  StepRunOutputResponse,
   TaskDetailResponse,
   TaskDiffResponse,
   TaskRetryDiagnostics,
@@ -86,6 +88,14 @@ export function useTask(taskId: string, options?: { enabled?: boolean }) {
     queryKey: queryKeys.task(taskId),
     queryFn: () => getTask(taskId),
     enabled: Boolean(taskId) && (options?.enabled ?? true),
+  });
+}
+
+export function useStepRunOutput(taskId: string, stepId: number, enabled: boolean) {
+  return useQuery<StepRunOutputResponse>({
+    queryKey: queryKeys.stepOutput(taskId, stepId),
+    queryFn: () => getStepRunOutput(taskId, stepId),
+    enabled: Boolean(taskId) && Number.isFinite(stepId) && enabled,
   });
 }
 

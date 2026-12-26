@@ -40,7 +40,7 @@ Implementado en Spec 24 (`24-contexto-operativo-bajo-demanda`, auditada `APPROVE
 <!-- key: captura-automatica-evidencias-visuales-ui -->
 Implementado en Spec 23 ([PR #4](https://github.com/Carloscg02/compass-factory/pull/4), `c4ffe93`): `smoke-real.spec.ts` sobre build limpio y servidor real, `captureMobileEvidence` acotado a etiquetas explícitas en `COMPASS_ARTIFACTS_DIR`, vinculación por SHA-256/`candidate_digest`/`build_digest` en recibo y API (`200`/`206`/`304`/`409`), e invalidación de evidencia desactualizada en `EvidenceTab`.
 
-### [P2] Revisión legible en la PWA (ThreadTab) [OPEN]
+### [P2] Revisión legible en la PWA (ThreadTab) [DONE]
 <!-- key: revision-legible-pwa-threadtab -->
 Mostrar Markdown en el Hilo y distinguir el resumen móvil, las instrucciones que recibe el Builder y el detalle consultable. Hoy el orquestador corta a 400 o 3.000 caracteres según la etapa. Probar un criterio situado al final de una salida larga, indicar los recortes históricos y evitar que abrir el detalle añada tokens al siguiente turno.
 
