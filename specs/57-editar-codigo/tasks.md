@@ -11,6 +11,7 @@
 - [x] T5 · Regresión
   - **Prueba Observada**: suite de Python → 1.342 pasan. 110 cambios a propósito en el código: 107 detectados y tres sin efecto. Unida en una copia a `master` (`cb2428f`): 1.699 de Python y 193 de navegador pasan.
 - [x] T6 · Auditoría independiente
-  - **Prueba Observada**: tres pasadas de un auditor de solo lectura. `VERDICT: APPROVED` sobre `219093c`, sin fallos altos ni medios. Los cuatro menores que dejó están corregidos con su prueba.
-- [ ] T8 · Entrega: subir la rama, copiar `deploy/kband-chat.service` al servidor, `chat.sh install` y `master`. Espera a que el operador lo pida
+  - **Prueba Observada**: tres pasadas de un auditor de solo lectura. `VERDICT: APPROVED` sobre `219093c`, sin fallos altos ni medios. Los cuatro menores que dejó están corregidos con su prueba. Nueva auditoría independiente `APPROVED` en `986e3af`, incluida la integración con `e77e77d` y la compatibilidad con los nombres de cuenta de Antigravity.
+- [x] T8 · Integración autorizada y preparación de la entrega conjunta de chat y fábrica
+  - **Prueba Observada**: 141 pruebas locales de cuentas, agentes, edición, red, servicio y entrega a PR con GitHub simulado. Playwright sobre `986e3af` pasó 193 pruebas a 375 y 1280 px, incluidas las seis de edición, con una omisión prevista. La comprobación de producción se registra en la guía local con los SHA del servicio y la PWA.
 - [ ] T7 · PR real desde el servidor (CA-9, `manual-only`)

@@ -14,14 +14,14 @@
 ## Chat con agentes · Specs 40, 41, 42 y 50 a 57
 - [Módulo](modules/chat.md) y [ADR 0004](decisions/0004-agent-chat-and-model-gateway.md). Encendido en el VPS desde el 24 de diciembre de 2026 con `deploy/chat.sh`.
 - En `master` desde el 26 de diciembre: [estado de los proyectos](../../specs/50-asistente-de-proyectos/spec.md), [buscar, renombrar y borrar hilos](../../specs/51-gestionar-conversaciones/spec.md), [avisos](../../specs/52-avisos-del-chat/spec.md), [capturas](../../specs/53-adjuntar-capturas/spec.md), [presupuesto](../../specs/54-agentes-y-presupuesto-del-chat/spec.md), [conectar Codex, Claude y Antigravity](../../specs/55-conectar-agentes/spec.md) y [sin tope y con elección de modelo](../../specs/56-sin-limite-y-modelos/spec.md).
-- [Cambiar código desde el chat](../../specs/57-editar-codigo/spec.md) (spec 57) en `claude/57-editar-codigo`, **solo en local**: el operador la entregará cuando termine de unificar lo anterior. Antes de instalar, copiar al servidor `deploy/kband-chat.service`: cambia la memoria del servicio de 1,5 a 2,5 GB. Toca lo mínimo de la fábrica: `gh_pr_delivery.state`, el registro de la ruta en `web_api.py` y, en `parseUnifiedDiff.ts` y `DiffFile.tsx`, los nombres con espacios y el aviso de enlaces y ejecutables.
-- **Falta la persona**: conectar sus cuentas desde el móvil y probar los avisos en un iPhone.
-- Falta también verlo mientras la fábrica trabaja. Lanzar desde un hilo (fase C) queda pendiente de conectar al contrato de la 3.3. La spec 57 sigue en su propia rama y queda fuera de esta entrega.
-- Si cambia algo del servicio, actualizarlo con `deploy/chat.sh install` antes de desplegar kband.
+- [Cambiar código desde el chat](../../specs/57-editar-codigo/spec.md) integrado en `986e3af` sobre `e77e77d`, incluido el ajuste de Antigravity (58). Auditoría independiente de la integración aprobada. Cada hilo empieza en lectura. El permiso de editar se da por hilo y solo para repositorios de confianza. Revisar el diff antes de proponer un PR. Su fusión requiere otra decisión.
+- [Operación del chat](../../deploy/README.md#cambiar-código-desde-el-chat) · La unidad de la 57 eleva la memoria a 2560 MiB y el máximo de tareas del servicio a 512. Instalar el chat por separado antes de activar la PWA. Confirmar la revisión de ambos servicios y registrar el resultado operativo en la guía local.
+- Comprobaciones personales pendientes en el móvil: conversación con Antigravity, conectar Codex y Claude y probar los avisos en iPhone. Registrar por separado la prueba de PR real de la 57 (CA-9).
+- Sigue pendiente lanzar tareas de fábrica desde un hilo. Reutilizar la confirmación del contrato de 3.3 y su presupuesto. El permiso de editar una copia solo afecta a ese hilo.
 
 ## Próxima sesión · Bloques 3 y 4
 - El [backlog](backlog.md) recoge trabajo pendiente. Toda fusión remota, push o despliegue exige aprobación expresa del operador.
-- Primero cerrar el trabajo en curso del chat por separado. La siguiente ficha de fábrica es **3.3b** (`revision-incremental-y-auditoria-final`). Seguir el [orden de estabilización](ejecucion-bloques-3-4.md) antes del piloto en kband.
+- La siguiente ficha de fábrica propuesta es **3.3b** (`revision-incremental-y-auditoria-final`). Seguir el [orden de estabilización](ejecucion-bloques-3-4.md) antes del piloto en kband.
 - Borradores locales apilados sobre `e5d4806` con el contrato anterior. Recuperar por separado 3.3b (`755658f`), 3.5 (`2a0a2da`) y 3.4 (`d10c253`, parcial). Adaptar cada uno sobre la base integrada y auditarlo antes de fusionar.
 - El corte de 400 líneas sigue vigente (**3.6**, **3.7**, **3.9b**). Cerrar con los ensayos reproducibles de **3.10** y **4.3–4.4**.
 
