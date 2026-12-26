@@ -12,7 +12,8 @@
   - **Prueba Observada**: dos correcciones locales presentan 4 de 480 líneas al Auditor. El flujo anterior presentaba las 480. El archivo que combina ambos cambios entra en la revisión.
 - [x] T6 · CA-8. Corrección de un check interrumpida.
   - **Prueba Observada**: al reanudar tras la cuota, el Builder vuelve a recibir el fallo.
-- [ ] T7 · Auditoría independiente y consolidación.
+- [x] T7 · Auditoría independiente y consolidación.
+  - **Prueba Observada**: cuarta ronda, limitada a la última corrección, `APPROVED` sobre `cfb6d85`. Las tres anteriores rechazaron.
   - Primera ronda: `REQUEST_CHANGES` con uno crítico, uno alto y dos medios. Corregidos con pruebas que fallaban antes.
   - Segunda ronda: los cuatro confirmados como resueltos. `REQUEST_CHANGES` por uno medio (una auditoría de más cuando otros fusionan dos veces el mismo archivo ajeno). Corregido igual, junto con uno bajo (código que entra por un conflicto en un cambio de solo documentos).
   - Tercera ronda, sobre `0857e48`: `REQUEST_CHANGES` por uno medio que introdujo la corrección anterior. Si el agente fusionaba la rama principal por su cuenta, la sincronización no anotaba nada y `_main_base` devolvía una revisión antigua. Un archivo protegido devuelto a su valor anterior no contaba como de la tarea. Ahora `_sync_before_push` anota también lo que el candidato ya contenía. Con prueba que fallaba antes.

@@ -37,4 +37,5 @@ Hoy cada corrección, aunque sea de una línea, paga otra auditoría de todo el 
 - Un flujo sin etapa de auditoría, como `odd-no-rdd`, no puede exigirla. Un cambio de alto riesgo espera allí a una persona, como hasta ahora.
 - Si `master` avanza sin tocar los mismos archivos, no se revisa cómo se combinan los dos cambios. Lo cubren los checks de la PR.
 - Las tareas auditadas antes de esta versión no tienen alcance guardado. Si son de alto riesgo y aún no han llegado a la puerta de riesgo, pagan una auditoría más. Las que ya esperaban aprobación se aprueban como antes.
+- Si un agente fusiona la rama principal por su cuenta y devuelve un archivo ajeno a un valor anterior, una auditoría completa hecha antes de sincronizar se da por vigente aunque no nombre ese archivo. Ya ocurría antes de esta spec. La persona que aprueba ve el diff de la PR. Conviene cerrarlo antes de permitir fusiones autónomas (3.9b).
 - El Auditor puede leer otros archivos del repositorio. La revisión por cambio orienta su trabajo, no lo limita.

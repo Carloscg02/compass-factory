@@ -157,7 +157,7 @@ Al confirmar, congelar un contrato versionado con resultado esperado, criterios 
 - En SDD y ODD, impedir que una reformulación del plan elimine un criterio esencial o amplíe permisos sin decisión explícita. Si falta evidencia, explicar el hueco y permitir trabajo asistido.
 - Probar que una tarea bien definida llega al Builder sin otra consulta y que una ambigüedad de producto se resuelve antes de gastar un turno de implementación.
 
-### [P0] 3.3b · Revisar correcciones por cambio y auditar el conjunto final [OPEN]
+### [P0] 3.3b · Revisar correcciones por cambio y auditar el conjunto final [DONE]
 <!-- key: revision-incremental-y-auditoria-final -->
 **Requiere** 3.3 y 4.1. **Entrada** `core/orchestrator.py`, `core/verification.py` y `core/workflows.py`.
 
