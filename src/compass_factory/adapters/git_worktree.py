@@ -913,11 +913,12 @@ class GitWorktreeManager:
 
     def committed_content(self, worktree_path: Path, paths: Sequence[str]) -> dict[str, str]:
         found = dict.fromkeys(paths, "")
-        if found:
-            done = _run_git(worktree_path, ["ls-tree", "-z", "HEAD", "--", *found])
-            if done.returncode:
-                raise WorktreeError(done.stderr.strip() or "Cannot read the candidate.")
-            for entry in filter(None, done.stdout.split("\0")):
+        names = [*found]
+        for start in range(0, len(names), 500):  # A command line has a maximum length.
+            some = names[start : start + 500]
+            for entry in _list_git_paths(
+                worktree_path, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", *some]
+            ):
                 identity, _, path = entry.partition("\t")
                 found[path] = identity
         return found

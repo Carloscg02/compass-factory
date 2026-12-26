@@ -937,8 +937,13 @@ def test_the_committed_content_of_a_path_includes_links_and_absences(tmp_path):
     lab = Lab(tmp_path)
     read = lab.orch._worktree_manager.committed_content
     (lab.repo / "ñ [1].py").symlink_to("app.py")
+    odd = [":(x)", ":x.py", "*"]  # Git would read them as patterns.
+    for name in odd:
+        (lab.repo / name).write_text("X = 1\n")
     git(lab.repo, "add", ".")
     git(lab.repo, "commit", "-m", "link")
+    many = read(lab.repo, [*odd, *(f"node_modules/{n}/index.js" for n in range(60_000))])
+    assert len({many[name] for name in odd}) == 1 and many[":(x)"].startswith("100644")
     before = read(lab.repo, ["app.py", "ñ [1].py", "missing"])
     assert before["missing"] == "" and before["app.py"] and before["ñ [1].py"].startswith("120000")
     (lab.repo / "app.py").write_text("VALUE = 8\n")

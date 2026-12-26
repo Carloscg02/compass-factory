@@ -11,7 +11,7 @@ Confirmar autoriza a trabajar, no a fusionar. Factory y Harness siempre piden tu
 
 Lo que ves al lanzar es el máximo: si después suben las llamadas permitidas, se activa la entrega por PR o la fusión automática, ese encargo no cambia. Si bajan, sí. Para darle más llamadas usa `factory budget-grant`.
 
-Si aprobaste una tarea y después aparece un archivo fuera de lo acordado, te lo dice y espera. Pulsa de nuevo en kband o en el último mensaje de Telegram. En la terminal, añade `--revision` con la que indica el aviso. Un botón antiguo no vale.
+Si aprobaste una tarea y después aparece un archivo fuera de lo acordado o cambia uno que ya habías aceptado, te lo dice y espera. En kband pulsa «Recargar revisión» y aprueba de nuevo. En Telegram usa los botones del último mensaje. En la terminal, añade `--revision` con la que indica el aviso. Un botón antiguo no vale.
 
 Si cancelas una tarea, para relanzar la ficha ábrela y confirma otra vez.
 

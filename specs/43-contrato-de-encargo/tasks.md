@@ -42,4 +42,5 @@ Codex revisó `76d9451..e8f11a4` y pidió cambios. Siete de sus ocho pruebas fal
   - **Prueba Observada**: `tests/test_order_contract.py`. Dos cancelaciones y dos confirmaciones nuevas dejan una sola tarea en cola.
 - [x] T15 · CA-16. H5: la división comprueba la conversación dentro de la transacción.
   - **Prueba Observada**: `tests/test_order_split.py`. La división se detiene sin crear partes ni archivar, y al repetirla incluye la prohibición nueva.
-- [ ] T16 · Suite completa y auditoría independiente.
+- [x] T16 · Suite completa y auditoría independiente.
+  - **Prueba Observada**: 1416 pruebas de Python, 175 de Vitest y 147 de Playwright, y las ocho de Codex sin cambiarlas. APPROVED en la segunda ronda (`f4f03ff`), tras un REQUEST_CHANGES. Los dos hallazgos bajos de esa ronda se corrigen en el commit siguiente.
