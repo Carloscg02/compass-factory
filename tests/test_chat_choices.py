@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -262,6 +263,7 @@ def test_the_threads_of_before_have_nothing_chosen(tmp_path):
     engine.store.close()
 
 
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
 @async_test
 async def test_claude_says_what_it_has_and_gets_what_was_chosen(tmp_path):
     mine = account(tmp_path, "claude")

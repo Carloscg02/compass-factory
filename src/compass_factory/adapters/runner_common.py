@@ -90,6 +90,8 @@ _RETRY_AFTER_RE = re.compile(
     re.IGNORECASE,
 )
 
+_JSON_DOCUMENT_RE = re.compile(r"\{|\[\s*[\[{\]\"]")
+
 _DURATION_PHRASE_RE = re.compile(
     r"(?:try\s+again|retry|reset|wait)\s+(?:in|after)\s+(\d+)\s*"
     r"(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b",
@@ -451,7 +453,7 @@ def _extract_explicit_json_error(stdout: str) -> str | None:
         pass
 
     error_lines: list[str] = []
-    for line in stripped.splitlines():
+    for line in stripped.split("\n"):
         candidate = line.strip()
         if not candidate or not candidate.startswith("{"):
             continue
@@ -462,6 +464,28 @@ def _extract_explicit_json_error(stdout: str) -> str | None:
         if isinstance(obj, dict) and _is_explicit_error_obj(obj):
             error_lines.append(candidate)
     return "\n".join(error_lines) if error_lines else None
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    return True
+
+
+def _provider_text(stdout: str) -> str:
+    """Keep what the CLI itself reported, without the transcript of the agent.
+
+    The JSON events of a transcript hold what the agent read and wrote. A project note about
+    usage limits is not a limit, so only the explicit error events count, and the plain lines.
+    """
+    stripped = stdout.strip()
+    lines = stripped.split("\n")  # Not splitlines: an event may hold other separators.
+    if _JSON_DOCUMENT_RE.match(stripped) and (_is_json(stripped) or not _is_json(lines[0])):
+        lines = []  # A single document, maybe cut halfway: none of its lines is plain text.
+    plain = [line for line in lines if not line.lstrip().startswith("{")]
+    return "\n".join([*plain, _extract_explicit_json_error(stripped) or ""]).strip()
 
 
 def _unit_multiplier(unit: str | None) -> int:
@@ -488,7 +512,7 @@ def detect_cooldown(
             return None
         haystack = f"{stderr}\n{explicit_err}"
     else:
-        haystack = f"{stderr}\n{stdout}"
+        haystack = f"{stderr}\n{_provider_text(stdout)}"
 
     if not _COOLDOWN_SIGNAL_RE.search(haystack):
         return None
@@ -583,15 +607,6 @@ def _pick_cooldown_error_message(
     )
 
 
-def _build_quota_haystack(stdout: str, stderr: str) -> str:
-    """Exclude valid JSON stdout prose when checking hard quota exhaustion."""
-    stripped_out = stdout.strip()
-    if stripped_out.startswith(("{", "[")):
-        explicit_err = _extract_explicit_json_error(stripped_out)
-        return f"{stderr}\n{explicit_err or ''}"
-    return f"{stderr}\n{stdout}"
-
-
 def normalize_subprocess_outcome(
     *,
     outcome: SubprocessOutcome,
@@ -623,7 +638,8 @@ def normalize_subprocess_outcome(
             exit_code=1,
             default_cooldown_sec=default_cooldown_sec,
         )
-        haystack = _build_quota_haystack(outcome.stdout, outcome.stderr)
+        reported = _provider_text(outcome.stdout)
+        haystack = f"{outcome.stderr}\n{reported}"
         if outcome.aborted_early or detected is not None:
             return RunResult(
                 status=RunStatus.COOLDOWN,
@@ -639,7 +655,7 @@ def normalize_subprocess_outcome(
                 retry_after_sec=detected if detected is not None else default_cooldown_sec,
                 quota_exhausted=bool(outcome.aborted_early or is_hard_quota_exhausted(haystack)),
                 error=_pick_cooldown_error_message(
-                    parsed.error_message, outcome.stderr, outcome.stdout, outcome.error
+                    parsed.error_message, outcome.stderr, reported, outcome.error
                 ),
                 runner=runner_name,
                 model=request.model,
@@ -664,11 +680,12 @@ def normalize_subprocess_outcome(
     )
 
     if retry_after is not None:
-        haystack = _build_quota_haystack(outcome.stdout, outcome.stderr)
+        reported = _provider_text(outcome.stdout)
+        haystack = f"{outcome.stderr}\n{reported}"
         error_msg = (
             parsed.error_message
             or outcome.stderr.strip()
-            or outcome.stdout.strip()
+            or reported
             or "Rate limit or quota exhausted"
         )
         return RunResult(

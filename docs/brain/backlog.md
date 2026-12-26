@@ -54,6 +54,16 @@ Separar limpiamente la **Capa 1** (herramientas de la fábrica: `compass-harness
 
 Ver análisis detallado en `docs/VERIFY_DEPENDENCY_PACKAGING.md`.
 
+### [P2] Repartir las pruebas del VPS entre dos procesadores [OPEN]
+<!-- key: pruebas-vps-dos-procesadores -->
+**Requisito previo del operador**: ampliar el VPS a 2 CPU y comprobar tras el reinicio que siguen activos los servicios. No lanzar esta ficha antes: con una CPU repartir no acorta la espera. La memoria actual basta.
+
+Hoy `verify` ejecuta la suite de Python en fila dentro de un contenedor con `cpus: 1.0` y 2 GB. Subir `verify_docker.cpus` a 2, añadir `pytest-xdist` a la imagen de `verify` y usar en el VPS el reparto de GitHub Actions (`-n 2 --dist loadfile`).
+
+- Medir la suite completa antes y después en el mismo contenedor. Comparar el número de pruebas recogidas, aprobadas y omitidas.
+- Comprobar que el chat y kband responden mientras corren las pruebas. Valorar si conviene dejarles parte de una CPU.
+- Ajustar `command_timeout_sec` a la duración medida, con margen.
+
 ### [P1] Aislamiento de dependencias en verify (DockerChecker) por proyecto [DONE]
 <!-- key: spec-16-isolated-docker-verify -->
 Implementado en Spec 16 (`DockerChecker`, `VerifyDockerConfig`, `docker/Dockerfile.verify`, Docker Rootless dedicado en VPS).

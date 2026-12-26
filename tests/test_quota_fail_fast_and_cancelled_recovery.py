@@ -337,6 +337,76 @@ sys.stdout.write("ok\\n")
     assert sc_outcome.exit_code == 0
 
 
+_READ_NOTES = json.dumps(
+    {
+        "type": "tool_use",
+        "part": {"tool": "bash", "state": {"output": "Notes: usage limit, HTTP 429, retry in 5m"}},
+    }
+)
+_RATE_ERROR = json.dumps({"type": "error", "error": {"message": "429 rate limit, retry in 45s"}})
+
+
+def _finished(stdout: str, *, timed_out: bool, stderr: str = "") -> RunResult:
+    return normalize_subprocess_outcome(
+        outcome=SubprocessOutcome(
+            exit_code=-1 if timed_out else 1,
+            stdout=stdout,
+            stderr=stderr,
+            duration_sec=1.0,
+            timed_out=timed_out,
+            not_found=False,
+            error="Command timed out after 1800s" if timed_out else None,
+        ),
+        runner_name="fake",
+        binary="fake",
+        request=RunRequest(workspace_dir=Path("."), prompt="run", timeout_sec=1800),
+        parser=_noop_parser,
+    )
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        _READ_NOTES,
+        f"{_READ_NOTES}\n{_READ_NOTES}\n",
+        f"{_READ_NOTES}\n{_READ_NOTES[:-20]}",  # The cut leaves the last event halfway.
+        _READ_NOTES[:-20],
+        f"starting agent\n{_READ_NOTES}\n",
+        f"{_READ_NOTES}\n{_READ_NOTES.replace('Notes: ', 'Notes:' + chr(0x2028))}\n",
+        json.dumps([json.loads(_READ_NOTES)], indent=2),
+        json.dumps(json.loads(_READ_NOTES), indent=2)[:-4],
+    ],
+)
+def test_what_the_agent_read_about_limits_is_not_a_limit(stdout: str) -> None:
+    cut = _finished(stdout, timed_out=True)
+    assert cut.status == RunStatus.TIMEOUT
+    assert cut.retry_after_sec is None and cut.quota_exhausted is False
+    assert cut.error == "Command timed out after 1800s"
+    assert _finished(stdout, timed_out=False).status == RunStatus.ERROR
+
+
+@pytest.mark.parametrize("timed_out", [True, False])
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "wait"),
+    [
+        (f"{_READ_NOTES}\n{_RATE_ERROR}\n", "", 45),
+        (f"starting agent\n{_READ_NOTES}\n{_RATE_ERROR}\n", "", 45),
+        (_READ_NOTES, "429 Too Many Requests: retry in 45s", 45),
+        (f"{_READ_NOTES}\nError: 429 Too Many Requests, retry in 45s\n", "", 45),
+        (f"{_READ_NOTES}\n{_RATE_ERROR.replace(', retry', chr(0x2028) + 'retry')}\n", "", 45),
+        ("[error] 429 Too Many Requests, retry in 45s", "", 45),
+    ],
+)
+def test_what_the_provider_reports_is_still_a_limit(
+    stdout: str, stderr: str, wait: int, timed_out: bool
+) -> None:
+    result = _finished(stdout, timed_out=timed_out, stderr=stderr)
+    assert result.status == RunStatus.COOLDOWN
+    assert result.retry_after_sec == wait and result.quota_exhausted is False
+    # The orchestrator reads this reason again to tell a brief limit from an exhausted quota.
+    assert "429" in (result.error or "") and "Notes" not in (result.error or "")
+
+
 def test_docker_runner_cleans_up_container_on_early_quota_abort(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()

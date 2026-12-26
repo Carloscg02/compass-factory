@@ -32,7 +32,11 @@ jobs:
           sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
           profile=/etc/apparmor.d/bwrap-userns-restrict
           if [ -e $profile ]; then sudo apparmor_parser -R $profile; fi
-          python -m pytest -q
+          # Without these the tests of the chat are skipped in silence: here they must run.
+          command -v bwrap >/dev/null || sudo apt-get install -y -q bubblewrap
+          for tool in curl ss openssl git; do command -v $tool; done
+          bwrap --unshare-all --ro-bind / / /usr/bin/true
+          python -m pytest -q -rs -n auto --dist loadfile
 
       - uses: actions/setup-node@v4
         with:
