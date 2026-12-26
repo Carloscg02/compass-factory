@@ -165,9 +165,23 @@ describe("LaunchSheet", () => {
     renderLaunchSheet();
     expect(await screen.findByText(/La fábrica completa lo que falta/)).toBeInTheDocument();
     expect(screen.queryByText(/Falta /)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /sin fusión/ })).not.toBeInTheDocument();
     await user.click(launchButton());
     // Nobody agreed to a complete order, so it never merges alone.
     await waitFor(() => expect(bodies[0]?.contract).toMatchObject({ terms: empty, confirm: false }));
+  });
+
+  it("does not promise that an order just completed will wait for the person", async () => {
+    serveContract({ ...OPEN, automatic_merge: true }, { automatic_merge: true });
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await user.type(await screen.findByLabelText("¿Qué moneda se usa?"), "Euros");
+    expect(screen.queryByText(/La fábrica completa lo que falta/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Si queda algo por completar/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lanzar sin fusión automática" })).toBeEnabled();
+    await user.click(launchButton());
+    await waitFor(() => expect(bodies[0]?.contract?.confirm).toBe(true));
   });
 
   it("offers to launch a complete order without its automatic merge", async () => {

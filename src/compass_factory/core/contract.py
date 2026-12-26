@@ -551,33 +551,43 @@ def _path_problem(path: str) -> str:
     return ""
 
 
+def _readable(proof: str) -> bool:
+    try:
+        parse_verification_vehicle(proof)
+    except CriteriaContractError:
+        return False
+    return True
+
+
 def find_gaps(terms: Terms, invariants: Collection[str] = ()) -> tuple[str, ...]:
     """What prevents a person from confirming these terms, in their words."""
-    gaps = list(find_errors(terms))
+    gaps = list(find_errors(terms, invariants))
     if not terms.outcome:
         gaps.append("Falta el resultado esperado.")
     if not any(c.essential for c in terms.criteria):
         gaps.append("Falta al menos un criterio esencial.")
-    ids = [c.id for c in terms.criteria]
-    for criterion in terms.criteria:
-        name = criterion.id or criterion.text or "sin nombre"
-        if not _CRITERION_ID.fullmatch(criterion.id) or not criterion.text:
-            gaps.append(f"Al criterio «{name}» le falta un identificador o el texto.")
-        elif ids.count(criterion.id) == 1:
-            try:
-                parse_verification_vehicle(criterion.proof, available_invariants=invariants)
-            except CriteriaContractError:
-                gaps.append(f"Falta decir cómo se comprueba {name}.")
+    gaps.extend(f"Falta decir cómo se comprueba {c.id}." for c in terms.criteria if not c.proof)
     gaps.extend(f"Falta decidir: {question}" for question in terms.open_questions)
     if not terms.allowed:
         gaps.append("Falta decir qué partes del proyecto se pueden cambiar.")
     return tuple(dict.fromkeys(gaps))
 
 
-def find_errors(terms: Terms) -> tuple[str, ...]:
+def find_errors(terms: Terms, invariants: Collection[str] = ()) -> tuple[str, ...]:
     """Terms that say something unusable. What is only missing is not an error."""
-    ids = [c.id for c in terms.criteria if _CRITERION_ID.fullmatch(c.id) and c.text]
-    errors = [f"El identificador {name} está repetido." for name in ids if ids.count(name) > 1]
+    errors = []
+    ids = [c.id for c in terms.criteria]
+    for criterion in terms.criteria:
+        name = criterion.id or criterion.text or "sin nombre"
+        if not _CRITERION_ID.fullmatch(criterion.id) or not criterion.text:
+            errors.append(f"Al criterio «{name}» le falta un identificador o el texto.")
+        elif ids.count(criterion.id) > 1:
+            errors.append(f"El identificador {name} está repetido.")
+        elif criterion.proof:
+            try:
+                parse_verification_vehicle(criterion.proof, available_invariants=invariants)
+            except CriteriaContractError:
+                errors.append(f"No se reconoce cómo se comprueba {name}.")
     for path in (*terms.allowed, *terms.forbidden):
         if problem := _path_problem(path):
             errors.append(f"La ruta «{path}» {problem}.")
@@ -726,13 +736,14 @@ class EffectiveContract:
 
     @property
     def criteria(self) -> tuple[AcceptanceCriterion, ...]:
-        """Agreed criteria whose proof can be read."""
+        """Agreed criteria. Without a readable proof, a person has to look."""
         found = []
         for item in self.terms.criteria:
             try:
                 kind, raw, invariant = parse_verification_vehicle(item.proof)
             except CriteriaContractError:
-                continue
+                kind = VerificationVehicleKind.MANUAL_ONLY
+                raw, invariant = kind.value, None
             found.append(
                 AcceptanceCriterion(
                     item.id, item.text, kind, raw, invariant, item.target, item.essential,
@@ -884,8 +895,8 @@ def format_missing_terms(contract: EffectiveContract | None) -> str:
             (not terms.outcome, "the expected outcome"),
             (not any(c.essential for c in terms.criteria), "the essential criteria"),
             (
-                not terms.criteria or any(not c.proof for c in terms.criteria),
-                "how each criterion is verified",
+                not terms.criteria or any(not _readable(c.proof) for c in terms.criteria),
+                "how each criterion is verified (manual-only may just mean nobody chose)",
             ),
             (not terms.allowed, "the files or folders that need to change"),
         )

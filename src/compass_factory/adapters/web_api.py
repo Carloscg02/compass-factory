@@ -2033,7 +2033,7 @@ def create_web_app(
             "digest": draft.digest,
             "source_rev": source_rev,
             "gaps": list(find_gaps(draft.terms, invariants)),
-            "errors": list(find_errors(draft.terms)),
+            "errors": list(find_errors(draft.terms, invariants)),
             "notes": list(draft.notes),
             "max_calls": draft.max_calls,
             "delivery": draft.delivery,

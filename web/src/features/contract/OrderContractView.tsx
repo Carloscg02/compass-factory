@@ -58,7 +58,7 @@ function CriterionFields({
   const name = `criterio ${index + 1}`;
   const proofs = PROOFS.some((proof) => proof.value === criterion.prueba)
     ? PROOFS
-    : [{ value: criterion.prueba, label: criterion.prueba || "Sin elegir" }, ...PROOFS];
+    : [{ value: criterion.prueba, label: criterion.prueba || "Que la elija la fábrica" }, ...PROOFS];
   return (
     <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-3 border-t border-border-subtle pt-3">
       <TextArea
@@ -185,7 +185,7 @@ export function OrderContractView({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const { query, shown, terms, edit } = contract;
+  const { query, shown, terms, edit, unchecked } = contract;
   if (query.isError) {
     return <ErrorState error={query.error} onRetry={contract.reload} />;
   }
@@ -214,9 +214,11 @@ export function OrderContractView({
       ) : (
         <div className="flex flex-col gap-1">
           <SignalLabel tone="pass">Listo para lanzar</SignalLabel>
-          {shown.gaps.length > 0 && (
+          {(unchecked || shown.gaps.length > 0) && (
             <p className="text-meta text-text-secondary">
-              La fábrica completa lo que falta al planificar. No se fusiona sin ti.
+              {unchecked
+                ? "Tus cambios se revisan al lanzar. Si queda algo por completar, lo hace la fábrica y no se fusiona sin ti."
+                : "La fábrica completa lo que falta al planificar. No se fusiona sin ti."}
             </p>
           )}
         </div>
@@ -311,9 +313,12 @@ export function LaunchActions({
   onAssisted: () => void;
 }) {
   const busy = submitting !== null;
+  const { shown, unchecked } = contract;
+  // An incomplete order never merges alone, so the second button would do the same.
+  const mayMerge = shown?.automatic_merge && (unchecked || shown.gaps.length === 0);
   return (
     <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border-subtle bg-surface-elevated px-4 py-3 lg:px-6">
-      {contract.shown?.automatic_merge && (
+      {mayMerge && (
         <Button onClick={onAssisted} disabled={!contract.canLaunch || busy} busy={submitting === "assisted"}>
           Lanzar sin fusión automática
         </Button>

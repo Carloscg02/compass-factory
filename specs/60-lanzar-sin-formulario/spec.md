@@ -5,9 +5,9 @@ La pantalla de la [spec 43](../43-contrato-de-encargo/spec.md) pedía criterios,
 ## Criterios
 
 - CA-1 · new-seam-test · Una frase basta. «Lanzar» funciona aunque falten resultado, criterios, pruebas, alcance o respuestas.
-- CA-2 · new-seam-test · Solo frena lo que no se puede usar: una ruta inválida, un identificador repetido o una ruta permitida y prohibida a la vez. El mensaje dice qué corregir.
+- CA-2 · new-seam-test · Solo frena lo que no se puede usar: una ruta inválida, un criterio sin texto, una forma de comprobar desconocida, un identificador repetido o una ruta permitida y prohibida a la vez. El mensaje dice qué corregir.
 - CA-3 · new-seam-test · La fase de spec recibe la lista de lo que falta y la orden de resolverlo con el código. No pregunta por rutas, pruebas ni decisiones técnicas.
-- CA-4 · new-seam-test · Lo que la persona sí escribió se sigue cumpliendo.
+- CA-4 · new-seam-test · Lo que la persona sí escribió se sigue cumpliendo. Un criterio esencial sin prueba conserva su texto. La fábrica elige la prueba y, si no lo hace, lo mira una persona.
 - CA-5 · new-seam-test · Un encargo incompleto nunca se fusiona solo. Uno completo se confirma al lanzarlo, como antes con «Confirmar y lanzar».
 
 ## Decisiones

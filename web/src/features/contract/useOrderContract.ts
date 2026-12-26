@@ -62,6 +62,8 @@ export function useOrderContract(source: ContractSource) {
     edit: setEdited,
     prepare,
     reload,
+    /** Edits not checked yet. Until then nobody knows if the order is complete. */
+    unchecked: edited !== null,
     canLaunch: Boolean(shown) && (edited !== null || shown?.errors.length === 0),
   };
 }

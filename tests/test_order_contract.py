@@ -44,7 +44,7 @@ from compass_factory.core.contract import (
     serialize_contract,
     source_revision,
 )
-from compass_factory.core.criteria import parse_criteria_markdown
+from compass_factory.core.criteria import VerificationVehicleKind, parse_criteria_markdown
 from compass_factory.core.delivery_report import summarize_delivery
 from compass_factory.core.delivery_usage import summarize_usage
 from compass_factory.core.discovery import build_discovery_prompt, parse_discovery_response_full
@@ -468,6 +468,9 @@ def test_incomplete_terms_cannot_be_confirmed(change, gap):
         (("permitir: [", "permitir: [../x, "), True),
         (("ir: []", "ir: [app.py]"), True),
         (("respuesta: un entero", 'respuesta: ""'), False),
+        (("prueba: new-seam-test", "prueba: prueba-nueva"), True),
+        (("prueba: new-seam-test", "prueba: invariant:inventado"), True),
+        (("prueba: new-seam-test", 'prueba: ""'), False),
     ],
 )
 def test_only_unusable_terms_are_errors(change, unusable):
@@ -489,6 +492,33 @@ def test_a_plain_idea_leaves_the_terms_to_the_planner_and_never_merges_alone(tmp
     assert "launched without settling: the expected outcome; the essential criteria" in plan
     assert "Never ask about paths" in plan and "Never ask about paths" not in build
     assert not any(call["auto_merge"] for call in calls)
+
+
+def test_a_criterion_with_nothing_written_cannot_be_launched():
+    terms = draft(ORDER).terms
+    first = terms.criteria[0]
+    for blank in (replace(first, id="CA-9", text=""), replace(first, text="")):
+        changed = replace(terms, criteria=(first, blank))
+        assert find_errors(changed) and set(find_errors(changed)) <= set(find_gaps(changed))
+
+
+@pytest.mark.parametrize("proof", ['""', "prueba-nueva"])
+def test_an_essential_criterion_without_a_proof_keeps_its_text(proof):
+    agreed = EffectiveContract(
+        draft(ORDER.replace("prueba: new-seam-test", f"prueba: {proof}"))
+    )
+    text = agreed.terms.criteria[0].text
+    plan = parse_criteria_markdown(
+        "- Criterio (CA-1): otra cosa\n  Vehículo: new-seam-test\n  Esencial: no\n"
+    )
+    kept, restored = protect_criteria(agreed, plan)
+    assert restored == ("CA-1",) and kept.criteria[0].criterion == text
+    assert kept.criteria[0].essential
+    assert kept.criteria[0].vehicle_kind is VerificationVehicleKind.NEW_SEAM_TEST
+    dropped, restored = protect_criteria(agreed, replace(plan, criteria=()))
+    # Nobody chose a proof, so a person has to look.
+    assert restored == ("CA-1",) and dropped.auto_merge_veto_reason
+    assert "how each criterion is verified" in format_missing_terms(agreed)
 
 
 def test_the_planner_keeps_what_the_person_did_write():

@@ -87,7 +87,6 @@ test("a plain idea is launched without filling anything in", async ({ page }) =>
     terms, automatic_merge: true, gaps: ["Falta al menos un criterio esencial."],
   });
   await expect(view.getByText(/La fábrica completa lo que falta/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Lanzar sin fusión automática" })).toBeInViewport({ ratio: 1 });
   await captureMobileEvidence(page, "order-contract-idea");
   await expectHealthyView(page, "order-contract-idea", guard);
   await page.getByRole("button", { name: "Lanzar", exact: true }).click();
@@ -96,12 +95,13 @@ test("a plain idea is launched without filling anything in", async ({ page }) =>
 
 test("technical details can be unfolded and edited", async ({ page }) => {
   const guard = attachConsoleGuard(page);
-  const { view } = await openLaunch(page);
+  const { view } = await openLaunch(page, { automatic_merge: true });
   await view.getByRole("button", { name: "Ver y editar los detalles" }).click();
   await expect(view.getByLabel("Rutas prohibidas")).toHaveValue("src/metrics/secrets.py");
   await view.getByRole("button", { name: "Añadir criterio" }).click();
   await expect(view.getByLabel("Identificador del criterio 2")).toHaveValue("CA-2");
   await captureMobileEvidence(page, "order-contract-details");
+  await expect(page.getByRole("button", { name: "Lanzar sin fusión automática" })).toBeInViewport({ ratio: 1 });
   await expectHealthyView(page, "order-contract-details", guard);
 });
 
