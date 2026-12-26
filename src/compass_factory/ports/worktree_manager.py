@@ -119,9 +119,18 @@ class WorktreeManagerPort(Protocol):
         ...
 
     def tree_delta(
-        self, worktree_path: Path, old: str, new: str, *, upstream: str | None = None
+        self,
+        worktree_path: Path,
+        old: str,
+        new: str,
+        *,
+        synced: tuple[str, str] | None = None,
     ) -> ReviewDelta:
-        """Difference between two recorded trees, without files taken as is from upstream."""
+        """Difference between two recorded trees.
+
+        `synced` holds the main branch each tree was built on. Files that only that branch
+        changed are left out.
+        """
         ...
 
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:

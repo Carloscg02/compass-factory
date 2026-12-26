@@ -948,11 +948,19 @@ class GitWorktreeManager:
         return done.stdout.strip()
 
     def tree_delta(
-        self, worktree_path: Path, old: str, new: str, *, upstream: str | None = None
+        self,
+        worktree_path: Path,
+        old: str,
+        new: str,
+        *,
+        synced: tuple[str, str] | None = None,
     ) -> ReviewDelta:
-        """Compare two recorded trees. Files identical to `upstream` are not the candidate's."""
+        """Compare two recorded trees, without the files that only the main branch changed."""
         resolved_wt = _ensure_git_repo(worktree_path)
-        options = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"]
+        options = [
+            "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+            "--ignore-submodules=none",
+        ]
 
         def diff(*args: str) -> str:
             command = ["-c", "core.quotePath=false", "diff", *options, *args, "--"]
@@ -964,11 +972,20 @@ class GitWorktreeManager:
         for tree in (old, new):
             _validate_git_ref_token(tree, "tree")
         rows = [row.split("\t", 2) for row in diff("--numstat", "-z", old, new).split("\0") if row]
-        if upstream is not None:
-            _validate_git_ref_token(upstream, "upstream")
-            if _run_git(resolved_wt, ["rev-parse", "-q", "--verify", upstream]).returncode == 0:
-                own = set(diff("--name-only", "-z", upstream, new).split("\0"))
-                rows = [row for row in rows if row[2] in own]
+        for ref in synced or ():
+            _validate_git_ref_token(ref, "base")
+        if synced and all(
+            _run_git(resolved_wt, ["rev-parse", "-q", "--verify", ref]).returncode == 0
+            for ref in synced
+        ):
+            # A file is the candidate's own if it differs from the main branch on either side.
+            # One that only matches it now lost a change that had been reviewed.
+            own = {
+                name
+                for base, tree in zip(synced, (old, new), strict=True)
+                for name in diff("--name-only", "-z", base, tree).split("\0")
+            }
+            rows = [row for row in rows if row[2] in own]
         return ReviewDelta(
             files=tuple(sorted(row[2] for row in rows)),
             lines=sum(int(n) for row in rows for n in row[:2] if n != "-"),

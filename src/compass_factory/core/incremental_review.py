@@ -123,6 +123,8 @@ def plan_review(
     if delta is None:
         return ReviewPlan(FULL, "no se puede calcular el cambio desde la revisión rechazada")
     seen = dict(files=delta.files, lines=delta.lines, patch=delta.patch)
+    if previous.get("legacy") or not previous["open"]:
+        return ReviewPlan(FULL, "el rechazo anterior no dejó hallazgos que comprobar", **seen)
     if needs_final:
         return ReviewPlan(FULL, "automejora o cambio de alto riesgo", **seen)
     if amended:
@@ -182,6 +184,7 @@ def review_scope(
     tree: str,
     inputs: str,
     auditor: str,
+    base: str,
     files: Sequence[str],
     total_lines: int,
 ) -> dict:
@@ -192,6 +195,7 @@ def review_scope(
         tree=tree,
         inputs=inputs,
         auditor=auditor,
+        base=base,
         files=sorted(files),
         lines=plan.lines if plan.mode == INCREMENTAL else total_lines,
         total_lines=total_lines,

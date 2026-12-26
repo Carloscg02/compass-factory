@@ -35,6 +35,7 @@ def observe(data: dict) -> str:
     candidate, total = dict(data["files"]), data["total_lines"]
     report = dict(
         verdict="REQUEST_CHANGES",
+        open=[dict(id="a")],
         scope=dict(mode="full", tree="0", inputs="same", files=sorted(candidate)),
     )
     seen, lines = set(), 0

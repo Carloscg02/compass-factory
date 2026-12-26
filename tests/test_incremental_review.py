@@ -142,13 +142,27 @@ def test_files_taken_as_is_from_upstream_are_not_a_change_of_the_candidate(tmp_p
     git(repo, "commit", "-qm", "other")
     merged = manager.snapshot_tree(repo)
     assert manager.tree_delta(repo, audited, merged).files == ("other.py",)
-    assert manager.tree_delta(repo, audited, merged, upstream="upstream").files == ()
+    synced = (audited, "upstream")
+    assert manager.tree_delta(repo, audited, merged, synced=synced).files == ()
     (repo / "app.py").write_text("VALUE = 5\n")
     both = manager.snapshot_tree(repo)
-    assert manager.tree_delta(repo, audited, both, upstream="upstream").files == ("app.py",)
-    assert manager.tree_delta(repo, audited, both, upstream="missing").files == (
+    assert manager.tree_delta(repo, audited, both, synced=synced).files == ("app.py",)
+    assert manager.tree_delta(repo, audited, both, synced=(audited, "missing")).files == (
         "app.py", "other.py",
     )
+    # Losing its own change also leaves the file as it is upstream.
+    assert manager.tree_delta(repo, both, merged, synced=synced).files == ("app.py",)
+
+
+def test_moved_submodule_is_a_change_whatever_git_is_configured_to_ignore(tmp_path):
+    lab = Lab(tmp_path)
+    repo, manager = lab.repo, GitWorktreeManager(tmp_path / "wt")
+    trees = []
+    for commit in ("1" * 40, "2" * 40):
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{commit},lib")
+        trees.append(git(repo, "write-tree"))
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+    assert manager.tree_delta(repo, *trees).files == ("lib",)
 
 
 def test_correction_is_reviewed_with_its_change_its_users_and_open_findings(tmp_path):
@@ -174,7 +188,7 @@ def test_correction_is_reviewed_with_its_change_its_users_and_open_findings(tmp_
 
 def previous(**changes) -> dict:
     scope = dict(mode="full", tree="t", inputs="same", files=["app.py", "web/a.ts"], lines=9)
-    return dict(verdict="REQUEST_CHANGES", open=[], step_id=1, scope=scope) | changes
+    return dict(verdict="REQUEST_CHANGES", open=[{"id": "a"}], step_id=1, scope=scope) | changes
 
 
 def delta(*files: str) -> ReviewDelta:
@@ -192,6 +206,8 @@ def test_local_correction_is_incremental():
         (None, delta("app.py"), {}, "primera"),
         (previous(scope=None), delta("app.py"), {}, "reutilizable"),
         (previous(verdict="INCONCLUSIVE"), delta("app.py"), {}, "reutilizable"),
+        (previous(open=[]), delta("app.py"), {}, "hallazgos"),
+        (previous(legacy=True), delta("app.py"), {}, "hallazgos"),
         (previous(), None, {}, "calcular"),
         (previous(), delta("app.py"), {"inputs": "other"}, "contrato"),
         (previous(), delta("app.py"), {"auditor": "other"}, "Auditor"),
@@ -498,6 +514,150 @@ def test_conflict_solved_while_approving_is_audited_before_asking_again(
     assert [call["auto_merge"] for call in calls] == [merge]
 
 
+def follows_main(lab, tmp_path) -> None:
+    """The project has a remote whose main branch stays where the task started."""
+    git(tmp_path, "init", "--bare", "remote.git")
+    git(lab.repo, "branch", "-M", "main")
+    git(lab.repo, "remote", "add", "origin", str(tmp_path / "remote.git"))
+    git(lab.repo, "push", "-u", "origin", "main")
+    lab.cfg = replace(
+        lab.cfg,
+        delivery=DeliveryConfig(enabled=True, base_branch="main", draft_on_high_risk=False),
+    )
+
+
+def also_builds(lab, name: str, text: str) -> None:
+    agent = lab.run
+
+    def run(req):
+        result = agent(req)
+        if lab.calls[-1] == "build":
+            (req.workspace_dir / name).write_text(text)
+        return result
+
+    lab.run = run
+
+
+@pytest.mark.parametrize("lost", ["added", "modified"])
+def test_losing_an_audited_change_while_waiting_is_audited_again(tmp_path, monkeypatch, lost):
+    lab = Lab(tmp_path, risk_policy=HIGH)
+    identified(lab, monkeypatch, "github.com/a/b")
+    calls = with_delivery(lab)
+    follows_main(lab, tmp_path)
+    also_builds(lab, "guard.py", "GUARD = 1\n")
+    worktree = Path(lab.start().worktree_path)
+    if lost == "added":
+        (worktree / "guard.py").unlink()
+    else:
+        git(worktree, "checkout", "origin/main", "--", "app.py")
+    git(worktree, "add", "-A")
+    git(worktree, "commit", "-qm", "lost")
+    with pytest.raises(MergeAuthorizationError, match="guard.py" if lost == "added" else "app.py"):
+        lab.orch.approve_task(
+            lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator"
+        )
+    assert calls == []
+
+
+def test_conflict_that_keeps_the_other_version_is_audited_before_merging(tmp_path, monkeypatch):
+    lab = Lab(tmp_path, risk_policy=HIGH)
+    identified(lab, monkeypatch, "github.com/a/b")
+    calls = with_delivery(lab)
+    follows_main(lab, tmp_path)
+    also_builds(lab, "client.py", "from app import VALUE\n")
+    agent = lab.run
+
+    def theirs(req):
+        if "Stage: " in req.prompt:
+            return agent(req)
+        git(req.workspace_dir, "checkout", "--theirs", "app.py")
+        git(req.workspace_dir, "add", "app.py")
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="ok")
+
+    lab.run = theirs
+    assert lab.start().status == TaskStatus.AWAITING_APPROVAL
+    git(tmp_path, "clone", "-qb", "main", "remote.git", "other")
+    (tmp_path / "other" / "app.py").write_text("VALUE = 100\n")
+    git(tmp_path / "other", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qam", "y")
+    git(tmp_path / "other", "push", "-q", "origin", "main")
+    with pytest.raises(MergeAuthorizationError, match="app.py"):
+        lab.orch.approve_task(
+            lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator"
+        )
+    assert calls == []
+    assert lab.go().status == TaskStatus.AWAITING_APPROVAL
+    assert lab.calls.count("code_audit") == 2
+
+
+@pytest.mark.parametrize(("name", "audits"), [("feature.py", 1), ("guard.py", 2)])
+def test_consolidation_that_deletes_an_audited_file_does_not_merge_without_an_audit(
+    tmp_path, monkeypatch, name, audits
+):
+    """Only the second file is outside the contract, so its loss needs the complete audit."""
+    lab = FullLab(tmp_path)
+    permissive(lab, monkeypatch)
+    calls = with_delivery(lab)
+    follows_main(lab, tmp_path)
+    also_builds(lab, name, "GUARD = 1\n")
+    agent = lab.run
+
+    def deletes(req):
+        result = agent(req)
+        if lab.calls[-1] == "consolidate":
+            (req.workspace_dir / name).unlink(missing_ok=True)
+        return result
+
+    lab.run = deletes
+    assert lab.start().status == TaskStatus.COMPLETED
+    assert [call["auto_merge"] for call in calls] == [audits == 2]
+    assert lab.calls.count("code_audit") == audits
+
+
+TIERED = tuple(
+    replace(stage, risk_tiered_review=True) if stage.id == "code_audit" else stage
+    for stage in STAGES
+)
+
+
+@pytest.mark.parametrize("why", ["surface", "contract"])
+def test_documents_that_need_the_complete_audit_are_not_skipped(tmp_path, why):
+    lab = Lab(tmp_path, stages=TIERED)
+    agent = lab.run
+
+    def documents(req):
+        result = agent(req)
+        if lab.calls[-1] == "build":
+            (req.workspace_dir / "app.py").write_text("VALUE = 0\n")
+            (req.workspace_dir / "README.md").write_text("doc\n")
+        return result
+
+    lab.run = documents
+    if why == "surface":
+        governance = replace(lab.cfg.governance, protected_surfaces=("README.md",))
+        lab.cfg = replace(lab.cfg, governance=governance)
+        task = lab.start()
+    else:
+        task = lab.start(brief=ORDER, confirm=True)
+    assert (task.status, task.error) == (TaskStatus.AWAITING_APPROVAL, None)
+    assert lab.calls.count("code_audit") == 1
+
+
+def test_rejection_in_prose_is_followed_by_a_complete_review(tmp_path):
+    prose = "client.py:1 leaks the SECRET_TOKEN, remove it.\nVERDICT: REQUEST_CHANGES"
+    lab = Lab(tmp_path, audits=[prose])
+    lab.start()
+    assert "Review mode: FULL" in lab.prompts["code_audit"][1]
+
+
+def test_workflow_without_gate_finishes_after_repeating_the_audit(tmp_path, monkeypatch):
+    stages = tuple(stage for stage in STAGES if stage.id != "risk_gate")
+    lab = FullLab(tmp_path, risk_policy=HIGH, stages=stages)
+    delivery = deliverable(lab, monkeypatch, {"app.py": "VALUE = 77\n"})
+    task = lab.start()  # High risk still waits for a person once it is published.
+    assert (task.status, task.error) == (TaskStatus.AWAITING_APPROVAL, None)
+    assert lab.calls.count("code_audit") == 2 and len(delivery.sent) == 1
+
+
 def test_task_audited_before_this_version_can_still_be_approved(tmp_path, monkeypatch):
     lab = Lab(tmp_path, risk_policy=HIGH)
     with_delivery(lab)
@@ -571,14 +731,13 @@ def test_change_to_a_protected_surface_needs_the_complete_audit_even_if_low_risk
     assert [scope["mode"] for scope in lab.scopes()] == ["full", "full"]
 
 
-def test_review_skipped_for_documents_does_not_forbid_the_merge(tmp_path, monkeypatch):
-    stages = tuple(
-        replace(stage, risk_tiered_review=True) if stage.id == "code_audit" else stage
-        for stage in STAGES
-    )
-    lab = Lab(tmp_path, stages=stages)
+@pytest.mark.parametrize("change", [{}, {"app.py": "VALUE = 9\n"}])
+def test_review_skipped_for_documents_only_allows_to_merge_documents(
+    tmp_path, monkeypatch, change
+):
+    lab = Lab(tmp_path, stages=TIERED)
     permissive(lab, monkeypatch)
-    delivery = deliverable(lab, monkeypatch)
+    delivery = deliverable(lab, monkeypatch, change)
     agent = lab.run
 
     def documents(req):
@@ -592,7 +751,7 @@ def test_review_skipped_for_documents_does_not_forbid_the_merge(tmp_path, monkey
 
     lab.run = documents
     assert lab.start().status == TaskStatus.COMPLETED
-    assert "code_audit" not in lab.calls and delivery.sent == [True]
+    assert "code_audit" not in lab.calls and delivery.sent == [not change]
 
 
 def test_only_an_approved_complete_and_current_audit_covers_a_delivery():

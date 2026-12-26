@@ -879,12 +879,34 @@ class SddPipelineOrchestrator:
         scope = (report or {}).get("scope")
         if not scope or tree is None:
             return None
+        task_base = re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", scope["base"])
         try:
             return self._worktree_manager.tree_delta(
-                worktree_path, scope["tree"], tree, upstream=upstream
+                worktree_path,
+                scope["tree"],
+                tree,
+                # A name such as HEAD may point somewhere else by now.
+                synced=(scope["base"], upstream) if upstream and task_base else None,
             )
         except WorktreeError:
             return None
+
+    def _passive_reason(
+        self, task: TaskRecord, config: FactoryConfig, worktree_path: Path, base_ref: str
+    ) -> str | None:
+        """Why this change needs no reviewer, or None when it does."""
+        base_ref = self._synced_bases.get(task.task_id, base_ref)
+        files, added, deleted = self._worktree_manager.inspect_diff(
+            worktree_path, base_ref=base_ref
+        )
+        plan = evaluate_rdd_review_plan(
+            changed_files=files,
+            added_lines=added,
+            deleted_lines=deleted,
+            policy=config.risk_policy,
+            tampering=self._inspect_tampering(worktree_path, base_ref),
+        )
+        return plan.reason if plan.skip_reviewer else None
 
     def _review_inputs(self, task: TaskRecord, config: FactoryConfig, base_ref: str) -> str:
         """Everything a review depends on besides the candidate itself and who reviews it."""
@@ -926,6 +948,10 @@ class SddPipelineOrchestrator:
             )
         except Exception:
             return True  # An unknown change is never a small one.
+        # Losing a delicate change that was audited is as delicate as making it.
+        audited = {r["stage_id"]: r for r in self._store.list_audit_reports(task.task_id)}
+        scopes = [report.get("scope") or {"files": ()} for report in audited.values()]
+        files = sorted({*files, *(name for scope in scopes for name in scope["files"])})
         evidence = self._load_task_evidence(self._store.get_task(task.task_id))
         level = evaluate_risk(
             changed_files=files,
@@ -976,7 +1002,12 @@ class SddPipelineOrchestrator:
         upstream = self._synced_bases.get(task.task_id)
         for stage in audits:
             last = next((s for s in reversed(steps) if s.stage_id == stage.id and s.role), None)
-            if merging and last is not None and last.status == "skipped_passive":
+            if (
+                merging
+                and last is not None
+                and last.status == "skipped_passive"
+                and self._passive_reason(task, config, worktree_path, base_ref)
+            ):
                 continue
             report = reports.get(stage.id)
             reason = uncovered(
@@ -3314,8 +3345,11 @@ class SddPipelineOrchestrator:
             ):
                 # Consolidating again would change the candidate that was just audited.
                 next_stage = next(
-                    s for s in stages[stages.index(current_stage) :]
-                    if s.enabled and s.kind == StageKind.GATE
+                    (
+                        s for s in stages[stages.index(current_stage) :]
+                        if s.enabled and s.kind == StageKind.GATE
+                    ),
+                    None,
                 )
             if (
                 is_decision_gate_stage(current_stage)
@@ -3713,8 +3747,11 @@ class SddPipelineOrchestrator:
                 policy=config.risk_policy,
                 tampering=tampering,
             )
-            if rdd_plan.skip_reviewer and not (
-                previous and (previous["open"] or previous["verdict"] != "APPROVED")
+            if (
+                rdd_plan.skip_reviewer
+                and not (previous and (previous["open"] or previous["verdict"] != "APPROVED"))
+                # Its delivery will require the audit. Skipping it here would leave no way out.
+                and not self._needs_full_audit(task, config, worktree_path, base_ref)
             ):
                 self._store.record_step_run(
                     task.task_id,
@@ -4009,11 +4046,13 @@ class SddPipelineOrchestrator:
                 result.output, snapshot, previous, acceptance=receipt, interrupted=interrupted
             )
             if review_plan is not None and tree is not None:
+                base = self._synced_bases.get(task.task_id, base_ref)
                 files, added, deleted = self._worktree_manager.inspect_diff(
-                    worktree_path, base_ref=base_ref
+                    worktree_path, base_ref=base
                 )
                 report["scope"] = review_scope(
-                    review_plan, tree=tree, inputs=inputs, auditor=auditor, files=files,
+                    review_plan, tree=tree, inputs=inputs, auditor=auditor,
+                    base=base, files=files,
                     total_lines=added + deleted,
                 )
         verdict = report["verdict"] if report else "APPROVED"

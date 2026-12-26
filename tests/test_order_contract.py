@@ -753,12 +753,13 @@ def test_what_others_merged_meanwhile_does_not_belong_to_the_task(tmp_path, monk
     assert calls[-1]["auto_merge"] is True
 
 
+@pytest.mark.parametrize("stages", [STAGES, UNAUDITED])
 @pytest.mark.parametrize("confirm", [True, False])
 @pytest.mark.parametrize("rule", ["outside-scope", "forbidden"])
 def test_leaving_the_limits_when_solving_a_conflict_waits_and_says_it(
-    tmp_path, monkeypatch, confirm, rule
+    tmp_path, monkeypatch, confirm, rule, stages
 ):
-    lab = Lab(tmp_path, stages=UNAUDITED)
+    lab = Lab(tmp_path, stages=stages)
     start = lab.start
     permissive(lab, monkeypatch)
     calls = with_delivery(lab)
@@ -767,7 +768,12 @@ def test_leaving_the_limits_when_solving_a_conflict_waits_and_says_it(
     assert start(brief=brief, confirm=confirm).status == TaskStatus.AWAITING_APPROVAL
     assert not any(call["auto_merge"] for call in calls)
     assert f"contract:{rule}:extra.py" in rules_of(lab)
-    assert "extra.py" in lab.events[-1].message
+    asked = [e for e in lab.events if e.event_type == "task_awaiting_approval"]
+    assert "extra.py" in asked[-1].message
+    if stages is UNAUDITED:
+        assert asked[-1] is lab.events[-1]
+    else:  # The conflict changed what was audited, so that is audited first.
+        assert lab.calls.count("code_audit") == 2
     done = lab.orch.approve_task(lab.task_id, config=lab.cfg, approved_by="web:operator")
     assert done.status == TaskStatus.COMPLETED
 
