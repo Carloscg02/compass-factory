@@ -43,6 +43,7 @@ class TaskStorePort(CallLedger, Protocol):
         origin_item: BacklogItemRecord | None = None,
         origin_session: DiscoverySessionRecord | None = None,
         allow_confirmed_reuse: bool = True,
+        contract_json: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         ...

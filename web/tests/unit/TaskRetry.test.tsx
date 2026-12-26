@@ -16,7 +16,7 @@ import { BacklogView } from "@/features/backlog/BacklogView";
 import { TaskDetailLayout } from "@/features/task/TaskDetailLayout";
 import { ThreadTab } from "@/features/task/ThreadTab";
 import metaFixture from "../fixtures/api/meta.json";
-import { makeDiagnostics } from "../fixtures/retryDiagnostics";
+import { makeDiagnostics, makePause } from "../fixtures/retryDiagnostics";
 import { server } from "./msw/server";
 
 const META = metaFixture as unknown as MetaResponse;
@@ -155,6 +155,60 @@ describe("Task retry & backlog decoupling UI", () => {
         requested_by: "kband",
       });
     });
+  });
+
+  it("explains a review pause, offers its five ways out and sends one numbered decision", async () => {
+    const pause = makePause();
+    let diag = makeDiagnostics({ pause });
+    const parkReasons: unknown[] = [];
+    const retries: RetryTaskBody[] = [];
+    const detail = () => ({
+      task: makeFailedTask({ error: "Revisión en pausa" }),
+      step_runs: [],
+      verification_evidence: null,
+      pending_decision: null,
+      artifacts: [],
+      retry_diagnostics: diag,
+    });
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () => HttpResponse.json(detail())),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(diag)),
+      http.post("/api/tasks/task-retry-ui-1/park", async ({ request }) => {
+        const body = (await request.json()) as { reason: string };
+        parkReasons.push(body.reason);
+        diag = makeDiagnostics({ pause, parked: true, parked_reason: body.reason });
+        return HttpResponse.json(detail());
+      }),
+      http.post("/api/tasks/task-retry-ui-1/retry", async ({ request }) => {
+        retries.push((await request.json()) as RetryTaskBody);
+        return HttpResponse.json({ detail: "La pausa 57 ya se resolvió." }, { status: 409 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderTaskThread();
+    const recovery = await screen.findByRole("region", { name: "Recuperación" });
+    expect(within(recovery).getByText("En pausa en code_audit")).toBeVisible();
+    expect(within(recovery).getByText(/Construcciones rechazadas: 2 \(límite 2\)/)).toBeVisible();
+    for (const option of pause.options) {
+      expect(within(recovery).getByText(option.description)).toBeVisible();
+    }
+    expect(screen.queryByRole("button", { name: /Aprobar/ })).not.toBeInTheDocument();
+
+    await user.click(within(recovery).getByRole("button", { name: "Dividir" }));
+    await waitFor(() => expect(parkReasons).toEqual(["Dividir el encargo en Discovery"]));
+    await waitFor(() =>
+      expect(within(recovery).queryByRole("button", { name: "Dividir" })).not.toBeInTheDocument(),
+    );
+
+    await user.click(within(recovery).getByRole("button", { name: "Continuar o cambiar modelo" }));
+    const dialog = screen.getByRole("dialog", { name: "Continuar tras la pausa" });
+    await user.selectOptions(within(dialog).getByLabelText("Correcciones permitidas"), "2");
+    await user.click(within(dialog).getByRole("button", { name: "Continuar con tope" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("ya se resolvió");
+    expect(retries).toHaveLength(1);
+    expect(retries[0]).toMatchObject({ pause_id: 57, max_corrections: 2, target_stage: "build" });
   });
 
   it("distinguishes QUEUED backlog item vs FAILED linked task and retries without duplicate task", async () => {

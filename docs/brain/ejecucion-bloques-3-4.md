@@ -4,9 +4,9 @@ El [backlog](backlog.md) define el alcance y las pruebas de cada ficha. Lee la c
 
 ## Por dónde empezar
 
-**No relanzar 3.2.** Se desplegó con la revisión `83d78d1`. Conservar el intento fallido como rescate asistido. 3.2a y 3.2d se verificaron en `d333df4`. 3.1 se verificó en `a51637d`. Antes de **3.2b**, comprobar la integración de [3.5b](../../specs/36-presupuesto-por-encargo/spec.md). Antes de usar el worker, comprobar los [topes del operador](../../specs/36-presupuesto-por-encargo/guia.md). La reparación del vínculo histórico requiere una decisión independiente.
+**No relanzar 3.2.** Se desplegó con la revisión `83d78d1`. Conservar el intento fallido como rescate asistido. 3.2a y 3.2d se verificaron en `d333df4`. 3.1 se verificó en `a51637d`. La base común incorpora [3.5b](../../specs/36-presupuesto-por-encargo/spec.md), 3.2b, 3.2c, 4.1 y 3.3. La siguiente ficha de fábrica es **3.3b**. Antes de usar el worker, comprobar los [topes del operador](../../specs/36-presupuesto-por-encargo/guia.md). La reparación del vínculo histórico requiere una decisión independiente.
 
-**Estabilización antes de usar la cola de la PWA.** Trabajar desde Codex o Antigravity con una sola ficha en curso. Usar registros saneados y proveedores simulados para ensayar gasto y decisiones. El primer piloto desde kband será una ficha acotada con tope explícito, tras verificar la parada, reanudación, trazabilidad y revisión final del tramo siguiente.
+**Estabilización antes de usar la cola de la PWA.** Trabajar desde Codex o Antigravity con una sola ficha en curso. Usar registros saneados y proveedores simulados para ensayar gasto y decisiones. El primer piloto desde kband será una ficha acotada con tope explícito, tras verificar en 3.3b la parada, reanudación, trazabilidad y auditoría profunda de la revisión final.
 
 | Orden sugerido si hay un solo ejecutor | Resultado que desbloquea el siguiente tramo |
 |---|---|
@@ -24,7 +24,7 @@ Para adelantar una ficha, comprobar su campo **Requiere**. Por ejemplo, 4.2 pued
 
 1. Verificar que el clon que lee el servidor contiene la revisión del backlog. El [despliegue](../../deploy/README.md) intenta refrescar SQLite tras actualizar el clon. Si falta una ficha, seleccionar el repositorio en **Backlog** y pulsar **Importar backlog.md**. La importación lee el servidor. Un cambio local sin integrar no llega por ese botón. Contrastar la ficha con cualquier brief editado en la PWA antes de refrescar.
 2. Abrir la **ficha hija** por número y confirmar su clave, requisitos y tarea o Discovery vinculados. Las fases ya están desglosadas. **Discutir y dividir en Discovery** sobre la fase puede crear más fichas.
-3. Si hay una decisión pendiente, usar **Discutir en Discovery** en la hija y confirmar desde la sesión una vez resuelta. Si el encargo ya está acordado, usar **Lanzar a fábrica**. Revisar la ficha guardada, ya que el lanzamiento directo toma su contenido y la fase, y puede diferir de una conversación abierta. Usar una sola vía.
+3. Si hay una decisión pendiente, usar **Discutir en Discovery** en la hija y confirmar desde la sesión una vez resuelta. Si el encargo ya está acordado, usar **Lanzar a fábrica**. Revisar el [contrato mostrado](../../specs/43-contrato-de-encargo/guia.md), las diferencias con la ficha, los criterios, las prohibiciones, las decisiones, el presupuesto y el destino. Usar **Confirmar y lanzar** para autorizar ese encargo o **Lanzar asistida** si falta información. Solo kband confirma contratos y ninguna de esas acciones aprueba una fusión de Factory o Harness.
 4. Elegir `sdd`, preset disponible y Auditor independiente. Activar la pausa tras spec solo si interesa revisar ese diseño antes de construir. Revisar **Depende de**. La PWA sugiere una hermana anterior y solo admite una tarea. Quitar una sugerencia ajena o cancelada. Comprobar todos los requisitos en la base antes de lanzar, incluidos los de otra fase.
 5. Revisar el hilo, pruebas, diff, PR y revisión exacta antes de autorizar la fusión. Comprobar en la base que el cambio entró y, cuando corresponda, qué revisión sirve el entorno. Repetir con la siguiente ficha. El [servicio actual](modules/backlog-management.md) puede mostrar `DONE` al recibir `COMPLETED` aunque falte la integración.
 
@@ -34,7 +34,7 @@ Para adelantar una ficha, comprobar su campo **Requiere**. Por ejemplo, 4.2 pued
 
 Usar este encargo cambiando el número o la clave. En un checkout limpio partir de la base integrada, siguiendo [AGENTS.md](../../AGENTS.md). Si hay trabajo activo en la PWA, continuar allí o acordar el relevo antes de abrir otra rama.
 
-> Ejecuta la ficha 3.2b (`hallazgos-auditoria-verificables`) de docs/brain/backlog.md. Lee el cerebro, la fase y docs/brain/ejecucion-bloques-3-4.md. Comprueba los requisitos contra la base y busca trabajo previo antes de gastar cuota. Aplica SDD, TDD y auditoría independiente. Resuelve lo verificable dentro del alcance y detente si necesitas una decisión nueva. Deja los resultados, riesgos y revisión candidata para mi aprobación. No fusiones ni despliegues.
+> Ejecuta la ficha 3.3b (`revision-incremental-y-auditoria-final`) de docs/brain/backlog.md. Lee el cerebro, la fase y docs/brain/ejecucion-bloques-3-4.md. Comprueba los requisitos contra la base y busca trabajo previo antes de gastar cuota. Aplica SDD, TDD y auditoría independiente. Resuelve lo verificable dentro del alcance y detente si necesitas una decisión nueva. Deja los resultados, riesgos y revisión candidata para mi aprobación. No fusiones ni despliegues.
 
 Registrar el relevo en el handoff con clave, base, rama o tarea, último check observado y siguiente acción. Si el agente local carece de acceso al servidor, indicar que el estado remoto está sin comprobar. Una ejecución local no crea por sí misma una tarea en SQLite. Tras integrar la rama, contrastar el refresco por clave y evitar relanzar lo entregado.
 

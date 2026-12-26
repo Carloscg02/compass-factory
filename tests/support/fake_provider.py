@@ -16,7 +16,7 @@ HOME, args = Path.home(), sys.argv[1:]
 ACCOUNT = {
     "claude": ".claude/.credentials.json",
     "codex": ".codex/auth.json",
-    "agy": ".gemini/antigravity-cli/antigravity-oauth-token",
+    "agy": ".gemini/antigravity-cli/antigravity-oauth-token-unified",
 }[NAME]
 LINK = {
     "claude": "https://claude.ai/oauth/authorize?a=1&b=2",
@@ -55,6 +55,8 @@ def connect():
             sys.exit(f"wrong code {code}")
     (HOME / ACCOUNT).parent.mkdir(parents=True, exist_ok=True)
     (HOME / ACCOUNT).write_text("SECRETO-2")
+    if NAME == "agy":  # Empty, as the real one leaves it.
+        (HOME / f"{ACCOUNT}-session").touch()
     say("SECRETO-3")
 
 

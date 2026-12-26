@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from order_contract_support import confirmed
 from rich.text import Text
 from typer.testing import CliRunner
 
@@ -2059,7 +2060,7 @@ def test_ca1_ca4_diff_inspection_failure_blocks_auto_merge(
         workflow_loader=FileWorkflowLoader(),
         pr_delivery=pr,
     )
-    task = orch.enqueue_task(repo, "Low risk retry", cfg)
+    task = orch.enqueue_task(repo, "Low risk retry", cfg, **confirmed("Low risk retry", cfg))
     failed = orch.run_task(task.task_id, repo, cfg, auto_commit=True)
     assert failed.status is TaskStatus.FAILED
     assert pr.calls[-1]["auto_merge"] is True

@@ -391,6 +391,7 @@ test.describe("Backlog space & Discovery integration", () => {
       // 4. Launch to factory with workflow & preset
       await page.getByRole("button", { name: "Lanzar a fábrica" }).click();
       const launchDialog = page.getByRole("dialog");
+      await launchDialog.getByRole("button", { name: "Opciones de ejecución" }).click();
       await launchDialog.getByLabel("Workflow").selectOption("odd");
       await launchDialog.getByLabel("Preset de modelo").selectOption("balanced");
       await launchDialog.getByLabel("Runner (builder)").selectOption("codex");

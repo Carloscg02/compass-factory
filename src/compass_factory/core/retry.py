@@ -23,6 +23,11 @@ from compass_factory.core.models import (
     WorktreeIntegrityStatus,
 )
 from compass_factory.core.quota import is_hard_quota_exhausted
+from compass_factory.core.review_breaker import (
+    is_review_stage,
+    rejects_candidate,
+    resumable_stages,
+)
 from compass_factory.core.verification import (
     deserialize_verification_evidence,
     format_evidence_compact_summary,
@@ -45,6 +50,8 @@ _NON_EXEC_RUNNERS: frozenset[str] = frozenset(
         "dependency_gate",
         "worker_recovery",
         "budget_breaker",
+        "review_breaker",
+        "order_contract",
     }
 )
 
@@ -163,6 +170,7 @@ def propose_retry_targets(
     task: TaskRecord,
     cause: FailureCause,
     stages: Sequence[PipelineStageConfig],
+    repeat_review: bool = False,
 ) -> tuple[str | None, str, tuple[RetryStageOption, ...]]:
     """Propose the recommended target stage and valid alternatives based on failure cause."""
     enabled_stages = tuple(stage for stage in stages if stage.enabled)
@@ -240,7 +248,7 @@ def propose_retry_targets(
             else planner_stage
         ) or planner_stage
         target_audit = current_stage or audit_stage
-        if (task.error or "").startswith("Auditoría inconclusa:"):
+        if repeat_review or (task.error or "").startswith("Auditoría inconclusa:"):
             target_builder = None
 
         if target_builder is not None:
@@ -289,7 +297,7 @@ def propose_retry_targets(
             if current_stage and current_stage.on_failure_goto
             else builder_stage
         ) or builder_stage
-        if target_builder is not None:
+        if target_builder is not None and not repeat_review:
             recommended_stage = target_builder.id
             recommended_reason = (
                 "Falló la verificación determinista; "
@@ -424,6 +432,8 @@ def serialize_retry_state(
     overrides: Mapping[str, RoleRoutingConfig] | None = None,
     existing_json: str | None = None,
     requested_at: str | None = None,
+    pause_id: int | None = None,
+    review_limit: int | None = None,
 ) -> str:
     """Serialize cumulative retry metadata and history for TaskRecord.retry_state_json."""
     prior = deserialize_retry_state(existing_json) or {}
@@ -445,6 +455,9 @@ def serialize_retry_state(
             role: {"runner": cfg.runner, "model": cfg.model}
             for role, cfg in sorted(overrides.items())
         }
+    if pause_id is not None:
+        entry["pause_id"] = pause_id
+    review_limit = review_limit or prior.get("review_limit")
     history.append(entry)
     payload: dict[str, Any] = {
         "requested_by": entry["requested_by"],
@@ -457,6 +470,8 @@ def serialize_retry_state(
     }
     if overrides:
         payload["overrides"] = entry["overrides"]
+    if review_limit:
+        payload["review_limit"] = review_limit
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
@@ -503,6 +518,8 @@ def build_retry_diagnostics(
     delivery_effects: DeliveryEffectsSummary,
     dependency_met: bool,
     dependency_error: str | None = None,
+    pause: dict[str, object] | None = None,
+    order_change: str | None = None,
 ) -> TaskRetryDiagnostics:
     """Assemble deterministic TaskRetryDiagnostics from store, config, and Git inspection."""
     cause = classify_failure_cause(task, step_runs, stages)
@@ -540,11 +557,30 @@ def build_retry_diagnostics(
         pr_url=task.pr_url or delivery_effects.pr_url,
     )
 
+    failed_stage = next((s for s in stages if s.id == task.current_stage), None)
+    last_review = next(
+        (s for s in reversed(step_runs) if s.runner not in _NON_EXEC_RUNNERS), None
+    )
+    repeat_review = (
+        pause is None
+        and is_review_stage(failed_stage)
+        and last_review is not None
+        and last_review.stage_id == task.current_stage
+        and last_review.status == "failure"
+        and not rejects_candidate(last_review, failed_stage)
+    )
     rec_stage, rec_reason, options = propose_retry_targets(
         task=task,
         cause=cause,
         stages=stages,
+        repeat_review=repeat_review,
     )
+    if pause is not None:
+        reachable = resumable_stages(stages, str(pause["stage"]))
+        options = tuple(option for option in options if option.stage_id in reachable)
+        if rec_stage not in reachable:
+            rec_stage = options[0].stage_id if options else None
+            rec_reason = "La etapa que rechazó el trabajo ya no está en el workflow."
 
     blocking_integrity = (
         not integrity.worktree_exists
@@ -592,4 +628,6 @@ def build_retry_diagnostics(
         parked_reason=task.parked_reason,
         current_role_overrides=deserialize_role_overrides(task.role_overrides_json),
         retry_history=retry_history,
+        pause=pause,
+        order_change=order_change,
     )

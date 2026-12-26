@@ -235,6 +235,10 @@ def test_reaudit_convergence_context_and_retry_note_injected_for_auditor(tmp_pat
     task = orch.enqueue_task(repo, "Convergence + retry note test", cfg)
     failed = orch.run_task(task.task_id, repo, cfg)
     assert failed.status == TaskStatus.FAILED
+    assert len(audit_prompts) == 2
+    pause = orch.diagnose_retry(task.task_id, config=cfg).pause
+    orch.retry_task(task.task_id, pause_id=pause["id"], config=cfg)
+    assert orch.run_task(task.task_id, repo, cfg).status == TaskStatus.FAILED
     assert len(audit_prompts) == 3
 
     _assert_same_audit_scope(audit_prompts)
@@ -248,6 +252,7 @@ def test_reaudit_convergence_context_and_retry_note_injected_for_auditor(tmp_pat
         note="Añadir también mensaje humano en pantalla FAILED.",
         requested_by="kband",
         config=cfg,
+        pause_id=orch.diagnose_retry(task.task_id, config=cfg).pause["id"],
     )
     assert retried.status == TaskStatus.QUEUED
     completed = orch.run_task(task.task_id, repo, cfg)

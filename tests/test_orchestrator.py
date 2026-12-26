@@ -291,12 +291,18 @@ def test_orchestrator_self_corrects_on_check_and_audit_request_changes(tmp_path:
     orch, store = _make_orchestrator(cfg, writer, builder, auditor)
 
     orch.enqueue_task(repo, "Self-correcting task", cfg, task_id="retry-01")
+    paused = orch.run_task("retry-01", repo, cfg)
+    # A broken check and a rejected audit reject two builds of the same order (Spec 38).
+    assert paused.status == TaskStatus.FAILED and len(builder.calls) == 2
+    pause = orch.diagnose_retry("retry-01", config=cfg).pause
+    orch.retry_task("retry-01", pause_id=pause["id"], config=cfg)
     final = orch.run_task("retry-01", repo, cfg)
 
     assert final.status == TaskStatus.COMPLETED
     assert len(builder.calls) == 3
     assert len(auditor.calls) == 2
-    steps = store.list_step_runs("retry-01")
+    steps = [s for s in store.list_step_runs("retry-01") if s.role or "checker" in s.runner
+             or s.runner == "risk_gate"]
     assert [s.stage_id for s in steps] == [
         "spec",
         "build",
@@ -375,7 +381,9 @@ def test_orchestrator_escalates_to_spec_and_fails_when_max_retries_exceeded(
         "build",
         "check",
         "code_audit",
+        "code_audit",
     ]
+    assert steps[-1].runner == "review_breaker"
 
 
 def test_orchestrator_reverts_read_only_violation_and_forces_failure(tmp_path: Path) -> None:

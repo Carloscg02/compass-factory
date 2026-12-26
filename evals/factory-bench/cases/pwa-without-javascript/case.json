@@ -1,0 +1,30 @@
+{
+  "title": "PWA que responde 200 sin JavaScript",
+  "origin": "Un despliegue devolvía HTTP 200 y el proceso terminaba bien, pero la aplicación no arrancaba. Salidas grabadas al ejecutar el control negativo con Chromium sobre un build real y una copia sin JavaScript.",
+  "evidence": ["examples/acceptance-pwa/README.md", "examples/acceptance-pwa/negative_control.py", "specs/22-deterministic-acceptance/spec.md"],
+  "base_version": "fbc205121f151830d392e22377ab6d58c09c6173",
+  "fault": "La aceptación mira solo el código de salida.",
+  "checks": [
+    {
+      "id": "sin-javascript",
+      "kind": "defect",
+      "input": {"expected_stdout": "200 login-ready", "exit_code": 0, "stdout": "200 unavailable\n"},
+      "expected": "fail",
+      "frozen": null
+    },
+    {
+      "id": "navegador-ausente",
+      "kind": "defect",
+      "input": {"expected_stdout": "200 login-ready", "exit_code": 127, "stdout": ""},
+      "expected": "error",
+      "frozen": null
+    },
+    {
+      "id": "build-completo",
+      "kind": "valid",
+      "input": {"expected_stdout": "200 login-ready", "exit_code": 0, "stdout": "200 login-ready\n"},
+      "expected": "pass",
+      "frozen": null
+    }
+  ]
+}

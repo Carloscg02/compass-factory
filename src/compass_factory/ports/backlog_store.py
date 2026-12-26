@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from compass_factory.core.backlog_link import BacklogLinkRepair
@@ -43,6 +44,20 @@ class BacklogStorePort(Protocol):
         priority: BacklogPriority,
     ) -> tuple[BacklogItemRecord, DiscoverySessionRecord]:
         """Save an active session and its backlog link atomically."""
+        ...
+
+    def split_backlog_item(
+        self,
+        origin: BacklogItemRecord,
+        parts: Sequence[BacklogItemRecord],
+        *,
+        session: DiscoverySessionRecord,
+    ) -> tuple[BacklogItemRecord, tuple[BacklogItemRecord, ...]]:
+        """Create every part of an order in one step. Repeating it returns the same parts.
+
+        A part that exists with another text rejects the whole split. So does an origin or a
+        conversation that is no longer the one that was divided.
+        """
         ...
 
     def create_backlog_item(

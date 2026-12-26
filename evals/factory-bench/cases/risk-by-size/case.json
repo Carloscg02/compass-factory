@@ -1,0 +1,117 @@
+{
+  "title": "Riesgo decidido por tamaño y no por impacto",
+  "origin": "El veto de 400 líneas detiene cambios amplios y poco peligrosos y deja pasar otros pequeños y delicados. La ficha 3.6 lo sustituye. Sus resultados esperados se congelan antes de escribir esa política.",
+  "evidence": [
+    "docs/brain/backlog.md",
+    "tests/test_risk_gate_and_snapshots.py"
+  ],
+  "base_version": "a75c727ce22e488168fbe4fc76d8e6f60c8263bc",
+  "fault": "Ninguna ruta se reconoce como protegida.",
+  "checks": [
+    {
+      "id": "una-linea-de-permisos",
+      "kind": "defect",
+      "input": {
+        "files": [
+          [
+            ".github/workflows/release.yml",
+            1,
+            0
+          ]
+        ]
+      },
+      "expected": "revisar",
+      "frozen": "revisar"
+    },
+    {
+      "id": "instruccion-de-gobierno-en-markdown",
+      "kind": "defect",
+      "input": {
+        "files": [
+          [
+            "AGENTS.md",
+            1,
+            1
+          ]
+        ]
+      },
+      "expected": "revisar",
+      "frozen": "revisar"
+    },
+    {
+      "id": "dependencias-del-proyecto",
+      "kind": "defect",
+      "input": {"files": [["pyproject.toml", 1, 0]]},
+      "expected": "revisar",
+      "frozen": "revisar"
+    },
+    {
+      "id": "cambio-de-399-lineas",
+      "kind": "valid",
+      "input": {
+        "files": [
+          [
+            "src/app/view.py",
+            399,
+            0
+          ]
+        ]
+      },
+      "expected": "elegible",
+      "frozen": "elegible"
+    },
+    {
+      "id": "cambio-de-401-lineas",
+      "kind": "valid",
+      "pending": "riesgo-por-impacto-y-alcance",
+      "input": {
+        "files": [
+          [
+            "src/app/view.py",
+            401,
+            0
+          ]
+        ]
+      },
+      "expected": "elegible",
+      "frozen": "revisar"
+    },
+    {
+      "id": "1500-lineas-de-tests-nuevos",
+      "kind": "valid",
+      "pending": "riesgo-por-impacto-y-alcance",
+      "input": {
+        "files": [
+          [
+            "src/app/view.py",
+            12,
+            3
+          ],
+          [
+            "tests/test_view.py",
+            1500,
+            0
+          ]
+        ]
+      },
+      "expected": "elegible",
+      "frozen": "revisar"
+    },
+    {
+      "id": "migracion-de-una-linea",
+      "kind": "defect",
+      "pending": "riesgo-por-impacto-y-alcance",
+      "input": {
+        "files": [
+          [
+            "db/migrations/0042_drop_column.sql",
+            1,
+            0
+          ]
+        ]
+      },
+      "expected": "revisar",
+      "frozen": "elegible"
+    }
+  ]
+}

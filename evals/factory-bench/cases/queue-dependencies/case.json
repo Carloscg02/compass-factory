@@ -1,0 +1,30 @@
+{
+  "title": "La cola respeta dependencias al reabrirse",
+  "origin": "Primer escenario de aceptación de la propia fábrica. Una tarea dependiente no puede empezar antes que la que la bloquea ni frenar a las independientes.",
+  "evidence": ["examples/factory-shadow/README.md", "tests/test_factory_shadow.py"],
+  "base_version": "a75c727ce22e488168fbe4fc76d8e6f60c8263bc",
+  "fault": "La consulta que entrega tareas deja de filtrar por dependencia.",
+  "checks": [
+    {
+      "id": "dependiente-bloqueada",
+      "kind": "defect",
+      "input": {"tasks": [["parent", null], ["child", "parent"], ["independent", null]], "claims": 3, "complete": "parent"},
+      "expected": "parent independent idle child",
+      "frozen": "parent independent idle child"
+    },
+    {
+      "id": "dependiente-en-espera-por-cuota",
+      "kind": "defect",
+      "input": {"tasks": [["parent", null], ["child", "parent"]], "paused": "child", "claims": 2, "complete": "parent"},
+      "expected": "parent idle child",
+      "frozen": "parent idle child"
+    },
+    {
+      "id": "independientes-en-orden",
+      "kind": "valid",
+      "input": {"tasks": [["one", null], ["two", null]], "claims": 2, "complete": "one"},
+      "expected": "one two idle",
+      "frozen": "one two idle"
+    }
+  ]
+}

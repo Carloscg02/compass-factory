@@ -286,10 +286,11 @@ def inspect_worktree_diff(
     untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
     for rel_path in untracked:
         target = resolved_wt / rel_path
-        if not target.is_file():
+        if not (target.is_file() or target.is_symlink()):
             continue
         changed.add(rel_path)
-        data = target.read_bytes()
+        # Git stores where a link points, not the content behind it.
+        data = os.readlink(target).encode() if target.is_symlink() else target.read_bytes()
         if b"\x00" not in data and data:
             added_lines += len(data.splitlines())
 
@@ -385,9 +386,9 @@ def inspect_worktree_diff_details(
     untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
     for rel_path in untracked:
         target = resolved_wt / rel_path
-        if not target.is_file():
+        if not (target.is_file() or target.is_symlink()):
             continue
-        data = target.read_bytes()
+        data = os.readlink(target).encode() if target.is_symlink() else target.read_bytes()
         if b"\x00" in data:
             add_count = 0
             added_content = ()
@@ -910,6 +911,18 @@ class GitWorktreeManager:
             entries.append((name, digest, link))
         return digest_entries(entries)
 
+    def committed_content(self, worktree_path: Path, paths: Sequence[str]) -> dict[str, str]:
+        found = dict.fromkeys(paths, "")
+        names = [*found]
+        for start in range(0, len(names), 500):  # A command line has a maximum length.
+            some = names[start : start + 500]
+            for entry in _list_git_paths(
+                worktree_path, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", *some]
+            ):
+                identity, _, path = entry.partition("\t")
+                found[path] = identity
+        return found
+
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:
         """Capture tracked and untracked file contents prior to a read-only stage."""
         return capture_worktree_snapshot(worktree_path=worktree_path)
@@ -1016,9 +1029,13 @@ class GitWorktreeManager:
             )
 
         target_ref = f"{clean_remote}/{detected_branch}"
+        # Read before any agent touches the merge: it is the base of what the task itself changes.
+        target_sha = _resolve_commit_sha(resolved_wt, target_ref)
         ancestor_proc = _run_git(resolved_wt, ["merge-base", "--is-ancestor", target_ref, "HEAD"])
         if ancestor_proc.returncode == 0:
-            return MergeSyncResult(status=MergeSyncStatus.UP_TO_DATE, target_ref=target_ref)
+            return MergeSyncResult(
+                status=MergeSyncStatus.UP_TO_DATE, target_ref=target_ref, target_sha=target_sha
+            )
 
         merge_proc = _run_git(
             resolved_wt,
@@ -1030,6 +1047,7 @@ class GitWorktreeManager:
             return MergeSyncResult(
                 status=MergeSyncStatus.MERGED,
                 target_ref=target_ref,
+                target_sha=target_sha,
                 commit_sha=sha,
             )
 
@@ -1042,6 +1060,7 @@ class GitWorktreeManager:
             return MergeSyncResult(
                 status=MergeSyncStatus.CONFLICT,
                 target_ref=target_ref,
+                target_sha=target_sha,
                 conflicted_files=conflicted,
                 detail=detail,
             )

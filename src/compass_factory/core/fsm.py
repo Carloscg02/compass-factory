@@ -56,6 +56,7 @@ VALID_STATUS_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     ),
     TaskStatus.AWAITING_APPROVAL: frozenset(
         {
+            TaskStatus.AWAITING_APPROVAL,  # The candidate changed: review it again.
             TaskStatus.QUEUED,
             TaskStatus.RUNNING,
             TaskStatus.COMPLETED,

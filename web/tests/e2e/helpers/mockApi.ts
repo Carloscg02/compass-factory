@@ -37,6 +37,7 @@ function loadFixture<T>(filename: string): T {
 
 const DEFAULT_FIXTURES = {
   me: () => loadFixture<Record<string, unknown>>("me.json"),
+  contract: () => loadFixture<Record<string, unknown>>("contract-preview.json"),
   meta: () => loadFixture<Record<string, unknown>>("meta.json"),
   metrics: () => loadFixture<Record<string, unknown>>("metrics.json"),
   tasks: () => loadFixture<{ tasks: Array<Record<string, unknown>> }>("tasks.json"),
@@ -73,6 +74,9 @@ function defaultResponse(method: string, pathname: string, search: string): Mock
   }
   if (method === "GET" && pathname === "/api/chat/status") {
     return { status: 200, body: { enabled: false } };
+  }
+  if (method === "POST" && pathname === "/api/contracts/preview") {
+    return { status: 200, body: DEFAULT_FIXTURES.contract() };
   }
   if (method === "GET" && pathname === "/api/meta") {
     return { status: 200, body: DEFAULT_FIXTURES.meta() };

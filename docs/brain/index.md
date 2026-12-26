@@ -115,6 +115,10 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 
 - [x] **37 · [Hallazgos de auditoría verificables](../../specs/37-hallazgos-auditoria-verificables/spec.md)** · Ficha 3.2b. [Informes por revisión](modules/audit-findings.md) y [guía del operador](../../specs/37-hallazgos-auditoria-verificables/guia.md).
 
+- [x] **38 · [Freno de los bucles de revisión](../../specs/38-freno-bucles-revision/spec.md)** · Ficha 3.2c. [Reglas de la pausa](modules/review-breaker.md) y [guía del operador](../../specs/38-freno-bucles-revision/guia.md).
+- [x] **39 · [Banco de la fábrica](../../specs/39-factory-bench-casos-reales/spec.md)** · Ficha 4.1. [`factory bench`](modules/factory-bench.md) compara las reglas actuales con las antiguas sobre incidentes propios, sin inferencia.
+- [x] **43 · [Contrato del encargo](../../specs/43-contrato-de-encargo/spec.md)** · Ficha 3.3. [Confirmación en kband, presupuesto y alcance](modules/order-contract.md). [Guía del operador](../../specs/43-contrato-de-encargo/guia.md).
+
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 
 ---

@@ -19,10 +19,11 @@ _SMALL = 256 * 1024
 
 
 def has(home: Path, place: str) -> bool:
-    """Whether there is a file there, without any link on the way."""
+    """Whether there is a file with something there, without any link on the way."""
     try:
         with _parent(home, place) as (folder, name):
-            return stat.S_ISREG(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode)
+            found = os.stat(name, dir_fd=folder, follow_symlinks=False)
+            return stat.S_ISREG(found.st_mode) and found.st_size > 0
     except OSError:
         return False
 

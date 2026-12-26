@@ -760,12 +760,14 @@ class TelegramBotService:
         tokens = arg.strip().split()
         if not tokens:
             raise ValueError(
-                "Usage: /retry <task_id> [--stage <stage_id>] [--model <role=runner:model>] [note]"
+                "Usage: /retry <task_id> [--stage <stage_id>] [--model <role=runner:model>] "
+                "[--pause <number>] [--max-corrections <number>] [note]"
             )
         task_id = tokens[0]
         target_stage: str | None = None
         role_overrides: dict[str, RoleRoutingConfig] = {}
         note_parts: list[str] = []
+        numbers: dict[str, int] = {}
         idx = 1
         while idx < len(tokens):
             tok = tokens[idx]
@@ -776,6 +778,12 @@ class TelegramBotService:
             if tok.startswith("--stage="):
                 target_stage = tok.split("=", 1)[1].strip()
                 idx += 1
+                continue
+            if tok in {"--pause", "--max-corrections"} and idx + 1 < len(tokens):
+                if not tokens[idx + 1].isdecimal():
+                    raise ValueError(f"{tok} necesita un número.")
+                numbers[tok] = int(tokens[idx + 1])
+                idx += 2
                 continue
             if tok == "--model" and idx + 1 < len(tokens):
                 role_name, routing = parse_role_override_spec(tokens[idx + 1])
@@ -797,6 +805,8 @@ class TelegramBotService:
             requested_by=f"telegram:{chat_id}",
             role_overrides=role_overrides or None,
             config=cfg,
+            pause_id=numbers.get("--pause"),
+            max_corrections=numbers.get("--max-corrections"),
         )
         return (
             f"🔄 Task {updated.task_id} -> {updated.status.value} "
@@ -953,13 +963,15 @@ class TelegramBotService:
             subparts = item_id.split(":", 1)
             if len(subparts) != 2 or not subparts[0].strip() or not subparts[1].strip():
                 raise ValueError(f"Invalid retry_stage callback payload '{raw_data}'.")
-            stage_id, target_task_id = subparts[0].strip(), subparts[1].strip()
+            stage_id = subparts[0].strip()
+            target_task_id, _, pause = subparts[1].strip().partition(":")
             cfg = self._resolve_task_config(target_task_id)
             updated = self._orchestrator.retry_task(
                 target_task_id,
                 target_stage=stage_id,
                 requested_by=f"telegram:{update.chat_id}",
                 config=cfg,
+                pause_id=int(pause) if pause.isdecimal() else None,
             )
             self._safe_answer_callback(callback_id, f"Retrying {target_task_id} ({stage_id})")
             self._client.send_message(
@@ -983,12 +995,26 @@ class TelegramBotService:
                 ),
                 f"Recomendada: {diag.recommended_stage or '-'}",
             ]
+            suffix = ""
+            if diag.pause:
+                suffix = f":{diag.pause['id']}"
+                lines.append(
+                    f"Pausa {diag.pause['id']}: cada botón permite una sola corrección. "
+                    f"Más correcciones: /retry {diag.task_id} --pause {diag.pause['id']} "
+                    "--max-corrections 2"
+                )
+                lines.extend(f"· {o['label']}: {o['description']}" for o in diag.pause["options"])
+            if diag.order_change:
+                lines.append(
+                    "La ficha cambió después de encolar. El reintento usa el texto congelado:\n"
+                    + diag.order_change[:800]
+                )
             if diag.integrity.issues:
                 lines.append(f"⚠️ Integridad: {'; '.join(diag.integrity.issues)}")
             stage_buttons = tuple(
                 TelegramInlineButton(
                     text=("⭐ " if opt.recommended else "") + opt.stage_id,
-                    callback_data=f"retry_stage:{opt.stage_id}:{diag.task_id}",
+                    callback_data=f"retry_stage:{opt.stage_id}:{diag.task_id}{suffix}",
                 )
                 for opt in diag.target_options[:4]
             )
@@ -1037,7 +1063,7 @@ class TelegramBotService:
         if action in {"approve", "approve_merge", "approve_only"}:
             expected_revision: str | None = None
             target_task_id = task_id
-            if action == "approve_merge" and ":" in task_id:
+            if ":" in task_id:
                 sub = task_id.split(":", 1)
                 target_task_id = sub[0].strip()
                 expected_revision = sub[1].strip() or None

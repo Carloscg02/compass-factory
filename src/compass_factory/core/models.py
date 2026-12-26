@@ -449,6 +449,7 @@ class MergeSyncResult:
     status: MergeSyncStatus
     target_ref: str
     commit_sha: str | None = None
+    target_sha: str | None = None
     conflicted_files: tuple[str, ...] = ()
     detail: str = ""
 
@@ -915,6 +916,7 @@ class TaskRecord:
     parked_at: str | None = None
     parked_reason: str | None = None
     retry_state_json: str | None = None
+    contract_json: str | None = None
 
 
 class FailureCause(StrEnum):
@@ -1016,6 +1018,8 @@ class TaskRetryDiagnostics:
     parked_reason: str | None = None
     current_role_overrides: dict[str, RoleRoutingConfig] = field(default_factory=dict)
     retry_history: tuple[dict[str, object], ...] = ()
+    pause: dict[str, object] | None = None
+    order_change: str | None = None
 
 
 class _UnsetType:
@@ -1064,6 +1068,9 @@ class BacklogSplitProposal:
     summary: str = ""
     details_md: str = ""
     priority: BacklogPriority = BacklogPriority.P2
+    # Ids of the criteria that this part keeps and, optionally, a narrower scope.
+    criteria: tuple[str, ...] = ()
+    allowed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1089,6 +1096,8 @@ class BacklogItemRecord:
     import_base_title: str | None = None
     import_base_details_md: str | None = None
     import_base_priority: BacklogPriority | None = None
+    # First order that this item is a part of. Set only when splitting.
+    origin_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1404,6 +1413,7 @@ class VerificationEvidence:
     criteria: CriteriaContract | None = None
     base_red: BaseRedReceipt | None = None
     merge_governance: MergeGovernanceReceipt | None = None
+    contract_revision: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1473,6 +1483,7 @@ class NotificationEvent:
     created_at: str
     pr_url: str | None = None
     decision_options: tuple[str, ...] = ()
+    needs_answer: bool = False
     evidence: VerificationEvidence | None = None
     candidate_head_sha: str | None = None
     merge_governance_required: bool = False

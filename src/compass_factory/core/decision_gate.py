@@ -8,7 +8,7 @@ import re
 from compass_factory.core.models import HumanDecisionPrompt, SpecDecisionOutcome
 
 _SPEC_DECISION_RE = re.compile(
-    r"SPEC_DECISION\s*:\s*(NEEDS_HUMAN_DECISION|PROCEED)",
+    r"SPEC_DECISION[*`\s]*:[*`\s]*(NEEDS_HUMAN_DECISION|PROCEED)[*`]*",
     re.IGNORECASE,
 )
 _ADR_LINE_RE = re.compile(r"^\s*(?:Affected\s+)?ADRs?\s*:\s*(.+)$", re.IGNORECASE)
@@ -25,6 +25,10 @@ _SUMMARY_PREFIX_RE = re.compile(r"^\s*(?:Summary|Resumen)\s*:\s*", re.IGNORECASE
 
 _START_DELIM = "---HUMAN_DECISION---"
 _END_DELIM = "---END_HUMAN_DECISION---"
+_UNEXPLAINED = (
+    "El plan necesita una decisión tuya, pero no la explicó en el formato esperado. "
+    "Revisa la especificación y responde qué quieres hacer."
+)
 _IGNORED_ADR_VALUES = frozenset({"none", "ninguno", "ninguna", "-", "n/a", "na"})
 _IGNORED_ADR_PREFIXES = ("none", "ninguno", "ninguna", "n/a", "no adr")
 _MD_FILE_LINK_RE = re.compile(r"\[([^\]]+)\]\(file://[^)]+\)")
@@ -82,7 +86,7 @@ def _parse_adrs(raw_value: str) -> tuple[str, ...]:
 
 
 def parse_spec_decision(output: str) -> tuple[SpecDecisionOutcome, HumanDecisionPrompt | None]:
-    """Parse spec output into a SpecDecisionOutcome, defaulting safely to PROCEED."""
+    """Parse spec output. Without a marker it proceeds. An explicit request always asks."""
     matches = list(_SPEC_DECISION_RE.finditer(output))
     if not matches:
         return SpecDecisionOutcome.PROCEED, None
@@ -92,9 +96,6 @@ def parse_spec_decision(output: str) -> tuple[SpecDecisionOutcome, HumanDecision
         return SpecDecisionOutcome.PROCEED, None
 
     raw_block = _extract_block(output, last_match.end())
-    if not raw_block:
-        return SpecDecisionOutcome.PROCEED, None
-
     affected_adrs: list[str] = []
     options: list[str] = []
     summary_lines: list[str] = []
@@ -133,7 +134,10 @@ def parse_spec_decision(output: str) -> tuple[SpecDecisionOutcome, HumanDecision
 
     summary = sanitize_mobile_links("\n".join(summary_lines).strip())
     if not summary:
-        return SpecDecisionOutcome.PROCEED, None
+        # The agent said it cannot decide. Losing that would build on a guess.
+        before = output[: last_match.start()].replace(_START_DELIM, "").strip("*` \n")
+        context = before.rsplit("\n\n", 1)[-1].strip()[-400:]
+        summary = sanitize_mobile_links("\n\n".join(filter(None, (_UNEXPLAINED, context))))
 
     return (
         SpecDecisionOutcome.NEEDS_HUMAN_DECISION,

@@ -401,10 +401,19 @@ def test_disconnecting_never_leaves_the_account(web):
     home = web.homes["agy"]
     token = home / ".gemini/antigravity-cli/antigravity-oauth-token"
     token.parent.mkdir(parents=True)
-    token.write_text("x")
+    # Its name depends on the version of the program, and the mark alone is no account.
+    mine = [token.with_name(token.name + end) for end in ("", "-unified", "-unified-session")]
+    mine[2].touch()
+    assert "agy" not in ready(web)
+    for each in mine[:2]:
+        each.write_text("x")
+        assert "agy" in ready(web)
+        each.unlink()
+    for each in mine:
+        each.write_text("x")
     (home / "terco").touch()
     web.delete("/api/accounts/agy").raise_for_status()
-    assert not token.exists()
+    assert not any(each.exists() for each in mine)
 
     # Whatever is in the way, the rest goes too.
     web.homes["claude"].mkdir()
@@ -633,10 +642,14 @@ def test_only_a_copy_can_be_written_and_the_rest_stays_closed(tmp_path, name):
     agent = mine.agent.agent(mine.folder, mine.home)
     own = tmp_path / "suya"
     own.mkdir()
-    place = mine.agent.accounts[0]
+    # Where the program of today has it. The mark of Antigravity goes too, and it is empty.
+    place = mine.agent.accounts[1 if name == "agy" else 0]
     mine.home.mkdir(exist_ok=True)
     chat_home.write(mine.home, place, "la cuenta")
+    if name == "agy":
+        chat_home.write(mine.home, f"{place}-session", "")
     agent.share(own)
+    assert name != "agy" or (own / f"{place}-session").read_text() == ""
     reads, works = " ".join(agent.launch(copy).argv), " ".join(agent.works(copy, own).argv)
     assert (own / place).read_text() == "la cuenta"
     if name == "claude":  # Its program goes inside of what is given to the translator.

@@ -24,7 +24,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StrictInt, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from compass_factory.adapters.chat_cards import build_cards_router
@@ -39,6 +39,16 @@ from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.backlog_link import content_rev
 from compass_factory.core.call_budget import BudgetStop, balance
+from compass_factory.core.contract import (
+    Agreement,
+    dump_terms,
+    find_gaps,
+    load_contract,
+    parse_terms,
+    within_agreement,
+    without_block,
+)
+from compass_factory.core.criteria import active_acceptance_scenarios
 from compass_factory.core.decision_gate import deserialize_human_decision
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
@@ -191,6 +201,8 @@ class _RetryBody(BaseModel):
     role_overrides: dict[str, _RoleOverrideBody] | None = None
     requested_by: str | None = None
     worktree_recovery: str | None = None
+    pause_id: StrictInt | None = None
+    max_corrections: StrictInt | None = None
 
 
 class _ParkBody(BaseModel):
@@ -220,7 +232,27 @@ class _DiscoveryMessageBody(BaseModel):
     message: NonEmptyStr
 
 
+class _ContractPreviewBody(BaseModel):
+    item_id: str | None = None
+    session_id: str | None = None
+    terms: dict[str, Any] | None = None
+
+
+class _ContractBody(BaseModel):
+    """Exactly what kband showed, and whether the person confirms it."""
+
+    terms: dict[str, Any]
+    digest: NonEmptyStr
+    source_rev: NonEmptyStr
+    confirm: bool = False
+
+    def agreement(self) -> Agreement:
+        # The only place that creates a confirmation, behind the web credential.
+        return Agreement(self.terms, self.digest, self.source_rev, self.confirm, "web:operator")
+
+
 class _DiscoveryConfirmBody(BaseModel):
+    contract: _ContractBody | None = None
     pause_after_spec: bool = False
     workflow_name: str | None = None
     model_preset: str | None = None
@@ -254,6 +286,7 @@ class _DiscussBacklogBody(BaseModel):
 
 
 class _LaunchBacklogBody(BaseModel):
+    contract: _ContractBody | None = None
     workflow_name: str | None = None
     model_preset: str | None = None
     role_overrides: dict[str, _RoleOverrideBody] | None = None
@@ -279,6 +312,8 @@ class _SplitProposalBody(BaseModel):
     summary: str = ""
     details_md: str = ""
     priority: BacklogPriority = BacklogPriority.P2
+    criteria: tuple[str, ...] = ()
+    allowed: tuple[str, ...] = ()
 
 
 class _ApplyDiscoverySplitBody(BaseModel):
@@ -445,6 +480,8 @@ def _serialize_session(
     item_kinds: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     payload = dict(_to_jsonable(session))
+    if session.latest_brief:
+        payload["latest_brief"] = without_block(session.latest_brief)
     kind: str | None = None
     if session.backlog_item_id:
         if item_kinds is not None:
@@ -852,7 +889,11 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
     find_item = getattr(ctx.store, "find_backlog_item_for_task", None)
     return {
         "call_budget": balance(
-            ctx.store, task.task_id, _resolve_repo_config(ctx, Path(task.repo_path)).budget
+            ctx.store,
+            task.task_id,
+            within_agreement(
+                _resolve_repo_config(ctx, Path(task.repo_path)), load_contract(task.contract_json)
+            ).budget,
         ),
         "backlog_item_id": find_item(task) if callable(find_item) else None,
         "task": serialized,
@@ -862,6 +903,7 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         "artifacts": artifact_items,
         "evidence_stale": stale,
         "retry_diagnostics": retry_diagnostics,
+        "order_change": ctx.orchestrator.order_change(task),
         "approval_summary": approval_summary,
         "merge_governance": (
             serialized["verification_evidence"].get("merge_governance")
@@ -1414,6 +1456,8 @@ def create_web_app(
                     role_overrides=overrides,
                     worktree_recovery=payload.worktree_recovery,
                     config=repo_cfg,
+                    pause_id=payload.pause_id,
+                    max_corrections=payload.max_corrections,
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
@@ -1673,6 +1717,7 @@ def create_web_app(
                     workflow_name=body.workflow_name,
                     model_preset=body.model_preset,
                     role_overrides=overrides,
+                    agreement=body.contract.agreement() if body.contract else None,
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
@@ -1746,6 +1791,8 @@ def create_web_app(
                             summary=p.summary.strip(),
                             details_md=p.details_md,
                             priority=p.priority,
+                            criteria=p.criteria,
+                            allowed=p.allowed,
                         )
                         for p in payload.proposals
                     ]
@@ -1928,6 +1975,40 @@ def create_web_app(
                 "reply": reply,
             }
 
+    @app.post("/api/contracts/preview", dependencies=[Depends(_authenticate)])
+    def preview_contract(body: _ContractPreviewBody) -> dict[str, Any]:
+        """Contract that launching now would freeze, with the terms as edited so far."""
+        try:
+            if body.session_id:
+                session = ctx.discovery_service.get_session(body.session_id)
+                if session is None:
+                    raise LookupError(f"Discovery session '{body.session_id}' not found.")
+                cfg = _resolve_repo_config(ctx, Path(session.repo_path))
+                draft, source_rev = ctx.discovery_service.preview_contract(session, cfg)
+            elif body.item_id:
+                item = backlog_service.get_item(body.item_id)
+                cfg = _resolve_repo_config(ctx, Path(item.repo_path))
+                draft, source_rev = backlog_service.preview_contract(item, cfg)
+            else:
+                raise ValueError("Indica una ficha o una conversación.")
+            if body.terms is not None:
+                draft = replace(draft, terms=parse_terms(body.terms))
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        invariants = [s.id for s in active_acceptance_scenarios(cfg.acceptance)]
+        return {
+            "title": draft.title,
+            "terms": dump_terms(draft.terms),
+            "digest": draft.digest,
+            "source_rev": source_rev,
+            "gaps": list(find_gaps(draft.terms, invariants)),
+            "notes": list(draft.notes),
+            "max_calls": draft.max_calls,
+            "delivery": draft.delivery,
+            # A policy of the project. Confirming a contract neither turns it on nor replaces it.
+            "automatic_merge": draft.automatic_merge,
+        }
+
     @app.post("/api/backlog/{item_id}/launch", dependencies=[Depends(_authenticate)])
     def launch_backlog_item(
         item_id: str,
@@ -1950,6 +2031,7 @@ def create_web_app(
                     role_overrides=overrides,
                     pause_after_spec=payload.pause_after_spec,
                     depends_on_task_id=payload.depends_on_task_id,
+                    agreement=payload.contract.agreement() if payload.contract else None,
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
