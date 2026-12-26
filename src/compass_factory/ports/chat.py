@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Collection
 from contextlib import AbstractContextManager
+from pathlib import Path
 from typing import Any, Protocol
 
 Row = dict[str, Any]
@@ -22,6 +23,10 @@ class AgentExited(Exception):
 
 class StoreError(Exception):
     """A change could not be saved. Nothing of it was kept."""
+
+
+class WorkError(Exception):
+    """What was asked of the copy of a thread cannot be done. It says why, for the person."""
 
 
 class NoRoom(Exception):
@@ -48,6 +53,22 @@ class AgentProcessPort(Protocol):
     def notify(self, method: str, params: Row) -> None: ...
 
     async def close(self) -> None: ...
+
+
+class WorkPort(Protocol):
+    """The copies of a repository in which agents write. WorkError when something goes wrong."""
+
+    def where(self, copy: str) -> Path: ...
+
+    def room(self) -> bool: ...
+
+    async def make(self, repo: Path) -> tuple[str, str]: ...
+
+    async def changes(self, copy: str, base: str) -> bytes: ...
+
+    async def drop(self, copy: str) -> None: ...
+
+    async def keep_only(self, copies: Collection[str]) -> None: ...
 
 
 class ChatStorePort(Protocol):

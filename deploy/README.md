@@ -87,6 +87,16 @@ npm install --prefix codex --ignore-scripts --cpu=arm64 --os=linux --libc=glibc 
 
 La cuenta queda en los datos del chat, en la carpeta de su agente (`/var/lib/kband-chat/data/<agente>-home`), que solo ve ese agente. Se quita desde el mismo sitio, con «Desconectar». Los proveedores permiten el uso propio y corriente de su programa ([Claude](https://code.claude.com/docs/en/legal-and-compliance), [Antigravity](https://antigravity.google/terms)): no se debe compartir una cuenta ni ofrecer este acceso a otras personas.
 
+### Cambiar código desde el chat
+
+Se permite en cada hilo («Permiso»). El agente trabaja en una copia de `/var/lib/kband-chat/data/work`, que se borra al descartar los cambios o el hilo; con menos de 2 GB libres no empieza ninguna. Al aceptar, **kband** abre el PR con su propio acceso a GitHub (`gh` y `git` del usuario de `compass-serve`), que necesita poder subir ramas a ese repositorio.
+
+Los agentes encuentran lo que haya instalado en el servidor, más `uv` y `node` si están en `/opt/kband-chat/bin`. Si solo está el `node` de Codex, basta con enlazarlo:
+
+```bash
+sudo ln -s ../agents/codex/node /opt/kband-chat/bin/node
+```
+
 ### Repositorios del chat
 
 - **Cada alias debe ser el mismo que en `web.repos` de kband, o en `telegram.repos` si no existe.** Las URL no admiten credenciales: el agente vería las que hubiera en el repositorio.

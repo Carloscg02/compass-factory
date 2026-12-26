@@ -52,6 +52,8 @@ class Installed:
     # Where it sends the person, and whether it waits for a code from there.
     site: str
     asks: bool
+    # The mode in which it writes and runs things, for a copy of its own.
+    working_mode: str = ""
 
     def installed(self, folder: Path) -> bool:
         found = (folder / self.program).is_file()
@@ -77,7 +79,11 @@ class Installed:
 
         def launch(repo: Path) -> Launch:
             home.mkdir(parents=True, exist_ok=True, mode=0o700)
-            return Launch(_TALK[self.name](folder, home, repo), REPO_IN_JAIL, {})
+            return Launch(_TALK[self.name](folder, home, repo, False), REPO_IN_JAIL, {})
+
+        def works(copy: Path) -> Launch:
+            home.mkdir(parents=True, exist_ok=True, mode=0o700)
+            return Launch(_TALK[self.name](folder, home, copy, True), REPO_IN_JAIL, {})
 
         async def forget(session_id: str) -> None:
             if not _SESSION.fullmatch(session_id):
@@ -104,6 +110,8 @@ class Installed:
             lambda: True,
             lambda: self.ready(home),
             self.options | ({"model": model} if model else {}),
+            works=works,
+            working_mode=self.working_mode,
         )
 
 
@@ -128,7 +136,14 @@ def _node(folder: Path) -> Path | None:
     return Path(found).resolve() if found else None
 
 
-def _codex(folder: Path, home: Path, repo: Path, *args: str, script: str = _CODEX) -> list[str]:
+def _codex(
+    folder: Path,
+    home: Path,
+    repo: Path,
+    *args: str,
+    script: str = _CODEX,
+    write: bool = False,
+) -> list[str]:
     node = _node(folder)
     if node is None:
         raise RuntimeError("node is required to run codex")
@@ -141,6 +156,7 @@ def _codex(folder: Path, home: Path, repo: Path, *args: str, script: str = _CODE
         home=home,
         env={"CODEX_CONFIG": json.dumps(trust)},
         mounts={PACKAGE_IN_JAIL: folder},
+        write=write,
     )
 
 
@@ -152,6 +168,8 @@ CODEX = Installed(
     accounts=(".codex/auth.json",),
     # It starts in ``agent``, where it can approve itself.
     options={"mode": "read-only"},
+    # Its own jail does not fit inside of ours, which is the one that counts.
+    working_mode="agent-full-access",
     login=("login", "--device-auth"),
     logout=("logout",),
     site=r"https://auth\.openai\.com/",
@@ -162,22 +180,22 @@ CODEX = Installed(
 # -- Claude: its own program, and a translator to ACP that runs outside of the jail -------------
 
 
-def _claude(folder: Path, home: Path, repo: Path, *args: str) -> list[str]:
+def _claude(folder: Path, home: Path, repo: Path, *args: str, write: bool = False) -> list[str]:
     env = {
         # With an account that is not valid it would try for minutes without a word.
         "CLAUDE_CODE_MAX_RETRIES": "2",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_AUTOUPDATER": "1",
     }
-    return jail(folder / CLAUDE.program, list(args), repo=repo, home=home, env=env)
+    return jail(folder / CLAUDE.program, list(args), repo=repo, home=home, env=env, write=write)
 
 
-def _claude_talk(folder: Path, home: Path, repo: Path) -> list[str]:
-    args = list(claude_acp.READ_ONLY)
+def _claude_talk(folder: Path, home: Path, repo: Path, write: bool) -> list[str]:
+    args = list(claude_acp.WORKS if write else claude_acp.READ_ONLY)
     if chat_home.has(home, _CLAUDE_KEY):
         args += ["--settings", json.dumps({"apiKeyHelper": f"cat {HOME_IN_JAIL}/{_CLAUDE_KEY}"})]
     talks = home / ".claude/projects" / REPO_IN_JAIL.replace("/", "-")
-    program = json.dumps(_claude(folder, home, repo, *args))
+    program = json.dumps(_claude(folder, home, repo, *args, write=write))
     return [sys.executable, "-I", claude_acp.__file__, str(talks), program]
 
 
@@ -207,16 +225,16 @@ _AGY_HOME = ".gemini/antigravity-cli"
 _AGY_RULES = {"permissions": {"deny": ["command(*)", "write_file(*)", "mcp(*)"]}}
 
 
-def _agy(folder: Path, home: Path, repo: Path, *args: str) -> list[str]:
+def _agy(folder: Path, home: Path, repo: Path, *args: str, write: bool = False) -> list[str]:
     # It runs the hooks and the servers that a repository brings here.
     hide = (".agents", ".agent", ".gemini")
-    return jail(folder / AGY.program, list(args), repo=repo, home=home, hide=hide)
+    return jail(folder / AGY.program, list(args), repo=repo, home=home, hide=hide, write=write)
 
 
-def _agy_talk(folder: Path, home: Path, repo: Path) -> list[str]:
+def _agy_talk(folder: Path, home: Path, repo: Path, write: bool) -> list[str]:
     # It does not ask before writing, only obeys this. Each time: it may have changed.
-    chat_home.write(home, f"{_AGY_HOME}/settings.json", json.dumps(_AGY_RULES))
-    return _agy(folder, home, repo, "acp", "--disable-telemetry")
+    chat_home.write(home, f"{_AGY_HOME}/settings.json", json.dumps({} if write else _AGY_RULES))
+    return _agy(folder, home, repo, "acp", "--disable-telemetry", write=write)
 
 
 AGY = Installed(
@@ -235,8 +253,10 @@ AGY = Installed(
 
 INSTALLED = {agent.name: agent for agent in (CODEX, CLAUDE, AGY)}
 # How each one is started to talk.
-_TALK: dict[str, Callable[[Path, Path, Path], list[str]]] = {
-    "codex": lambda folder, home, repo: _codex(folder, home, repo, script=_CODEX_ACP),
+_TALK: dict[str, Callable[[Path, Path, Path, bool], list[str]]] = {
+    "codex": lambda folder, home, repo, write: _codex(
+        folder, home, repo, script=_CODEX_ACP, write=write
+    ),
     "claude": _claude_talk,
     "agy": _agy_talk,
 }

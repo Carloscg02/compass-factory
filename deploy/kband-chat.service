@@ -1,6 +1,6 @@
 # Servicio de chat de kband. Lo instala chat.sh (ver README.md).
 [Unit]
-Description=kband read-only chat service
+Description=kband chat service
 After=network-online.target
 Wants=network-online.target
 # Una versión que no arranca no debe ocupar el procesador para siempre.
@@ -24,7 +24,8 @@ KillSignal=SIGTERM
 TimeoutStopSec=20
 
 # La fábrica va primero: ante falta de memoria o CPU cede el chat.
-MemoryMax=1536M
+# Con margen para las pruebas de un proyecto, además del agente.
+MemoryMax=2560M
 MemorySwapMax=256M
 # Si el agente agota la memoria muere él, no el servicio.
 OOMPolicy=continue
@@ -32,7 +33,7 @@ OOMScoreAdjust=900
 CPUWeight=10
 IOWeight=10
 Nice=10
-TasksMax=300
+TasksMax=512
 
 StateDirectory=kband-chat
 StateDirectoryMode=0700

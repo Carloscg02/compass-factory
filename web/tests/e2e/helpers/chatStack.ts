@@ -53,12 +53,17 @@ export class ChatStack {
   /** The calls of the month for an agent that costs money; -1, no limit. With 0 it is not there. */
   private readonly paid: number;
 
-  constructor(paid = 0) {
+  /** The repository has something in it, and a pretended GitHub. */
+  private readonly published: boolean;
+
+  constructor(paid = 0, published = false) {
     this.paid = paid;
+    this.published = published;
   }
 
   async start(): Promise<void> {
     fs.mkdirSync(path.join(this.data, "repo"));
+    if (this.published) this.publish();
     // The same name on both sides: it is how kband and the chat agree on a repository.
     const budget = this.paid > 0 && `budget:\n  max_order_calls: 6\n  max_month_calls: 30\n  chat_calls: ${this.paid}\n`;
     fs.writeFileSync(path.join(this.data, "factory.yaml"), `web:\n  repos:\n    demo: ${this.data}/repo\n${budget || ""}`);
@@ -81,12 +86,40 @@ export class ChatStack {
     this.url = `http://127.0.0.1:${(this.proxy.address() as net.AddressInfo).port}`;
   }
 
+  private git(folder: string, ...args: string[]): string {
+    const who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    return execFileSync("git", ["-C", path.join(this.data, folder), ...who, ...args], { encoding: "utf8" }).trim();
+  }
+
+  private publish(): void {
+    this.git("", "init", "-q", "--bare", "-b", "master", "origin.git");
+    this.git("repo", "init", "-q", "-b", "master");
+    fs.writeFileSync(path.join(this.data, "repo", "README.md"), "# Demo\n");
+    this.git("repo", "add", ".");
+    this.git("repo", "commit", "-q", "-m", "Primero");
+    this.git("repo", "remote", "add", "origin", path.join(this.data, "origin.git"));
+    this.git("repo", "push", "-q", "origin", "master");
+    fs.mkdirSync(path.join(this.data, "gh"));
+    fs.copyFileSync(path.join(ROOT, "tests", "support", "fake_gh.py"), path.join(this.data, "gh", "gh"));
+    fs.chmodSync(path.join(this.data, "gh", "gh"), 0o755);
+  }
+
+  /** What has changed in the repository of kband itself. */
+  repoStatus = () => this.git("repo", "status", "--porcelain") + this.git("repo", "branch", "--list", "factory/*");
+
+  /** The commits of the branch that was proposed. */
+  proposed = () => this.git("origin.git", "log", "--format=%s", "--branches=factory/*").split("\n");
+
   private async run(command: string, args: string[], port: number): Promise<ChildProcess> {
     const child = spawn(command, args, {
       cwd: this.data,
       stdio: "ignore",
       env: {
         ...process.env,
+        ...(this.published && {
+          FAKE_GH: path.join(this.data, "gh"),
+          PATH: `${path.join(this.data, "gh")}:${process.env.PATH}`,
+        }),
         COMPASS_CHAT_TOKEN: TOKEN,
         CHAT_PAID: this.paid ? "1" : "",
         COMPASS_CHAT_URL: `http://127.0.0.1:${this.chatPort}`,
@@ -169,11 +202,12 @@ export class ChatStack {
   }
 }
 
-export const test = base.extend<{ stack: ChatStack; paid: number }>({
+export const test = base.extend<{ stack: ChatStack; paid: number; published: boolean }>({
   paid: [0, { option: true }],
-  stack: async ({ paid }, provide, testInfo) => {
+  published: [false, { option: true }],
+  stack: async ({ paid, published }, provide, testInfo) => {
     testInfo.skip(!fs.existsSync(path.join(BIN, "factory")), "needs the Python environment in .venv");
-    const stack = new ChatStack(paid);
+    const stack = new ChatStack(paid, published);
     await stack.start();
     await provide(stack);
     await stack.stop();

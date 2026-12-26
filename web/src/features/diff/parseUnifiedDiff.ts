@@ -34,6 +34,8 @@ export interface ParsedDiff {
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const DIFF_GIT_RE = /^diff --git (?:"a\/(.+?)"|a\/(\S+)) (?:"b\/(.+?)"|b\/(\S+))$/;
+/** A name with spaces comes without quotes, and then the two are known to be the same. */
+const DIFF_GIT_SAME_RE = /^diff --git a\/(.+) b\/\1$/;
 const TRUNCATED_RE = /^\s*(?:\.\.\.\s*\(truncated|\[truncated\b|diff truncated)/i;
 
 function stripDiffPrefix(rawPath: string, prefix: "a/" | "b/"): string {
@@ -148,8 +150,9 @@ export function parseUnifiedDiff(diffText: string): ParsedDiff {
     if (line.startsWith("diff --git ")) {
       flushFile();
       const match = DIFF_GIT_RE.exec(line);
-      const oldP = match ? (match[1] ?? match[2] ?? "") : "";
-      const newP = match ? (match[3] ?? match[4] ?? "") : "";
+      const same = match ? "" : (DIFF_GIT_SAME_RE.exec(line)?.[1] ?? "");
+      const oldP = match ? (match[1] ?? match[2] ?? "") : same;
+      const newP = match ? (match[3] ?? match[4] ?? "") : same;
       currentFile = createEmptyFile(oldP, newP);
       oldRemaining = 0;
       newRemaining = 0;

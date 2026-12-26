@@ -1,8 +1,8 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`, `Spec 57`)
 
-> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md), [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md), [54 · agentes y presupuesto](../../../specs/54-agentes-y-presupuesto-del-chat/spec.md), [55 · conectar agentes](../../../specs/55-conectar-agentes/spec.md) y [56 · sin tope y con elección de modelo](../../../specs/56-sin-limite-y-modelos/spec.md)
+> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md), [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md), [54 · agentes y presupuesto](../../../specs/54-agentes-y-presupuesto-del-chat/spec.md), [55 · conectar agentes](../../../specs/55-conectar-agentes/spec.md), [56 · sin tope y con elección de modelo](../../../specs/56-sin-limite-y-modelos/spec.md) y [57 · cambiar código](../../../specs/57-editar-codigo/spec.md)
 
-Chat en vivo y de solo lectura sobre un repositorio, con hilos propios de kband e independiente del agente. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
+Chat en vivo sobre un repositorio, con hilos propios de kband e independiente del agente. Solo lee, salvo en los hilos en que la persona permite cambiar código en una copia. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
 
 ```
 PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ factory chat-serve ──ACP──▶ agente en bwrap
@@ -14,6 +14,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - [`adapters/sqlite_chat_store.py`](../../../src/compass_factory/adapters/sqlite_chat_store.py): `chat.db` propia, separada de `factory.db`.
 - [`adapters/acp_process.py`](../../../src/compass_factory/adapters/acp_process.py) y [`adapters/chat_agents.py`](../../../src/compass_factory/adapters/chat_agents.py): cliente del Agent Client Protocol y jaula.
 - [`adapters/chat_service.py`](../../../src/compass_factory/adapters/chat_service.py): API y SSE. [`adapters/chat_proxy.py`](../../../src/compass_factory/adapters/chat_proxy.py): entrada desde kband.
+- [`adapters/chat_net.py`](../../../src/compass_factory/adapters/chat_net.py): única salida de la jaula. [`adapters/chat_work.py`](../../../src/compass_factory/adapters/chat_work.py): copias. [`adapters/chat_deliver.py`](../../../src/compass_factory/adapters/chat_deliver.py): de los cambios al PR.
 - [`core/chat_draft.py`](../../../src/compass_factory/core/chat_draft.py): formato en que el agente lee y escribe una ficha.
 - [`adapters/chat_cards.py`](../../../src/compass_factory/adapters/chat_cards.py): une chat y backlog. Es lo único que conoce los dos.
 - [`core/project_state.py`](../../../src/compass_factory/core/project_state.py) y [`adapters/chat_state.py`](../../../src/compass_factory/adapters/chat_state.py): lo que kband sabe de tareas y backlog, en texto, junto a cada mensaje.
@@ -22,7 +23,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 ## Reglas que no se ven en el código
 - **Reanudación**: cada cambio toma la siguiente revisión global. El cliente pide lo posterior a N y recibe elementos completos. Los `offset` cuentan unidades UTF-16, como JavaScript.
 - **Lo que impide escribir es la jaula**, no los permisos del agente. Añadir un agente exige pasarlo por `jail()`.
-- **`chat.db` solo guarda etiquetas de las herramientas**, nunca su entrada ni su salida: pueden llevar secretos del repositorio. opencode sí conserva sus sesiones completas en `agent-home`; borrarlo es seguro, los hilos continúan con el historial de kband.
+- **`chat.db` solo guarda etiquetas de las herramientas**, nunca su entrada ni su salida: pueden llevar secretos del repositorio. La etiqueta la pone cada agente: Antigravity usa la orden que ejecuta, y de Claude se guarda solo para qué es. opencode sí conserva sus sesiones completas en `agent-home`; borrarlo es seguro, los hilos continúan con el historial de kband.
 - **El servicio no ejecuta nada sobre carpetas que el agente pueda escribir.** El paquete de opencode se prepara en `opencode-config`, que la jaula ve en solo lectura. npm obedece al `.npmrc` que encuentre: hacerlo en `agent-home` permitía salir de la jaula.
 - **La configuración del repositorio se ignora** (`OPENCODE_DISABLE_PROJECT_CONFIG`): puede traer plugins, que son código, y permisos más amplios.
 - **Los agentes en JavaScript parten emojis por la mitad.** Todo texto suyo pasa por `clean()` antes de guardarse; SQLite rechaza las mitades.
@@ -96,18 +97,34 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - Todo esto está comprobado con los programas reales y un repositorio hostil. Repetirlo al cambiar de versión.
 - **La carpeta de un agente la escribe el agente**: kband lee, escribe y borra ahí con `chat_home.py`, que no sigue enlaces.
 - Mientras se desconecta una cuenta no se puede preguntar a ese agente. Conectar otra corta lo que usaba la anterior.
-- Codex puede leer su propia cuenta: un repositorio hostil podría intentar sacarla.
+- Codex, y cualquier agente con permiso para cambiar código, puede leer su propia cuenta: un repositorio hostil podría intentar sacarla.
 - **Uso propio**: las condiciones de los proveedores permiten usar así la suscripción de uno mismo. No ofrecer ese acceso a otras personas; para eso, claves de API.
 
 ## Elegir modelo y razonamiento
 - **Los anuncia cada agente** (`configOptions` de ACP, categorías `model` y `thought_level`); kband no guarda listas. La excepción es Claude: `claude_acp.py` ofrece sus alias, que siguen valiendo al salir un modelo nuevo.
 - **Para saberlos se abre una sesión vacía** en una carpeta vacía y se borra. La respuesta dura una hora o hasta que cambie la cuenta. Codex solo contesta con cuenta.
-- **El modo no se puede elegir**: es lo que impide escribir. Se fija el último, después de lo que elija la persona.
+- **El modo no se puede elegir**: es lo que puede hacer el agente, y lo decide el permiso del hilo. Se fija el último, después de lo que elija la persona.
 - La elección vive en el hilo (`threads.options`) y se aplica antes de cada mensaje si ha cambiado. Sin elección, lo que use el proveedor o lo fijado con `--model`.
 - **Los niveles dependen del modelo**: se piden con ese modelo puesto y, al cambiarlo, se olvida el que no tenga. El modelo se fija antes que el nivel. Si algo deja de valer, el turno falla, dice cuál y el siguiente mensaje lleva la conversación entera.
 - Quitar o cambiar una cuenta termina también la consulta en marcha: podría volver a escribir la de antes.
 
+## Cambiar código
+- **El permiso es del hilo** (`threads.work`) y no se recuerda para el siguiente. Al darlo se cierra la sesión: la nueva arranca con la copia en escritura y con toda la conversación.
+- **Nada de lo que deja un agente es de fiar.** Su copia no comparte archivos con el repositorio. Los cambios se calculan con `sealed()`, sin red y con un git recién creado: el de la copia puede traer filtros, ganchos o un `fsmonitor`, que son programas. No ejecutar git sobre `where()` desde el servicio.
+- **Se ve todo o no se acepta**: cuentan los commits del agente, lo marcado para que git no lo mire y los repositorios de dentro. Lo que cubre el `.gitignore` queda fuera. Si algo no se puede leer, o pasa de 2 MB, se dice.
+- **Se acepta lo visto**: `mark` es la huella del parche. kband lo vuelve a pedir y lo rechaza si es otro.
+- **El PR lo abre kband, nunca lo fusiona** y nunca fuerza la rama. El árbol se monta en git sin tocar la carpeta de trabajo de la fábrica. El punto de partida tiene que estar en la rama principal de GitHub.
+- Los `.github/workflows` se ejecutan al abrir el PR: la pantalla avisa si cambian.
+- **Dentro de la jaula solo hay lo que tenga el servidor**, más `uv` y `node` si están en el `PATH` del servicio. Lo que instale el agente en su carpeta personal se conserva.
+- El disco: 2 GB libres como mínimo (`MIN_FREE`), al empezar una copia y mientras trabaja.
+
+## La red de los agentes
+- **Una jaula no tiene red.** Al arrancar, `chat_net.py` abre un puerto dentro y atiende fuera: solo `CONNECT`, a los puertos 80 y 443 y a direcciones públicas. El nombre se resuelve una sola vez, fuera.
+- Los programas lo encuentran por `HTTPS_PROXY` y las variables parecidas. Uno que no las respete se queda sin red.
+- El envoltorio muere con el servicio (`PR_SET_PDEATHSIG`) y la jaula con él.
+
 ## Pendiente
+- Un PR real desde el servidor.
 - Una respuesta de Codex, Claude y Antigravity en el servidor con la cuenta de la persona, y su memoria.
 - iPhone real y convivencia con una tarea de la fábrica.
 

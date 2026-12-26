@@ -141,6 +141,11 @@ class GhPrDelivery:
         )
         return str(payload["url"]), bool(payload.get("isDraft", False)), state, head_ref_oid
 
+    def state(self, repo: Path, branch: str) -> tuple[str, str] | None:
+        """The PR of a branch and whether it is OPEN, MERGED or CLOSED."""
+        found = self._view_existing_pr(repo, branch)
+        return (found[0], found[2]) if found else None
+
     def _create_pr(
         self,
         *,

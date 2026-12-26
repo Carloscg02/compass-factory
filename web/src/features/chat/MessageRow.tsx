@@ -92,6 +92,7 @@ const PROBLEM: Record<string, string> = {
   agent_error: "El agente devolvió un error.",
   silent: "El agente dejó de responder y se detuvo.",
   too_long: "La respuesta superó el tiempo máximo y se detuvo.",
+  no_room: "Queda poco sitio en el servidor y se detuvo. Descarta los cambios de algún hilo.",
   not_saved: "Parte de la respuesta no se pudo guardar. Comprueba el espacio en el servidor.",
   max_turn_requests: "El agente agotó los pasos permitidos antes de terminar.",
   server_restart: "El chat se reinició durante la respuesta.",

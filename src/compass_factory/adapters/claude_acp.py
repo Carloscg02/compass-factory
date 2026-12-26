@@ -17,15 +17,25 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-READ_ONLY = (
+_ALWAYS = (
     "-p",
     *("--input-format", "stream-json", "--output-format", "stream-json"),
     *("--verbose", "--include-partial-messages"),
-    # Nothing of the repository configures it, and there is no tool to run or to write anything.
+    # Nothing of the repository configures it.
     *("--restricted", "--strict-mcp-config", "--disable-slash-commands"),
-    *("--tools", "Read,Grep,Glob", "--permission-prompts", "none"),
+    *("--permission-prompts", "none"),
     # The person may have connected another account since the conversation began.
     "--allow-account-switch",
+)
+# There is no tool to run or to write anything.
+READ_ONLY = (*_ALWAYS, "--tools", "Read,Grep,Glob")
+# For a copy of its own.
+WORKS = (
+    *_ALWAYS,
+    "--tools",
+    "Read,Grep,Glob,Edit,Write,Bash",
+    "--allowed-tools",
+    "Bash,Edit,Write",
 )
 # Its names for the last of each kind: they go on being valid when a new one comes out.
 _DEFAULT = "default"
@@ -46,7 +56,14 @@ _OFFERED = {
         "max": "Máximo",
     },
 }
-_KINDS = {"Read": "read", "Grep": "search", "Glob": "search"}
+_KINDS = {
+    "Read": "read",
+    "Grep": "search",
+    "Glob": "search",
+    "Edit": "edit",
+    "Write": "edit",
+    "Bash": "execute",
+}
 _NO_ACCOUNT = re.compile(r"authentication|/login|api key|oauth token|\b401\b", re.I)
 
 
@@ -203,7 +220,8 @@ class Bridge:
         if part.get("type") == "tool_use":
             given = part.get("input") or {}
             where = given.get("file_path") or given.get("path")
-            what = given.get("pattern") or where or ""
+            # Of a command, only what it is for: written out, it may carry a secret.
+            what = given.get("pattern") or where or given.get("description") or ""
             self._update(
                 session,
                 "tool_call",

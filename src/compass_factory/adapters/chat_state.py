@@ -52,6 +52,7 @@ class Asked(BaseModel):
 class Opening(Asked):
     agent: str
     options: dict[str, str] = Field(default={}, max_length=8)
+    works: bool = False
 
 
 class _NewThread(Opening):

@@ -7,6 +7,8 @@ browser never talks to it: kband checks the session and relays (see ``chat_proxy
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import hmac
 import json
 import logging
@@ -25,11 +27,13 @@ from pydantic import BaseModel, Field
 
 from compass_factory.adapters.acp_process import AcpProcess
 from compass_factory.adapters.chat_login import Account, Logins
+from compass_factory.adapters.chat_work import Copies
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.adapters.web_push import WebPush, known_service
 from compass_factory.core.chat import (
     MAX_IMAGES,
     Busy,
+    CannotWork,
     ChatAgent,
     ChatEngine,
     ChatLimits,
@@ -37,7 +41,7 @@ from compass_factory.core.chat import (
     NotOffered,
     Unpaid,
 )
-from compass_factory.ports.chat import AgentError, AgentExited, NoRoom, Row
+from compass_factory.ports.chat import AgentError, AgentExited, NoRoom, Row, WorkError
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +80,8 @@ class _NewThread(_Message):
     agent: str
     repo: str
     options: _Options = {}
+    # Whether its agent can change the code, in a copy.
+    works: bool = False
 
 
 class _NewCardThread(_NewThread):
@@ -113,6 +119,15 @@ class _Search(BaseModel):
 
 class _Name(BaseModel):
     title: str = Field(max_length=80)
+
+
+class _Allowed(BaseModel):
+    works: Literal[True]
+
+
+class _Delivered(BaseModel):
+    copy_id: ImageId
+    url: str = Field(max_length=500, pattern=r"^https?://\S+$")
 
 
 class _Chosen(BaseModel):
@@ -195,6 +210,7 @@ def build_chat_engine(
             launch, log_path, on_update, on_permission
         ),
         limits,
+        Copies(data_dir / "work"),
     )
 
 
@@ -259,6 +275,7 @@ def create_chat_app(
                     "label": a.label,
                     "images": a.sees is not None,
                     "billed": a.billed(),
+                    "works": engine.can_work(a.name),
                 }
                 for a in engine.agents.values()
                 if engine.offers(a.name)
@@ -408,7 +425,10 @@ def create_chat_app(
             await check(engine, body.agent, {}, body.options)
             if not engine.offers(body.agent):  # Its account may be gone by now.
                 raise HTTPException(422, "Este agente no está disponible.")
-        given = (_clean(body), about, _state(body), body.images, body.charge, body.options)
+        if body.works and not engine.can_work(body.agent):
+            raise _only_reads()
+        given = (_clean(body), about, _state(body), body.images, body.charge)
+        given += (body.options, body.works)
         try:
             made = _public(engine.open_thread(body.agent, body.repo, body.client_id, *given))
             first = engine.store.by_client_id(body.client_id)
@@ -432,7 +452,7 @@ def create_chat_app(
         return {"thread": _public(thread), "items": items, "more": more, "rev": engine.store.rev}
 
     @app.patch("/api/threads/{thread_id}")
-    async def change(body: _Name | _Chosen, thread: _Thread, engine: _Engine) -> Row:
+    async def change(body: _Name | _Chosen | _Allowed, thread: _Thread, engine: _Engine) -> Row:
         if isinstance(body, _Chosen):
             options = None
             while options is None:
@@ -440,14 +460,62 @@ def create_chat_app(
                 options = await check(engine, thread["agent"], before, body.options)
                 now = engine.store.thread(thread["id"])
                 if now is None:
-                    raise HTTPException(404, "Este hilo ya no existe.")
+                    raise _gone()
                 if now["options"] != before:  # Another screen has chosen something meanwhile.
                     thread, options = now, None
             return _public(engine.choose(thread["id"], options))
+        if isinstance(body, _Allowed):
+            try:
+                return _public(await engine.let_work(thread["id"]))
+            except CannotWork as exc:
+                raise _only_reads() from exc
+            except Busy as exc:
+                raise _answering() from exc
+            except KeyError as exc:
+                raise _gone() from exc
         title = "".join(c for c in " ".join(body.title.split()) if c >= " ")
         if not any(c.isprintable() and c != " " for c in title):
             raise HTTPException(422, "Escribe un nombre.")
         return _public(engine.rename(thread["id"], title))
+
+    @app.get("/api/threads/{thread_id}/changes")
+    async def changes(thread: _Thread, engine: _Engine) -> Row:
+        """What the agent has changed, to be looked at. ``mark`` tells it from anything else."""
+        patch = await _changes(engine, thread)
+        text = patch.decode(errors="replace")
+        return {"patch": text, "mark": hashlib.sha256(patch).hexdigest() if patch else ""}
+
+    @app.get("/api/threads/{thread_id}/patch")
+    async def patch(thread: _Thread, engine: _Engine) -> Row:
+        """The same for kband, exactly as it is."""
+        found = await _changes(engine, thread)
+        return {"patch": base64.b64encode(found).decode(), "title": thread["title"]} | {
+            "copy_id": thread["work"]["copy"],
+            "base": thread["work"]["base"],
+        }
+
+    async def _changes(engine: ChatEngine, thread: Row) -> bytes:
+        if thread["work"] is None:
+            raise HTTPException(409, "En este hilo el agente solo lee.")
+        try:
+            return await engine.changes(thread["id"])
+        except Busy as exc:
+            raise _answering() from exc
+        except WorkError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/threads/{thread_id}/delivered", status_code=204)
+    async def delivered(body: _Delivered, thread: _Thread, engine: _Engine) -> None:
+        engine.delivered(thread["id"], body.copy_id, body.url)
+
+    @app.delete("/api/threads/{thread_id}/work")
+    async def discard(thread: _Thread, engine: _Engine) -> Row:
+        try:
+            return _public(await engine.discard(thread["id"]))
+        except Busy as exc:
+            raise _answering() from exc
+        except KeyError as exc:
+            raise _gone() from exc
 
     @app.delete("/api/threads/{thread_id}", status_code=204)
     async def delete(thread: _Thread, engine: _Engine) -> None:
@@ -522,7 +590,21 @@ def create_chat_app(
 
 
 def _public(thread: Row) -> Row:
-    return {key: value for key, value in thread.items() if key != "session_id"}
+    shown = {key: value for key, value in thread.items() if key not in ("session_id", "work")}
+    work = thread["work"]
+    return shown | {"work": {"copy": bool(work["copy"]), "pr": work["pr"]} if work else None}
+
+
+def _only_reads() -> HTTPException:
+    return HTTPException(422, "Este agente no puede cambiar código.")
+
+
+def _gone() -> HTTPException:
+    return HTTPException(404, "Este hilo ya no existe.")
+
+
+def _answering() -> HTTPException:
+    return HTTPException(409, "El agente está trabajando. Espera a que termine o detenlo.")
 
 
 def _state(body: _Message) -> Row | None:

@@ -11,6 +11,7 @@ import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
 import { chatApi, chatErrorMessage, chatKeys, useChatAccounts, useChatBudget, useChatChoices, useChatMeta } from "./api";
 import { Choices, stillOffered, withChoice } from "./Choices";
+import { WorkField } from "./WorkField";
 import { Accounts } from "./Accounts";
 import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
@@ -27,6 +28,7 @@ interface Attempt {
   images: string[];
   client_id: string;
   options: Record<string, string>;
+  works: boolean;
 }
 
 function lastAttempt(place: string): Partial<Attempt> {
@@ -187,6 +189,9 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   const [picked, setPicked] = useState<Record<string, string>>(() => before.options ?? {});
   const choices = useChatChoices(agent, picked.model);
   const options = stillOffered(picked, choices.data);
+  // It is asked for each time: nobody should find an agent working without having said so.
+  const [wantsWork, setWork] = useState(false);
+  const works = wantsWork && (chosen.works ?? false);
   // What was chosen the last time cannot be sent until it is known to go on being offered.
   const waiting = choices.isLoading && Object.keys(picked).length > 0;
   const billed = chosen.billed ?? false;
@@ -200,15 +205,15 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
     const last = lastAttempt(place);
     // The same message again keeps its id, even after a reload: if it did arrive, it is one thread.
     const seen = (last.images ?? []).join() === shown.join();
-    const alike = JSON.stringify(last.options ?? {}) === JSON.stringify(options);
+    const alike = JSON.stringify([last.options ?? {}, last.works ?? false]) === JSON.stringify([options, works]);
     const same = last.agent === agent && last.repo === repo && last.text === text && seen && alike && last.client_id;
-    const attempt = { agent, repo, text, images: shown, options, client_id: same || crypto.randomUUID() };
+    const attempt = { agent, repo, text, images: shown, options, works, client_id: same || crypto.randomUUID() };
     writeLocal(`attempt.${place}`, JSON.stringify(attempt));
     setBusy(true);
     setError(null);
     try {
       const thread = topic
-        ? await topic.open({ agent, text, images: shown, options, client_id: attempt.client_id })
+        ? await topic.open({ agent, text, images: shown, options, works, client_id: attempt.client_id })
         : await chatApi.create(attempt);
       // A quick question leaves alone what was being written.
       if (text === draft.trim()) setDraft("");
@@ -235,7 +240,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
         <div className="mx-auto max-w-reading">
           <EmptyState
             title={topic?.heading ?? "¿Qué quieres saber?"}
-            description={topic?.hint ?? "El agente sabe cómo van tus proyectos y lee el código. No puede modificar nada."}
+            description={topic?.hint ?? "El agente sabe cómo van tus proyectos y lee el código. Solo puede cambiarlo si tú se lo permites, y en una copia."}
           />
           {!topic && (
             <RowList label="Preguntas rápidas">
@@ -276,6 +281,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
               onChoose={(id, value) => setPicked(withChoice(picked, id, value))}
               disabled={busy}
             />
+            {chosen.works && <WorkField works={works} onChange={setWork} disabled={busy} />}
             {error && (
               <p role="alert" className="text-dense text-signal-fail lg:text-meta">
                 {error} El mensaje sigue aquí: puedes enviarlo otra vez.

@@ -2,7 +2,7 @@
 
 - **Estado**: Aceptado. La puerta de modelos (2.5) y Colab (2.6) están sin implementar
 - **Fecha**: 2026-12-24
-- **Contexto**: Resultado del spike ACP y de un prototipo probado en el VPS. Implementado en las [Specs 40](../../../specs/40-chat-en-kband/spec.md) y [41](../../../specs/41-fichas-desde-el-chat/spec.md)
+- **Contexto**: Resultado del spike ACP y de un prototipo probado en el VPS. Implementado en las [Specs 40](../../../specs/40-chat-en-kband/spec.md) y [41](../../../specs/41-fichas-desde-el-chat/spec.md). Ampliado el 2026-12-26 con 2.8 ([Spec 57](../../../specs/57-editar-codigo/spec.md))
 
 ## 1. Contexto
 
@@ -33,8 +33,8 @@ simulada. ACP lo da con mensajes estructurados. REST y SSE se mantienen.
 ### 2.3 El aislamiento lo pone kband
 
 Los permisos de los agentes no bastan: en el spike, varios escribieron donde no debían. Cada agente
-corre en `bwrap`, con una copia del repo en solo lectura y una carpeta personal propia. Editar será un
-permiso del hilo y necesita otra decisión.
+corre en `bwrap`, con una copia del repo en solo lectura y una carpeta personal propia. Editar es un
+permiso del hilo: ver 2.8.
 
 ### 2.4 El chat es un servicio aparte
 
@@ -68,8 +68,9 @@ local fija y un nombre de modelo, y la puerta sabe a dónde va de verdad.
 - La fábrica puede usar la misma puerta con su propio código.
 
 Siempre se bloquean la API interna de kband, las redes privadas y los metadatos de Oracle. En el VPS
-se comprobó desde dentro de la jaula. Queda pendiente cerrar el resto de internet a los agentes que
-solo usan la puerta: hoy la jaula comparte red con el servidor.
+se comprobó desde dentro de la jaula. Desde la Spec 57 la jaula no comparte red con el servidor: sale
+por un proxy que solo llega a la web pública. Queda pendiente cerrar esa salida a los agentes que solo
+usen la puerta.
 
 La puerta tendrá su propia ficha y spec. Un prototipo aparte pasa sus 8 pruebas con opencode 1.19.6 y
 modelos simulados. El chat puede empezar sin ella.
@@ -93,6 +94,20 @@ que ofrezca el modelo. Cambiar de una a otra es cambiar una dirección.
 
 Lo que el agente lee del repo llega a quien sirve el modelo. Cada repo tendrá su lista de proveedores
 permitidos. Con Colab, el contenido pasa por Google y por quien ofrezca el túnel.
+
+### 2.8 Cambiar código, en una copia y hacia un PR
+
+El operador quiere que el chat sustituya con el tiempo a las apps de Claude y Codex, y eso exige editar
+y ejecutar órdenes.
+
+- El permiso se da en cada hilo. Sin él, todo sigue en solo lectura.
+- El agente trabaja en una copia del repositorio que es solo de ese hilo. El repositorio de la fábrica no se toca.
+- La persona ve los cambios y decide. Aceptar abre un PR con lo visto; kband no lo fusiona.
+- Quien publica es kband. El servicio de chat sigue sin acceso a GitHub.
+
+Se descartó escribir en el repositorio de la fábrica, porque chocaría con sus tareas, y guardar en la
+rama principal al aceptar, porque se saltaría la CI. **Riesgo aceptado**: un agente con permiso puede leer su
+propia cuenta y salir a la web. Solo con repositorios de confianza.
 
 ## 3. Descartado
 

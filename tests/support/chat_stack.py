@@ -9,12 +9,13 @@ import uvicorn
 from chat import build_engine
 from installed import account
 
-from compass_factory.adapters import chat_service
+from compass_factory.adapters import chat_service, chat_work
 from compass_factory.core.chat import ChatLimits
 
 port, data_dir = int(sys.argv[1]), Path(sys.argv[2])
 # The push service of these tests is on this machine.
 chat_service.known_service = lambda endpoint: endpoint.startswith("http://127.0.0.1:")
+chat_work.MIN_FREE = 0  # The disk of whoever runs the tests may be small.
 paid = bool(os.environ.get("CHAT_PAID"))
 accounts = {name: account(data_dir, name) for name in ("claude", "agy")} if paid else {}
 

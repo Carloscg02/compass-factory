@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 
 from compass_factory.adapters.acp_process import AcpProcess
 from compass_factory.adapters.chat_service import create_chat_app
+from compass_factory.adapters.chat_work import Copies
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.cli import app as cli
 from compass_factory.core.chat import ChatAgent, ChatEngine, ChatLimits, Launch
@@ -43,9 +44,12 @@ def async_test(function: Any) -> Any:
 
 
 def fake_agents(state_dir: Path, start_delay: float = 0) -> dict[str, ChatAgent]:
-    def launch(repo: Path) -> Launch:
-        env = {"FAKE_STATE": str(state_dir), "FAKE_START_DELAY": str(start_delay)}
+    def launch(repo: Path, **more: str) -> Launch:
+        env = {"FAKE_STATE": str(state_dir), "FAKE_START_DELAY": str(start_delay), **more}
         return Launch([sys.executable, "-I", str(FAKE_AGENT)], str(repo), env)
+
+    def works(copy: Path) -> Launch:
+        return launch(copy, FAKE_WORKS=str(copy))
 
     async def forget(session_id: str) -> None:
         (state_dir / f"fake-{session_id}.json").unlink(missing_ok=True)
@@ -53,7 +57,8 @@ def fake_agents(state_dir: Path, start_delay: float = 0) -> dict[str, ChatAgent]
     async def sees(current: str) -> str | None:
         return "fake/con-vista"
 
-    return {"fake": ChatAgent("fake", "Simulado", launch, forget, sees)}
+    fake = ChatAgent("fake", "Simulado", launch, forget, sees, works=works, working_mode="auto")
+    return {"fake": fake}
 
 
 def build_engine(tmp_path: Path, limits: ChatLimits = FAST) -> ChatEngine:
@@ -67,7 +72,29 @@ def build_engine(tmp_path: Path, limits: ChatLimits = FAST) -> ChatEngine:
             launch, tmp_path / "agent.log", on_update, on_permission
         ),
         limits,
+        Copies(tmp_path / "work"),
     )
+
+
+def git(repo: Path, *args: str) -> str:
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    argv = ["git", "-C", str(repo), *author, *args]
+    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def demo_repo(tmp_path: Path) -> Path:
+    """The repository `demo`, with something in it and published in one of its own."""
+    repo, origin = tmp_path / "repo", tmp_path / "origin.git"
+    repo.mkdir(exist_ok=True)
+    git(tmp_path, "init", "-q", "--bare", "-b", "master", str(origin))
+    git(repo, "init", "-q", "-b", "master")
+    (repo / "README.md").write_text("# Demo\n")
+    (repo / ".gitignore").write_text("ignorado/\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "Primero")
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "push", "-q", "origin", "master")
+    return repo
 
 
 @asynccontextmanager

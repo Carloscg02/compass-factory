@@ -20,6 +20,7 @@ import { chatKeys, useChatBudget, useChatMeta } from "./api";
 import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
 import { DraftSheet } from "./DraftSheet";
+import { ChangesSheet } from "./ChangesSheet";
 import { ImageSheet } from "./Images";
 import { attachUploaded, useImages } from "./images";
 import { MessageRow, UserMessage, Waiting } from "./MessageRow";
@@ -70,6 +71,7 @@ export function ThreadView({
   const canSee = agents && (agent?.images ?? false);
   const [viewing, setViewing] = useState<string | null>(null);
   const [away, setAway] = useState(false);
+  const [changes, setChanges] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -296,20 +298,28 @@ export function ThreadView({
         note={billed && <BudgetNote budget={budget} />}
         onView={setViewing}
         actions={
-          answered && (
+          (answered || thread?.work?.copy) && (
             <>
-              {itemId && !gone && (
+              {thread?.work?.copy && (
+                <Button size="sm" disabled={running} onClick={() => setChanges(true)}>
+                  Ver cambios
+                </Button>
+              )}
+              {answered && itemId && !gone && (
                 <Button size="sm" disabled={running || outgoing !== null || spent} onClick={() => propose("update")}>
                   Actualizar ficha
                 </Button>
               )}
-              <Button size="sm" disabled={running || outgoing !== null || spent} onClick={() => propose("create")}>
-                {itemId ? "Crear otra ficha" : "Crear ficha"}
-              </Button>
+              {answered && (
+                <Button size="sm" disabled={running || outgoing !== null || spent} onClick={() => propose("create")}>
+                  {itemId ? "Crear otra ficha" : "Crear ficha"}
+                </Button>
+              )}
             </>
           )
         }
       />
+      {changes && thread && <ChangesSheet thread={thread} onClose={() => setChanges(false)} />}
       <ImageSheet id={viewing} onClose={() => setViewing(null)} />
       {/* Outside the list: a row that scrolls away is not painted, and would take the sheet with it. */}
       {reviewing && thread && (

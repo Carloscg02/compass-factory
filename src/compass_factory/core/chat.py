@@ -28,6 +28,8 @@ from compass_factory.ports.chat import (
     Row,
     StoreError,
     UpdateHandler,
+    WorkError,
+    WorkPort,
 )
 
 log = logging.getLogger(__name__)
@@ -65,6 +67,8 @@ def _model(result: Row | None) -> str:
     return next((o.get("currentValue") or "" for o in options if o.get("id") == "model"), "")
 
 
+# The copy of a thread that works and has not begun one. ``pr``: where its changes were proposed.
+_NO_COPY: Row = {"copy": "", "base": "", "pr": ""}
 # What a person can choose of what an agent announces. Never its mode: that is what it may do.
 _CHOICES = {"model": "model", "thought_level": "effort"}
 
@@ -121,6 +125,10 @@ class ChatAgent:
     options: dict[str, str] = field(default_factory=dict)
     # What goes with ``session/new`` and ``session/resume``.
     meta: Row = field(default_factory=dict)
+    # The same agent in a copy of the repository, where it can write and run things, and the mode
+    # it needs for that. Without it, it only reads.
+    works: Callable[[Path], Launch] | None = None
+    working_mode: str = ""
 
 
 Connect = Callable[[Launch, UpdateHandler, PermissionHandler], AgentProcessPort]
@@ -128,6 +136,10 @@ Connect = Callable[[Launch, UpdateHandler, PermissionHandler], AgentProcessPort]
 
 class Busy(Exception):
     """The thread already has a turn in progress."""
+
+
+class CannotWork(Exception):
+    """This agent only reads."""
 
 
 class _NotAsked(Exception):
@@ -152,6 +164,9 @@ class ChatLimits:
     idle_close: float = 120
     turn_timeout: float = 900
     silence_timeout: float = 120
+    # Whoever works runs tests, that take their time and say nothing until they end.
+    work_timeout: float = 3600
+    work_silence: float = 900
     flush: float = 0.05
     cancel_grace: float = 5.0
     # How long a page has to say that an answer is on its screen. More than the service takes to
@@ -204,6 +219,14 @@ class Hub:
                     queue.put_nowait(None)
 
 
+_WORKS = (
+    "En esta conversación puedes cambiar el código: tu carpeta es una copia del repositorio solo"
+    " para ti. Edita los archivos y ejecuta órdenes y pruebas sin pedir permiso. No hagas push ni"
+    " abras pull requests: no tienes acceso. La persona verá en kband todo lo que cambies y"
+    " decidirá si se acepta. Si el repositorio trae AGENTS.md o CLAUDE.md, léelo y síguelo. No"
+    " dejes en la copia nada que no deba aceptarse, y di qué has probado y con qué resultado."
+)
+_NEW_COPY = " Esta copia es nueva: lo que hubieras cambiado antes ya no está."
 _BLIND = (
     "Quizá no puedas ver las imágenes de esta conversación. Si hacen falta para contestar y no las"
     " ves, dilo; no describas lo que no has visto."
@@ -257,6 +280,8 @@ class Session:
     sees: bool = False
     # What was set in it.
     options: dict[str, str] | None = None
+    # Whether it writes in a copy of its own.
+    works: bool = False
 
 
 class ChatEngine:
@@ -267,8 +292,11 @@ class ChatEngine:
         repos: dict[str, Path],
         connect: Connect,
         limits: ChatLimits | None = None,
+        work: WorkPort | None = None,
     ) -> None:
         self.store, self.agents, self.repos = store, agents, repos
+        # Where agents write. Without it they only read.
+        self.work = work
         self._connect = connect
         self.limits = limits or ChatLimits()
         self.hub = Hub()
@@ -295,6 +323,12 @@ class ChatEngine:
 
     async def start(self) -> None:
         self.store.recover("server_restart")
+        if self.work:
+            kept = {t["work"]["copy"] for t in self.store.threads() if t["work"]}
+            try:
+                await self.work.keep_only(kept)
+            except OSError:
+                log.exception("what is left of other copies could not be deleted")
         self._janitor = asyncio.create_task(self._tidy())
 
     async def stop(self) -> None:
@@ -485,6 +519,7 @@ class ChatEngine:
         images: Sequence[str] = (),
         charge: str | None = None,
         options: dict[str, str] | None = None,
+        works: bool = False,
     ) -> Row:
         """Create a thread with its first message, once per client_id.
 
@@ -498,6 +533,8 @@ class ChatEngine:
             with self.store.transaction():
                 title = " ".join(text.split())[:80] or "Captura"
                 thread_id = self.store.create_thread(agent, repo, title)["id"]
+                if works:
+                    self.store.update_thread(thread_id, work=dict(_NO_COPY))
                 if options:
                     self.store.choose(thread_id, options)
                 if about:
@@ -676,6 +713,7 @@ class ChatEngine:
         """Remove a thread for good. Its session in the agent goes later, by ``_tidy``."""
         if thread_id in self._turns:
             raise Busy
+        thread = self.store.thread(thread_id)
         self.store.delete_thread(thread_id)
         self.hub.publish(thread_id, {"event": "deleted", "rev": self.store.rev, "data": {}})
         self.hub.close(thread_id)
@@ -685,6 +723,78 @@ class ChatEngine:
         except Exception:
             log.exception("the journal could not be emptied; it will be tried again")
         await self.release(thread_id)
+        if self.work and thread and thread["work"] and thread["work"]["copy"]:
+            await self.work.drop(thread["work"]["copy"])
+
+    # -- the copy of a thread ------------------------------------------------------------------
+
+    def can_work(self, name: str) -> bool:
+        return self.work is not None and self.agents[name].works is not None
+
+    async def let_work(self, thread_id: str) -> Row:
+        """From the next message on, its agent writes in a copy of the repository."""
+        thread = self.store.thread(thread_id)
+        assert thread is not None
+        if not self.can_work(thread["agent"]):
+            raise CannotWork
+        if thread["work"] is None:
+            if thread_id in self._turns:
+                raise Busy
+            self._update_thread(thread_id, work=dict(_NO_COPY))
+            await self.release(thread_id)
+        found = self.store.thread(thread_id)
+        if found is None:
+            raise KeyError(thread_id)  # It was deleted meanwhile.
+        return found
+
+    async def changes(self, thread_id: str) -> bytes:
+        """What its agent has changed since the copy was made."""
+        copy = self._copy(thread_id)
+        if self.work is None or not copy["copy"]:
+            return b""
+        return await self.work.changes(copy["copy"], copy["base"])
+
+    async def discard(self, thread_id: str) -> Row:
+        """Forget the copy and what is in it. The next message starts another one."""
+        thread = self.store.thread(thread_id)
+        copy = self._copy(thread_id)
+        if thread and thread["work"]:
+            # First of all: a message that arrives meanwhile starts with another one.
+            told = {"told": thread["work"].get("told")}
+            self._update_thread(thread_id, work=_NO_COPY | told)
+        await self.release(thread_id)
+        if self.work and copy["copy"]:
+            await self.work.drop(copy["copy"])
+        found = self.store.thread(thread_id)
+        if found is None:
+            raise KeyError(thread_id)  # It was deleted meanwhile.
+        return found
+
+    def delivered(self, thread_id: str, copy: str, url: str) -> None:
+        """The changes of that copy are in a pull request."""
+        thread = self.store.thread(thread_id)
+        if thread and thread["work"] and thread["work"]["copy"] == copy:
+            self._update_thread(thread_id, work=thread["work"] | {"pr": url})
+
+    def _copy(self, thread_id: str) -> Row:
+        thread = self.store.thread(thread_id)
+        if thread_id in self._turns:
+            raise Busy
+        return (thread or {}).get("work") or _NO_COPY
+
+    async def _place(self, thread: Row) -> tuple[Launch, str]:
+        """How to start its agent, where it is allowed to, and in which copy."""
+        agent, repo = self.agents[thread["agent"]], self.repos[thread["repo"]]
+        if thread["work"] is None:
+            return agent.launch(repo), ""
+        if self.work is None or agent.works is None:
+            raise AgentError("Este agente no puede cambiar código. Empieza otro hilo.")
+        work = thread["work"]
+        if not work["copy"] or not self.work.where(work["copy"]).is_dir():
+            copy, base = await self.work.make(repo)
+            work = _NO_COPY | {"copy": copy, "base": base, "told": work.get("told")}
+            self._update_thread(thread["id"], work=work)
+        return agent.works(self.work.where(work["copy"])), work["copy"]
 
     # -- a turn ------------------------------------------------------------------------------
 
@@ -708,6 +818,9 @@ class ChatEngine:
                 turn.state = None
             if turn.blind:
                 parts.insert(0, _BLIND)
+            told = self._works_here(thread_id, session)
+            if told:
+                parts.insert(0, told)
             if session.needs_history:
                 parts.insert(
                     0, f"Continúas una conversación ya empezada. Este es su historial:\n\n{history}"
@@ -720,10 +833,12 @@ class ChatEngine:
                     f" el estado del repositorio:\n\n{about}",
                 )
             session.turn = turn
+            if told:
+                self._told(thread_id, session)
             reason = await self._prompt(thread_id, session, turn, "\n\n---\n".join(parts))
         except AgentExited:
             reason = "agent_exited"
-        except _NotAsked as exc:
+        except (_NotAsked, WorkError) as exc:
             reason, detail = "agent_error", str(exc)
             # As when it is stopped before being asked: a new session will get the whole history.
             self._update_thread(thread_id, session_id=None)
@@ -752,6 +867,23 @@ class ChatEngine:
             if reason not in (*_COMPLETED, "cancelled") or turn.discard_agent:
                 with contextlib.suppress(asyncio.CancelledError):
                     await self.release(thread_id)
+
+    def _works_here(self, thread_id: str, session: Session) -> str:
+        """What to tell an agent that works, once for each copy and each session."""
+        thread = self.store.thread(thread_id)
+        if not session.works or not thread:
+            return ""
+        told, now = thread["work"].get("told"), [thread["work"]["copy"], session.session_id]
+        if told == now:
+            return ""
+        new = session.needs_history or not session.fresh
+        return _WORKS + (_NEW_COPY if new and (told or [""])[0] != now[0] else "")
+
+    def _told(self, thread_id: str, session: Session) -> None:
+        thread = self.store.thread(thread_id)
+        assert thread is not None
+        told = [thread["work"]["copy"], session.session_id]
+        self._update_thread(thread_id, work=thread["work"] | {"told": told})
 
     async def _start_agent(self, thread_id: str, turn: Turn, has_history: bool) -> Session | None:
         """The agent ready to be asked, or None if the person stopped it before that."""
@@ -805,13 +937,13 @@ class ChatEngine:
         thread = self.store.thread(thread_id)
         assert thread is not None
         agent = self.agents[thread["agent"]]
-        launch = agent.launch(self.repos[thread["repo"]])
+        launch, copy = await self._place(thread)
         process = self._connect(
             launch,
             lambda session_id, update: self._on_update(thread_id, session_id, update),
             lambda params: self._on_permission(thread_id, params),
         )
-        session = self._sessions[thread_id] = Session(process, launch.cwd)
+        session = self._sessions[thread_id] = Session(process, launch.cwd, works=bool(copy))
         await process.start()
         place: Row = {"cwd": launch.cwd, "mcpServers": []}
         if agent.meta:
@@ -844,8 +976,9 @@ class ChatEngine:
         wanted.pop("mode", None)
         # Which efforts there are depends on the model.
         wanted = dict(sorted(wanted.items(), key=lambda option: option[0] != "model"))
-        if "mode" in agent.options:
-            wanted["mode"] = agent.options["mode"]
+        mode = agent.working_mode if session.works else agent.options.get("mode")
+        if mode:
+            wanted["mode"] = mode
         if session.options == wanted:
             return
         for name, value in wanted.items():
@@ -858,7 +991,8 @@ class ChatEngine:
                 log.warning("%s does not accept %s=%s", agent.name, name, value)
                 # Without its mode it could do more than read.
                 if name == "mode":
-                    said = "El agente no acepta el modo de solo lectura. No se le ha preguntado."
+                    which = f"«{value}»" if session.works else "de solo lectura"
+                    said = f"El agente no acepta el modo {which}. No se le ha preguntado."
                     raise _NotAsked(said) from exc
                 if name in chosen or name == "model":
                     said = f"El agente ya no ofrece «{value}». Elige otro en las opciones del hilo."
@@ -916,7 +1050,9 @@ class ChatEngine:
             turn.state_note = note["id"]
             self._publish_item(note)
         stop = asyncio.ensure_future(turn.cancel.wait())
-        why = ""
+        limits, why = self.limits, ""
+        silence = limits.work_silence if session.works else limits.silence_timeout
+        longest = limits.work_timeout if session.works else limits.turn_timeout
         try:
             while not answer.done():
                 await asyncio.wait({answer, stop}, timeout=0.5, return_when="FIRST_COMPLETED")
@@ -927,10 +1063,12 @@ class ChatEngine:
                     why = "cancelled"
                 elif turn.unsaved:
                     why = "not_saved"
-                elif now - turn.last_update > self.limits.silence_timeout:
+                elif now - turn.last_update > silence:
                     why = "silent"
-                elif now - started > self.limits.turn_timeout:
+                elif now - started > longest:
                     why = "too_long"
+                elif session.works and self.work and not self.work.room():
+                    why = "no_room"
                 if why:
                     session.process.notify("session/cancel", {"sessionId": session.session_id})
                     await asyncio.wait({answer}, timeout=self.limits.cancel_grace)
@@ -1139,7 +1277,12 @@ class ChatEngine:
         self._publish_item(item)
 
     async def _on_permission(self, thread_id: str, params: Row) -> str | None:
-        """A read-only chat never grants anything. The jail would block it anyway."""
+        """Only in a copy of its own is anything granted. Otherwise the jail would block it."""
+        session = self._sessions.get(thread_id)
+        if session and session.works and session.session_id == params.get("sessionId"):
+            for option in params.get("options") or []:
+                if option.get("kind") == "allow_once":
+                    return option.get("optionId")
         turn = self._active(thread_id, params.get("sessionId", ""))
         item_id = (
             turn.tools.get(str((params.get("toolCall") or {}).get("toolCallId"))) if turn else None

@@ -65,6 +65,14 @@ export interface ChatThread {
   about: { item_id: string; title: string } | { task_id: string; title: string } | null;
   /** What was chosen in it. An older service does not say. */
   options?: Record<string, string>;
+  /** Null: its agent only reads. `copy`: it has begun one. `pr`: where its changes were proposed. */
+  work?: { copy: boolean; pr: string } | null;
+}
+
+/** What an agent has changed. `mark` tells these changes from any other; empty without any. */
+export interface ChatChanges {
+  patch: string;
+  mark: string;
 }
 
 /** `match` is the text before, the word found and the text after; null if only the title has it. */
@@ -104,8 +112,8 @@ export interface ChatAccount {
 }
 
 export interface ChatMeta {
-  /** `images`: it can be shown images. `billed`: it costs money. An older service says neither. */
-  agents: { name: string; label: string; images?: boolean; billed?: boolean }[];
+  /** `images`: it can be shown images. `billed`: it costs money. `works`: it can change code. An older service says none. */
+  agents: { name: string; label: string; images?: boolean; billed?: boolean; works?: boolean }[];
   repos: string[];
   /** The key its notices are signed with. An older service has none. */
   push_key?: string | null;
@@ -133,6 +141,7 @@ export interface NewChatThread {
   images: string[];
   /** Only what the person chose. */
   options?: Record<string, string>;
+  works?: boolean;
 }
 
 export interface SavedDraft {

@@ -69,7 +69,7 @@ function Chat() {
       <ViewHeader
         title={title}
         displayTitle={!threadId}
-        subtitle={thread && [thread.repo, thread.agent, thread.options?.model].filter(Boolean).join(" · ")}
+        subtitle={thread && [thread.repo, thread.agent, thread.options?.model, thread.work && "cambia código"].filter(Boolean).join(" · ")}
         leading={
           threadId ? (
             <IconButton label="Volver a los hilos" onClick={() => navigate("/chat")} className="lg:hidden">

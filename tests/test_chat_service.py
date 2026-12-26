@@ -66,6 +66,7 @@ def test_every_route_needs_the_token(service):
 def test_meta_shows_names_and_no_paths(service, tmp_path):
     meta = service.get("/api/meta").json()
     known = {"name": "fake", "label": "Simulado", "images": True, "billed": False}
+    known["works"] = True
     assert meta["agents"] == [known]
     assert meta["repos"] == ["demo"]
     assert str(tmp_path) not in json.dumps(meta)

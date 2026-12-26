@@ -28,6 +28,7 @@ from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from compass_factory.adapters.chat_cards import build_cards_router
+from compass_factory.adapters.chat_deliver import build_deliver_router
 from compass_factory.adapters.chat_proxy import ChatLink, build_chat_router
 from compass_factory.adapters.chat_state import StateSource, build_state_router
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
@@ -1028,6 +1029,9 @@ def create_web_app(
         diff=lambda task: (_read_task_diff(ctx, task) or (None,))[0],
     )
     app.include_router(build_state_router(ctx.chat, _authenticate, chat_state))
+    app.include_router(
+        build_deliver_router(ctx.chat, _authenticate, repos=lambda: _authorized_repos(ctx))
+    )
     app.include_router(
         build_cards_router(
             ctx.chat,

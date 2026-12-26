@@ -22,6 +22,7 @@ from support.chat import (
     async_test,
     bodies,
     build_engine,
+    demo_repo,
     idle,
     running_engine,
     serve,
@@ -30,7 +31,7 @@ from support.chat import (
 )
 from support.installed import account, asked, install
 
-from compass_factory.adapters import chat_home, chat_login
+from compass_factory.adapters import chat_home, chat_login, chat_work
 from compass_factory.adapters.chat_installed import AGY, CLAUDE, CODEX, INSTALLED, claude_key
 from compass_factory.adapters.chat_service import create_chat_app
 from compass_factory.ports.chat import AgentError
@@ -541,6 +542,55 @@ async def test_the_account_replaces_the_key(tmp_path):
     await until(lambda: logins.shown()[0]["attempt"]["state"] == "done")
     assert mine.connected and not (mine.home / ".kband-key").exists()
     await logins.stop()
+
+
+@async_test
+async def test_claude_writes_only_where_it_was_let(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_work, "MIN_FREE", 1024**2)
+    repo = demo_repo(tmp_path)
+    async with running_engine(tmp_path) as engine:
+        mine = account(tmp_path, "claude")
+        engine.agents["claude"] = mine.agent.agent(mine.folder, mine.home)
+        claude_key(mine.home, "sk-ant-x")
+        new = {"agent": "claude", "repo": "demo", "text": "escribe"}
+        made = []
+        for works in (False, True):
+            ids = {"client_id": uuid.uuid4().hex, "charge": uuid.uuid4().hex}
+            made.append(engine.open_thread(**new, **ids, works=works)["id"])
+            await idle(engine, made[-1])
+        reads, writes = map(engine.store.page, made)
+        assert "sin-permiso" in bodies(reads)[-1] and "escribe" in bodies(writes)[-1]
+        assert b"+x = 1" in await engine.changes(made[1]) and not (repo / "nuevo.py").exists()
+        # What a command says could be a secret: only what it is for is kept.
+        assert [i["data"]["title"] for i in writes if i["kind"] == "tool"] == ["Crear el archivo"]
+        assert "CLAVE_PRIVADA" not in str(writes)
+        first, second = (json.loads(line)["args"] for line in asked(mine.home))
+        assert first[first.index("--tools") + 1] == "Read,Grep,Glob"
+        assert second[second.index("--tools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
+        assert second[second.index("--allowed-tools") + 1] == "Bash,Edit,Write"
+        for args in (first, second):
+            assert "--restricted" in args and "--strict-mcp-config" in args
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_only_a_copy_can_be_written_and_the_rest_stays_closed(tmp_path, name):
+    mine, copy = account(tmp_path, name), tmp_path / "copia"
+    copy.mkdir()
+    agent = mine.agent.agent(mine.folder, mine.home)
+    reads, works = (" ".join(launch(copy).argv) for launch in (agent.launch, agent.works))
+    if name == "claude":  # Its program goes inside of what is given to the translator.
+        reads, works = (text.replace('", "', " ") for text in (reads, works))
+    assert f"--ro-bind {copy} /repo" in reads and f"--bind {copy} /repo" not in reads
+    assert f"--bind {copy} /repo" in works
+    assert "PYTHONDONTWRITEBYTECODE" in works and "PYTHONDONTWRITEBYTECODE" not in reads
+    for text in (reads, works):
+        assert "--share-net" not in text and "chat_net.py" in text
+    if name == "agy":
+        settings = mine.home / ".gemini/antigravity-cli/settings.json"
+        assert json.loads(settings.read_text()) == {}
+        agent.launch(copy)
+        assert json.loads(settings.read_text())["permissions"]["deny"]
+    assert agent.working_mode == ("agent-full-access" if name == "codex" else "")
 
 
 def test_nothing_is_the_factory_s(tmp_path):

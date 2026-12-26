@@ -4,6 +4,7 @@ import type {
   Card,
   ChatAccount,
   ChatBudget,
+  ChatChanges,
   ChatChoice,
   ChatItem,
   ChatMeta,
@@ -51,6 +52,11 @@ export const chatApi = {
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ title }) }),
   choose: (id: string, options: Record<string, string>) =>
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ options }) }),
+  letWork: (id: string) =>
+    request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ works: true }) }),
+  deliver: (id: string, mark: string, title: string) =>
+    post<{ url: string }>(`${thread(id)}/deliver`, { mark, title }),
+  discard: (id: string) => request<ChatThread>(`${thread(id)}/work`, { method: "DELETE" }),
   remove: (id: string) => request<void>(thread(id), { method: "DELETE" }),
   seen: (id: string) => post<void>(`${thread(id)}/seen`, {}),
   cancel: (id: string) => post<unknown>(`${thread(id)}/cancel`, {}),
@@ -70,6 +76,7 @@ export const chatKeys = {
   accounts: ["chat", "accounts"] as const,
   choices: ["chat", "choices"] as const,
   threads: ["chat", "threads"] as const,
+  changes: (id: string) => ["chat", "changes", id] as const,
   notices: (key: string) => ["chat", "notices", key] as const,
   search: (text: string) => ["chat", "threads", "search", text] as const,
   ofCard: (itemId: string) => ["chat", "threads", "card", itemId] as const,
@@ -134,6 +141,17 @@ export function useChatChoices(agent: string, model = "") {
     // It is in the list and the agent does not take it: another one can still be chosen.
     refused: !first.isError && asked.isError,
   };
+}
+
+/** What the agent has changed, read again each time: it is what will be accepted. */
+export function useChatChanges({ id }: ChatThread) {
+  return useQuery({
+    queryKey: chatKeys.changes(id),
+    queryFn: () => request<ChatChanges>(`${thread(id)}/changes`),
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
 }
 
 /** Only for an agent that costs money. */

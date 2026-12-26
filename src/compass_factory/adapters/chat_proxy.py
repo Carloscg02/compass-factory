@@ -23,7 +23,7 @@ _MAX_IMAGE = 1_600_000  # The service has the exact limit.
 _IMAGES = ("image/jpeg", "image/png", "image/webp")
 _ROUTES = {
     "GET": re.compile(
-        r"meta|accounts|agents/[a-z]{1,20}/choices|images/[0-9a-f]{32}|threads|threads/[0-9a-f]{32}(/events)?|cards/[A-Za-z0-9_-]{1,64}/threads"
+        r"meta|accounts|agents/[a-z]{1,20}/choices|images/[0-9a-f]{32}|threads|threads/[0-9a-f]{32}(/events|/changes)?|cards/[A-Za-z0-9_-]{1,64}/threads"
     ),
     # New threads and messages go through ``chat_state``.
     "POST": re.compile(
@@ -31,7 +31,7 @@ _ROUTES = {
         r"|accounts/[a-z]{1,20}/(login|code|stop)"
     ),
     "PATCH": re.compile(r"threads/[0-9a-f]{32}"),
-    "DELETE": re.compile(r"threads/[0-9a-f]{32}|accounts/[a-z]{1,20}"),
+    "DELETE": re.compile(r"threads/[0-9a-f]{32}(/work)?|accounts/[a-z]{1,20}"),
 }
 # The service pings its streams every 15 s: longer silence means it is gone.
 _TIMEOUT = httpx.Timeout(10, read=45)
@@ -127,7 +127,7 @@ def ask_service(link: ChatLink, method: str, path: str, body: Any = None) -> Any
         raise _unavailable()
     if answer.is_error:
         raise HTTPException(answer.status_code, answer.json().get("detail"))
-    return answer.json()
+    return answer.json() if answer.content else None
 
 
 def _unavailable() -> HTTPException:

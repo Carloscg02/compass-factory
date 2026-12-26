@@ -2959,7 +2959,7 @@ def chat_serve_command(
         list[str] | None, typer.Option("--model", help="agent=model, instead of the cheapest one.")
     ] = None,
 ) -> None:
-    """Start the read-only chat service. kband relays to it when COMPASS_CHAT_URL is set."""
+    """Start the chat service. kband relays to it when COMPASS_CHAT_URL is set."""
     try:
         import uvicorn
 

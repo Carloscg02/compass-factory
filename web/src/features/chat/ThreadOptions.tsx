@@ -4,8 +4,9 @@ import { ApiError } from "@/api/client";
 import { Button } from "@/ui/Button";
 import { TextField } from "@/ui/Field";
 import { Sheet } from "@/ui/Sheet";
-import { chatApi, chatErrorMessage, chatKeys, useChatChoices } from "./api";
+import { chatApi, chatErrorMessage, chatKeys, useChatChoices, useChatMeta } from "./api";
 import { Choices, stillOffered, withChoice } from "./Choices";
+import { WorkField } from "./WorkField";
 import { forgetThread } from "./localText";
 import type { ChatThread } from "./types";
 
@@ -36,6 +37,8 @@ export function ThreadOptions({
   const changes = Object.keys(picked).length > 0 ? stillOffered(picked, choices.data) : {};
   const changed = Object.keys(changes).length > 0;
   const waiting = Object.keys(picked).length > 0 && choices.isLoading;
+  const canWork = useChatMeta().data?.agents.find(({ name: known }) => known === thread.agent)?.works ?? false;
+  const [works, setWork] = useState(false);
   const name = title.trim();
   const running = thread.status === "running";
 
@@ -43,6 +46,7 @@ export function ThreadOptions({
     mutationFn: async () => {
       let saved = thread;
       if (name !== before) saved = await chatApi.rename(thread.id, name);
+      if (works) saved = await chatApi.letWork(thread.id);
       if (changed) {
         saved = await chatApi.choose(thread.id, changes).catch((error: unknown) => {
           void queryClient.invalidateQueries({ queryKey: chatKeys.choices });
@@ -125,7 +129,7 @@ export function ThreadOptions({
         className="flex flex-col gap-4 px-4 py-4 lg:px-6"
         onSubmit={(event) => {
           event.preventDefault();
-          if (name === before && !changed) onClose();
+          if (name === before && !changed && !works) onClose();
           else if (name) rename.mutate();
         }}
       >
@@ -142,6 +146,9 @@ export function ThreadOptions({
           onChoose={(id, value) => setPicked(withChoice(picked, id, value))}
           disabled={rename.isPending}
         />
+        {canWork && !thread.work && (
+          <WorkField works={works} onChange={setWork} disabled={rename.isPending || running} />
+        )}
         {rename.error && (
           <p role="alert" className="text-dense text-signal-fail lg:text-meta">
             {chatErrorMessage(rename.error)}

@@ -67,6 +67,32 @@ def test_opencode_is_launched_read_only_without_server_env(tmp_path, monkeypatch
     assert "edit" not in config["permission"] and "bash" not in config["permission"]
 
 
+def test_opencode_works_in_a_copy_without_asking_and_without_server_env(tmp_path):
+    copy, home = tmp_path / "copy", tmp_path / "home"
+    copy.mkdir()
+    launch = opencode_agent(Path("/usr/bin/true"), home, tmp_path / "no").works(copy)
+    assert "--clearenv" in launch.argv and launch.env == {}
+    config = json.loads(launch.argv[launch.argv.index("OPENCODE_CONFIG_CONTENT") + 1])
+    assert config["permission"] == {"*": "allow", "question": "deny"}
+    assert launch.argv[launch.argv.index("OPENCODE_DISABLE_PROJECT_CONFIG") + 1] == "1"
+
+
+def test_whoever_works_writes_in_its_copy_and_in_nothing_else(tmp_path):
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    repo.mkdir()
+    home.mkdir()
+    script = (
+        "echo a > /repo/a; echo b > /etc/b; echo c > /usr/c; echo d > /run/agent;"
+        "ls /run/tools; command -v uv; echo $PATH"
+    )
+    argv = jail(Path("/usr/bin/bash"), ["-c", script], repo=repo, home=home, write=True)
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    assert (repo / "a").read_text() == "a\n" and done.stderr.count("Read-only") >= 2
+    assert not Path("/etc/b").exists() and not Path("/usr/c").exists()
+    assert "/home/agent/.local/bin" in done.stdout
+    assert ("/run/tools/uv" in done.stdout) == bool(shutil.which("uv"))
+
+
 def test_without_bwrap_no_agent_is_launched(tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
     with pytest.raises(RuntimeError, match="bwrap"):

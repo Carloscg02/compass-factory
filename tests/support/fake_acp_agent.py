@@ -162,6 +162,16 @@ def prompt(rid, sid, text, images):
                 time.sleep(0.002)
         if "ficha-y-sigue" in before and CANCEL.wait(20):
             stop = "cancelled"
+    elif word == "trabaja":
+        # trabaja <text>: it writes only where it has been let to.
+        if os.environ.get("FAKE_WORKS"):
+            root = Path(os.environ["FAKE_WORKS"])
+            (root / "nuevo.py").write_text(f"print({arg!r})\n")
+            if (root / "README.md").exists():
+                (root / "README.md").write_text(f"# Demo\n\n{arg}\n")
+            say(sid, "Hecho.")
+        else:
+            say(sid, "Solo leo.")
     elif word == "piensa":
         for part in "Miro primero el código. Luego respondo.".split(" "):
             say(sid, part + " ", "agent_thought_chunk")

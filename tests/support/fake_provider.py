@@ -102,6 +102,16 @@ def answer():
             say(json.dumps({"type": "assistant", "message": {"content": [use]}}))
             end = {"type": "tool_result", "tool_use_id": name, "is_error": name == "Grep"}
             say(json.dumps({"type": "user", "message": {"content": [end]}}))
+    if text == "escribe":
+        use = {"type": "tool_use", "id": "b", "name": "Bash"}
+        use["input"] = {"command": "echo $CLAVE_PRIVADA", "description": "Crear el archivo"}
+        say(json.dumps({"type": "assistant", "message": {"content": [use]}}))
+        try:
+            Path("/repo/nuevo.py").write_text("x = 1\n")
+        except OSError:
+            text = "sin-permiso"
+        end = {"type": "tool_result", "tool_use_id": "b", "is_error": text == "sin-permiso"}
+        say(json.dumps({"type": "user", "message": {"content": [end]}}))
     for piece in ("He leído: ", " ".join([*known, text]), f" y {len(images)} imágenes"):
         event("content_block_delta", delta={"type": "text_delta", "text": piece})
         if text == "despacio":
