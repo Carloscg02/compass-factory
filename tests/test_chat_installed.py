@@ -80,7 +80,15 @@ async def test_a_conversation_with_the_program_of_claude(tmp_path):
             for i in items[1:-1:1]
             if i["kind"] == "tool"
         ]
-        assert tools == [("done", "a.py", "a.py"), ("failed", "clave", None)]
+        page = "https://ejemplo.es/a"  # What goes behind may be a secret.
+        assert tools == [
+            ("done", "a.py", "a.py"),
+            ("failed", "clave", None),
+            ("done", "acp", None),
+            ("done", page, None),
+        ]
+        kinds = [i["data"]["kind"] for i in items if i["kind"] == "tool"]
+        assert kinds == ["read", "search", "search", "fetch"]
         assert bodies(items, "thought") == ["Pienso."]
         assert bodies(items) == ["He leído: lee y 0 imágenes"]
         assert items[-1]["data"]["context"] == [42, 200000] and items[-1]["data"]["tokens"] == 48
@@ -162,7 +170,9 @@ def test_antigravity_writes_nothing_and_obeys_no_repository(tmp_path):
     assert seen["hidden"] == [] and seen["args"][0] == "acp"
     assert "--dangerously-skip-permissions" not in seen["args"]
     assert outside.read_text() == "hilos" and not settings.is_symlink()
-    denied = json.loads(settings.read_text())["permissions"]["deny"]
+    rules = json.loads(settings.read_text())["permissions"]
+    denied = rules["deny"]
+    assert rules["allow"] == ["read_url(*)"]
     assert denied == ["command(*)", "write_file(*)", "mcp(*)", "execute_url(*)"]
     assert agent.options == {"mode": "default"}
     # It is not hidden from who has none of that.

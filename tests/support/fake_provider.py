@@ -99,7 +99,13 @@ def answer():
     event("message_start", message={"id": "m1", "usage": usage})
     event("content_block_delta", delta={"type": "thinking_delta", "thinking": "Pienso."})
     if text == "lee":
-        for name, given in (("Read", {"file_path": "/repo/a.py"}), ("Grep", {"pattern": "clave"})):
+        page = {"url": "https://ejemplo.es/a?clave=SECRETO", "prompt": "resume"}
+        for name, given in (
+            ("Read", {"file_path": "/repo/a.py"}),
+            ("Grep", {"pattern": "clave"}),
+            ("WebSearch", {"query": "acp"}),
+            ("WebFetch", page),
+        ):
             use = {"type": "tool_use", "id": name, "name": name, "input": given}
             say(json.dumps({"type": "assistant", "message": {"content": [use]}}))
             end = {"type": "tool_result", "tool_use_id": name, "is_error": name == "Grep"}
