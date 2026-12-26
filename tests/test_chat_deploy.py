@@ -81,6 +81,8 @@ def server(tmp_path: Path):
         f'exec {factory} "$@"\nX\nchmod +x "$here/factory"',
     )
     script(parts / "bin/opencode", "echo 1.0.0")
+    # There is no network: nothing may need it to start, whether the server has npm or not.
+    script(parts / "bin/npm", "sleep 60")
     (parts / "opencode-config").mkdir()
     (parts / "opencode-config/package.json").write_text('{"dependencies": {"x": "1.0.0"}}')
     repo = tmp_path / "origin/repo"
@@ -284,11 +286,11 @@ def test_two_at_once_do_not_mix(server):
 def test_the_prepared_package_follows_the_one_that_was_copied(server):
     out, log = server(
         """chat install $URL $SHA demo=$URL
-        echo '{"nuevo": "2"}' >/opt/kband-chat/opencode-config/package.json
+        echo '{"nuevo": "1.0.0"}' >/opt/kband-chat/opencode-config/package.json
         chat install $URL $SHA demo=$URL
         cat /var/lib/kband-chat/data/opencode-config/package.json"""
     )
-    assert (codes(out), out[-1]) == ([0, 0], '{"nuevo": "2"}'), log
+    assert (codes(out), out[-1]) == ([0, 0], '{"nuevo": "1.0.0"}'), log
 
 
 def test_a_version_that_does_not_start_leaves_the_one_before(server):

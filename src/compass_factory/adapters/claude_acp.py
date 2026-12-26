@@ -174,7 +174,7 @@ class Bridge:
                 session,
                 "tool_call",
                 toolCallId=part["id"],
-                title=f"{part['name']} {what}".strip(),
+                title=str(what or part["name"]),  # The page already says that it reads.
                 kind=_KINDS.get(part["name"], "other"),
                 status="in_progress",
                 locations=[{"path": where}] if where else [],

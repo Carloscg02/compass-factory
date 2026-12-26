@@ -84,7 +84,7 @@ async def test_a_conversation_with_the_program_of_claude(tmp_path):
             for i in items[1:-1:1]
             if i["kind"] == "tool"
         ]
-        assert tools == [("done", "Read a.py", "a.py"), ("failed", "Grep clave", None)]
+        assert tools == [("done", "a.py", "a.py"), ("failed", "clave", None)]
         assert bodies(items, "thought") == ["Pienso."]
         assert bodies(items) == ["He leído: lee y 0 imágenes"]
         assert items[-1]["data"]["context"] == [42, 200000] and items[-1]["data"]["tokens"] == 48
