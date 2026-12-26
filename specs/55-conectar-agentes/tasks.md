@@ -7,6 +7,6 @@
 - [x] T3 · «Tus agentes» en Hilo nuevo (CA-1, CA-8)
   - **Prueba Observada**: `vitest run chatAccounts` → 5 pasan. `playwright test chat-accounts` → 4 pasan a 375 y 1280 px, en claro y oscuro, sin errores de consola ni de accesibilidad. Capturas revisadas.
 - [x] T4 · Instalación (CA-7)
-  - **Prueba Observada**: `pytest tests/test_chat_deploy.py` → 12 pasan. El CI permite espacios aislados anidados para poder ejecutarlas también allí.
+  - **Prueba Observada**: `pytest tests/test_chat_deploy.py` → 12 pasan. El CI permite ahora espacios aislados anidados: sin eso fallaban allí las 12.
 - [ ] T5 · Suite completa, auditoría independiente y cerebro
 - [ ] T6 · Cuentas reales en el VPS (CA-9, `manual-only`: las conecta la persona)

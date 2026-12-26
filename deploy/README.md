@@ -74,7 +74,7 @@ Usan la cuenta y la cuota de quien los conecta. No contestan hasta que se cumple
 | Agente | Qué copiar en `/opt/kband-chat/agents/` | Ocupa |
 |---|---|---|
 | Claude | `claude/claude`, el ejecutable del paquete npm `@anthropic-ai/claude-code-linux-arm64` | 350 MB |
-| Antigravity | `agy/agy`, el ejecutable de su instalador | 160 MB |
+| Antigravity | `agy/agy`, el ejecutable de su instalador | 350 MB |
 | Codex | `codex/`, con lo que deja la orden de abajo y un ejecutable `node` 22 o posterior dentro si el servidor no lo tiene | 435 MB |
 
 ```bash

@@ -77,18 +77,27 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **La página las vuelve a dibujar**: pesan menos y pierden los datos ocultos de una foto, como el lugar.
 - No pasan a las fichas: al agente que ejecuta la tarea no le llegan.
 
-## Agentes de pago y presupuesto
+## Agentes con cuenta y presupuesto
 - **Un agente `billed` no recibe un mensaje sin una reserva de kband** (`charge`). La hace `chat_budget.py` en `factory.db`, porque el servicio de chat no la ve. Sin ella el servicio contesta 402.
 - **La cuenta es un encargo por mes**, `chat-AAAA-MM`, con `budget.chat_calls` de tope (0 por defecto) y dentro del total mensual del [presupuesto](call-budget.md).
 - **Solo se devuelve la llamada si consta que nadie preguntó al agente**: rechazo del servicio, o mensaje que ya había llegado. Si el servicio no contesta, queda cobrada.
 - Los tokens llegan después: kband los pide (`spent`) antes de cada reserva y al enseñar el saldo.
 - **Los modelos gratuitos de opencode no cuentan.** Con una cuenta (`auth.json`) o un proveedor en su configuración, opencode cuenta entero. Sin ellos se limita a su propio proveedor. No ponerle la clave `public`: entonces también ofrece los de pago, que fallan.
-- **Codex y Claude** (`Installed` en `chat_agents.py`) solo aparecen si root copió su paquete y tienen cuenta. Arrancan con un modo y un modelo fijos; si el agente no los acepta, el turno falla. Los dos traen por defecto un modo que se aprueba a sí mismo.
-- **Los dos ejecutan órdenes del repositorio si no se les dice lo contrario**: Claude sus ganchos (`settingSources: ["user"]`), y Codex los programas de `.codex/config.toml`, porque su adaptador da por fiable la carpeta (`trust_level: "untrusted"`). Comprobado con los programas reales, también al reanudar. Repetirlo al cambiar de versión.
-- La cuenta está en la carpeta del agente, que él puede leer: un repositorio hostil podría intentar sacarla.
+- Cuenta también lo que paga una suscripción: `chat_calls` limita cuota, no euros.
+
+## Codex, Claude y Antigravity
+- **Son los programas oficiales sin modificar** (`chat_installed.py`), copiados por root. Solo se ofrecen con cuenta. Arrancan con modelo y modo fijos; si el agente no los acepta, el turno falla.
+- **La cuenta la consigue el propio programa** (`chat_login.py`), en su jaula y con una carpeta vacía por repositorio. kband solo saca de su salida un enlace de la web del proveedor y el código, y le pasa lo que pegue la persona. No guardar ni registrar esa salida: puede llevar credenciales.
+- **Es una cuenta aparte de la de la fábrica.** No copiarla: dos programas renovando la misma credencial se la invalidan uno a otro.
+- **Claude no habla ACP.** `claude_acp.py` lo traduce a `claude -p`, un proceso por mensaje: entre mensajes no ocupa memoria. `--restricted` y `Read,Grep,Glob` le quitan la terminal, los ganchos, los servidores MCP y lo que haya fuera del repositorio, incluida su credencial.
+- **Antigravity obedece al repositorio** (`.agents`, `.gemini`): esas carpetas se tapan en la jaula. No pregunta antes de escribir; lo impiden las reglas de `settings.json`, que se escriben en cada arranque.
+- **Codex** ejecuta los programas de `.codex/config.toml` si su adaptador da por fiable la carpeta (`trust_level: "untrusted"`).
+- Todo esto está comprobado con los programas reales y un repositorio hostil. Repetirlo al cambiar de versión.
+- Codex puede leer su propia cuenta: un repositorio hostil podría intentar sacarla.
+- **Uso propio**: las condiciones de los proveedores permiten usar así la suscripción de uno mismo. No ofrecer ese acceso a otras personas; para eso, claves de API.
 
 ## Pendiente
-- Una respuesta real de Codex y de Claude, y su memoria en el servidor: falta la cuenta.
+- Una respuesta de Codex, Claude y Antigravity en el servidor con la cuenta de la persona, y su memoria.
 - iPhone real y convivencia con una tarea de la fábrica.
 
 ## Configuración
