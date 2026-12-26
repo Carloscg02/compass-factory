@@ -4,7 +4,7 @@ El [backlog](backlog.md) define el alcance y las pruebas de cada ficha. Lee la c
 
 ## Por dónde empezar
 
-**No relanzar 3.2.** Se desplegó con la revisión `83d78d1`. Conservar el intento fallido como rescate asistido. 3.2a y 3.2d se verificaron en `d333df4`. 3.1 se verificó en `a51637d`. La base común incorpora [3.5b](../../specs/36-presupuesto-por-encargo/spec.md), 3.2b, 3.2c, 4.1, 3.3 y [3.3b](../../specs/44-revision-incremental/spec.md). Lo siguiente es el primer piloto acotado desde kband. Antes de usar el worker, comprobar los [topes del operador](../../specs/36-presupuesto-por-encargo/guia.md). La reparación del vínculo histórico requiere una decisión independiente.
+**No relanzar 3.2.** Se desplegó con la revisión `83d78d1`. Conservar el intento fallido como rescate asistido. 3.2a y 3.2d se verificaron en `d333df4`. 3.1 se verificó en `a51637d`. La base común incorpora [3.5b](../../specs/36-presupuesto-por-encargo/spec.md), 3.2b, 3.2c, 4.1 y 3.3. La [3.3b](../../specs/44-revision-incremental/tasks.md) está implementada con un hallazgo abierto. Al cerrarla, lo siguiente es el primer piloto acotado desde kband. Antes de usar el worker, comprobar los [topes del operador](../../specs/36-presupuesto-por-encargo/guia.md). La reparación del vínculo histórico requiere una decisión independiente.
 
 **Estabilización antes de usar la cola de la PWA.** Trabajar desde Codex o Antigravity con una sola ficha en curso. Usar registros saneados y proveedores simulados para ensayar gasto y decisiones. El primer piloto desde kband será una ficha acotada con tope explícito, apoyado en lo que 3.3b verifica con proveedores simulados: la parada, reanudación, trazabilidad y auditoría profunda de la revisión final.
 

@@ -21,8 +21,8 @@
 
 ## Próxima sesión · Bloques 3 y 4
 - El [backlog](backlog.md) recoge trabajo pendiente. Toda fusión remota, push o despliegue exige aprobación expresa del operador.
-- **3.3b** · [Revisión por cambio y auditoría final](modules/incremental-review.md), [spec 44](../../specs/44-revision-incremental/spec.md). El Auditor recibe solo la corrección cuando es seguro. El alto riesgo y las automejoras exigen una auditoría completa del candidato exacto. Sin probar aún con agentes reales.
-- Siguiente paso propuesto: primera ficha real lanzada desde kband, acotada y con tope explícito, siguiendo el [orden de estabilización](ejecucion-bloques-3-4.md).
+- **3.3b, sin aprobar** · Tercera auditoría rechazada por un hallazgo medio. Decidir según la [T7](../../specs/44-revision-incremental/tasks.md) antes de fusionar. [Revisión por cambio y auditoría final](modules/incremental-review.md), [spec 44](../../specs/44-revision-incremental/spec.md). El Auditor recibe solo la corrección cuando es seguro. El alto riesgo y las automejoras exigen una auditoría completa del candidato exacto. Sin probar aún con agentes reales.
+- Después: primera ficha real lanzada desde kband, acotada y con tope explícito, siguiendo el [orden de estabilización](ejecucion-bloques-3-4.md).
 - Borradores locales apilados sobre `e5d4806` con el contrato anterior. Recuperar por separado 3.5 (`2a0a2da`) y 3.4 (`d10c253`, parcial). Adaptar cada uno sobre la base integrada y auditarlo antes de fusionar.
 - El corte de 400 líneas sigue vigente (**3.6**, **3.7**, **3.9b**). Cerrar con los ensayos reproducibles de **3.10** y **4.3–4.4**.
 
