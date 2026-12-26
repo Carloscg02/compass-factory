@@ -616,13 +616,11 @@ def format_discovery_invariants_context(scenarios: Sequence[AcceptanceScenario])
         "Criteria Verification Contract (0 extra LLM calls):",
         "- Closed vehicle vocabulary ONLY: existing-test | new-seam-test | "
         "invariant:<id> | visual-check | manual-only.",
-        "- Mark essential criteria (`Esencial: sí|no`). Only use `manual-only` when no automated "
+        "- Mark essential criteria (`esencial: sí|no`). Only use `manual-only` when no automated "
         "test/invariant/visual check is possible, and explain why under "
         "`Registro de Cobertura Pendiente` (essential `manual-only` vetoes `auto_merge`).",
-        "- Format each criterion concisely, e.g.:\n"
-        "  - Criterio (CA-1): <observable outcome>\n"
-        "    Vehículo: <vehicle> (<optional test target>)\n"
-        "    Esencial: sí",
+        "- Write each criterion as an entry of `criterios` in the `contrato` block: `texto` is "
+        "the observable outcome, `prueba` one vehicle and `objetivo` its optional test target.",
     ]
     if not scenarios:
         lines.append(

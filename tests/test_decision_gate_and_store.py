@@ -68,14 +68,32 @@ def test_parse_spec_decision_default_proceed_cases() -> None:
         SpecDecisionOutcome.PROCEED,
         None,
     )
-    # Empty NEEDS_HUMAN_DECISION falls back safely to PROCEED
-    assert parse_spec_decision("SPEC_DECISION: NEEDS_HUMAN_DECISION\n   \n") == (
-        SpecDecisionOutcome.PROCEED,
-        None,
-    )
-    assert parse_spec_decision(
-        "SPEC_DECISION: NEEDS_HUMAN_DECISION\n---HUMAN_DECISION---\n---END_HUMAN_DECISION---\n"
-    ) == (SpecDecisionOutcome.PROCEED, None)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "SPEC_DECISION: NEEDS_HUMAN_DECISION\n   \n",
+        "SPEC_DECISION: NEEDS_HUMAN_DECISION\n---HUMAN_DECISION---\n---END_HUMAN_DECISION---\n",
+        "SPEC_DECISION: NEEDS_HUMAN_DECISION\n---HUMAN_DECISION---\nADRs: ADR-0001\n",
+        "SPEC_DECISION: NEEDS_HUMAN_DECISION\n---HUMAN_DECISION---\n1. CSV\n2. JSON\n"
+        "---END_HUMAN_DECISION---",
+        "**SPEC_DECISION:** `NEEDS_HUMAN_DECISION`\n",
+    ],
+    ids=["nothing", "empty block", "only adrs", "only options", "emphasis"],
+)
+def test_an_explicit_request_with_an_invalid_block_still_asks(output) -> None:
+    outcome, prompt = parse_spec_decision(f"¿Exportamos en CSV o en JSON?\n\n{output}")
+    assert outcome == SpecDecisionOutcome.NEEDS_HUMAN_DECISION
+    assert prompt is not None
+    assert "¿Exportamos en CSV o en JSON?" in prompt.summary
+    assert prompt.options == (("CSV", "JSON") if "1. CSV" in output else ())
+    assert deserialize_human_decision(serialize_human_decision(prompt)).summary == prompt.summary
+
+
+def test_a_final_proceed_overrides_an_earlier_broken_request() -> None:
+    output = "SPEC_DECISION: NEEDS_HUMAN_DECISION was considered.\n\nSPEC_DECISION: PROCEED"
+    assert parse_spec_decision(output) == (SpecDecisionOutcome.PROCEED, None)
 
 
 def test_parse_spec_decision_uses_last_marker_and_extracts_full_block() -> None:

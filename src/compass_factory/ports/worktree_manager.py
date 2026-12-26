@@ -109,6 +109,10 @@ class WorktreeManagerPort(Protocol):
         """Fingerprint the current source files, including untracked additions."""
         ...
 
+    def committed_content(self, worktree_path: Path, paths: Sequence[str]) -> dict[str, str]:
+        """Identity of each path in HEAD, empty when it does not exist there."""
+        ...
+
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:
         """Capture tracked and untracked worktree files prior to a read-only stage."""
         ...

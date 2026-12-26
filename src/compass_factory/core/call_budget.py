@@ -30,6 +30,20 @@ def balance(store: CallLedger, owner: str, config: BudgetConfig) -> dict:
     return store.call_balance(owner, config)
 
 
+def calls_left(store: CallLedger, owner: str, config: BudgetConfig) -> int | None:
+    """Read-only estimate. None means unlimited. Only a reservation authorizes a call."""
+    if not config.max_order_calls or not config.max_month_calls:
+        limited = (
+            config.require_call_limits
+            or config.max_order_calls
+            or config.max_month_calls
+            or store.has_call_limits(owner)
+        )
+        return 0 if limited else None
+    state = store.call_balance(owner, config)
+    return min(state["order_remaining"], state["month_remaining"])
+
+
 def run_budgeted(
     store: CallLedger,
     owner: str,

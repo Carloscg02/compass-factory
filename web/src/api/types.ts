@@ -300,6 +300,21 @@ export interface RecoverableChangesSummary {
   pr_url: string | null;
 }
 
+export interface ReviewPause {
+  id: number;
+  stage: string;
+  reasons: string[];
+  explanation: string;
+  rejections: number;
+  limit: number;
+  revision: string;
+  calls_left: number | null;
+  audit_step: number | null;
+  detail: string | null;
+  max_corrections: number;
+  options: { id: string; label: string; description: string }[];
+}
+
 export interface TaskRetryDiagnostics {
   task_id: string;
   task_status: TaskStatus;
@@ -328,6 +343,7 @@ export interface TaskRetryDiagnostics {
   parked_reason: string | null;
   current_role_overrides: Record<string, RoleRouting>;
   retry_history: Record<string, unknown>[];
+  pause?: ReviewPause | null;
 }
 
 export interface RetryTaskBody {
@@ -336,6 +352,8 @@ export interface RetryTaskBody {
   role_overrides?: Record<string, RoleRouting> | null;
   requested_by?: string | null;
   worktree_recovery?: string | null;
+  pause_id?: number | null;
+  max_corrections?: number | null;
 }
 
 export interface ParkTaskBody {
@@ -425,6 +443,8 @@ export interface TaskDetailResponse {
   call_budget?: CallBudget | null;
   backlog_item_id?: string | null;
   evidence_stale?: boolean;
+  /** Difference between the frozen order and its item today. */
+  order_change?: string | null;
   task: TaskRecord;
   step_runs: StepRunRecord[];
   verification_evidence: VerificationEvidence | null;
@@ -492,6 +512,9 @@ export type BacklogItemStatus = "OPEN" | "IN_DISCOVERY" | "QUEUED" | "DONE" | "A
 export type BacklogPriority = "P0" | "P1" | "P2" | "P3";
 
 export interface BacklogSplitProposal {
+  /** Ids of the criteria of the order that this part keeps. */
+  criteria?: string[];
+  allowed?: string[];
   title: string;
   summary: string;
   details_md: string;
@@ -550,6 +573,7 @@ export interface DiscoveryReplyResponse {
 }
 
 export interface DiscoveryConfirmBody {
+  contract?: ContractSubmission;
   pause_after_spec?: boolean;
   workflow_name?: string | null;
   model_preset?: string | null;
@@ -601,6 +625,46 @@ export interface BacklogDetailResponse {
   linked_task_diagnostics?: TaskRetryDiagnostics | null;
 }
 
+export interface ContractCriterion {
+  id: string;
+  texto: string;
+  prueba: string;
+  objetivo: string;
+  esencial: boolean;
+}
+
+/** Same closed fields as the `contrato` block of an item. */
+export interface ContractTerms {
+  version: number;
+  resultado: string;
+  criterios: ContractCriterion[];
+  decisiones: { pregunta: string; respuesta: string }[];
+  alcance: { permitir: string[]; prohibir: string[] };
+  dependencias: string[];
+}
+
+export type ContractSource = { item_id: string } | { session_id: string };
+
+export interface ContractPreview {
+  title: string;
+  terms: ContractTerms;
+  digest: string;
+  source_rev: string;
+  gaps: string[];
+  notes: string[];
+  max_calls: number;
+  delivery: string;
+  automatic_merge: boolean;
+}
+
+/** Exactly what was shown. The server rejects it if anything changed. */
+export interface ContractSubmission {
+  terms: ContractTerms;
+  digest: string;
+  source_rev: string;
+  confirm: boolean;
+}
+
 export interface CreateBacklogItemBody {
   repo_alias: string;
   title: string;
@@ -639,6 +703,7 @@ export interface DiscussBacklogResponse {
 }
 
 export interface LaunchBacklogBody {
+  contract?: ContractSubmission;
   workflow_name?: string | null;
   model_preset?: string | null;
   role_overrides?: Record<string, RoleRouting> | null;

@@ -1,26 +1,19 @@
-import { useId, useState, type FormEvent } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router";
 import type { MetaResponse, RoleRouting } from "@/api/types";
+import { LaunchActions, LaunchError, OrderContractView } from "@/features/contract/OrderContractView";
+import { useOrderContract } from "@/features/contract/useOrderContract";
 import { useConfirmDiscoverySession } from "@/hooks/useDiscovery";
-import { Button } from "@/ui/Button";
+import { Disclosure } from "@/ui/Disclosure";
 import { Sheet } from "@/ui/Sheet";
-import { errorMessage } from "@/ui/States";
 import { LaunchConfigFields } from "./LaunchConfigFields";
 
-export function LaunchSheet({
-  open,
-  onClose,
-  sessionId,
-  meta,
-}: {
-  open: boolean;
-  onClose: () => void;
-  sessionId: string;
-  meta?: MetaResponse;
-}) {
-  const formId = useId();
+type LaunchFormProps = { onClose: () => void; sessionId: string; meta?: MetaResponse };
+
+function LaunchForm({ onClose, sessionId, meta }: LaunchFormProps) {
   const navigate = useNavigate();
   const confirmMutation = useConfirmDiscoverySession(sessionId);
+  const contract = useOrderContract({ session_id: sessionId });
 
   const workflows = meta?.workflows ?? [];
   const defaultWorkflow = meta?.default_workflow || workflows[0]?.name || "";
@@ -29,77 +22,84 @@ export function LaunchSheet({
   const [modelPreset, setModelPreset] = useState("");
   const [roleOverrides, setRoleOverrides] = useState<Record<string, RoleRouting>>({});
   const [pauseAfterSpec, setPauseAfterSpec] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [submitError, setSubmitError] = useState<unknown>(null);
+  const [submitting, setSubmitting] = useState<"confirm" | "assisted" | null>(null);
+  const busy = submitting !== null;
 
-  const selectedWorkflow = workflowName || defaultWorkflow;
-
-  function handleClose() {
+  async function launch(confirm: boolean) {
     setSubmitError(null);
-    confirmMutation.reset();
-    onClose();
-  }
-
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    setSubmitError(null);
-
+    setSubmitting(confirm ? "confirm" : "assisted");
     const hasOverrides = Object.keys(roleOverrides).length > 0;
     try {
+      const agreed = await contract.prepare(confirm);
       const res = await confirmMutation.mutateAsync({
-        workflow_name: selectedWorkflow || null,
+        workflow_name: workflowName || defaultWorkflow || null,
         model_preset: modelPreset || null,
         role_overrides: hasOverrides ? roleOverrides : null,
         pause_after_spec: pauseAfterSpec,
+        contract: agreed,
       });
       onClose();
       navigate(`/tasks/${encodeURIComponent(res.task.task_id)}/thread`);
     } catch (err) {
-      setSubmitError(errorMessage(err));
+      setSubmitError(err);
+    } finally {
+      setSubmitting(null);
     }
   }
 
+
+  return (
+    <>
+      <form
+        onSubmit={(event) => event.preventDefault()}
+        className="flex flex-col gap-4 px-4 py-4 lg:px-6"
+      >
+        <OrderContractView contract={contract} disabled={busy} />
+        <Disclosure summary="Opciones de ejecución" open={optionsOpen} onOpenChange={setOptionsOpen}>
+          <div className="flex min-w-0 flex-col gap-4 pb-2">
+            <LaunchConfigFields
+              meta={meta}
+              workflowName={workflowName}
+              onWorkflowChange={setWorkflowName}
+              modelPreset={modelPreset}
+              onModelPresetChange={setModelPreset}
+              roleOverrides={roleOverrides}
+              onRoleOverridesChange={setRoleOverrides}
+              pauseAfterSpec={pauseAfterSpec}
+              onPauseAfterSpecChange={setPauseAfterSpec}
+              disabled={busy}
+            />
+          </div>
+        </Disclosure>
+        <LaunchError
+          error={submitError}
+          onReload={() => {
+            setSubmitError(null);
+            contract.reload();
+          }}
+        />
+      </form>
+      <LaunchActions
+        contract={contract}
+        submitting={submitting}
+        onConfirm={() => void launch(true)}
+        onAssisted={() => void launch(false)}
+      />
+    </>
+  );
+}
+
+export function LaunchSheet({ open, ...form }: LaunchFormProps & { open: boolean }) {
   return (
     <Sheet
       open={open}
-      onClose={handleClose}
+      onClose={form.onClose}
       title="Lanzar a fábrica"
-      description="Configura workflow, modelo y pausa antes de crear la tarea."
-      footer={
-        <>
-          <Button variant="ghost" onClick={handleClose} disabled={confirmMutation.isPending}>
-            Cancelar
-          </Button>
-          <Button
-            type="submit"
-            form={formId}
-            variant="primary"
-            busy={confirmMutation.isPending}
-          >
-            Confirmar y lanzar
-          </Button>
-        </>
-      }
+      description="Revisa lo acordado antes de empezar."
     >
-      <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4 px-4 py-4 lg:px-6">
-        <LaunchConfigFields
-          meta={meta}
-          workflowName={workflowName}
-          onWorkflowChange={setWorkflowName}
-          modelPreset={modelPreset}
-          onModelPresetChange={setModelPreset}
-          roleOverrides={roleOverrides}
-          onRoleOverridesChange={setRoleOverrides}
-          pauseAfterSpec={pauseAfterSpec}
-          onPauseAfterSpecChange={setPauseAfterSpec}
-          disabled={confirmMutation.isPending}
-        />
-
-        {submitError && (
-          <p role="alert" className="text-meta text-signal-fail">
-            {submitError}
-          </p>
-        )}
-      </form>
+      {open && <LaunchForm {...form} />}
     </Sheet>
   );
 }

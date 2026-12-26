@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -89,7 +89,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     base_ref TEXT,
     parked_at TEXT,
     parked_reason TEXT,
-    retry_state_json TEXT
+    retry_state_json TEXT,
+    contract_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -305,6 +306,11 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
             if "retry_state_json" in row.keys() and row["retry_state_json"] is not None
             else None
         ),
+        contract_json=(
+            str(row["contract_json"])
+            if "contract_json" in row.keys() and row["contract_json"] is not None
+            else None
+        ),
     )
 
 
@@ -320,6 +326,8 @@ def _serialize_split_proposals(
                 "summary": item.summary,
                 "details_md": item.details_md,
                 "priority": item.priority.value,
+                "criteria": list(item.criteria),
+                "allowed": list(item.allowed),
             }
             for item in proposals
         ],
@@ -354,6 +362,8 @@ def _deserialize_split_proposals(raw_json: str | None) -> tuple[BacklogSplitProp
                 summary=str(item.get("summary", "") or ""),
                 details_md=str(item.get("details_md", "") or ""),
                 priority=priority,
+                criteria=tuple(map(str, item.get("criteria") or ())),
+                allowed=tuple(map(str, item.get("allowed") or ())),
             )
         )
     return tuple(proposals)
@@ -442,6 +452,7 @@ def _row_to_backlog_item(row: sqlite3.Row) -> BacklogItemRecord:
         import_base_priority=(
             BacklogPriority(str(raw_base_prio)) if raw_base_prio is not None else None
         ),
+        origin_key=row["origin_key"] if "origin_key" in keys else None,
     )
 
 
@@ -547,6 +558,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 conn.execute("ALTER TABLE tasks ADD COLUMN parked_reason TEXT;")
             if "retry_state_json" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN retry_state_json TEXT;")
+            if "contract_json" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN contract_json TEXT;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_depends_on ON tasks (depends_on_task_id);"
             )
@@ -575,6 +588,10 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_title TEXT;")
             if "import_base_details_md" not in backlog_columns:
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_details_md TEXT;")
+            if "origin_key" not in backlog_columns:
+                conn.execute("ALTER TABLE backlog_items ADD COLUMN origin_key TEXT;")
+            if "split_session_id" not in backlog_columns:
+                conn.execute("ALTER TABLE backlog_items ADD COLUMN split_session_id TEXT;")
             if "import_base_priority" not in backlog_columns:
                 conn.execute("ALTER TABLE backlog_items ADD COLUMN import_base_priority TEXT;")
 
@@ -602,6 +619,39 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 (task_id, kind, source, event["observed_at"], event["revision"], value),
             )
             return cursor.rowcount == 1
+
+    def split_orders(
+        self, repo_path: str | None = None
+    ) -> dict[tuple[str, str], tuple[list[DiscoverySessionRecord], int]]:
+        """Conversations that divided each order and how many of its parts are not launched."""
+        uri = f"{self._db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=30.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        found: dict[tuple[str, str], tuple[list[DiscoverySessionRecord], int]] = {}
+        try:
+            conn.execute("BEGIN")
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(backlog_items)")}
+            if not {"origin_key", "split_session_id"} <= columns:
+                return {}
+            for row in conn.execute(
+                "SELECT repo_path, origin_key, SUM(task_id IS NULL AND status <> 'ARCHIVED') "
+                "AS pending FROM backlog_items WHERE origin_key IS NOT NULL "
+                "GROUP BY repo_path, origin_key"
+            ):
+                found[row["repo_path"], row["origin_key"]] = ([], int(row["pending"]))
+            # One conversation can divide several orders. Each one shows what it needed.
+            for row in conn.execute(
+                "SELECT DISTINCT i.repo_path AS order_repo, i.origin_key, s.* "
+                "FROM backlog_items i JOIN discovery_sessions s "
+                "ON s.session_id = i.split_session_id WHERE i.origin_key IS NOT NULL "
+                "ORDER BY s.created_at, s.session_id"
+            ):
+                sessions, _ = found[row["order_repo"], row["origin_key"]]
+                sessions.append(_row_to_discovery_session(row))
+        finally:
+            conn.close()
+        wanted = self._normalize_repo_path(repo_path.strip()) if repo_path is not None else None
+        return {key: value for key, value in found.items() if wanted in (None, key[0])}
 
     def delivery_records(
         self, repo_path: str | None = None
@@ -694,6 +744,7 @@ class SqliteTaskStore(SqliteBudgetMixin):
         origin_item: BacklogItemRecord | None = None,
         origin_session: DiscoverySessionRecord | None = None,
         allow_confirmed_reuse: bool = True,
+        contract_json: str | None = None,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         if source_issue_number is not None and (
@@ -787,7 +838,9 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         "Backlog origin identity changed or conflicts."
                     )
                 if item.status not in {BacklogItemStatus.OPEN, BacklogItemStatus.IN_DISCOVERY}:
-                    raise InvalidStateTransitionError("Backlog item cannot be launched.")
+                    raise InvalidStateTransitionError(
+                        "Esta ficha ya se lanzó, se dividió o se archivó. No se puede lanzar."
+                    )
                 if item.task_id:
                     task_row = conn.execute(
                         "SELECT * FROM tasks WHERE task_id = ?;", (item.task_id,)
@@ -885,8 +938,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         context_brief, pause_after_spec, depends_on_task_id,
                         workflow_name, model_preset, role_overrides_json,
                         source_issue_number, source_issue_url,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        created_at, updated_at, contract_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         task_id,
@@ -904,6 +957,7 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         normalized_issue_url,
                         now,
                         now,
+                        contract_json,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
@@ -2285,6 +2339,89 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 ),
             )
             return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
+
+    def split_backlog_item(
+        self,
+        origin: BacklogItemRecord,
+        parts: Sequence[BacklogItemRecord],
+        *,
+        session: DiscoverySessionRecord,
+    ) -> tuple[BacklogItemRecord, tuple[BacklogItemRecord, ...]]:
+        """Create every part of an order or none. A single feature leaves the queue.
+
+        A part that already exists comes from the same split. It has to say the same.
+        """
+        now = _utc_now_iso()
+        with self._connect(write=True) as conn:
+            current = _row_to_backlog_item(self._require_backlog_row(conn, origin.item_id))
+            rows = [
+                conn.execute(
+                    "SELECT * FROM backlog_items WHERE item_id = ?;", (part.item_id,)
+                ).fetchone()
+                for part in parts
+            ]
+            for row, part in zip(rows, parts, strict=True):
+                if row and (row["details_md"], row["summary"], row["priority"]) != (
+                    part.details_md, part.summary, part.priority.value
+                ):
+                    raise InvalidStateTransitionError(
+                        f"«{part.title}» ya existe con otro contenido. Edita esa ficha o cambia "
+                        "el título de la parte."
+                    )
+            if all(rows):
+                return current, tuple(map(_row_to_backlog_item, rows))
+            if origin.kind != BacklogItemKind.PHASE and current.status not in {
+                BacklogItemStatus.OPEN,
+                BacklogItemStatus.IN_DISCOVERY,
+            }:
+                raise InvalidStateTransitionError(
+                    "Esta ficha ya se lanzó, se dividió o se archivó. No se puede dividir."
+                )
+            if current != origin:
+                raise InvalidStateTransitionError(
+                    "La ficha ha cambiado mientras se dividía. Revísala y vuelve a intentarlo."
+                )
+            stored = _row_to_discovery_session(
+                self._require_discovery_row(conn, session.session_id)
+            )
+            if stored != session:
+                raise InvalidStateTransitionError(
+                    "La conversación ha cambiado mientras se dividía. Revísala y vuelve a "
+                    "intentarlo."
+                )
+            last = conn.execute(
+                "SELECT COALESCE(MAX(position), -1) AS last FROM backlog_items "
+                "WHERE repo_alias = ? AND parent_id IS ?;",
+                (origin.repo_alias, parts[0].parent_id),
+            ).fetchone()["last"]
+            for offset, part in enumerate(parts, start=1):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO backlog_items (
+                        item_id, repo_alias, repo_path, parent_id, kind, title, summary,
+                        details_md, priority, status, position, origin_key, split_session_id,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        part.item_id, part.repo_alias, part.repo_path, part.parent_id,
+                        part.kind.value, part.title, part.summary, part.details_md,
+                        part.priority.value, part.status.value, last + offset, part.origin_key,
+                        session.session_id, now, now,
+                    ),
+                )
+            if origin.kind != BacklogItemKind.PHASE:
+                conn.execute(
+                    "UPDATE backlog_items SET status = ?, updated_at = ? WHERE item_id = ?;",
+                    (BacklogItemStatus.ARCHIVED.value, now, origin.item_id),
+                )
+            return (
+                _row_to_backlog_item(self._require_backlog_row(conn, origin.item_id)),
+                tuple(
+                    _row_to_backlog_item(self._require_backlog_row(conn, part.item_id))
+                    for part in parts
+                ),
+            )
 
     def get_backlog_item(self, item_id: str) -> BacklogItemRecord:
         """Fetch a backlog item by id or raise BacklogItemNotFoundError."""

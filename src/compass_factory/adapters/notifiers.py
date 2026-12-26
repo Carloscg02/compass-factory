@@ -28,6 +28,7 @@ _EVENT_ICONS: dict[str, str] = {
     "task_completed": "✅",
     "task_approved": "👍",
     "task_failed": "❌",
+    "task_review_paused": "⏸️",
     "task_cancelled": "🛑",
     "task_paused_cooldown": "⏳",
     "task_feedback": "💬",
@@ -94,7 +95,7 @@ class TelegramNotifier:
     def _format_header(self, event: NotificationEvent) -> str:
         repo_name = Path(event.repo_path).name or event.repo_path
         if event.event_type == "task_awaiting_approval":
-            if event.decision_options:
+            if event.decision_options or event.needs_answer:
                 return f"⏸️ Decisión requerida · {repo_name}"
             if event.stage_id == "risk_gate":
                 return f"⏸️ Revisión requerida (PR en borrador) · {repo_name}"
@@ -104,6 +105,7 @@ class TelegramNotifier:
             "task_completed": "✅ Completada",
             "task_approved": "👍 Aprobada",
             "task_failed": "❌ Fallida",
+            "task_review_paused": "⏸️ Revisión en pausa",
             "task_cancelled": "🛑 Cancelada",
             "task_paused_cooldown": "⏳ Pausada (cooldown)",
             "task_feedback": "💬 Feedback enviado",
@@ -176,10 +178,17 @@ class TelegramNotifier:
                 )
                 keyboard = (option_row, action_row)
             else:
+                # The button approves what this message shows, not a later candidate.
+                effective_sha = event.candidate_head_sha or (
+                    event.evidence.merge_governance.candidate_head_sha
+                    if event.evidence is not None and event.evidence.merge_governance is not None
+                    else None
+                )
+                target = (
+                    f"{event.task_id}:{effective_sha[:12]}" if effective_sha else event.task_id
+                )
                 row0 = (
-                    TelegramInlineButton(
-                        text="✅ Aprobar", callback_data=f"approve:{event.task_id}"
-                    ),
+                    TelegramInlineButton(text="✅ Aprobar", callback_data=f"approve:{target}"),
                     TelegramInlineButton(
                         text="💬 Feedback", callback_data=f"feedback:{event.task_id}"
                     ),
@@ -187,31 +196,34 @@ class TelegramNotifier:
                         text="❌ Cancelar", callback_data=f"cancel:{event.task_id}"
                     ),
                 )
-                if event.pr_url:
-                    effective_sha = event.candidate_head_sha or (
-                        event.evidence.merge_governance.candidate_head_sha
-                        if event.evidence is not None
-                        and event.evidence.merge_governance is not None
-                        else None
-                    )
-                    merge_cb = (
-                        f"approve_merge:{event.task_id}:{effective_sha[:12]}"
-                        if effective_sha
-                        else f"approve_merge:{event.task_id}"
-                    )
+                if event.needs_answer:
+                    keyboard = (row0[1:],)  # Approving in silence would not answer.
+                elif event.pr_url:
                     row1 = (
                         TelegramInlineButton(
                             text="🚀 Aprobar y mergear",
-                            callback_data=merge_cb,
+                            callback_data=f"approve_merge:{target}",
                         ),
                         TelegramInlineButton(
                             text="⏸️ Solo PR",
-                            callback_data=f"approve_only:{event.task_id}",
+                            callback_data=f"approve_only:{target}",
                         ),
                     )
                     keyboard = (row0, row1)
                 else:
                     keyboard = (row0,)
+        elif event.event_type == "task_review_paused":
+            # Resuming needs the pause number, so the choice starts from fresh options.
+            keyboard = (
+                (
+                    TelegramInlineButton(
+                        text="🔎 Opciones", callback_data=f"retry_options:{event.task_id}"
+                    ),
+                    TelegramInlineButton(
+                        text="⏸️ Aparcar", callback_data=f"park:{event.task_id}"
+                    ),
+                ),
+            )
         elif event.event_type == "task_failed":
             keyboard = (
                 (

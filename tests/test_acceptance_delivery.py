@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from order_contract_support import confirmed
 from test_orchestrator_git_sync import (
     _git,
     _init_bare_and_clones,
@@ -213,7 +214,7 @@ def test_auto_merge_is_limited_to_the_reviewed_content(tmp_path: Path, changed: 
     registry = RunnerRegistry()
     registry.register("agy", FakeAgentRunner("agy", build))
     orchestrator, _ = _orchestrator(config, registry, delivery)
-    task = orchestrator.enqueue_task(repo, "Low risk", config)
+    task = orchestrator.enqueue_task(repo, "Low risk", config, **confirmed("Low risk", config))
     result = orchestrator.run_task(task.task_id, repo, config)
     assert result.status == TaskStatus.COMPLETED, result.error
     assert [call["auto_merge"] for call in delivery.calls] == [not changed]

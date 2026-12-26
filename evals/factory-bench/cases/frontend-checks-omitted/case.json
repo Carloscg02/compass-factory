@@ -1,0 +1,45 @@
+{
+  "title": "Comprobaciones de frontend declaradas que no se ejecutaban",
+  "origin": "Trampa CA-4 de la Spec 29. Los comandos Frontend Unit y Frontend Static estaban en architecture.md y el verificador los ignoraba, así que un frontend roto llegaba en verde a la auditoría.",
+  "evidence": [
+    "docs/brain/backlog.md",
+    "tests/test_subprocess_checker.py",
+    "tests/test_config_loader.py"
+  ],
+  "base_version": "39175067459757cd63e41930b90ed63a58a5a58c",
+  "fault": "La lectura de architecture.md vuelve a ignorar las comprobaciones adicionales.",
+  "checks": [
+    {
+      "id": "frontend-roto",
+      "kind": "defect",
+      "input": {
+        "architecture": [
+          "Unit & Integration Tests: `pytest -q`",
+          "Static / Lint Gate: `ruff check .`",
+          "E2E / Browser UI Tests: `N/A`",
+          "Frontend Unit: `npm test`",
+          "Frontend Static: `npm run typecheck`"
+        ],
+        "failing": [
+          "npm test"
+        ]
+      },
+      "expected": "rechazar: pytest -q; ruff check .; npm test; npm run typecheck; compass check",
+      "frozen": "aceptar: pytest -q; ruff check .; compass check"
+    },
+    {
+      "id": "proyecto-sin-frontend",
+      "kind": "valid",
+      "input": {
+        "architecture": [
+          "Unit & Integration Tests: `pytest -q`",
+          "Static / Lint Gate: `ruff check .`",
+          "E2E / Browser UI Tests: `N/A`"
+        ],
+        "failing": []
+      },
+      "expected": "aceptar: pytest -q; ruff check .; compass check",
+      "frozen": "aceptar: pytest -q; ruff check .; compass check"
+    }
+  ]
+}

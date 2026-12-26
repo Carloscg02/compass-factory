@@ -1,0 +1,39 @@
+{
+  "title": "Panel de metricas por repo",
+  "terms": {
+    "version": 2,
+    "resultado": "El panel muestra el coste de cada proyecto",
+    "criterios": [
+      {
+        "id": "CA-1",
+        "texto": "El total coincide con la suma de sus tareas",
+        "prueba": "new-seam-test",
+        "objetivo": "tests/test_metrics.py",
+        "esencial": true
+      }
+    ],
+    "decisiones": [
+      {
+        "pregunta": "¿Qué moneda se usa?",
+        "respuesta": "Dólares"
+      }
+    ],
+    "alcance": {
+      "permitir": [
+        "src/metrics/",
+        "tests/test_metrics.py"
+      ],
+      "prohibir": [
+        "src/metrics/secrets.py"
+      ]
+    },
+    "dependencias": []
+  },
+  "digest": "d1",
+  "source_rev": "r1",
+  "gaps": [],
+  "notes": [],
+  "max_calls": 40,
+  "delivery": "PR contra la rama principal",
+  "automatic_merge": false
+}

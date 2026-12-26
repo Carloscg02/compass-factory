@@ -48,12 +48,14 @@ export function TaskRecoverySection({
   const totalFiles = changes.changed_files.length;
   const untrackedCount = changes.untracked_files.length;
   const explained = explainTaskFailure(diagnostics);
+  const pause = diagnostics.pause ?? null;
+  const tone = diagnostics.parked || isCancelled || pause ? "attention" : "fail";
 
-  async function handlePark() {
+  async function handlePark(reason = "Pospuesta desde kband") {
     setParkError(null);
     try {
       await parkMutation.mutateAsync({
-        reason: "Pospuesta desde kband",
+        reason,
         requested_by: "kband",
       });
     } catch (err) {
@@ -65,17 +67,19 @@ export function TaskRecoverySection({
     <Section
       id="thread-recovery"
       title="Recuperación"
-      tone={diagnostics.parked || isCancelled ? "attention" : "fail"}
+      tone={tone}
     >
       <div className="flex flex-col gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <SignalLabel tone={diagnostics.parked || isCancelled ? "attention" : "fail"}>
+            <SignalLabel tone={tone}>
               {diagnostics.parked
                 ? "Pospuesta · Recuperable"
-                : isCancelled
-                  ? `Cancelada en ${diagnostics.failed_stage}`
-                  : `Fallo en ${diagnostics.failed_stage}`}
+                : pause
+                  ? `En pausa en ${pause.stage}`
+                  : isCancelled
+                    ? `Cancelada en ${diagnostics.failed_stage}`
+                    : `Fallo en ${diagnostics.failed_stage}`}
             </SignalLabel>
             <MetaSep />
             <span className="font-mono text-meta text-text-muted">
@@ -176,14 +180,35 @@ export function TaskRecoverySection({
           </p>
         )}
 
+        {pause && (
+          <dl className="space-y-1.5 text-meta text-text-secondary">
+            {pause.options.map((option) => (
+              <div key={option.id}>
+                <dt className="inline font-medium text-text-primary">{option.label}: </dt>
+                <dd className="inline">{option.description}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button
             variant="primary"
             size="sm"
             onClick={() => setRetryOpen(true)}
           >
-            Reintentar tarea
+            {pause ? "Continuar o cambiar modelo" : "Reintentar tarea"}
           </Button>
+          {pause && !diagnostics.parked && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={parkMutation.isPending}
+              onClick={() => void handlePark("Dividir el encargo en Discovery")}
+            >
+              Dividir
+            </Button>
+          )}
           {!diagnostics.parked && (
             <Button
               variant="secondary"
@@ -199,7 +224,7 @@ export function TaskRecoverySection({
             size="sm"
             onClick={() => setResolveOpen(true)}
           >
-            Marcar resuelta
+            {pause ? "Rescatar con un commit" : "Marcar resuelta"}
           </Button>
         </div>
       </div>

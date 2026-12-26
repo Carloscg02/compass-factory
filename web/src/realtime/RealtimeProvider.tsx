@@ -99,6 +99,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             eventType === "task_completed" ||
             eventType === "task_approved" ||
             eventType === "task_failed" ||
+            eventType === "task_review_paused" ||
             eventType === "task_cancelled"
           ) {
             void queryClient.invalidateQueries({ queryKey: queryKeys.metricsRoot });

@@ -18,10 +18,12 @@ from typing import Annotated, Any
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from compass_factory import __version__
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.docker_checker import DockerChecker
+from compass_factory.adapters.factory_bench_runner import BenchError, run_bench
 from compass_factory.adapters.gh_issue_tracker import GhIssueTracker
 from compass_factory.adapters.gh_pr_delivery import GhPrDelivery, PrDeliveryError
 from compass_factory.adapters.git_worktree import GitWorktreeManager
@@ -46,12 +48,14 @@ from compass_factory.core.acceptance import evaluate, select_scenarios
 from compass_factory.core.acceptance_report import summarize_acceptance
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.call_budget import balance
+from compass_factory.core.contract import load_contract, within_agreement
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     format_decision_for_notification,
 )
 from compass_factory.core.delivery_report import observation, summarize_delivery
 from compass_factory.core.discovery import DiscoveryService
+from compass_factory.core.factory_bench import EXIT_CODES
 from compass_factory.core.fsm import (
     DependencyNotMetError,
     InvalidDependencyError,
@@ -464,6 +468,81 @@ def evals_command(
         raise typer.Exit(1)
 
 
+_BENCH_LABELS = {
+    "pass": "CORRECTO",
+    "pending": "PENDIENTE",
+    "fail": "FALLO",
+    "inconclusive": "INCONCLUSO",
+}
+
+
+@app.command("bench")
+def bench_command(
+    repo: Annotated[
+        Path, typer.Option("--repo", help="Trusted checkout that holds the frozen cases.")
+    ] = Path("."),
+    candidate: Annotated[
+        Path | None, typer.Option("--candidate", help="Checkout under test, defaults to --repo.")
+    ] = None,
+    baseline: Annotated[
+        str | None,
+        typer.Option("--baseline", help="Revision or directory. Defaults to each case's own base."),
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Judge two versions of the factory rules with frozen real cases. No models or network."""
+    try:
+        report = run_bench(repo, candidate, baseline)
+    except BenchError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    if json_output:
+        typer.echo(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        _render_bench(report)
+    raise typer.Exit(EXIT_CODES[report["status"]])
+
+
+def _render_bench(report: dict) -> None:
+    typer.echo(f"{_BENCH_LABELS[report['status']]} · {report['digest'][:12]}")
+    for case in report["cases"]:
+        found = case["detected"]
+        typer.echo(
+            f"\n{_BENCH_LABELS[case['status']]} {case['id']} · {case['title']}\n"
+            f"  detecta {found['candidate']}/{case['defects']} (base {found['baseline']})"
+            f" · regresiones {case['regressions']} · bloqueos erróneos {case['wrong_blocks']}"
+            f" · inconclusos {case['inconclusive']}"
+            f"{' · base inconclusa' if case['baseline_inconclusive'] else ''}"
+            f"{' · reglas ausentes ' + str(case['absent']) if case['absent'] else ''}"
+            f" · {report['duration_sec'][case['id']]:.2f}s"
+        )
+        if not case["control_detected"]:
+            typer.echo("  El fallo de control no se detectó. Este caso no demuestra nada.")
+        for check in case["checks"]:
+            result = check["candidate"]
+            if result["outcome"] == "correct":
+                continue
+            seen = result.get("observed") or result.get("error") or "regla ausente"
+            seen += f" ({result['detail']})" if result.get("detail") else ""
+            wait = f" · pendiente de {check['pending']}" if check["pending"] else ""
+            typer.echo(f"  - {check['id']}: se esperaba {check['expected']}; {seen}{wait}")
+    history = report["history"]
+    typer.echo(f"\nHistorial · {history['changes']} cambios, sin clasificación de referencia")
+    for label, side in (("base", history["baseline"]), ("candidata", history["candidate"])):
+        if side is None:
+            typer.echo(f"  {label}: no disponible en este clon")
+            continue
+        counts = {**side["decisions"], **{f"por {k}": v for k, v in side["reasons"].items()}}
+        text = " · ".join(f"{name} {value}" for name, value in counts.items())
+        typer.echo(f"  {label}: {text} · inconclusos {side['inconclusive']}")
+    if history["changed"] is not None:
+        typer.echo(f"  decisiones distintas: {len(history['changed'])}")
+    for text in history["absent"]:
+        typer.echo(f"  Ausente: {text}")
+    if report["frozen_baselines"]:
+        typer.echo("Este clon no tiene alguna versión base. Se usó su resultado congelado.")
+
+
 @app.command("evals-report")
 def evals_report_command(
     db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
@@ -471,10 +550,11 @@ def evals_report_command(
     json_output: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Summarize pipeline observations by suite without rerunning evaluations."""
-    records = SqliteTaskStore(db).delivery_records(str(repo.resolve()) if repo else None)
+    store, path = SqliteTaskStore(db), str(repo.resolve()) if repo else None
+    records = store.delivery_records(path)
     runs = (run for _, steps, _, _ in records for run in steps if run.runner == "acceptance")
     report = summarize_acceptance(sorted(runs, key=lambda run: run.id))
-    delivery = summarize_delivery(records)
+    delivery = summarize_delivery(records, store.split_orders(path))
     report["delivery"] = delivery
     if json_output:
         typer.echo(json.dumps(report, indent=2))
@@ -502,6 +582,18 @@ def evals_report_command(
             f" · in {usage['input_tokens']} · cache {usage['cached_tokens']}"
             f" · out {usage['output_tokens']} · {usage['duration_sec']:.1f}s"
             f" · {usage['cost_kind']} · quota {usage['quota']}"
+        )
+    for order in delivery["orders"]:
+        cost = order["totals"]["known_cost_usd"]
+        unknown = order["risk_unknown"]
+        risk = {"high_risk": "alto", "low_risk": "bajo"}.get(order["risk"], "sin evaluar")
+        typer.echo(
+            f"Encargo {order['origin']} · tareas {len(order['parts'])} · útiles {order['useful']}"
+            f"{f' · sin lanzar {order['pending']}' if order['pending'] else ''}"
+            f" · llamadas {order['totals']['calls']} · riesgo {risk}"
+            f"{f' ({unknown} sin evaluar)' if unknown and order['risk'] else ''}"
+            f" · USD {cost if cost is not None else 'n/a'}"
+            f"{'' if order['cost_complete'] else ' (incompleto)'}"
         )
     for cohort in delivery["cohorts"]:
         ratio = cohort["per_delivery"]
@@ -627,6 +719,8 @@ def budget_command(
     limits = cfg.budget
     if _CHAT_ACCOUNT.fullmatch(owner):
         limits = replace(limits, max_order_calls=limits.chat_calls, experiment=False)
+    elif task := store.get_task(owner):
+        limits = within_agreement(cfg, load_contract(task.contract_json)).budget
     state = balance(store, owner, limits)
     if json_output:
         typer.echo(json.dumps(state))
@@ -1387,6 +1481,14 @@ def retry_command(
             help="Explicit recovery when worktree is missing: reattach or recreate.",
         ),
     ] = None,
+    pause_id: Annotated[
+        int | None,
+        typer.Option("--pause", help="Review pause number shown by --diagnose."),
+    ] = None,
+    max_corrections: Annotated[
+        int | None,
+        typer.Option("--max-corrections", help="Corrections allowed after a review pause."),
+    ] = None,
     repo: Annotated[
         Path | None,
         typer.Option("--repo", help="Optional target repository directory."),
@@ -1426,6 +1528,16 @@ def retry_command(
             table.add_row("failed_stage", diag.failed_stage)
             table.add_row("failure_cause", diag.failure_cause.value)
             table.add_row("failure_reason", diag.failure_reason)
+            if diag.pause:
+                table.add_row(
+                    "review_pause",
+                    f"{diag.pause['id']} · {diag.pause['explanation']} "
+                    f"({diag.pause['rejections']}/{diag.pause['limit']})",
+                )
+                table.add_row(
+                    "review_options",
+                    "\n".join(f"{o['label']}: {o['description']}" for o in diag.pause["options"]),
+                )
             table.add_row("recommended_stage", diag.recommended_stage or "-")
             table.add_row("branch", diag.recoverable_changes.branch_name or "-")
             table.add_row("worktree", diag.recoverable_changes.worktree_path or "-")
@@ -1434,6 +1546,8 @@ def retry_command(
                 ", ".join(diag.recoverable_changes.untracked_files) or "-",
             )
             table.add_row("evidence", diag.evidence_summary)
+            if diag.order_change:
+                table.add_row("order changed", Text(diag.order_change))
             table.add_row(
                 "integrity_issues",
                 "; ".join(diag.integrity.issues) if diag.integrity.issues else "ok",
@@ -1464,6 +1578,8 @@ def retry_command(
             role_overrides=overrides or None,
             worktree_recovery=worktree_recovery,
             config=cfg,
+            pause_id=pause_id,
+            max_corrections=max_corrections,
         )
     except (
         ValueError,

@@ -11,6 +11,7 @@ export const KNOWN_SSE_EVENTS = [
   "task_completed",
   "task_approved",
   "task_failed",
+  "task_review_paused",
   "task_cancelled",
   "task_paused_cooldown",
   "task_feedback",

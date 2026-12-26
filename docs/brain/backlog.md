@@ -138,7 +138,7 @@ Persistir por revisión cada bloqueo con ID estable, severidad, criterio o riesg
 - Mantener independiente al Auditor. Recibe contrato, cambios, comprobaciones y hechos verificables. Comparar después los hallazgos por causa y evidencia, sin trasladar la opinión del auditor anterior ni ocultar riesgos nuevos.
 - Probar tres bloqueos con el último fuera del resumen, uno reformulado, uno resuelto y una regresión. Una salida truncada o inválida deja la revisión inconclusa y recuperable.
 
-### [P0] 3.2c · Detener bucles de revisión y recuperar con coste acotado [OPEN]
+### [P0] 3.2c · Detener bucles de revisión y recuperar con coste acotado [DONE]
 <!-- key: freno-bucles-revision -->
 **Requiere** 3.2b y 3.5b. **Entrada** `core/orchestrator.py`, `core/retry.py`, `core/decision_gate.py` y `tests/test_task_retry.py`.
 
@@ -147,7 +147,7 @@ Contar por encargo los ciclos completos de construcción, checks y auditoría au
 - Conservar worktree, base, revisión, gasto e informe. Ofrecer continuar con tope, dividir, cambiar modelo, aparcar o rescatar. Registrar una sola decisión y reanudar una vez. Una pausa jamás autoriza una fusión.
 - Reproducir sin inferencia la secuencia de 3.2 con cinco construcciones, dos checks fallidos y tres auditorías rechazadas. Verificar dónde se habría parado y qué llamadas se evitan, sin imputar un ahorro monetario ficticio. Incluir caso que converge a la primera corrección.
 
-### [P0] 3.3 · Cerrar alcance y decisiones en Discovery [OPEN]
+### [P0] 3.3 · Cerrar alcance y decisiones en Discovery [DONE]
 <!-- key: discovery-contrato-autonomia -->
 **Requiere** 3.2a y 3.2c. **Entrada** `core/discovery.py`, `core/backlog.py`, `core/criteria.py` y `tests/test_backlog_discovery_integration.py`.
 
@@ -256,7 +256,7 @@ Reutilizar el CI/CD actual de Compass. En un entorno desechable ensayar el recor
 <!-- key: phase-bloque-4-bench-y-automejora -->
 Aprender con casos internos de Compass y regresiones ejecutables sin una llamada retrospectiva por tarea. Cada ficha es un encargo SDD independiente para PWA, Codex o Antigravity. Verificar requisitos en la base integrada según `docs/brain/ejecucion-bloques-3-4.md`. Conservar la clave, probar con datos saneados, auditar y adjuntar evidencia. Toda fusión de Factory o Harness exige aprobación expresa del operador para esa revisión. Cierre con el ciclo de 4.3 y los límites de 4.4, sin exigir consumo de pago.
 
-### [P0] 4.1 · Banco de regresiones sin inferencia y comando factory bench [OPEN]
+### [P0] 4.1 · Banco de regresiones sin inferencia y comando factory bench [DONE]
 <!-- key: factory-bench-tareas-reales -->
 **Requiere** Spec 31, independiente del bloque 3. **Entrada** `cli.py`, `core/acceptance_report.py`, `tests/test_acceptance_pipeline.py` y `specs/31-cuota-fail-fast-y-recuperacion-cancelled/`.
 

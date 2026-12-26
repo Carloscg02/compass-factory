@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 
+from compass_factory.core.contract import ASSISTED
 from compass_factory.core.models import (
     CriteriaContract,
     RddReviewPlan,
@@ -50,6 +51,7 @@ def evaluate_risk(
     policy: RiskPolicyConfig,
     tampering: TamperingReport | None = None,
     criteria: CriteriaContract | None = None,
+    contract_rules: Sequence[str] = (),
 ) -> RiskEvaluation:
     """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""
     normalized_files = tuple(
@@ -81,6 +83,9 @@ def evaluate_risk(
             criteria_rules.append("criteria:essential-manual-only")
         if criteria.validation_issues:
             criteria_rules.append("criteria:validation-issues")
+    for rule in contract_rules:
+        # Assisted work only loses the automatic merge. Leaving the agreed scope stops the task.
+        (criteria_rules if rule == ASSISTED else risk_triggered).append(rule)
     all_triggered = [*risk_triggered, *criteria_rules]
 
     if risk_triggered:

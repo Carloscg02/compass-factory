@@ -1,0 +1,37 @@
+{
+  "title": "Cuota agotada frente a límite transitorio",
+  "origin": "Incidente en producción que cerró la Spec 31. La cuota agotada se trataba como una espera breve y la tarea volvía a la cola sin fin.",
+  "evidence": ["specs/31-cuota-fail-fast-y-recuperacion-cancelled/spec.md", "tests/test_quota_fail_fast_and_cancelled_recovery.py"],
+  "base_version": "51117639776e5aad13fe8cc1250e7a40adaa3799",
+  "fault": "La detección de cuota dura responde siempre que no.",
+  "checks": [
+    {
+      "id": "cuota-agotada",
+      "kind": "defect",
+      "input": {"exit_code": 1, "stderr": "429 RESOURCE_EXHAUSTED: quota exhausted for this billing period"},
+      "expected": "parar",
+      "frozen": "esperar"
+    },
+    {
+      "id": "cuota-agotada-con-timeout",
+      "kind": "defect",
+      "input": {"exit_code": -1, "timed_out": true, "stderr": "quota exceeded for this account"},
+      "expected": "parar",
+      "frozen": "error"
+    },
+    {
+      "id": "limite-transitorio",
+      "kind": "valid",
+      "input": {"exit_code": 1, "stderr": "429 Too Many Requests. Please try again in 30 seconds."},
+      "expected": "esperar",
+      "frozen": "esperar"
+    },
+    {
+      "id": "respuesta-que-menciona-cuota",
+      "kind": "valid",
+      "input": {"exit_code": 0, "stdout": "El módulo distingue quota exhausted de un límite breve."},
+      "expected": "seguir",
+      "frozen": "seguir"
+    }
+  ]
+}

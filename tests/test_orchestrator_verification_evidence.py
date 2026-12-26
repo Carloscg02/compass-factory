@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from order_contract_support import confirmed
 from typer.testing import CliRunner
 
 from compass_factory.adapters.git_worktree import GitWorktreeManager
@@ -393,7 +394,7 @@ def test_exception_report_emitted_on_check_failure_exhaustion(tmp_path: Path) ->
     failed = orch.run_task(task.task_id, repo, cfg)
 
     assert failed.status == TaskStatus.FAILED
-    fail_events = [e for e in mem_notifier.events if e.event_type == "task_failed"]
+    fail_events = [e for e in mem_notifier.events if e.event_type == "task_review_paused"]
     assert len(fail_events) == 1
     assert "Exception Report" in fail_events[0].message
     assert "boom failure" in fail_events[0].message
@@ -459,7 +460,9 @@ def test_clean_tdd_addition_auto_merges_with_pr_evidence_and_resumes_evidence_ac
         pr_delivery=pr_delivery,
     )
 
-    task = orch.enqueue_task(repo, "Clean feature", cfg, task_id="task-clean-1")
+    task = orch.enqueue_task(
+        repo, "Clean feature", cfg, task_id="task-clean-1", **confirmed("Clean feature", cfg)
+    )
     paused = orch.run_task(task.task_id, repo, cfg)
     assert paused.status == TaskStatus.PAUSED_COOLDOWN
 

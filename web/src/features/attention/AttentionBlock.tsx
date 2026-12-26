@@ -441,31 +441,46 @@ export function AttentionBlock({
 
   if (decision) {
     const options = decision.options.map(splitOption);
+    const openAnswer = options.length === 0;
+    const mutation = openAnswer ? approveMutation : decideMutation;
     return (
       <article aria-label={`Decisión pendiente: ${task.title}`} className="min-w-0">
         {header}
         <div className="px-4 py-2 lg:px-6">
-          <p className="text-body font-medium text-text-primary lg:text-dense">{decision.summary}</p>
+          <p className="text-body font-medium whitespace-pre-line wrap-anywhere text-text-primary lg:text-dense">
+            {decision.summary}
+          </p>
           {decision.affected_adrs.length > 0 && (
             <p className="mt-0.5 font-mono text-meta text-text-muted">
               {decision.affected_adrs.join(" · ")}
             </p>
           )}
         </div>
-        <OptionRows
-          name={`adr-${task.task_id}`}
-          legend={decision.summary}
-          hideLegend
-          numbered
-          value={selectedOption}
-          onChange={setSelectedOption}
-          disabled={decideMutation.isPending}
-          options={options}
-        />
+        {openAnswer ? (
+          <div className="px-4 pt-1 lg:px-6">
+            <TextField
+              label="Tu respuesta"
+              value={note}
+              disabled={approveMutation.isPending}
+              onChange={(event) => setNote(event.target.value)}
+            />
+          </div>
+        ) : (
+          <OptionRows
+            name={`adr-${task.task_id}`}
+            legend={decision.summary}
+            hideLegend
+            numbered
+            value={selectedOption}
+            onChange={setSelectedOption}
+            disabled={decideMutation.isPending}
+            options={options}
+          />
+        )}
         <div className="flex flex-wrap items-center justify-end gap-2 border-b border-border-subtle px-4 py-3 lg:px-6">
-          {decideMutation.isError && (
+          {mutation.isError && (
             <p role="alert" className="mr-auto text-meta text-signal-fail">
-              {errorMessage(decideMutation.error)}
+              {errorMessage(mutation.error)}
             </p>
           )}
           <ButtonLink
@@ -478,15 +493,17 @@ export function AttentionBlock({
           <Button
             variant="primary"
             size="sm"
-            disabled={selectedOption === null}
-            busy={decideMutation.isPending}
+            disabled={openAnswer ? !note.trim() : selectedOption === null}
+            busy={mutation.isPending}
             onClick={() => {
-              if (selectedOption !== null) {
+              if (openAnswer) {
+                approveMutation.mutate({ taskId: task.task_id, note: note.trim() });
+              } else if (selectedOption !== null) {
                 decideMutation.mutate({ taskId: task.task_id, option: selectedOption });
               }
             }}
           >
-            Decidir
+            {openAnswer ? "Responder" : "Decidir"}
           </Button>
         </div>
       </article>
@@ -571,6 +588,7 @@ export function AttentionBlock({
                   taskId: task.task_id,
                   note: note.trim() || undefined,
                   merge: false,
+                  expectedRevision,
                 })
               }
             >
@@ -606,6 +624,7 @@ export function AttentionBlock({
               approveMutation.mutate({
                 taskId: task.task_id,
                 note: note.trim() || undefined,
+                expectedRevision,
               })
             }
           >

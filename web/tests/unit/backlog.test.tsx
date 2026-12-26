@@ -16,6 +16,7 @@ import type {
 import { BacklogView } from "@/features/backlog/BacklogView";
 import metaFixture from "../fixtures/api/meta.json";
 import tasksFixture from "../fixtures/api/tasks.json";
+import contractFixture from "../fixtures/api/contract-preview.json";
 import { server } from "./msw/server";
 
 const META = metaFixture as unknown as MetaResponse;
@@ -358,6 +359,7 @@ describe("BacklogView & BacklogDetail", () => {
           reply: "Hola, revisemos Spec siguiente.",
         }),
       ),
+      http.post("/api/contracts/preview", () => HttpResponse.json(contractFixture)),
       http.post("/api/backlog/bl-child-2/launch", async ({ request }) => {
         launchBody = (await request.json()) as LaunchBacklogBody;
         return HttpResponse.json({
@@ -382,6 +384,8 @@ describe("BacklogView & BacklogDetail", () => {
     // Launch to factory with workflow/preset/depends_on
     await user.click(screen.getByRole("button", { name: "Lanzar a fábrica" }));
     const launchDialog = screen.getByRole("dialog");
+    await within(launchDialog).findByText("Listo para confirmar");
+    await user.click(within(launchDialog).getByRole("button", { name: "Opciones de ejecución" }));
     const dependsSelect = within(launchDialog).getByLabelText(/Depende de/i) as HTMLSelectElement;
     expect(dependsSelect.value).toBe("task-completed-004");
 
@@ -399,6 +403,7 @@ describe("BacklogView & BacklogDetail", () => {
       role_overrides: null,
       pause_after_spec: true,
       depends_on_task_id: "task-completed-004",
+      contract: expect.objectContaining({ digest: "d1", source_rev: "r1", confirm: true }),
     });
 
     // Also test Discuss in Discovery on a fresh mount
