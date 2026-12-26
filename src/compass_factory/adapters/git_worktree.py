@@ -911,6 +911,17 @@ class GitWorktreeManager:
             entries.append((name, digest, link))
         return digest_entries(entries)
 
+    def committed_content(self, worktree_path: Path, paths: Sequence[str]) -> dict[str, str]:
+        found = dict.fromkeys(paths, "")
+        if found:
+            done = _run_git(worktree_path, ["ls-tree", "-z", "HEAD", "--", *found])
+            if done.returncode:
+                raise WorktreeError(done.stderr.strip() or "Cannot read the candidate.")
+            for entry in filter(None, done.stdout.split("\0")):
+                identity, _, path = entry.partition("\t")
+                found[path] = identity
+        return found
+
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:
         """Capture tracked and untracked file contents prior to a read-only stage."""
         return capture_worktree_snapshot(worktree_path=worktree_path)

@@ -231,9 +231,9 @@ def _read_optional_text(path: Path) -> str | None:
     return None
 
 
-def _approved_limits(steps: Sequence[StepRunRecord]) -> set[str]:
-    """Limits approved since the last build. A new build needs a new approval."""
-    approved: set[str] = set()
+def _approved_limits(steps: Sequence[StepRunRecord]) -> set[tuple[str, str]]:
+    """Limits approved since the last build, each with the content that its file had."""
+    approved: set[tuple[str, str]] = set()
     for step in reversed(steps):
         if (
             step.role == "builder"
@@ -242,7 +242,7 @@ def _approved_limits(steps: Sequence[StepRunRecord]) -> set[str]:
         ):
             break
         if step.stage_id == _CONTRACT_LIMITS and step.runner == "human_governance":
-            approved.update(json.loads(step.summary or "[]"))
+            approved.update(json.loads(step.summary or "{}").items())
     return approved
 
 
@@ -2099,6 +2099,55 @@ class SddPipelineOrchestrator:
         except Exception:
             return None
 
+    def _unapproved_limits(
+        self, task: TaskRecord, worktree_path: Path | None, rules: Sequence[str]
+    ) -> dict[str, str | None]:
+        """Rules about files that nobody approved with their current content, and that content."""
+        paths = {rule: rule.split(":", 2)[2] for rule in rules if rule.startswith(PATH_RULES)}
+        try:
+            content = self._worktree_manager.committed_content(worktree_path, [*paths.values()])
+        except Exception:
+            content = {}  # Without reading it, no approval covers it.
+        approved = _approved_limits(self._store.list_step_runs(task.task_id))
+        found = {rule: content.get(path) for rule, path in paths.items()}
+        return {rule: seen for rule, seen in found.items() if (rule, seen) not in approved}
+
+    def _refuse_earlier_revision(
+        self, task: TaskRecord, rules: Sequence[str], head: str | None
+    ) -> MergeAuthorizationError:
+        """Show the current revision, so that the person can review it and approve again."""
+        evidence = self._load_task_evidence(task)
+        shown = evidence.merge_governance if evidence is not None else None
+        if head and shown is not None and shown.candidate_head_sha != head:
+            digest = self._safe_candidate_digest(Path(task.worktree_path or ""))
+            # Its PR may not have it yet, and a protected merge needs the published revision.
+            evidence = self._persist_governance_receipt(
+                task.task_id,
+                task.current_stage,
+                replace(
+                    shown, candidate_head_sha=head, candidate_digest=digest, pr_url=None,
+                    decision="blocked",
+                ),
+            )
+        limits = _describe_broken_limits(rules)
+        self._emit_notification(
+            task, "task_awaiting_approval", f"{limits} Revísalo y aprueba de nuevo.",
+            evidence=evidence, candidate_head_sha=head,
+        )
+        return MergeAuthorizationError(
+            f"{limits} Esta aprobación no es para la revisión actual ({head or 'desconocida'}). "
+            "Revísala y apruébala indicando cuál es.",
+            reason_code="revision_mismatch",
+        )
+
+    def _forget_shown_limits(self, task: TaskRecord) -> None:
+        """A new build makes another candidate. The gate looks at its files again."""
+        evidence = self._load_task_evidence(self._store.get_task(task.task_id))
+        rules = evidence.triggered_risk_rules if evidence is not None else ()
+        if any(rule.startswith(PATH_RULES) for rule in rules):
+            kept = tuple(rule for rule in rules if not rule.startswith(PATH_RULES))
+            self._save_task_evidence(task.task_id, replace(evidence, triggered_risk_rules=kept))
+
     def _approve_shown_limits(
         self,
         task: TaskRecord,
@@ -2117,22 +2166,20 @@ class SddPipelineOrchestrator:
             return  # What was shown belongs to an earlier build. The next one asks again.
         evidence = self._load_task_evidence(task)
         rules = evidence.triggered_risk_rules if evidence is not None else ()
-        steps = self._store.list_step_runs(task.task_id)
-        approved = _approved_limits(steps)
-        new = [rule for rule in rules if rule.startswith(PATH_RULES) and rule not in approved]
+        worktree_path = Path(task.worktree_path) if task.worktree_path else None
+        new = self._unapproved_limits(task, worktree_path, rules)
+        if not new:
+            return
         decided = any(
             step.runner == "human_governance" and step.status in {"approved", "feedback"}
-            for step in steps
+            for step in self._store.list_step_runs(task.task_id)
         )
-        if new and (decided or expected_revision):
+        if decided or expected_revision:
             head = self._candidate_head(task)
             if not revisions_match(expected_revision, head, allow_prefix=allow_revision_prefix):
-                raise MergeAuthorizationError(
-                    f"{_describe_broken_limits(new)} Esta aprobación no es para la revisión "
-                    f"actual ({head or 'desconocida'}). Revísala y apruébala indicando cuál es.",
-                    reason_code="revision_mismatch",
-                )
-        if shown := [rule for rule in rules if rule.startswith("contract:")]:
+                raise self._refuse_earlier_revision(task, [*new], head)
+        # What could not be read stays without approval.
+        if shown := {rule: content for rule, content in new.items() if content is not None}:
             self._store.record_step_run(
                 task.task_id,
                 StepRunInput(
@@ -2158,12 +2205,8 @@ class SddPipelineOrchestrator:
                 own = tuple(self._worktree_manager.inspect_diff(worktree_path, base_ref=base)[0])
             except Exception:
                 own = tuple(changed_files)
-        approved = _approved_limits(self._store.list_step_runs(task.task_id))
-        broken = tuple(
-            rule
-            for rule in contract_rules(self._contract(task), own, autonomous=False)
-            if rule not in approved
-        )
+        rules = contract_rules(self._contract(task), own, autonomous=False)
+        broken = tuple(self._unapproved_limits(task, worktree_path, rules))
         if broken:
             evidence = self._load_task_evidence(self._store.get_task(task.task_id))
             known = evidence.triggered_risk_rules if evidence is not None else ()
@@ -2819,6 +2862,7 @@ class SddPipelineOrchestrator:
                     )
                     if asked is not None:
                         return asked
+                self._forget_shown_limits(task)
             task = self._store.update_task_progress(task.task_id, current_stage=current_stage.id)
             attempt_counts[current_stage.id] += 1
             attempt = attempt_counts[current_stage.id]

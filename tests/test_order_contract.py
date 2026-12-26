@@ -858,6 +858,95 @@ def test_a_failed_delivery_while_approving_does_not_accept_the_old_request(
     assert [call["auto_merge"] for call in calls] == [True]
 
 
+@pytest.mark.parametrize("fails", ["delivery", "checks", None])
+def test_an_approval_covers_the_content_of_a_file_and_not_only_its_name(
+    tmp_path, monkeypatch, fails
+):
+    lab = Lab(tmp_path)
+    identified(lab, monkeypatch, "github.com/a/b")
+    calls = failing_delivery(lab, failures=int(fails == "delivery"))
+    lab.cfg = replace(lab.cfg, delivery=replace(lab.cfg.delivery, draft_on_high_risk=False))
+    also_writes(lab, "extra.py")
+    with_remote(lab, tmp_path, "app.py")
+    agent = lab.run
+
+    def rewrites(req):
+        result = agent(req)
+        if "Stage: " not in req.prompt:
+            (req.workspace_dir / "extra.py").write_text("X = 'nobody saw this'\n")
+            git(req.workspace_dir, "add", ".")
+        return result
+
+    lab.run = rewrites
+    brief = ORDER.replace("ir: []", "ir: [extra.py]")
+    assert lab.start(brief=brief, confirm=True).status == TaskStatus.AWAITING_APPROVAL
+    old = reviewed_revision(lab)
+    if fails == "checks":  # Stops after merging and before looking at the limits.
+        evidence = lab.orch._delivery_evidence
+
+        def broken(*args, **kwargs):
+            monkeypatch.setattr(lab.orch, "_delivery_evidence", evidence)
+            raise PrDeliveryError("interrupted")
+
+        monkeypatch.setattr(lab.orch, "_delivery_evidence", broken)
+
+    def approve(revision):
+        return lab.orch.approve_task(
+            lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator",
+            expected_revision=revision,
+        )
+
+    for _ in range(3):
+        with pytest.raises((PrDeliveryError, MergeAuthorizationError)):
+            approve(old)
+    assert not any(call["auto_merge"] for call in calls)
+    # What the person sees now is the current revision, so nobody is left without a way out.
+    assert reviewed_revision(lab) == head(lab) != old
+    assert lab.events[-1].candidate_head_sha == head(lab)
+    assert "extra.py" in lab.events[-1].message
+    assert approve(reviewed_revision(lab)).status == TaskStatus.COMPLETED
+    assert calls[-1]["auto_merge"] is True
+
+
+def test_a_pause_after_building_does_not_ask_for_the_limits_of_the_earlier_build(tmp_path):
+    lab, _, _, _ = consumer(tmp_path)
+    also_writes(lab, "extra.py")
+    lab.cfg = replace(
+        lab.cfg,
+        stages=tuple(replace(s, require_approval=s.id == "build") for s in lab.cfg.stages),
+    )
+    lab.task_id = lab.orch.enqueue_task(
+        lab.repo, "encargo", lab.cfg, context_brief=ORDER
+    ).task_id
+    assert lab.go().current_stage == "build"
+    lab.orch.approve_task(lab.task_id, config=lab.cfg)
+    assert lab.go().current_stage == "risk_gate"
+    seen = reviewed_revision(lab)
+    lab.orch.feedback_task(lab.task_id, "cambia algo", config=lab.cfg)
+    assert lab.go().current_stage == "build"
+    for revision in (seen, None):  # kband and Telegram.
+        if lab.store.get_task(lab.task_id).status == TaskStatus.AWAITING_APPROVAL:
+            lab.orch.approve_task(lab.task_id, config=lab.cfg, expected_revision=revision)
+    assert lab.go().current_stage == "risk_gate"
+    assert "contract:outside-scope:extra.py" in rules_of(lab)
+    with pytest.raises(MergeAuthorizationError, match="extra.py"):
+        lab.orch.approve_task(lab.task_id, config=lab.cfg, expected_revision=seen)
+
+
+def test_the_committed_content_of_a_path_includes_links_and_absences(tmp_path):
+    lab = Lab(tmp_path)
+    read = lab.orch._worktree_manager.committed_content
+    (lab.repo / "ñ [1].py").symlink_to("app.py")
+    git(lab.repo, "add", ".")
+    git(lab.repo, "commit", "-m", "link")
+    before = read(lab.repo, ["app.py", "ñ [1].py", "missing"])
+    assert before["missing"] == "" and before["app.py"] and before["ñ [1].py"].startswith("120000")
+    (lab.repo / "app.py").write_text("VALUE = 8\n")
+    assert read(lab.repo, ["app.py"])["app.py"] == before["app.py"]  # Not committed yet.
+    git(lab.repo, "commit", "-am", "x")
+    assert read(lab.repo, ["app.py"])["app.py"] != before["app.py"]
+
+
 @pytest.mark.parametrize("delivery", [True, False])
 def test_approving_the_plan_does_not_approve_what_the_build_adds(tmp_path, delivery):
     lab, _, _, sent = consumer(tmp_path)

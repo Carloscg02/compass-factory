@@ -13,7 +13,7 @@ El alcance de la ficha 3.3 no cambia. Se entrega en dos partes, A y B.
 - CA-5 · new-seam-test · Repetir la misma confirmación, a la vez o tras un reinicio, devuelve la misma tarea. Repetirla con otro contenido, aunque traiga la huella anterior, se rechaza. Si la tarea se canceló, reenviarla no lanza nada: relanzar exige confirmar de nuevo.
 - CA-6 · new-seam-test · Confirmar el contrato autoriza a ejecutar, no a fusionar. Un encargo sin confirmar ejecuta el pipeline y prepara la PR, y nunca se fusiona solo. Factory y Harness exigen aprobación humana de la revisión exacta aunque el contrato esté confirmado.
 - CA-7 · new-seam-test · En SDD y ODD, un plan que omite un criterio esencial, cambia su enunciado, lo hace opcional o rebaja su prueba no altera lo acordado, y queda anotado.
-- CA-8 · new-seam-test · Un cambio fuera del alcance o en una ruta prohibida espera a una persona y nombra el archivo, también si aparece al resolver un conflicto antes de entregar. Aceptarlo cuando ya hubo otra aprobación exige decir qué revisión se ha visto, así que repetir la petición anterior no vale. Lo prohibido prevalece sobre lo permitido y sobre las excepciones de `specs/`, `odd/` y `docs/brain/`, que no cubren rutas protegidas.
+- CA-8 · new-seam-test · Un cambio fuera del alcance o en una ruta prohibida espera a una persona y nombra el archivo, también si aparece al resolver un conflicto antes de entregar. Aceptarlo cuando ya hubo otra aprobación exige decir qué revisión se ha visto, así que repetir la petición anterior no vale. La aprobación cubre el contenido que tenía el archivo, no cualquier contenido posterior. Lo prohibido prevalece sobre lo permitido y sobre las excepciones de `specs/`, `odd/` y `docs/brain/`, que no cubren rutas protegidas.
 - CA-9 · new-seam-test · Con una decisión sin responder no se puede confirmar. Si se lanza así, la tarea se detiene una vez antes de construir, exige respuesta y la entrega a las etapas siguientes.
 - CA-10 · new-seam-test · Si el planificador declara que necesita una decisión pero no la explica bien, la tarea se detiene antes de construir y se puede retomar con una respuesta.
 - CA-11 · new-seam-test · Hay una sola lectura del contrato efectivo: el original más lo que una persona añadió después. Una ampliación no cambia el original y deja sin valor las comprobaciones hechas antes de ella.
@@ -44,7 +44,7 @@ El alcance de la ficha 3.3 no cambia. Se entrega en dos partes, A y B.
 - `Dependencias` se congela y llega a los agentes. La fábrica no comprueba que estén terminadas (3.5c).
 - Un flujo que empieza por construir no tiene dónde preguntar. Con decisiones abiertas queda asistido.
 - Una prohibición con comodines o absoluta impide confirmar. En un encargo asistido no coincide con ningún archivo, y kband lo señala solo si se abre allí.
-- Repetir el Risk Gate después de sincronizar puede pedir aprobación por archivos que fusionaron otros.
+- Repetir el Risk Gate después de sincronizar puede pedir aprobación por archivos que fusionaron otros. También se pide otra vez si otros cambian en la rama principal un archivo ya aprobado.
 - La primera aprobación de una tarea en un repositorio sin proteger puede no decir qué revisión se vio.
 - El techo de lo mostrado cubre las llamadas del encargo, la rama de destino, si hay PR y la fusión automática. El tope mensual, el remoto de Git y `merge_on_human_approval` siguen la configuración vigente.
 - Los encargos lanzados sin ver el contrato (Telegram, terminal, incidencias) siguen la configuración vigente y nunca se fusionan solos.
