@@ -48,8 +48,8 @@ def fake_agents(state_dir: Path, start_delay: float = 0) -> dict[str, ChatAgent]
         env = {"FAKE_STATE": str(state_dir), "FAKE_START_DELAY": str(start_delay), **more}
         return Launch([sys.executable, "-I", str(FAKE_AGENT)], str(repo), env)
 
-    def works(copy: Path) -> Launch:
-        return launch(copy, FAKE_WORKS=str(copy))
+    def works(copy: Path, own: Path) -> Launch:
+        return launch(copy, FAKE_WORKS=str(copy), FAKE_HOME=str(own))
 
     async def forget(session_id: str) -> None:
         (state_dir / f"fake-{session_id}.json").unlink(missing_ok=True)

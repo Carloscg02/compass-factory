@@ -155,6 +155,16 @@ describe("chat", () => {
     expect(FakeEventSource.last.url).toContain("since=7");
   });
 
+  it("never turns what was pressed to send into stopping the answer", async () => {
+    serveChat(TURN);
+    open(`/chat/${THREAD.id}`);
+    await userEvent.type(await screen.findByRole("textbox", { name: "Mensaje" }), "otra cosa");
+    const pressed = screen.getByRole("button", { name: "Enviar" });
+    act(() => FakeEventSource.last.emit("thread", { ...THREAD, status: "running", rev: 9 }, "9"));
+    expect(await screen.findByRole("button", { name: "Detener" })).not.toBe(pressed);
+    expect(pressed).not.toBeInTheDocument();
+  });
+
   it("keeps a failed message and resends it with the same id", async () => {
     serveChat();
     const ids: string[] = [];

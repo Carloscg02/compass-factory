@@ -10,9 +10,10 @@ import uuid
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from support.chat import chat_world, demo_repo, git, wait_idle
 
-from compass_factory.adapters import chat_work
+from compass_factory.adapters import chat_deliver, chat_work
 from compass_factory.adapters.chat_deliver import Refused, propose
 
 pytestmark = pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
@@ -145,6 +146,17 @@ def test_who_cannot_accept_and_what_cannot_be_accepted(tmp_path, monkeypatch, gi
         assert http.get(f"{prefix}/threads/{tid}").json()["thread"]["work"]["pr"] == ""
         # What went wrong is not in the way of trying again.
         (github / "caido").unlink()
+        # Nor is it if the chat does not get to know: the pull request is there.
+        real = chat_deliver.ask_service
+
+        def deaf(link, method, path, *body):
+            if path.endswith("/delivered"):
+                raise HTTPException(503, "x")
+            return real(link, method, path, *body)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(chat_deliver, "ask_service", deaf)
+            assert http.post(place, json=good).json()["url"].endswith("/pull/7")
         assert http.post(place, json=good).status_code == 200
 
 
@@ -209,20 +221,71 @@ def test_nothing_that_comes_in_the_changes_runs_or_leaves_its_place(tmp_path, gi
         propose(repo, BRANCH[:-1] + "1", base, b"", "x", "y")
 
 
-def test_what_somebody_added_to_the_pull_request_is_not_erased_by_force(tmp_path, github):
+def test_what_others_added_to_the_pull_request_is_kept(tmp_path, github):
     repo = demo_repo(tmp_path)
     base, origin = git(repo, "rev-parse", "HEAD"), tmp_path / "origin.git"
     propose(repo, BRANCH, base, patch_of(repo, write("a.txt", "a\n")), "Uno", "y")
     other = tmp_path / "otra"
     git(tmp_path, "clone", "-q", "-b", BRANCH, str(origin), str(other))
-    git(other, "commit", "-q", "--allow-empty", "-m", "Desde GitHub")
+    git(other, "branch", "-q", "master", "origin/master")
+
+    def add(name: str, text: str, branch: str = BRANCH) -> None:
+        git(other, "checkout", "-q", branch)
+        git(other, "pull", "-q", "origin", branch)
+        (other / name).write_text(text)
+        git(other, "add", ".")
+        git(other, "commit", "-q", "-m", name)
+        git(other, "push", "-q", "origin", branch)
+
+    def there() -> dict[str, str]:
+        names = git(origin, "ls-tree", "--name-only", BRANCH).split()
+        return {
+            n: git(origin, "show", f"{BRANCH}:{n}") for n in names if n.endswith((".txt", "py"))
+        }
+
+    # Somebody corrects something by hand and, with the main branch ahead, presses «Update branch».
+    add("mano.txt", "a mano\n")
+    add("importante.py", "x = 1\n", "master")
+    git(other, "checkout", "-q", BRANCH)
+    git(other, "merge", "-q", "--no-edit", "master")
     git(other, "push", "-q", "origin", BRANCH)
+    kept = {"mano.txt": "a mano", "importante.py": "x = 1"}
+
+    # As many times as it takes: neither the first proposal after that, nor those that follow.
+    for text in ("b", "c", "d"):
+        propose(repo, BRANCH, base, patch_of(repo, write("a.txt", f"{text}\n")), text, "y")
+        assert there() == {"a.txt": text, **kept}
+        assert git(origin, "diff", "--name-only", f"master...{BRANCH}").split() == [
+            "a.txt",
+            "mano.txt",
+        ]
+    add("mas.txt", "más\n")
+    propose(repo, BRANCH, base, patch_of(repo, write("b.txt", "b\n")), "Otro", "y")
+    assert there() == {"b.txt": "b", "mas.txt": "más", **kept}  # The agent took a.txt away.
+
+    # The same thing in both places: whoever knows has to choose.
+    add("b.txt", "de otra persona\n")
+    tip = git(origin, "rev-parse", BRANCH)
+    with pytest.raises(Refused, match="lo mismo en el PR"):
+        propose(repo, BRANCH, base, patch_of(repo, write("b.txt", "c\n")), "x", "y")
+    assert git(origin, "rev-parse", BRANCH) == tip
+    # Nor is it guessed when what was proposed is no longer there.
+    git(other, "push", "-q", "--force", "origin", f"master:{BRANCH}")
+    with pytest.raises(Refused, match="ya no tiene los cambios"):
+        propose(repo, BRANCH, base, patch_of(repo, write("b.txt", "c\n")), "x", "y")
+
+
+def test_nothing_is_left_among_the_branches_of_the_factory(tmp_path, github):
+    repo = demo_repo(tmp_path)
+    base, origin = git(repo, "rev-parse", "HEAD"), tmp_path / "origin.git"
+    before, config = git(repo, "for-each-ref"), (repo / ".git/config").read_text()
+    propose(repo, BRANCH, base, patch_of(repo, write("a.txt", "a\n")), "Uno", "y")
     propose(repo, BRANCH, base, patch_of(repo, write("a.txt", "b\n")), "Dos", "y")
-    said = git(origin, "log", "--format=%s", f"{base}..{BRANCH}").splitlines()
-    assert said == ["Dos", "Desde GitHub", "Uno"]
-    # Asked for twice, it does nothing else.
+    # Asked for twice, it is done once.
     propose(repo, BRANCH, base, patch_of(repo, write("a.txt", "b\n")), "Tres", "y")
-    assert git(origin, "log", "-1", "--format=%s", BRANCH) == "Dos"
+    assert git(origin, "log", "--format=%s", f"{base}..{BRANCH}").splitlines() == ["Dos", "Uno"]
+    assert git(repo, "for-each-ref") == before
+    assert BRANCH not in config and BRANCH not in (repo / ".git/config").read_text()
 
 
 def test_without_a_way_to_github_it_is_said(tmp_path, github):

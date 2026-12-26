@@ -13,10 +13,11 @@ La persona da permiso en un hilo. El agente edita y ejecuta órdenes en una copi
 - **CA-1** · Sin permiso, un hilo sigue siendo de solo lectura. El permiso se da al empezar o después, y no se recuerda para el hilo siguiente. Vehículo: `new-seam-test`.
 - **CA-2** · Con permiso, el agente escribe y ejecuta órdenes en su copia. El repositorio del servidor no cambia: ni archivos, ni ramas, ni historial. Vehículo: `new-seam-test`.
 - **CA-3** · La persona ve todos los cambios respecto al punto de partida, también los que el agente haya guardado en un commit u ocultado a git. Leerlos no ejecuta nada de la copia. Vehículo: `new-seam-test`.
-- **CA-4** · Al aceptar se abre un PR con exactamente los cambios vistos; si han cambiado mientras tanto, se rechaza. Aceptar otra vez actualiza el mismo PR. Vehículo: `new-seam-test`.
+- **CA-4** · Al aceptar se abre un PR con exactamente los cambios vistos; si han cambiado mientras tanto, se rechaza. Aceptar otra vez actualiza el mismo PR sin deshacer lo que otros hayan añadido en GitHub. Vehículo: `new-seam-test`.
 - **CA-5** · Descartar borra la copia, y el siguiente mensaje empieza con otra al día. Borrar el hilo también la borra. Vehículo: `new-seam-test`.
 - **CA-6** · Desde la jaula no se llega a este servidor ni a su red privada: solo a direcciones públicas por los puertos 80 y 443. Vale para todos los agentes, con permiso o sin él. Vehículo: `new-seam-test`.
 - **CA-7** · Sin sitio en el disco no empieza ninguna copia, y la respuesta en marcha se detiene diciendo por qué. Vehículo: `new-seam-test`.
+- **CA-10** · Lo que un agente deja en su copia o en su carpeta personal no se ejecuta en otro hilo ni sigue en marcha tras la respuesta. Vehículo: `new-seam-test`.
 - **CA-8** · Se ve y se usa bien a 375 y 1280 px, en claro y oscuro. Vehículo: `visual-check`.
 - **CA-9** · Un PR real desde el VPS con la cuenta de la persona. Vehículo: `manual-only`.
 

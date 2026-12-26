@@ -102,6 +102,7 @@ y ejecutar órdenes.
 
 - El permiso se da en cada hilo. Sin él, todo sigue en solo lectura.
 - El agente trabaja en una copia del repositorio que es solo de ese hilo. El repositorio de la fábrica no se toca.
+- Cada copia tiene también su carpeta personal, para que nada de lo que deje allí se ejecute en otro hilo. Solo comparten la cuenta.
 - La persona ve los cambios y decide. Aceptar abre un PR con lo visto; kband no lo fusiona.
 - Quien publica es kband. El servicio de chat sigue sin acceso a GitHub.
 

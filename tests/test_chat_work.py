@@ -9,6 +9,8 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
+import time
 import uuid
 from contextlib import closing
 from dataclasses import replace
@@ -25,10 +27,11 @@ from support.chat import (
     git,
     idle,
     running_engine,
+    until,
     wait_idle,
 )
 
-from compass_factory.adapters import chat_work
+from compass_factory.adapters import chat_home, chat_work
 from compass_factory.adapters.chat_work import Copies
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.core.chat import Busy, CannotWork
@@ -187,7 +190,7 @@ async def test_a_copy_lives_as_long_as_its_thread(tmp_path):
         engine.store.update_thread(tid, status="idle")
     (tmp_path / "work" / ("0" * 32)).mkdir()  # One that was being made when the power went.
     async with running_engine(tmp_path) as engine:
-        assert left(tmp_path) == [engine.store.thread(tid)["work"]["copy"]]
+        await until(lambda: left(tmp_path) == [engine.store.thread(tid)["work"]["copy"]])
         assert "nuevo.py" in (await engine.changes(tid)).decode()
         # If somebody takes it away, it is said, and the thread goes on with another one.
         shutil.rmtree(tmp_path / "work")
@@ -230,6 +233,90 @@ async def test_it_has_more_time_than_a_conversation(tmp_path):
             assert engine.store.thread(tid)["status"] == "running"
             await idle(engine, tid)
             assert engine.store.page(tid)[-1]["data"]["reason"] == "too_long"
+
+
+@async_test
+async def test_nothing_goes_on_in_the_copy_after_the_answer(tmp_path):
+    demo_repo(tmp_path)
+    async with running_engine(tmp_path) as engine:
+        tid = works(engine, "trabaja y deja algo en marcha")
+        await idle(engine, tid)
+        left = copy_of(engine, tid) / "sigue.txt"
+        said = left.read_text()
+        await asyncio.sleep(0.3)
+        assert left.read_text() == said
+        # And it knows what it was talking about in the next one.
+        assert "algo en marcha" in bodies(await ask(engine, tid, "recuerda"))[-1]
+        # One that only reads goes on being there.
+        reads = engine.open_thread("fake", "demo", uuid.uuid4().hex, "hola")["id"]
+        await idle(engine, reads)
+        assert list(engine._sessions) == [reads]
+
+
+@async_test
+async def test_an_account_is_the_same_in_every_copy(tmp_path):
+    demo_repo(tmp_path)
+    kept = tmp_path / "home"
+    kept.mkdir()
+    async with running_engine(tmp_path) as engine:
+        fake = engine.agents["fake"]
+        engine.agents["fake"] = replace(
+            fake, share=lambda own: chat_home.share(kept, own, ".c/cuenta")
+        )
+        chat_home.write(kept, ".c/cuenta", '{"vez": 1}')
+        tid, other = works(engine, "trabaja"), works(engine, "trabaja")
+        await idle(engine, tid)
+        await idle(engine, other)
+        engine.share_account("fake")
+        homes = [
+            engine.work.home(engine.store.thread(t)["work"]["copy"]) / ".c/cuenta"
+            for t in (tid, other)
+        ]
+        assert [h.read_text() for h in homes] == ['{"vez": 1}'] * 2
+        # Its program renews it in the copy, and the one of before is worth nothing any more.
+        chat_home.write(homes[0].parent.parent, ".c/cuenta", '{"vez": 2}')
+        await ask(engine, tid, "trabaja más")
+        assert (kept / ".c/cuenta").read_text() == '{"vez": 2}'
+        engine.share_account("fake")
+        assert homes[1].read_text() == '{"vez": 2}'
+        # Without an account there is none in any place.
+        (kept / ".c/cuenta").unlink()
+        engine.share_account("fake")
+        assert not any(h.exists() for h in homes) and not (kept / ".c/cuenta").exists()
+
+
+def test_the_account_that_the_person_connects_wins(tmp_path):
+    home, own, place = tmp_path / "home", tmp_path / "own", ".c/cuenta"
+    home.mkdir()
+    own.mkdir()
+    chat_home.write(home, place, "la primera")
+    # As if it was from tomorrow.
+    chat_home.write(own, place, "de la copia", time.time_ns() + 10**15)
+    chat_home.share(home, own, place)
+    assert (home / place).read_text() == "de la copia"
+    time.sleep(0.05)
+    chat_home.write(home, place, "la nueva")
+    chat_home.share(home, own, place)
+    assert (home / place).read_text() == (own / place).read_text() == "la nueva"
+    # An empty one is what a program leaves when it is not accepted: it is not brought back.
+    chat_home.write(own, place, "{}", time.time_ns() + 10**9)
+    chat_home.share(home, own, place)
+    assert (home / place).read_text() == (own / place).read_text() == "la nueva"
+    # Nor what is not a small file of its own.
+    for bad in ("link", "pipe", "big"):
+        (own / place).unlink()
+        time.sleep(0.05)  # Newer without any doubt.
+        if bad == "link":
+            (tmp_path / "ajena").write_text("ajena")
+            (own / place).symlink_to(tmp_path / "ajena")
+        elif bad == "pipe":
+            os.mkfifo(own / place)
+        else:
+            with open(own / place, "w") as file:
+                file.truncate(1 << 40)
+        chat_home.share(home, own, place)
+        assert (home / place).read_text() == (own / place).read_text() == "la nueva"
+        assert not (own / place).is_symlink()
 
 
 def test_a_base_of_before_gets_the_column(tmp_path):
@@ -290,8 +377,12 @@ async def test_every_change_is_seen_however_it_is_hidden(tmp_path):
     (place / "con espacio.bin").write_bytes(bytes(range(256)))
     (place / "ignorado").mkdir()
     (place / "ignorado/x").write_text("no hace falta")
+    # The copy says that its code is not to be shown.
+    (place / ".gitattributes").write_text("* -diff\n*.py binary\n")
+    (place / "año.txt").write_text("ñ\n")
     patch = await copies.changes(copy, base)
     text = patch.decode()
+    assert "diff --git a/año.txt b/año.txt" in text
     for line in ("+en un commit", "+callado", "+dentro = 1", "+enlazado = 1", "con espacio.bin"):
         assert line in text
     assert "SECRETO" not in text and "ignorado" not in text and "Subproject" not in text
@@ -330,6 +421,74 @@ async def test_a_copy_without_its_git_or_with_too_much_is_said(tmp_path, monkeyp
         await copies.changes(copy, base)
     await copies.drop(copy)
     assert left(tmp_path) == []
+
+
+@async_test
+async def test_names_that_cannot_be_written_and_too_many_repositories_are_said(tmp_path):
+    repo, copies = demo_repo(tmp_path), Copies(tmp_path / "work")
+    copy, base = await copies.make(repo)
+    place = os.fsencode(copies.where(copy))
+    os.mkdir(place + b"/ra\xffro")
+    with open(place + b"/ra\xffro/x.txt", "w") as file:
+        file.write("se ve\n")
+    assert b"+se ve" in await copies.changes(copy, base)
+    os.mkdir(place + b"/ra\xffro/.git")
+    assert b"+se ve" in await copies.changes(copy, base)
+    os.chmod(place + b"/ra\xffro", 0)
+    with pytest.raises(WorkError) as said:
+        await copies.changes(copy, base)
+    assert "ra?ro" in str(said.value).encode().decode()
+    os.chmod(place + b"/ra\xffro", 0o700)
+    for number in range(chat_work._MOST_INNER):
+        (copies.where(copy) / f"d{number}/.git").mkdir(parents=True)
+    with pytest.raises(WorkError, match="demasiados repositorios"):
+        await copies.changes(copy, base)
+
+
+@async_test
+async def test_what_is_written_in_a_module_is_said(tmp_path):
+    repo, copies = demo_repo(tmp_path), Copies(tmp_path / "work")
+    head = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},libs/módulo")
+    git(repo, "commit", "-q", "-m", "módulo")
+    copy, base = await copies.make(repo)
+    place = copies.where(copy)
+    (place / "README.md").write_text("otra cosa\n")
+    assert b"+otra cosa" in await copies.changes(copy, base)
+    (place / "libs/módulo/.oculto").write_text("x")
+    with pytest.raises(WorkError, match="«libs/módulo» es un submódulo"):
+        await copies.changes(copy, base)
+
+
+@async_test
+async def test_a_copy_as_deep_as_it_may_be_is_deleted(tmp_path):
+    repo, copies = demo_repo(tmp_path), Copies(tmp_path / "work")
+    copy, _ = await copies.make(repo)
+    deep = "import os\nfor _ in range(3000):\n    os.mkdir('d')\n    os.chdir('d')"
+    subprocess.run([sys.executable, "-c", deep], cwd=copies.where(copy), check=True)
+    await copies.drop(copy)
+    assert left(tmp_path) == [] == copies.others([])
+
+
+@async_test
+async def test_what_takes_long_to_be_deleted_does_not_stop_the_start(tmp_path, monkeypatch):
+    demo_repo(tmp_path)
+    (tmp_path / "work" / ("0" * 32)).mkdir(parents=True)
+    done, real = asyncio.Event(), Copies.drop
+
+    async def slow(self, copy):
+        await done.wait()
+        await real(self, copy)
+
+    monkeypatch.setattr(Copies, "drop", slow)
+    monkeypatch.setattr("compass_factory.core.chat._DROP_WAIT", 0.05)
+    async with asyncio.timeout(10), running_engine(tmp_path) as engine:
+        tid = works(engine, "trabaja")
+        await idle(engine, tid)
+        await engine.discard(tid)  # Nor whoever asks for it.
+        assert len(left(tmp_path)) == 2
+        done.set()
+        await until(lambda: left(tmp_path) == [])
 
 
 @async_test

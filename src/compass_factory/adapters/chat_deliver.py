@@ -8,6 +8,7 @@ nothing of what comes from an agent is run nor opened here. It never merges.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import logging
 import os
@@ -33,6 +34,7 @@ log = logging.getLogger(__name__)
 _TIMEOUT = 120
 _COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 _START = "refs/kband/chat-start"
+_BRANCH = "refs/kband/chat-branch"
 _WHO = {
     f"GIT_{role}_{what}": value
     for role in ("AUTHOR", "COMMITTER")
@@ -51,6 +53,10 @@ class Refused(Exception):
 
 
 def _git(repo: Path, *args: str, given: bytes | None = None, index: str = "") -> str:
+    return _raw(repo, *args, given=given, index=index).decode(errors="replace").strip()
+
+
+def _raw(repo: Path, *args: str, given: bytes | None = None, index: str = "") -> bytes:
     env = os.environ | _WHO | {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8"}
     if index:
         env["GIT_INDEX_FILE"] = index
@@ -68,7 +74,7 @@ def _git(repo: Path, *args: str, given: bytes | None = None, index: str = "") ->
     if done.returncode:
         log.warning("git %s: %s", args[0], done.stderr.decode(errors="replace")[-500:])
         raise Refused(f"kband no ha podido preparar los cambios (git {args[0]}).")
-    return done.stdout.decode(errors="replace").strip()
+    return done.stdout
 
 
 def _tree(repo: Path, base: str, patch: bytes) -> str:
@@ -91,6 +97,35 @@ def propose(repo: Path, branch: str, base: str, patch: bytes, title: str, body: 
         raise Refused("La copia no dice de qué versión parte.")
     if not patch:
         raise Refused("No hay cambios que proponer.")
+    try:
+        main = _main(repo, base)
+        known = GhPrDelivery(timeout_sec=_TIMEOUT).state(repo, branch)
+        if known and known[1] != "OPEN":
+            raise Refused("El PR de esta copia ya está cerrado. Descarta la copia para seguir.")
+        _commit(repo, branch, base, patch, title)
+        return (
+            GhPrDelivery(timeout_sec=_TIMEOUT)
+            .deliver_pr(
+                worktree_path=repo,
+                branch_name=branch,
+                title=title,
+                body=body,
+                delivery_config=DeliveryConfig(enabled=True, base_branch=main),
+                draft=False,
+                auto_merge=False,
+            )
+            .pr_url
+        )
+    finally:
+        # Nothing of this is left among the branches of the factory.
+        refs = (_START, _BRANCH, f"refs/remotes/origin/{branch}")
+        for command in [("branch", "-q", "-D", branch), *(("update-ref", "-d", r) for r in refs)]:
+            with contextlib.suppress(Refused):
+                _git(repo, *command)
+
+
+def _main(repo: Path, base: str) -> str:
+    """The main branch in GitHub, which has to have the commit where the copy began."""
     head = _git(repo, "ls-remote", "--symref", "origin", "HEAD")
     main = re.match(r"ref: refs/heads/(\S+)\tHEAD", head)
     if not main:
@@ -104,33 +139,51 @@ def propose(repo: Path, branch: str, base: str, patch: bytes, title: str, body: 
             "La copia parte de una versión que no está en la rama principal. Descártala y empieza"
             " otra."
         ) from exc
-    delivery = GhPrDelivery(timeout_sec=_TIMEOUT)
-    known = delivery.state(repo, branch)
-    if known and known[1] != "OPEN":
-        raise Refused("El PR de esta copia ya está cerrado. Descarta la copia para seguir.")
+    return main[1]
 
-    tree, parent = _tree(repo, base, patch), base
+
+def _commit(repo: Path, branch: str, base: str, patch: bytes, title: str) -> None:
+    """The branch with those changes, on top of whatever it has in GitHub.
+
+    Each proposal is a commit with exactly what the copy has, after the one of the proposal before.
+    When others have added something in between, it is joined to that with another commit.
+    """
+    ours = f"Kband-Chat: {branch}"
+    tree, tip = _tree(repo, base, patch), base
     published = _git(repo, "ls-remote", "origin", f"refs/heads/{branch}").split("\t")[0]
     if published:
-        _git(repo, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{branch}:{_START}-branch")
-        parent = published
-    if _git(repo, "rev-parse", f"{parent}^{{tree}}") != tree:
-        parent = _git(repo, "commit-tree", tree, "-p", parent, "-m", title)
-    elif not published:
-        raise Refused("No hay cambios que proponer.")
-    _git(repo, "update-ref", f"refs/heads/{branch}", parent)
+        _git(repo, "fetch", "-q", "--no-tags", "origin", f"+refs/heads/{branch}:{_BRANCH}")
+        find = ("log", "-1", "--topo-order", "--format=%H", "--fixed-strings", f"--grep={ours}")
+        tip = _git(repo, *find, "--committer=kband@localhost", f"{base}..{published}")
+        if not tip:
+            raise Refused(
+                "La rama del PR ha cambiado en GitHub y ya no tiene los cambios de este hilo."
+                " Descarta la copia y empieza otra."
+            )
+    if _git(repo, "rev-parse", f"{tip}^{{tree}}") == tree:
+        if not published:
+            raise Refused("No hay cambios que proponer.")
+        commit = published
+    else:
+        commit = _git(repo, "commit-tree", tree, "-p", tip, "-m", title, "-m", ours)
+        if published and published != tip:
+            commit = _joined(repo, published, tip, commit)
+    _git(repo, "update-ref", f"refs/heads/{branch}", commit)
+
+
+def _joined(repo: Path, published: str, tip: str, commit: str) -> str:
+    """Only what is new since the last proposal: the rest of the branch is not ours to undo."""
+    apart = ("--binary", "--full-index", "--no-ext-diff", "--no-textconv")
+    new = _raw(repo, "diff-tree", "-r", "-p", *apart, tip, commit)
     try:
-        return delivery.deliver_pr(
-            worktree_path=repo,
-            branch_name=branch,
-            title=title,
-            body=body,
-            delivery_config=DeliveryConfig(enabled=True, base_branch=main[1]),
-            draft=False,
-            auto_merge=False,
-        ).pr_url
-    finally:
-        _git(repo, "branch", "-q", "-D", branch)
+        tree = _tree(repo, published, new)
+    except Refused as exc:
+        raise Refused(
+            "Alguien ha cambiado lo mismo en el PR desde GitHub. Únelo allí, o descarta la copia"
+            " y empieza otra."
+        ) from exc
+    said = "Une los cambios del chat con los del PR"
+    return _git(repo, "commit-tree", tree, "-p", published, "-p", commit, "-m", said)
 
 
 def build_deliver_router(
@@ -166,12 +219,12 @@ def build_deliver_router(
             raise HTTPException(
                 409, "GitHub no ha aceptado los cambios. Comprueba el acceso de kband a GitHub."
             ) from exc
-        ask_service(
-            link,
-            "POST",
-            f"threads/{thread_id}/delivered",
-            {"copy_id": found["copy_id"], "url": url},
-        )
+        try:
+            told = {"copy_id": found["copy_id"], "url": url}
+            ask_service(link, "POST", f"threads/{thread_id}/delivered", told)
+        except HTTPException:
+            # The pull request is there all the same. Asked for again, it is the same one.
+            log.warning("the chat does not know of a pull request")
         return {"url": url}
 
     return router

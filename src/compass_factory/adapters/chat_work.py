@@ -11,12 +11,10 @@ import asyncio
 import contextlib
 import os
 import shutil
-import stat
 import tempfile
 import uuid
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from pathlib import Path
-from typing import Any
 
 from compass_factory.adapters.chat_agents import sealed
 from compass_factory.ports.chat import WorkError
@@ -25,7 +23,12 @@ MAX_PATCH = 2 * 1024 * 1024
 # The factory works on the same disk: the chat stops long before it is full.
 MIN_FREE = 2 * 1024**3
 _CLONE_TIMEOUT = 180
-_CHANGES_TIMEOUT = 60
+# Below what kband waits for an answer.
+_CHANGES_TIMEOUT = 35
+_ERASE_TIMEOUT = 1800
+# More repositories than this inside of a copy are not something to review.
+_MOST_INNER = 200
+_GONE = ".gone-"
 _GIT_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -39,7 +42,10 @@ set -e
 ulimit -f 1048576
 git init -q --bare /out/git
 echo /base/objects > /out/git/objects/info/alternates
-work() { git --git-dir=/out/git --work-tree=/work -c core.bare=false "$@"; }
+# It goes before what the copy says of its own files, which could be that they are not shown.
+mkdir -p /out/git/info
+echo '* !diff' > /out/git/info/attributes
+work() { git --git-dir=/out/git --work-tree=/work -c core.bare=false -c core.quotePath=false "$@"; }
 cd /work
 work read-tree "$1"
 work add -A .
@@ -54,6 +60,10 @@ class Copies:
     def where(self, copy: str) -> Path:
         return self._folder / copy / "repo"
 
+    def home(self, copy: str) -> Path:
+        """The home of who works there. Nothing that is left in it reaches another thread."""
+        return self._folder / copy / "home"
+
     def room(self) -> bool:
         place = self._folder if self._folder.exists() else self._folder.parent
         return shutil.disk_usage(place).free > MIN_FREE
@@ -67,6 +77,7 @@ class Copies:
         copy = uuid.uuid4().hex
         place = self.where(copy)
         place.parent.mkdir(parents=True, mode=0o700)
+        self.home(copy).mkdir(mode=0o700)
         try:
             # As if it came from another machine: whoever writes in a linked file writes in both.
             # What it began with is kept apart, for what the agent does not touch to be compared.
@@ -91,6 +102,7 @@ class Copies:
         place = self.where(copy)
         if not place.is_dir():
             raise WorkError("La copia de este hilo ya no existe. Descártala para empezar otra.")
+        await self._refuse_modules(place, base)
         with tempfile.TemporaryDirectory(dir=self._folder, prefix=".out-") as out:
             argv = sealed(
                 ["/bin/sh", "-c", _CHANGES, "sh", base],
@@ -108,19 +120,45 @@ class Copies:
             raise WorkError("No se han podido leer los cambios de la copia.")
         return patch
 
-    async def drop(self, copy: str) -> None:
-        await asyncio.to_thread(_erase, self._folder / copy)
+    async def _refuse_modules(self, place: Path, base: str) -> None:
+        """What is written in the folder of a module is not a change of this repository."""
+        argv = ["git", "-C", str(place.parent / "start"), "ls-tree", "-rz", base]
+        code, output = await _run(argv, _CHANGES_TIMEOUT, 64 * 1024 * 1024)
+        if code:
+            raise WorkError("No se han podido leer los cambios de la copia.")
+        listed = os.fsdecode(output)
+        for entry in listed.split("\0"):
+            path = entry.partition("\t")[2]
+            if entry.startswith("160000 ") and any((place / path).glob("*")):
+                raise WorkError(
+                    f"«{_shown(path)}» es un submódulo y sus cambios no se pueden proponer desde"
+                    " aquí. Pide al agente que lo vacíe."
+                )
 
-    async def keep_only(self, copies: Collection[str]) -> None:
-        """At the start: a copy whose thread is gone, or that was not finished."""
-        if self._folder.is_dir():
-            for left in [p.name for p in self._folder.iterdir() if p.name not in copies]:
-                await self.drop(left)
+    async def drop(self, copy: str) -> None:
+        """It stops being there at once; deleting what it had may take longer."""
+        place = self._folder / copy
+        if not copy.startswith(_GONE):
+            with contextlib.suppress(FileNotFoundError):
+                place = place.rename(self._folder / f"{_GONE}{copy}")
+        if not place.is_dir():
+            return
+        # Whatever the permissions that were set by whoever wrote in it. No link is followed.
+        for command in (["chmod", "-R", "u+rwX"], ["rm", "-rf"]):
+            await _run([*command, "--", str(place)], _ERASE_TIMEOUT, 1024)
+        if place.exists():
+            raise WorkError(f"{place} could not be deleted")
+
+    def others(self, copies: Collection[str]) -> list[str]:
+        """Those whose thread is gone, or that were not finished."""
+        if not self._folder.is_dir():
+            return []
+        return [place.name for place in self._folder.iterdir() if place.name not in copies]
 
 
 async def _git(*args: str) -> str:
     argv = [shutil.which("git") or "git", *args]
-    code, output = await _run(argv, _CLONE_TIMEOUT, 1024 * 1024)
+    code, output = await _run(argv, _CLONE_TIMEOUT, 64 * 1024 * 1024)
     if code:
         raise WorkError("No se ha podido preparar la copia del repositorio.")
     return output.decode(errors="replace")
@@ -153,35 +191,25 @@ async def _run(argv: list[str], timeout: float, most: int) -> tuple[int | None, 
     return process.returncode, bytes(said[: most + 1])
 
 
+def _shown(name: str) -> str:
+    """A name that somebody else chose, for a person to read."""
+    clean = name.encode(errors="replace").decode()
+    return clean if len(clean) <= 120 else f"{clean[:120]}…"
+
+
 def _inner(place: Path) -> list[str]:
     """Repositories inside of the copy. Git would take them for one thing, and hide what is new."""
 
     def closed(problem: OSError) -> None:
         # Git would leave it out without a word, and it could not be seen.
-        name = os.path.relpath(problem.filename, place)
+        name = _shown(os.path.relpath(problem.filename, place))
         raise WorkError(f"No se puede leer «{name}» en la copia. Pide al agente que lo quite.")
 
     found = []
     for folder, folders, files in os.walk(place, onerror=closed):
         if ".git" in (*folders, *files) and Path(folder) != place:
             found.append(f"/work/{(Path(folder) / '.git').relative_to(place)}")
+            if len(found) > _MOST_INNER:
+                raise WorkError("Hay demasiados repositorios dentro de la copia para revisarla.")
         folders[:] = [name for name in folders if name != ".git"]
     return found
-
-
-def _erase(folder: Path) -> None:
-    """Whatever its permissions: they were set by whoever wrote in it. No link is followed."""
-
-    def again(remove: Callable[..., Any], path: str, _: BaseException) -> None:
-        for place in (os.path.dirname(path), path):
-            with contextlib.suppress(OSError):
-                if stat.S_ISDIR(os.lstat(place).st_mode):
-                    os.chmod(place, 0o700)
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
-
-    if folder.exists():
-        shutil.rmtree(folder, onexc=again)

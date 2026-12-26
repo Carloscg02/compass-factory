@@ -52,6 +52,7 @@ export function DiffFile({ file }: { file: DiffFileData }) {
           <FilePathDisplay displayPath={file.displayPath} />
         </span>
         <span className="flex shrink-0 items-center gap-2 font-mono text-meta">
+          {file.mode && <span className="text-signal-attention">{file.mode}</span>}
           {file.binary ? (
             <span className="text-text-muted">Binary file</span>
           ) : (

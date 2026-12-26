@@ -564,7 +564,9 @@ async def test_claude_writes_only_where_it_was_let(tmp_path, monkeypatch):
         # What a command says could be a secret: only what it is for is kept.
         assert [i["data"]["title"] for i in writes if i["kind"] == "tool"] == ["Crear el archivo"]
         assert "CLAVE_PRIVADA" not in str(writes)
-        first, second = (json.loads(line)["args"] for line in asked(mine.home))
+        own = engine.work.home(engine.store.thread(made[1])["work"]["copy"])
+        first, second = (json.loads(asked(home)[0])["args"] for home in (mine.home, own))
+        assert len(asked(mine.home)) == 1
         assert first[first.index("--tools") + 1] == "Read,Grep,Glob"
         assert second[second.index("--tools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
         assert second[second.index("--allowed-tools") + 1] == "Bash,Edit,Write"
@@ -572,24 +574,47 @@ async def test_claude_writes_only_where_it_was_let(tmp_path, monkeypatch):
             assert "--restricted" in args and "--strict-mcp-config" in args
 
 
+def test_disconnecting_takes_the_account_away_from_the_copies_too(web, tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_work, "MIN_FREE", 1024**2)
+    demo_repo(tmp_path)
+    claude_key(web.homes["claude"], "sk-ant-x")
+    new = {"agent": "claude", "repo": "demo", "charge": "a" * 32, "works": True}
+    body = new | {"client_id": "envio-0001", "text": "hola"}
+    tid = web.post("/api/threads", json=body).raise_for_status().json()["id"]
+    wait_idle(web, "/api", tid)
+    (copy,) = (tmp_path / "work").iterdir()
+    key = web.made["engine"].work.home(copy.name) / ".kband-key"
+    assert key.read_text() == (web.homes["claude"] / ".kband-key").read_text()
+    web.delete("/api/accounts/claude").raise_for_status()
+    assert not key.exists() and not (web.homes["claude"] / ".kband-key").exists()
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_only_a_copy_can_be_written_and_the_rest_stays_closed(tmp_path, name):
     mine, copy = account(tmp_path, name), tmp_path / "copia"
     copy.mkdir()
     agent = mine.agent.agent(mine.folder, mine.home)
-    reads, works = (" ".join(launch(copy).argv) for launch in (agent.launch, agent.works))
+    own = tmp_path / "suya"
+    own.mkdir()
+    place = mine.agent.accounts[0]
+    mine.home.mkdir(exist_ok=True)
+    chat_home.write(mine.home, place, "la cuenta")
+    reads, works = " ".join(agent.launch(copy).argv), " ".join(agent.works(copy, own).argv)
+    assert (own / place).read_text() == "la cuenta"
     if name == "claude":  # Its program goes inside of what is given to the translator.
         reads, works = (text.replace('", "', " ") for text in (reads, works))
     assert f"--ro-bind {copy} /repo" in reads and f"--bind {copy} /repo" not in reads
     assert f"--bind {copy} /repo" in works
+    # Not even the same home: what it leaves there would run in other threads.
+    assert f"--bind {own} /home/agent" in works and f"--bind {mine.home} " not in works
+    assert f"--bind {mine.home} /home/agent" in reads
     assert "PYTHONDONTWRITEBYTECODE" in works and "PYTHONDONTWRITEBYTECODE" not in reads
     for text in (reads, works):
         assert "--share-net" not in text and "chat_net.py" in text
     if name == "agy":
-        settings = mine.home / ".gemini/antigravity-cli/settings.json"
-        assert json.loads(settings.read_text()) == {}
-        agent.launch(copy)
-        assert json.loads(settings.read_text())["permissions"]["deny"]
+        settings = ".gemini/antigravity-cli/settings.json"
+        assert json.loads((own / settings).read_text()) == {}
+        assert json.loads((mine.home / settings).read_text())["permissions"]["deny"]
     assert agent.working_mode == ("agent-full-access" if name == "codex" else "")
 
 

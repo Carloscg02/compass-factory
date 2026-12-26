@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from compass_factory.adapters import chat_agents
+from compass_factory.adapters import chat_agents, chat_home
 from compass_factory.adapters.chat_agents import jail, opencode_agent, prepare_opencode
 
 needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwrap")
@@ -68,13 +69,38 @@ def test_opencode_is_launched_read_only_without_server_env(tmp_path, monkeypatch
 
 
 def test_opencode_works_in_a_copy_without_asking_and_without_server_env(tmp_path):
-    copy, home = tmp_path / "copy", tmp_path / "home"
+    copy, home, own = tmp_path / "copy", tmp_path / "home", tmp_path / "own"
     copy.mkdir()
-    launch = opencode_agent(Path("/usr/bin/true"), home, tmp_path / "no").works(copy)
+    own.mkdir()
+    launch = opencode_agent(Path("/usr/bin/true"), home, tmp_path / "no").works(copy, own)
     assert "--clearenv" in launch.argv and launch.env == {}
     config = json.loads(launch.argv[launch.argv.index("OPENCODE_CONFIG_CONTENT") + 1])
     assert config["permission"] == {"*": "allow", "question": "deny"}
     assert launch.argv[launch.argv.index("OPENCODE_DISABLE_PROJECT_CONFIG") + 1] == "1"
+
+
+def test_nothing_that_is_left_in_the_home_of_opencode_stops_the_chat(tmp_path):
+    home = tmp_path / "home"
+    agent = opencode_agent(Path("/usr/bin/true"), home, tmp_path / "no")
+    config = home / ".config/opencode/opencode.json"
+    config.parent.mkdir(parents=True)
+    with open(config, "w") as file:
+        file.truncate(200 * 1024**3)
+    assert not agent.billed()
+    config.unlink()
+    os.mkfifo(config)
+    assert not agent.billed()
+    config.unlink()
+    config.write_text('{"provider": {}}')
+    assert agent.billed()
+    # The one of a copy says nothing of the rest, and gets what the operator had configured.
+    own = tmp_path / "own"
+    own.mkdir()
+    chat_home.write(home, ".local/share/opencode/auth.json", '{"una": "cuenta"}')
+    argv = " ".join(agent.works(tmp_path, own).argv)
+    assert f"--bind {own} /home/agent" in argv and f"--bind {home} " not in argv
+    assert (own / ".local/share/opencode/auth.json").read_text() == '{"una": "cuenta"}'
+    assert (own / ".config/opencode/opencode.json").read_text() == '{"provider": {}}'
 
 
 def test_whoever_works_writes_in_its_copy_and_in_nothing_else(tmp_path):

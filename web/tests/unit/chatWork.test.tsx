@@ -166,6 +166,13 @@ describe("an agent that changes code", () => {
     expect(await screen.findByRole("note")).toHaveTextContent("Cambia la automatización de GitHub");
   });
 
+  it("says when a file becomes a link or a program", async () => {
+    patch = "diff --git a/entra.sh b/entra.sh\nold mode 100644\nnew mode 100755\n";
+    open(`/chat/${ID}`, working());
+    await seeChanges();
+    expect(await screen.findByRole("button", { name: /entra\.sh.*ejecutable/ })).toBeInTheDocument();
+  });
+
   it("discards only after asking", async () => {
     open(`/chat/${ID}`, working());
     await seeChanges();
@@ -210,6 +217,21 @@ describe("the names of the files", () => {
     expect(parseUnifiedDiff(text).files.map(({ displayPath, binary }) => [displayPath, binary])).toEqual([
       ["con espacio.bin", true],
       ["vac io", false],
+    ]);
+  });
+
+  it("go with what changes in them besides their text", () => {
+    const text = [
+      "diff --git a/a b/a\nnew file mode 120000\n--- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+/etc/passwd\n",
+      "diff --git a/b b/b\nold mode 100755\nnew mode 100644\n",
+      "diff --git a/c b/c\nnew file mode 100755\nindex 0..1\n",
+      "diff --git a/d b/d\nnew file mode 100644\n--- /dev/null\n+++ b/d\n@@ -0,0 +1 @@\n+new mode 100755\n",
+    ].join("");
+    expect(parseUnifiedDiff(text).files.map(({ mode }) => mode)).toEqual([
+      "enlace",
+      "ya no ejecutable",
+      "ejecutable",
+      undefined,
     ]);
   });
 });

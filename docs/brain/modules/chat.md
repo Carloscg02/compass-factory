@@ -111,15 +111,19 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 ## Cambiar código
 - **El permiso es del hilo** (`threads.work`) y no se recuerda para el siguiente. Al darlo se cierra la sesión: la nueva arranca con la copia en escritura y con toda la conversación.
 - **Nada de lo que deja un agente es de fiar.** Su copia no comparte archivos con el repositorio. Los cambios se calculan con `sealed()`, sin red y con un git recién creado: el de la copia puede traer filtros, ganchos o un `fsmonitor`, que son programas. No ejecutar git sobre `where()` desde el servicio.
-- **Se ve todo o no se acepta**: cuentan los commits del agente, lo marcado para que git no lo mire y los repositorios de dentro. Lo que cubre el `.gitignore` queda fuera. Si algo no se puede leer, o pasa de 2 MB, se dice.
+- **Se ve todo o no se acepta**: cuentan los commits del agente, lo marcado para que git no lo mire y los repositorios de dentro. Lo que cubre el `.gitignore` queda fuera. Si algo no se puede leer, pasa de 2 MB o está dentro de un submódulo, se dice. La pantalla marca los enlaces y los permisos de ejecución.
 - **Se acepta lo visto**: `mark` es la huella del parche. kband lo vuelve a pedir y lo rechaza si es otro.
 - **El PR lo abre kband, nunca lo fusiona** y nunca fuerza la rama. El árbol se monta en git sin tocar la carpeta de trabajo de la fábrica. El punto de partida tiene que estar en la rama principal de GitHub.
 - Los `.github/workflows` se ejecutan al abrir el PR: la pantalla avisa si cambian.
-- **Dentro de la jaula solo hay lo que tenga el servidor**, más `uv` y `node` si están en el `PATH` del servicio. Lo que instale el agente en su carpeta personal se conserva.
+- **Dentro de la jaula solo hay lo que tenga el servidor**, más `uv` y `node` si están en el `PATH` del servicio. Lo que instale el agente en su carpeta personal se conserva mientras viva la copia.
+- **Cada copia tiene su carpeta personal** (`Copies.home`). Un agente que escribe puede dejar allí complementos o ajustes, y en una carpeta compartida se ejecutarían en los demás hilos. Lo único común es la cuenta (`chat_home.share`): los programas la renuevan y la anterior deja de valer, así que gana la última y se iguala al empezar, al terminar, al arrancar el servicio y al desconectar.
+- **Al acabar cada respuesta termina todo lo del agente**, también lo que haya dejado en marcha: nadie lo vigila hasta el mensaje siguiente. La sesión se retoma después.
+- **El PR no deshace lo ajeno.** Cada propuesta es un commit con lo que hay en la copia, detrás del de la propuesta anterior (se reconoce por `Kband-Chat:` en el mensaje). Si otros han añadido algo en GitHub, se une con otro commit; si tocan lo mismo, se rechaza y se dice.
+- Borrar una copia la aparta al momento (`.gone-…`) y la elimina después. Lo que quede a medias se borra al arrancar, sin retrasar el inicio.
 - El disco: 2 GB libres como mínimo (`MIN_FREE`), al empezar una copia y mientras trabaja.
 
 ## La red de los agentes
-- **Una jaula no tiene red.** Al arrancar, `chat_net.py` abre un puerto dentro y atiende fuera: solo `CONNECT`, a los puertos 80 y 443 y a direcciones públicas. El nombre se resuelve una sola vez, fuera.
+- **Una jaula no tiene red.** Al arrancar, `chat_net.py` abre un puerto dentro y atiende fuera: solo `CONNECT`, a los puertos 80 y 443 y a direcciones públicas que no sean de este servidor. El nombre se resuelve una sola vez, fuera.
 - Los programas lo encuentran por `HTTPS_PROXY` y las variables parecidas. Uno que no las respete se queda sin red.
 - El envoltorio muere con el servicio (`PR_SET_PDEATHSIG`) y la jaula con él.
 

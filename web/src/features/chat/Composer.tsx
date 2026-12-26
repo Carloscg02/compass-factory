@@ -124,11 +124,13 @@ export function Composer({
           className="max-h-40 min-h-touch min-w-0 flex-1 resize-none rounded-control border border-border-strong bg-surface-subtle px-3 py-2.5 text-title text-text-primary placeholder:text-text-muted lg:text-dense"
         />
         {running ? (
-          <IconButton label="Detener" onClick={onStop} className="border border-border-strong text-text-primary lg:size-11">
+          // Two buttons, each with its key: as one, what is pressed to send could stop the answer.
+          <IconButton key="stop" label="Detener" onClick={onStop} className="border border-border-strong text-text-primary lg:size-11">
             <Square aria-hidden="true" className="size-4" strokeWidth={1.5} />
           </IconButton>
         ) : (
           <IconButton
+            key="send"
             label="Enviar"
             disabled={!ready}
             onClick={onSend}

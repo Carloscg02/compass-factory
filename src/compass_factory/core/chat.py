@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import logging
 import re
@@ -69,6 +70,7 @@ def _model(result: Row | None) -> str:
 
 # The copy of a thread that works and has not begun one. ``pr``: where its changes were proposed.
 _NO_COPY: Row = {"copy": "", "base": "", "pr": ""}
+_DROP_WAIT = 15
 # What a person can choose of what an agent announces. Never its mode: that is what it may do.
 _CHOICES = {"model": "model", "thought_level": "effort"}
 
@@ -127,8 +129,11 @@ class ChatAgent:
     meta: Row = field(default_factory=dict)
     # The same agent in a copy of the repository, where it can write and run things, and the mode
     # it needs for that. Without it, it only reads.
-    works: Callable[[Path], Launch] | None = None
+    # It gets a home of its own too: what it leaves there would run in other threads.
+    works: Callable[[Path, Path], Launch] | None = None
     working_mode: str = ""
+    # Its account may have been renewed there: the same in both places.
+    share: Callable[[Path], None] | None = None
 
 
 Connect = Callable[[Launch, UpdateHandler, PermissionHandler], AgentProcessPort]
@@ -280,8 +285,9 @@ class Session:
     sees: bool = False
     # What was set in it.
     options: dict[str, str] | None = None
-    # Whether it writes in a copy of its own.
+    # Whether it writes in a copy of its own, and what to do there when it ends.
     works: bool = False
+    share: Callable[[], None] | None = None
 
 
 class ChatEngine:
@@ -324,11 +330,13 @@ class ChatEngine:
     async def start(self) -> None:
         self.store.recover("server_restart")
         if self.work:
-            kept = {t["work"]["copy"] for t in self.store.threads() if t["work"]}
-            try:
-                await self.work.keep_only(kept)
-            except OSError:
-                log.exception("what is left of other copies could not be deleted")
+            for name in self.agents:  # It may have been cut in the middle of an answer.
+                try:
+                    self.share_account(name)
+                except OSError:
+                    log.exception("the account of a copy could not be brought back")
+            for left in self.work.others(self.store.copies()):
+                self._spawn(self._drop(left))
         self._janitor = asyncio.create_task(self._tidy())
 
     async def stop(self) -> None:
@@ -384,10 +392,18 @@ class ChatEngine:
         session = self._sessions.pop(thread_id, None)
         if session:
             # Shielded: whoever waits may be cancelled, but the process has to end anyway.
-            closing = asyncio.ensure_future(session.process.close())
+            closing = asyncio.ensure_future(self._close(session))
             self._closing.add(closing)
             closing.add_done_callback(self._closing.discard)
             await asyncio.shield(closing)
+
+    async def _close(self, session: Session) -> None:
+        await session.process.close()
+        if session.share:
+            try:
+                session.share()
+            except OSError:
+                log.exception("the account of a copy could not be brought back")
 
     def offers(self, name: str) -> bool:
         """Whether an agent can be asked now."""
@@ -494,6 +510,22 @@ class ChatEngine:
             raise Busy
         for thread_id in mine:
             await self.release(thread_id)
+
+    def share_account(self, name: str) -> None:
+        """The account of an agent, or that it has none, the same in all of its copies."""
+        share = self.agents[name].share
+        if not self.work or not share:
+            return
+        failed = None
+        for copy, whose in self.store.copies().items():
+            home = self.work.home(copy)
+            if whose == name and home.is_dir():
+                try:
+                    share(home)
+                except OSError as exc:  # The others have to go anyway.
+                    failed = exc
+        if failed:
+            raise failed
 
     @property
     def busy(self) -> bool:
@@ -692,10 +724,11 @@ class ChatEngine:
         if thread:
             self._publish_thread(thread)
 
-    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+    def _spawn(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def cancel(self, thread_id: str) -> bool:
         turn = self._turns.get(thread_id)
@@ -724,7 +757,7 @@ class ChatEngine:
             log.exception("the journal could not be emptied; it will be tried again")
         await self.release(thread_id)
         if self.work and thread and thread["work"] and thread["work"]["copy"]:
-            await self.work.drop(thread["work"]["copy"])
+            await self._drop_soon(thread["work"]["copy"])
 
     # -- the copy of a thread ------------------------------------------------------------------
 
@@ -764,7 +797,7 @@ class ChatEngine:
             self._update_thread(thread_id, work=_NO_COPY | told)
         await self.release(thread_id)
         if self.work and copy["copy"]:
-            await self.work.drop(copy["copy"])
+            await self._drop_soon(copy["copy"])
         found = self.store.thread(thread_id)
         if found is None:
             raise KeyError(thread_id)  # It was deleted meanwhile.
@@ -782,6 +815,17 @@ class ChatEngine:
             raise Busy
         return (thread or {}).get("work") or _NO_COPY
 
+    async def _drop_soon(self, copy: str) -> None:
+        """It may take long, and then nobody waits for all of it."""
+        await asyncio.wait({self._spawn(self._drop(copy))}, timeout=_DROP_WAIT)
+
+    async def _drop(self, copy: str) -> None:
+        assert self.work
+        try:
+            await self.work.drop(copy)
+        except (OSError, WorkError):
+            log.exception("a copy could not be deleted; it will be tried again at the next start")
+
     async def _place(self, thread: Row) -> tuple[Launch, str]:
         """How to start its agent, where it is allowed to, and in which copy."""
         agent, repo = self.agents[thread["agent"]], self.repos[thread["repo"]]
@@ -794,7 +838,8 @@ class ChatEngine:
             copy, base = await self.work.make(repo)
             work = _NO_COPY | {"copy": copy, "base": base, "told": work.get("told")}
             self._update_thread(thread["id"], work=work)
-        return agent.works(self.work.where(work["copy"])), work["copy"]
+        copy = work["copy"]
+        return agent.works(self.work.where(copy), self.work.home(copy)), copy
 
     # -- a turn ------------------------------------------------------------------------------
 
@@ -858,6 +903,14 @@ class ChatEngine:
         finally:
             if turn.cancel.is_set() and reason not in (*_COMPLETED, "server_restart"):
                 reason, detail = "cancelled", ""
+            session = self._sessions.get(thread_id)
+            if session and session.works:
+                # Before it counts as ended: what it left running could go on changing the copy
+                # or filling the disk with nobody looking.
+                try:
+                    await self.release(thread_id)
+                except (Exception, asyncio.CancelledError):
+                    log.warning("the end of an agent was not waited for")
             try:
                 self._finish(thread_id, turn, reason, detail, time.monotonic() - started)
             except Exception:
@@ -944,6 +997,8 @@ class ChatEngine:
             lambda params: self._on_permission(thread_id, params),
         )
         session = self._sessions[thread_id] = Session(process, launch.cwd, works=bool(copy))
+        if copy and agent.share and self.work:
+            session.share = functools.partial(agent.share, self.work.home(copy))
         await process.start()
         place: Row = {"cwd": launch.cwd, "mcpServers": []}
         if agent.meta:

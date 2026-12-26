@@ -24,6 +24,7 @@ NEEDS_JAIL = pytest.mark.skipif(
     [
         *("127.0.0.1", "127.9.9.9", "0.0.0.0", "10.0.0.4", "172.18.0.1", "192.168.1.1"),
         *("169.254.169.254", "100.64.0.1", "224.0.0.1", "239.1.1.1", "255.255.255.255"),
+        *("fec0::1", "::127.0.0.1", "4000::1", "2001:db8::1", "ff0e::1"),
         *("::1", "::", "fe80::1%eth0", "fc00::1", "ff02::1", "::ffff:127.0.0.1"),
         *(
             "::ffff:8.8.8.8",
@@ -46,7 +47,7 @@ def test_the_internet_is_public(address):
 @pytest.fixture
 def server():
     """Something that listens on this machine, as kband and the chat do. It answers in capitals."""
-    port = socket.create_server(("127.0.0.1", 0))
+    port = socket.create_server(("0.0.0.0", 0))
     seen = []
 
     def attend():
@@ -85,10 +86,39 @@ def talk(sent: bytes, ends: bool = True) -> bytes:
 def test_what_goes_through_arrives_whole_in_both_directions(server, monkeypatch):
     port, _ = server
     monkeypatch.setattr(chat_net, "PORTS", (port,))
-    monkeypatch.setattr(chat_net, "public", lambda address: address == "127.0.0.1")
-    head, _, body = talk(b"CONNECT localhost:%d HTTP/1.1\r\n\r\nhola" % port).partition(b"\r\n\r\n")
+    # From one address of this machine to another, which is as near as it gets to going out.
+    monkeypatch.setattr(chat_net, "public", lambda address: address == "127.0.0.2")
+    head, _, body = talk(b"CONNECT 127.0.0.2:%d HTTP/1.1\r\n\r\nhola" % port).partition(b"\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 200 ")
     assert body == b"HOLA"
+
+
+def test_a_public_address_of_this_machine_is_this_machine(server, monkeypatch):
+    port, seen = server
+    monkeypatch.setattr(chat_net, "PORTS", (port,))
+    monkeypatch.setattr(chat_net, "public", lambda address: True)
+    assert talk(b"CONNECT 127.0.0.1:%d HTTP/1.1\r\n\r\nhola" % port).startswith(b"HTTP/1.1 403")
+    assert b"hola" not in b"".join(seen)
+
+
+def test_a_thread_that_does_not_start_does_not_close_the_door(monkeypatch):
+    ours, theirs = socket.socketpair()
+    port = socket.create_server(("127.0.0.1", 0))
+    place, real = port.getsockname(), threading.Thread
+    socket.send_fds(ours, [b"x"], [port.fileno()])
+    port.close()
+    real(target=chat_net._open, args=(theirs,), daemon=True).start()
+
+    def full(*args, **kwargs):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(chat_net.threading, "Thread", full)
+    with socket.create_connection(place, timeout=5) as here:
+        assert here.recv(1) == b""
+    monkeypatch.setattr(chat_net.threading, "Thread", real)
+    with socket.create_connection(place, timeout=5) as here:
+        here.sendall(b"GET / HTTP/1.1\r\n\r\n")
+        assert here.recv(12) == b"HTTP/1.1 405"
 
 
 def test_only_the_ports_of_the_web(server, monkeypatch):

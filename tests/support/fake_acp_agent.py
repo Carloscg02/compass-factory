@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -169,6 +170,11 @@ def prompt(rid, sid, text, images):
             (root / "nuevo.py").write_text(f"print({arg!r})\n")
             if (root / "README.md").exists():
                 (root / "README.md").write_text(f"# Demo\n\n{arg}\n")
+            if arg == "y deja algo en marcha":
+                # A program of its own that goes on writing after the answer.
+                write = "while sleep 0.05; do date +%N > sigue.txt; done"
+                subprocess.Popen(["sh", "-c", write], cwd=root, stdout=subprocess.DEVNULL)
+                time.sleep(0.2)
             say(sid, "Hecho.")
         else:
             say(sid, "Solo leo.")
@@ -254,7 +260,7 @@ def options(model):
                 # In groups, as some do.
                 "options": [
                     {"group": "g", "options": [{"value": "fake/ciego", "name": "Ciego"}]},
-                    {"value": "fake/listo", "name": "Listo"},
+                    {"value": "fake/listo", "name": "El más capaz"},
                     {"value": "fake/simple", "name": "Simple"},
                     {"value": "no-existe", "name": "Retirado"},
                 ],

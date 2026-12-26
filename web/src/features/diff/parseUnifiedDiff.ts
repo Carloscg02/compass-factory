@@ -21,6 +21,8 @@ export interface DiffFileData {
   displayPath: string;
   status: DiffFileStatus;
   binary: boolean;
+  /** What changes in it besides its text: it becomes a link, or a program. */
+  mode?: string;
   additions: number;
   deletions: number;
   lineCount: number;
@@ -56,10 +58,17 @@ interface MutableFile {
   newPath: string;
   status: DiffFileStatus;
   binary: boolean;
+  mode?: string;
   additions: number;
   deletions: number;
   lineCount: number;
   hunks: DiffHunk[];
+}
+
+/** What a mode of git means, when it is not that of any other file. */
+function modeLabel(mode: string): string | undefined {
+  if (mode === "120000") return "enlace";
+  return mode === "100755" ? "ejecutable" : undefined;
 }
 
 function createEmptyFile(oldPath = "", newPath = ""): MutableFile {
@@ -92,6 +101,7 @@ function finalizeFile(file: MutableFile, index: number): DiffFileData {
     displayPath: displayPath || "(sin ruta)",
     status: file.status,
     binary: file.binary,
+    mode: file.mode,
     additions: file.additions,
     deletions: file.deletions,
     lineCount: file.lineCount,
@@ -260,6 +270,9 @@ export function parseUnifiedDiff(diffText: string): ParsedDiff {
     if (currentFile && currentHunk === null) {
       if (line.startsWith("new file mode")) {
         currentFile.status = "added";
+        currentFile.mode = modeLabel(line.slice("new file mode ".length).trim());
+      } else if (line.startsWith("new mode ")) {
+        currentFile.mode = modeLabel(line.slice("new mode ".length).trim()) ?? "ya no ejecutable";
       } else if (line.startsWith("deleted file mode")) {
         currentFile.status = "deleted";
       } else if (line.startsWith("rename from ")) {

@@ -14,7 +14,7 @@ test.describe("Choosing who answers, against the real servers", () => {
       await page.goto(`${stack.url}/chat/nuevo`);
       await page.getByRole("combobox", { name: "Agente" }).selectOption({ label: "Codex · tu cuenta" });
       await expect(model).toHaveValue("");
-      await model.selectOption({ label: "Listo" });
+      await model.selectOption({ label: "El más capaz" });
       await effort.selectOption({ label: "Alto" });
       // Nothing is counted when nobody has set a limit.
       await expect(page.getByText(/Usa tu cuenta/)).toHaveCount(0);

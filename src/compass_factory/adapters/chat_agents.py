@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from compass_factory.adapters import chat_net
+from compass_factory.adapters import chat_home, chat_net
 from compass_factory.core.chat import ChatAgent, Launch
 from compass_factory.ports.chat import AgentError
 
@@ -147,21 +147,25 @@ async def finish(argv: list[str], timeout: float) -> tuple[int | None, bytes]:
 
 
 def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
-    account = home / ".local/share/opencode/auth.json"
-    settings = (prepared, home / ".config/opencode", home / ".opencode")
+    account = ".local/share/opencode/auth.json"
+    settings = [
+        f"{folder}{name}.json{end}"
+        for folder in ("", ".config/opencode/", ".opencode/")
+        for name in ("opencode", "config")
+        for end in ("", "c")
+    ]
 
     def billed() -> bool:
         """Whether it has an account, or a provider that somebody configured by hand."""
-        if account.is_file() and account.stat().st_size > 2:
+        if len((chat_home.read(home, account) or ("",))[0]) > 2:
             return True
-        files = [file for folder in settings for file in folder.glob("*.json*")]
         return any(
-            '"provider"' in file.read_text(encoding="utf-8", errors="replace")
-            for file in files
-            if file.stem in ("opencode", "config") and file.is_file()
+            '"provider"' in (chat_home.read(folder, name) or ("",))[0]
+            for name in settings
+            for folder in ([home] if "/" in name else [prepared])
         )
 
-    def command(args: list[str], repo: Path, write: bool = False) -> list[str]:
+    def command(args: list[str], repo: Path, home: Path = home, write: bool = False) -> list[str]:
         # In a copy of its own it asks nobody: nobody is looking.
         policy = {"*": "allow", "question": "deny"} if write else _READ_ONLY_POLICY
         config = {"permission": policy, "share": "disabled", "autoupdate": False}
@@ -183,8 +187,16 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
     def launch(repo: Path) -> Launch:
         return Launch(command(["acp"], repo), REPO_IN_JAIL, {})
 
-    def works(copy: Path) -> Launch:
-        return Launch(command(["acp"], copy, write=True), REPO_IN_JAIL, {})
+    def share(own: Path) -> None:
+        chat_home.share(home, own, account)
+
+    def works(copy: Path, own: Path) -> Launch:
+        for name in settings:
+            said = chat_home.read(home, name) if "/" in name else None
+            if said:
+                chat_home.write(own, name, said[0])
+        share(own)
+        return Launch(command(["acp"], copy, own, write=True), REPO_IN_JAIL, {})
 
     async def forget(session_id: str) -> None:
         if session_id.startswith("-"):
@@ -216,7 +228,7 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
         return _pick(_models(output.decode(errors="replace")), current)
 
     home.mkdir(parents=True, exist_ok=True)
-    return ChatAgent("opencode", "opencode", launch, forget, sees, billed, works=works)
+    return ChatAgent("opencode", "opencode", launch, forget, sees, billed, works=works, share=share)
 
 
 def _models(text: str) -> dict[str, dict[str, Any]]:

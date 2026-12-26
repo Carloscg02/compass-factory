@@ -81,9 +81,14 @@ class Installed:
             home.mkdir(parents=True, exist_ok=True, mode=0o700)
             return Launch(_TALK[self.name](folder, home, repo, False), REPO_IN_JAIL, {})
 
-        def works(copy: Path) -> Launch:
+        def share(own: Path) -> None:
+            for account in self.accounts:
+                chat_home.share(home, own, account)
+
+        def works(copy: Path, own: Path) -> Launch:
             home.mkdir(parents=True, exist_ok=True, mode=0o700)
-            return Launch(_TALK[self.name](folder, home, copy, True), REPO_IN_JAIL, {})
+            share(own)
+            return Launch(_TALK[self.name](folder, own, copy, True), REPO_IN_JAIL, {})
 
         async def forget(session_id: str) -> None:
             if not _SESSION.fullmatch(session_id):
@@ -111,6 +116,7 @@ class Installed:
             lambda: self.ready(home),
             self.options | ({"model": model} if model else {}),
             works=works,
+            share=share,
             working_mode=self.working_mode,
         )
 

@@ -30,6 +30,7 @@ _MAX_HEAD = 16 * 1024
 _CONNECT_TIMEOUT = 20
 _HEAD_TIMEOUT = 30
 _MAX_OPEN = 128
+_IN_USE = ipaddress.ip_network("2000::/3")
 
 # It runs inside, with the Python of the system: from 3.9 on.
 INSIDE = f"""
@@ -57,9 +58,9 @@ def public(address: str) -> bool:
     """Whether it is somewhere in the Internet, written in any way."""
     found = ipaddress.ip_address(address.partition("%")[0])
     if isinstance(found, ipaddress.IPv6Address):
-        inner = found.ipv4_mapped or found.sixtofour or (found.teredo and found.teredo[1])
-        if inner or found in ipaddress.ip_network("64:ff9b::/32"):
-            return False  # Another address in disguise. Nobody serves the web like that.
+        # Another address in disguise, or nothing that is in use. Nobody serves the web like that.
+        if found.sixtofour or found.teredo or found not in _IN_USE:
+            return False
     return found.is_global and not found.is_multicast
 
 
@@ -74,6 +75,9 @@ def _reach(host: str, port: int) -> socket.socket | None:
             there.connect(place)
         except OSError:
             there.close()
+            continue
+        if there.getsockname()[0] == there.getpeername()[0]:
+            there.close()  # A public address, but of this same machine.
             continue
         there.settimeout(None)
         return there
@@ -145,7 +149,11 @@ def _open(door: socket.socket) -> None:
     while True:
         room.acquire()
         here, _ = port.accept()
-        threading.Thread(target=_attend, args=(here, room), daemon=True).start()
+        try:
+            threading.Thread(target=_attend, args=(here, room), daemon=True).start()
+        except RuntimeError:  # There is no room for one more: the next one may have it.
+            here.close()
+            room.release()
 
 
 def _end_together() -> None:

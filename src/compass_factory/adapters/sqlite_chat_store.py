@@ -200,6 +200,13 @@ class SqliteChatStore:
         thread["about"] = {_ABOUT[kind]: about_id, "title": title} if about_id else None
         return thread
 
+    def copies(self) -> dict[str, str]:
+        """Every copy in use and the agent that works in it."""
+        rows = self._db.execute("SELECT agent,work FROM threads WHERE work IS NOT NULL")
+        found = {json.loads(work)["copy"]: agent for agent, work in rows}
+        found.pop("", None)
+        return found
+
     def threads(self, item_id: str | None = None, kind: str = "card") -> list[Row]:
         """The newest threads, or those that discuss a task or discuss or created an item."""
         rows = self._db.execute(
