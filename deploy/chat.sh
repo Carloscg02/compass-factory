@@ -186,7 +186,7 @@ login() {
     --data-dir $DATA/data --agents-dir $BASE/agents || die "«$agent» sigue sin cuenta"
   # It looks for the installed agents when it starts.
   ! systemctl is-active -q $NAME || start_chat || die "el chat no responde. Mira: journalctl -u $NAME -n 40"
-  say "cada mensaje a «$agent» gasta una llamada de budget.chat_calls, que vale 0 si no se configura."
+  say "«$agent» ya se puede elegir en el chat. Sus mensajes gastan de tu cuenta."
 }
 
 restart_kband() {

@@ -25,7 +25,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS threads (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, agent TEXT NOT NULL, repo TEXT NOT NULL,
   session_id TEXT, status TEXT NOT NULL DEFAULT 'idle', rev INTEGER NOT NULL,
-  created_at REAL NOT NULL, updated_at REAL NOT NULL
+  created_at REAL NOT NULL, updated_at REAL NOT NULL, options TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(id), pos INTEGER NOT NULL,
@@ -137,6 +137,9 @@ class SqliteChatStore:
             self._db.execute(
                 "ALTER TABLE thread_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'card'"
             )
+        # Until spec 56 the model of a thread could not be chosen.
+        if "options" not in {r["name"] for r in self._db.execute("PRAGMA table_info(threads)")}:
+            self._db.execute("ALTER TABLE threads ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
 
     @property
     def rev(self) -> int:
@@ -187,6 +190,7 @@ class SqliteChatStore:
     @staticmethod
     def _with_about(row: sqlite3.Row) -> Row:
         thread = dict(row)
+        thread["options"] = json.loads(thread["options"])
         about_id, title = thread.pop("about_id"), thread.pop("about_title")
         kind = thread.pop("about_kind")
         thread["about"] = {_ABOUT[kind]: about_id, "title": title} if about_id else None
@@ -230,6 +234,14 @@ class SqliteChatStore:
                 f"UPDATE threads SET {sets},rev=?,updated_at=? WHERE id=?",
                 (*fields.values(), self._next(), time.time(), thread_id),
             )
+        return self._thread(thread_id)
+
+    def choose(self, thread_id: str, options: dict[str, str]) -> Row:
+        """What the person has chosen of what its agent offers. It is not activity either."""
+        self._write(
+            "UPDATE threads SET options=?,rev=? WHERE id=?",
+            (json.dumps(options), self._next(), thread_id),
+        )
         return self._thread(thread_id)
 
     def rename(self, thread_id: str, title: str) -> Row:

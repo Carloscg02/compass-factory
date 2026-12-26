@@ -1,6 +1,6 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`)
 
-> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md), [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md) y [54 · agentes y presupuesto](../../../specs/54-agentes-y-presupuesto-del-chat/spec.md)
+> **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md), [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md), [54 · agentes y presupuesto](../../../specs/54-agentes-y-presupuesto-del-chat/spec.md), [55 · conectar agentes](../../../specs/55-conectar-agentes/spec.md) y [56 · sin tope y con elección de modelo](../../../specs/56-sin-limite-y-modelos/spec.md)
 
 Chat en vivo y de solo lectura sobre un repositorio, con hilos propios de kband e independiente del agente. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
 
@@ -78,15 +78,16 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - No pasan a las fichas: al agente que ejecuta la tarea no le llegan.
 
 ## Agentes con cuenta y presupuesto
+- **Sin tope por defecto** (spec 56): el chat aspira a sustituir a las apps de Claude y Codex, cada mensaje lo escribe una persona y su suscripción ya tiene límite. kband manda una reserva inventada y no toca `factory.db`. Lo que sigue solo vale si alguien pone `budget.chat_calls`.
 - **Un agente `billed` no recibe un mensaje sin una reserva de kband** (`charge`). La hace `chat_budget.py` en `factory.db`, porque el servicio de chat no la ve. Sin ella el servicio contesta 402.
-- **La cuenta es un encargo por mes**, `chat-AAAA-MM`, con `budget.chat_calls` de tope (0 por defecto) y dentro del total mensual del [presupuesto](call-budget.md).
+- **La cuenta es un encargo por mes**, `chat-AAAA-MM`, con `budget.chat_calls` de tope y dentro del total mensual del [presupuesto](call-budget.md).
 - **Solo se devuelve la llamada si consta que nadie preguntó al agente**: rechazo del servicio, o mensaje que ya había llegado. Si el servicio no contesta, queda cobrada.
 - Los tokens llegan después: kband los pide (`spent`) antes de cada reserva y al enseñar el saldo.
 - **Los modelos gratuitos de opencode no cuentan.** Con una cuenta (`auth.json`) o un proveedor en su configuración, opencode cuenta entero. Sin ellos se limita a su propio proveedor. No ponerle la clave `public`: entonces también ofrece los de pago, que fallan.
 - Cuenta también lo que paga una suscripción: `chat_calls` limita cuota, no euros.
 
 ## Codex, Claude y Antigravity
-- **Son los programas oficiales sin modificar** (`chat_installed.py`), copiados por root. Solo se ofrecen con cuenta. Arrancan con modelo y modo fijos; si el agente no los acepta, el turno falla.
+- **Son los programas oficiales sin modificar** (`chat_installed.py`), copiados por root. Solo se ofrecen con cuenta. Arrancan con el modo fijo; si el agente no lo acepta, el turno falla.
 - **La cuenta la consigue el propio programa** (`chat_login.py`), en su jaula y con una carpeta vacía por repositorio. kband solo saca de su salida un enlace de la web del proveedor y el código, y le pasa lo que pegue la persona. No guardar ni registrar esa salida: puede llevar credenciales.
 - **Es una cuenta aparte de la de la fábrica.** No copiarla: dos programas renovando la misma credencial se la invalidan uno a otro.
 - **Claude no habla ACP.** `claude_acp.py` lo traduce a `claude -p`, un proceso por mensaje: entre mensajes no ocupa memoria. `--restricted` y `Read,Grep,Glob` le quitan la terminal, los ganchos, los servidores MCP y lo que haya fuera del repositorio, incluida su credencial.
@@ -97,6 +98,13 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - Mientras se desconecta una cuenta no se puede preguntar a ese agente. Conectar otra corta lo que usaba la anterior.
 - Codex puede leer su propia cuenta: un repositorio hostil podría intentar sacarla.
 - **Uso propio**: las condiciones de los proveedores permiten usar así la suscripción de uno mismo. No ofrecer ese acceso a otras personas; para eso, claves de API.
+
+## Elegir modelo y razonamiento
+- **Los anuncia cada agente** (`configOptions` de ACP, categorías `model` y `thought_level`); kband no guarda listas. La excepción es Claude: `claude_acp.py` ofrece sus alias, que siguen valiendo al salir un modelo nuevo.
+- **Para saberlos se abre una sesión vacía** en una carpeta vacía y se borra. La respuesta dura una hora o hasta que cambie la cuenta. Codex solo contesta con cuenta.
+- **El modo no se puede elegir**: es lo que impide escribir. Se fija el último, después de lo que elija la persona.
+- La elección vive en el hilo (`threads.options`) y se aplica antes de cada mensaje si ha cambiado. Sin elección, lo que use el proveedor o lo fijado con `--model`.
+- Los niveles pueden depender del modelo: por eso el modelo va primero. Si uno deja de valer, el turno falla y dice cuál.
 
 ## Pendiente
 - Una respuesta de Codex, Claude y Antigravity en el servidor con la cuenta de la persona, y su memoria.

@@ -96,7 +96,7 @@ describe("the chat knows the projects", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe(`/chat/${THREAD.id}`));
     expect(sent).toEqual([
       {
-        agent: "opencode", repo: "otro", text: "¿Qué hago ahora?", images: [], client_id: expect.any(String),
+        agent: "opencode", repo: "otro", text: "¿Qué hago ahora?", images: [], options: {}, client_id: expect.any(String),
         time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     ]);

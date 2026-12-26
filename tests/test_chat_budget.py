@@ -156,12 +156,22 @@ def test_every_way_of_starting_a_thread_pays(world):
     assert len(calls(world)) == 3
 
 
-def test_without_a_decision_of_the_person_nothing_is_paid(world):
+def test_without_a_limit_it_answers_and_the_calls_of_the_factory_stay(world):
+    """Spec 56: the person writes each message, and their subscription has its own limit."""
     world.calls = 0
-    refused = world.http.post("/api/chat/threads", json=new())
-    assert (refused.status_code, "budget.chat_calls" in refused.json()["detail"]) == (409, True)
-    assert "budget.chat_calls" in world.http.get("/api/chat/budget").json()["reason"]
-    assert world.http.get("/api/chat/threads").json() == [] and calls(world) == []
+    assert world.http.get("/api/chat/budget").json() == {"remaining": None, "reason": None}
+    first = new()
+    made = world.http.post("/api/chat/threads", json=first)
+    assert made.status_code == 201
+    assert world.http.post("/api/chat/threads", json=first).json()["id"] == made.json()["id"]
+    for text in ("dos", "tres", "cuatro"):
+        page = wait_idle(world.http, "/api/chat", made.json()["id"])
+        assert page["items"][-1]["data"]["tokens"]
+        body = {"client_id": uuid.uuid4().hex, "text": text}
+        sent = world.http.post(f"/api/chat/threads/{made.json()['id']}/messages", json=body)
+        assert sent.status_code == 202
+    wait_idle(world.http, "/api/chat", made.json()["id"])
+    assert calls(world) == []
 
 
 def test_the_chat_and_the_factory_share_the_month(tmp_path):
@@ -340,7 +350,8 @@ async def test_it_starts_in_the_mode_that_limits_it_or_not_at_all(tmp_path, capl
         engine.agents["fake"] = replace(engine.agents["fake"], options=options, meta=meta)
         tid = await begin(engine, "hola")
         told = [json.loads(line) for line in (tmp_path / "options.jsonl").read_text().splitlines()]
-        assert told == [{"_meta": meta}, ["mode", "read-only"], ["model", "raro"]]
+        # The mode goes the last: nothing that is set after it can change what it may do.
+        assert told == [{"_meta": meta}, ["model", "raro"], ["mode", "read-only"]]
         # Again in a session that goes on.
         await engine.release(tid)
         await ask(engine, tid, "sigue")

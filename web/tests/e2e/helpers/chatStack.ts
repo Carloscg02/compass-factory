@@ -50,7 +50,7 @@ export class ChatStack {
   private down = false;
   url = "";
 
-  /** The calls of the month for an agent that costs money, which is only there with them. */
+  /** The calls of the month for an agent that costs money; -1, no limit. With 0 it is not there. */
   private readonly paid: number;
 
   constructor(paid = 0) {
@@ -60,7 +60,7 @@ export class ChatStack {
   async start(): Promise<void> {
     fs.mkdirSync(path.join(this.data, "repo"));
     // The same name on both sides: it is how kband and the chat agree on a repository.
-    const budget = this.paid && `budget:\n  max_order_calls: 6\n  max_month_calls: 30\n  chat_calls: ${this.paid}\n`;
+    const budget = this.paid > 0 && `budget:\n  max_order_calls: 6\n  max_month_calls: 30\n  chat_calls: ${this.paid}\n`;
     fs.writeFileSync(path.join(this.data, "factory.yaml"), `web:\n  repos:\n    demo: ${this.data}/repo\n${budget || ""}`);
     [this.chatPort, this.kbandPort] = [await freePort(), await freePort()];
     await Promise.all([this.startChat(), this.startKband()]);

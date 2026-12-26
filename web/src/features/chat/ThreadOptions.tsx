@@ -4,13 +4,14 @@ import { ApiError } from "@/api/client";
 import { Button } from "@/ui/Button";
 import { TextField } from "@/ui/Field";
 import { Sheet } from "@/ui/Sheet";
-import { chatApi, chatErrorMessage, chatKeys } from "./api";
+import { chatApi, chatErrorMessage, chatKeys, useChatChoices } from "./api";
+import { Choices } from "./Choices";
 import { forgetThread } from "./localText";
 import type { ChatThread } from "./types";
 
 const MAX_TITLE = 80;
 
-/** Rename or delete the open thread. */
+/** Rename or delete the open thread, or choose who answers in it. */
 export function ThreadOptions({
   thread,
   onClose,
@@ -28,11 +29,18 @@ export function ThreadOptions({
   const [before] = useState(thread.title);
   const [title, setTitle] = useState(before);
   const [confirming, setConfirming] = useState(false);
+  const choices = useChatChoices(thread.agent);
+  const [picked, setPicked] = useState<Record<string, string>>({});
   const name = title.trim();
   const running = thread.status === "running";
 
   const rename = useMutation({
-    mutationFn: () => chatApi.rename(thread.id, name),
+    mutationFn: async () => {
+      let changed = thread;
+      if (Object.keys(picked).length > 0) changed = await chatApi.choose(thread.id, picked);
+      if (name !== before) changed = await chatApi.rename(thread.id, name);
+      return changed;
+    },
     onSuccess: (renamed) => {
       onRenamed(renamed);
       void refresh();
@@ -104,10 +112,10 @@ export function ThreadOptions({
     >
       <form
         id="thread-name"
-        className="px-4 py-4 lg:px-6"
+        className="flex flex-col gap-4 px-4 py-4 lg:px-6"
         onSubmit={(event) => {
           event.preventDefault();
-          if (name === before) onClose();
+          if (name === before && Object.keys(picked).length === 0) onClose();
           else if (name) rename.mutate();
         }}
       >
@@ -118,6 +126,15 @@ export function ThreadOptions({
           onChange={(event) => setTitle(event.target.value)}
           error={rename.error && chatErrorMessage(rename.error)}
         />
+        <Choices
+          query={choices}
+          chosen={{ ...thread.options, ...picked }}
+          onChoose={(id, value) => setPicked({ ...picked, [id]: value })}
+          disabled={rename.isPending}
+        />
+        {running && Object.keys(picked).length > 0 && (
+          <p className="text-dense text-text-secondary lg:text-meta">Se usará a partir de tu próximo mensaje.</p>
+        )}
       </form>
     </Sheet>
   );

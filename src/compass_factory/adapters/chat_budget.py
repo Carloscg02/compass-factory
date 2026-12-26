@@ -1,13 +1,15 @@
 """Messages to an agent that costs money, charged to the monthly calls before it is asked.
 
-The chat of each month is one more order of the call budget, with ``budget.chat_calls`` as its
-limit. kband reserves because the chat service cannot see its database: it only gets the number
-of the reservation, and without one it does not ask an agent that costs money.
+Only when ``budget.chat_calls`` sets a limit: then the chat of each month is one more order of the
+call budget. Without it nothing is counted, because each message is written by a person and their
+subscription has a limit of its own. kband reserves because the chat service cannot see its
+database: it only gets the number of the reservation, and without one it does not ask.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -30,7 +32,7 @@ class ChatBudget:
         self._config = replace(config, max_order_calls=config.chat_calls, experiment=False)
 
     def balance(self, service: Service) -> dict[str, Any]:
-        """What is left this month, and why nothing can be sent when it cannot."""
+        """What is left this month, or None without a limit, and why nothing can be sent."""
         self._settle(service)
         return self._balance(datetime.now(UTC))
 
@@ -39,6 +41,8 @@ class ChatBudget:
         agents = service("GET", "meta")["agents"]
         if not any(known["name"] == agent and known.get("billed") for known in agents):
             return ask({})
+        if not self._limit:
+            return ask({"charge": uuid.uuid4().hex})
         self._settle(service)
         now = datetime.now(UTC)
         reason = self._balance(now)["reason"]
@@ -59,13 +63,9 @@ class ChatBudget:
         return answer
 
     def _balance(self, now: datetime) -> dict[str, Any]:
-        left = {"remaining": 0, "reason": None}
+        left: dict[str, Any] = {"remaining": None, "reason": None}
         if not self._limit:
-            return left | {
-                "reason": "El chat no tiene llamadas asignadas para tus agentes."
-                " Pon budget.chat_calls en"
-                " la configuración global de kband."
-            }
+            return left
         found = self._store.call_balance(_account(now), self._config, now=now)
         left["remaining"] = min(found["order_remaining"], found["month_remaining"])
         if not found["order_remaining"]:

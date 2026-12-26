@@ -106,7 +106,7 @@ def answer():
         event("content_block_delta", delta={"type": "text_delta", "text": piece})
         if text == "despacio":
             time.sleep(30)
-    model = args[args.index("--model") + 1]
+    model = args[args.index("--model") + 1] if "--model" in args else "default"
     result(
         usage=usage | {"output_tokens": 8},
         modelUsage={model: {"contextWindow": 200000} if text != "sin-medida" else {}},

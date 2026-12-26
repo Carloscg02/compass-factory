@@ -28,3 +28,9 @@ def install(agents: Path, name: str) -> Path:
 def account(tmp_path: Path, name: str) -> Account:
     folder = install(tmp_path / "agents", name)
     return Account(INSTALLED[name], folder, tmp_path / f"{name}-home")
+
+
+def asked(home: Path) -> list[str]:
+    """How the scripted program of each agent was started, one line each time."""
+    path = home / "asked"
+    return path.read_text().splitlines() if path.exists() else []

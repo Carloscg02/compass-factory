@@ -49,13 +49,17 @@ class Asked(BaseModel):
         return self.model_dump(exclude={"time_zone"})
 
 
-class _NewThread(Asked):
+class Opening(Asked):
     agent: str
+    options: dict[str, str] = Field(default={}, max_length=8)
+
+
+class _NewThread(Opening):
     repo: str
 
 
-class _NewTaskThread(Asked):
-    agent: str
+class _NewTaskThread(Opening):
+    pass
 
 
 @dataclass(frozen=True, slots=True)

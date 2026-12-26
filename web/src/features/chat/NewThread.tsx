@@ -9,7 +9,8 @@ import { SelectField } from "@/ui/Field";
 import { RowButton, RowList } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
-import { chatApi, chatErrorMessage, chatKeys, useChatAccounts, useChatBudget, useChatMeta } from "./api";
+import { chatApi, chatErrorMessage, chatKeys, useChatAccounts, useChatBudget, useChatChoices, useChatMeta } from "./api";
+import { Choices, stillOffered } from "./Choices";
 import { Accounts } from "./Accounts";
 import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
@@ -25,6 +26,7 @@ interface Attempt {
   text: string;
   images: string[];
   client_id: string;
+  options: Record<string, string>;
 }
 
 function lastAttempt(place: string): Partial<Attempt> {
@@ -182,6 +184,11 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   // The one that was chosen may have been disconnected meanwhile.
   const chosen = meta.agents.find(({ name }) => name === wanted) ?? meta.agents[0];
   const agent = chosen.name;
+  const choices = useChatChoices(agent);
+  const [picked, setPicked] = useState<Record<string, string>>(() => before.options ?? {});
+  const options = stillOffered(picked, choices.data);
+  // What was chosen the last time cannot be sent until it is known to go on being offered.
+  const waiting = choices.isLoading && Object.keys(picked).length > 0;
   const billed = chosen.billed ?? false;
   const budget = useChatBudget(billed).data;
   const spent = billed && budget?.reason != null;
@@ -193,21 +200,22 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
     const last = lastAttempt(place);
     // The same message again keeps its id, even after a reload: if it did arrive, it is one thread.
     const seen = (last.images ?? []).join() === shown.join();
-    const same = last.agent === agent && last.repo === repo && last.text === text && seen && last.client_id;
-    const attempt = { agent, repo, text, images: shown, client_id: same || crypto.randomUUID() };
+    const alike = JSON.stringify(last.options ?? {}) === JSON.stringify(options);
+    const same = last.agent === agent && last.repo === repo && last.text === text && seen && alike && last.client_id;
+    const attempt = { agent, repo, text, images: shown, options, client_id: same || crypto.randomUUID() };
     writeLocal(`attempt.${place}`, JSON.stringify(attempt));
     setBusy(true);
     setError(null);
     try {
       const thread = topic
-        ? await topic.open({ agent, text, images: shown, client_id: attempt.client_id })
+        ? await topic.open({ agent, text, images: shown, options, client_id: attempt.client_id })
         : await chatApi.create(attempt);
       // A quick question leaves alone what was being written.
       if (text === draft.trim()) setDraft("");
       // And what was attached meanwhile.
       if (shown.length > 0) images.remove(...shown);
       // The next one starts with the same choices.
-      writeLocal(`attempt.${place}`, topic ? "" : JSON.stringify({ agent, repo }));
+      writeLocal(`attempt.${place}`, topic ? "" : JSON.stringify({ agent, repo, options }));
       void queryClient.invalidateQueries({ queryKey: chatKeys.threads });
       navigate(`/chat/${thread.id}`, { replace: true });
     } catch (reason) {
@@ -233,7 +241,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
             <RowList label="Preguntas rápidas">
               {QUICK.map((question) => (
                 <li key={question} className="min-w-0">
-                  <RowButton title={question} disabled={busy || spent} onClick={() => void start(question)} />
+                  <RowButton title={question} disabled={busy || spent || waiting} onClick={() => void start(question)} />
                 </li>
               ))}
             </RowList>
@@ -254,11 +262,20 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
               <SelectField
                 label="Agente"
                 value={agent}
-                onChange={(event) => setAgent(event.target.value)}
+                onChange={(event) => {
+                  setAgent(event.target.value);
+                  setPicked({});
+                }}
                 options={meta.agents.map(({ name, label, billed }) => ({ value: name, label: billed ? `${label} · tu cuenta` : label }))}
                 disabled={busy}
               />
             )}
+            <Choices
+              query={choices}
+              chosen={options}
+              onChoose={(id, value) => setPicked({ ...options, [id]: value })}
+              disabled={busy}
+            />
             {error && (
               <p role="alert" className="text-dense text-signal-fail lg:text-meta">
                 {error} El mensaje sigue aquí: puedes enviarlo otra vez.
@@ -274,7 +291,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
         onSend={() => void start(draft.trim(), images.ids)}
         onStop={() => undefined}
         running={false}
-        blocked={busy || spent}
+        blocked={busy || spent || waiting}
         autoFocus
         images={images}
         canSee={chosen.images ?? false}

@@ -83,7 +83,7 @@ npm install --prefix codex --ignore-scripts --cpu=arm64 --os=linux --libc=glibc 
 
 2. **La cuenta**, una sola vez y desde el móvil: Chat → Hilo nuevo → Tus agentes. kband enseña la página del proveedor; no ve ni guarda la contraseña. Sin navegador, `sudo bash /opt/kband-chat/chat.sh login codex`, o `login claude` para usar una clave de API en vez de la suscripción. Es una cuenta aparte de la que use la fábrica.
 
-3. **El presupuesto**: `budget.chat_calls` en la configuración global de kband, con cuántas llamadas del mes son para el chat. Vale 0 si no se pone. El primer mensaje del mes lo fija; para ampliarlo después: `factory budget-grant chat-AAAA-MM --extra N --decision <motivo> --db <factory.db>`.
+3. **Un tope, si se quiere**: sin configurar nada, los mensajes solo gastan de la cuenta de cada agente. `budget.chat_calls`, en la configuración global de kband, pone un máximo al mes y los cuenta junto a las llamadas de la fábrica. El primer mensaje del mes lo fija; para ampliarlo después: `factory budget-grant chat-AAAA-MM --extra N --decision <motivo> --db <factory.db>`.
 
 La cuenta queda en los datos del chat, en la carpeta de su agente (`/var/lib/kband-chat/data/<agente>-home`), que solo ve ese agente. Se quita desde el mismo sitio, con «Desconectar». Los proveedores permiten el uso propio y corriente de su programa ([Claude](https://code.claude.com/docs/en/legal-and-compliance), [Antigravity](https://antigravity.google/terms)): no se debe compartir una cuenta ni ofrecer este acceso a otras personas.
 

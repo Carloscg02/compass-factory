@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import logging
 import re
+import tempfile
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
@@ -34,6 +35,7 @@ log = logging.getLogger(__name__)
 CONTEXT_CHARS = 24_000
 MAX_IMAGES = 4  # In one message.
 REQUEST_TIMEOUT = 30.0
+_CHOICES_LAST = 3600.0
 _COMPLETED = ("end_turn", "max_tokens", "refusal")
 _DRAFT_LABEL = {"create": "Crear ficha", "update": "Actualizar ficha"}
 _STOP_REASONS = (*_COMPLETED, "cancelled", "max_turn_requests")
@@ -61,6 +63,25 @@ def _model(result: Row | None) -> str:
     """The model an agent says it starts with."""
     options = (result or {}).get("configOptions") or []
     return next((o.get("currentValue") or "" for o in options if o.get("id") == "model"), "")
+
+
+# What a person can choose of what an agent announces. Never its mode: that is what it may do.
+_CHOICES = {"model": "model", "thought_level": "effort"}
+
+
+def _choices(result: Row | None) -> list[Row]:
+    """The model and the effort to choose from, as the agent announces them."""
+    found = []
+    for option in (result or {}).get("configOptions") or []:
+        kind = _CHOICES.get(option.get("category") or "")
+        values = []
+        for value in option.get("options") or []:
+            values += value.get("options") or [value]  # They may come in groups.
+        named = [{"value": v["value"], "name": v.get("name") or v["value"]} for v in values]
+        if kind and named and option.get("id") != "mode":
+            current = option.get("currentValue")
+            found.append({"id": option["id"], "kind": kind, "value": current, "options": named})
+    return found
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +124,10 @@ class _NoSight(Exception):
     """The message brings images and no model can see them. The agent was not asked."""
 
 
+class NotOffered(Exception):
+    """The agent does not announce what was chosen."""
+
+
 class Unpaid(Exception):
     """The agent costs money and the message brings no reservation."""
 
@@ -122,6 +147,10 @@ class ChatLimits:
     # How long a page has to say that an answer is on its screen. More than the service takes to
     # stop: systemd ends the agent first, and that is not a failure to tell.
     seen_grace: float = 5.0
+
+
+async def _refuse(params: Row) -> str | None:
+    return None
 
 
 class Hub:
@@ -216,6 +245,8 @@ class Session:
     model: str = ""
     # And whether it is known to see images.
     sees: bool = False
+    # What was set in it.
+    options: dict[str, str] | None = None
 
 
 class ChatEngine:
@@ -238,6 +269,8 @@ class ChatEngine:
         self._sessions: dict[str, Session] = {}
         # Agents that cannot be asked for a moment: their account is being taken away.
         self.closed: set[str] = set()
+        self._choices: dict[str, tuple[float, list[Row]]] = {}
+        self._asking = asyncio.Lock()
         self._turns: dict[str, Turn] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._closing: set[asyncio.Future[Any]] = set()
@@ -315,8 +348,60 @@ class ChatEngine:
         agent = self.agents.get(name)
         return agent is not None and name not in self.closed and agent.ready()
 
+    async def choices(self, name: str) -> list[Row]:
+        """What can be chosen of an agent. AgentError or AgentExited if it does not say."""
+        async with self._asking:
+            known = self._choices.get(name)
+            if known and time.monotonic() < known[0]:
+                return known[1]
+            agent = self.agents[name]
+            with tempfile.TemporaryDirectory() as nothing:
+                launch = agent.launch(Path(nothing))
+                process = self._connect(launch, lambda *_: None, _refuse)
+                session_id = ""
+                try:
+                    await process.start()
+                    place: Row = {"cwd": launch.cwd, "mcpServers": []}
+                    place |= {"_meta": agent.meta} if agent.meta else {}
+                    result = await process.request("session/new", place, timeout=REQUEST_TIMEOUT)
+                    session_id = result["sessionId"]
+                finally:
+                    await process.close()
+                    if session_id and agent.forget:
+                        self._spawn(self._forget_quietly(agent, session_id))
+            found = _choices(result)
+            for option in found:
+                # The operator may have set another one.
+                option["value"] = agent.options.get(option["id"], option["value"])
+            self._choices[name] = time.monotonic() + _CHOICES_LAST, found
+            return found
+
+    async def _forget_quietly(self, agent: ChatAgent, session_id: str) -> None:
+        assert agent.forget
+        try:
+            await agent.forget(session_id)
+        except Exception:  # There is nothing of the person in it.
+            log.warning("%s kept an empty session", agent.name)
+
+    async def check(self, name: str, options: dict[str, str]) -> None:
+        """NotOffered unless the agent announces all of it."""
+        if not options:
+            return
+        offered = {o["id"]: {v["value"] for v in o["options"]} for o in await self.choices(name)}
+        if any(value not in offered.get(option, ()) for option, value in options.items()):
+            raise NotOffered
+
+    def choose(self, thread_id: str, options: dict[str, str]) -> Row:
+        """From the next message on. What is not named stays as it was."""
+        before = self.store.thread(thread_id)
+        assert before is not None
+        thread = self.store.choose(thread_id, before["options"] | options)
+        self._publish_thread(thread)
+        return thread
+
     async def release_agent(self, name: str, *, even_busy: bool = False) -> None:
         """End every process of an agent. Busy if one is answering, unless that does not matter."""
+        self._choices.pop(name, None)  # Another account may have other models.
         threads = {tid: self.store.thread(tid) for tid in {*self._sessions, *self._turns}}
         mine = [tid for tid, thread in threads.items() if thread and thread["agent"] == name]
         if not even_busy and any(tid in self._turns for tid in mine):
@@ -347,6 +432,7 @@ class ChatEngine:
         state: Row | None = None,
         images: Sequence[str] = (),
         charge: str | None = None,
+        options: dict[str, str] | None = None,
     ) -> Row:
         """Create a thread with its first message, once per client_id.
 
@@ -360,6 +446,8 @@ class ChatEngine:
             with self.store.transaction():
                 title = " ".join(text.split())[:80] or "Captura"
                 thread_id = self.store.create_thread(agent, repo, title)["id"]
+                if options:
+                    self.store.choose(thread_id, options)
                 if about:
                     self.store.link(thread_id, "about", about)
                 previous = self._save(thread_id, client_id, text, images=images, charge=charge)
@@ -653,6 +741,7 @@ class ChatEngine:
     async def _ensure(self, thread_id: str, has_history: bool) -> Session:
         session = self._sessions.get(thread_id)
         if session and session.process.alive:
+            await self._set_options(session, thread_id)
             return session
         await self.release(thread_id)
         while len(self._sessions) >= self.limits.max_live:
@@ -686,16 +775,28 @@ class ChatEngine:
             except AgentError:
                 log.info("%s failed; continuing with kband's own history", method)
             else:
-                await self._set_options(session, agent)
+                await self._set_options(session, thread_id)
                 return session
         result = await process.request("session/new", place, timeout=REQUEST_TIMEOUT)
         session.session_id, session.model = result["sessionId"], _model(result)
         session.fresh, session.needs_history = True, has_history
-        await self._set_options(session, agent)
+        await self._set_options(session, thread_id)
         return session
 
-    async def _set_options(self, session: Session, agent: ChatAgent) -> None:
-        for name, value in agent.options.items():
+    async def _set_options(self, session: Session, thread_id: str) -> None:
+        """What the person chose and, always the last, the mode in which it can only read."""
+        thread = self.store.thread(thread_id)
+        assert thread is not None
+        agent, chosen = self.agents[thread["agent"]], thread["options"]
+        wanted = {**agent.options, **chosen}
+        wanted.pop("mode", None)
+        # Which efforts there are depends on the model.
+        wanted = dict(sorted(wanted.items(), key=lambda option: option[0] != "model"))
+        if "mode" in agent.options:
+            wanted["mode"] = agent.options["mode"]
+        if session.options == wanted:
+            return
+        for name, value in wanted.items():
             place = {"sessionId": session.session_id, "configId": name, "value": value}
             try:
                 await session.process.request(
@@ -703,14 +804,17 @@ class ChatEngine:
                 )
             except AgentError as exc:
                 log.warning("%s does not accept %s=%s", agent.name, name, value)
-                # Without its mode it could do more than read. With another model, cost more.
-                if name in ("mode", "model"):
-                    said = "el modo de solo lectura" if name == "mode" else f"el modelo «{value}»"
-                    raise AgentError(
-                        f"El agente no acepta {said}. No se le ha preguntado."
-                    ) from exc
+                # Without its mode it could do more than read.
+                if name == "mode":
+                    said = "El agente no acepta el modo de solo lectura. No se le ha preguntado."
+                    raise AgentError(said) from exc
+                if name in chosen or name == "model":
+                    said = f"El agente ya no ofrece «{value}». Elige otro en las opciones del hilo."
+                    raise AgentError(said) from exc
             else:
-                session.model = value if name == "model" else session.model
+                if name == "model" and value != session.model:
+                    session.model, session.sees = value, False
+        session.options = wanted
 
     async def _look(self, thread_id: str, session: Session) -> bool:
         """Use a model that can see: the others make up what is there. False if there is none."""

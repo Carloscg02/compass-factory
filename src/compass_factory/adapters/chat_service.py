@@ -34,9 +34,10 @@ from compass_factory.core.chat import (
     ChatEngine,
     ChatLimits,
     NoCapacity,
+    NotOffered,
     Unpaid,
 )
-from compass_factory.ports.chat import NoRoom, Row
+from compass_factory.ports.chat import AgentError, AgentExited, NoRoom, Row
 
 log = logging.getLogger(__name__)
 
@@ -68,9 +69,13 @@ class _Message(BaseModel):
     state: _State | None = None
 
 
+_Options = Annotated[dict[str, Annotated[str, Field(max_length=200)]], Field(max_length=8)]
+
+
 class _NewThread(_Message):
     agent: str
     repo: str
+    options: _Options = {}
 
 
 class _NewCardThread(_NewThread):
@@ -108,6 +113,10 @@ class _Search(BaseModel):
 
 class _Name(BaseModel):
     title: str = Field(max_length=80)
+
+
+class _Chosen(BaseModel):
+    options: _Options
 
 
 class _Code(BaseModel):
@@ -259,6 +268,24 @@ def create_chat_app(
             "push_key": app.state.push.public_key if app.state.push else None,
         }
 
+    @app.get("/api/agents/{name}/choices")
+    async def choices(name: str, engine: _Engine) -> list[Row]:
+        if not engine.offers(name):
+            raise HTTPException(404, "Este agente no está disponible.")
+        try:
+            return await engine.choices(name)
+        except (AgentError, AgentExited, OSError, RuntimeError) as exc:
+            log.warning("%s did not say what can be chosen: %s", name, type(exc).__name__)
+            raise HTTPException(409, "El agente no dice qué modelos tiene.") from exc
+
+    async def check(engine: ChatEngine, agent: str, options: dict[str, str]) -> None:
+        try:
+            await engine.check(agent, options)
+        except NotOffered as exc:
+            raise HTTPException(422, "El agente ya no ofrece ese modelo. Elige otro.") from exc
+        except (AgentError, AgentExited, OSError, RuntimeError) as exc:
+            raise HTTPException(409, "El agente no dice qué modelos tiene.") from exc
+
     @app.get("/api/accounts")
     async def list_accounts() -> list[Row]:
         return logins.shown()
@@ -346,7 +373,7 @@ def create_chat_app(
 
     @app.post("/api/threads", status_code=201)
     async def new_thread(body: _NewThread, engine: _Engine) -> Row:
-        return _open(engine, body)
+        return await _open(engine, body)
 
     @app.post("/api/search")
     async def search(body: _Search, engine: _Engine) -> list[Row]:
@@ -360,7 +387,7 @@ def create_chat_app(
     @app.post("/api/cards/{item_id}/threads", status_code=201)
     async def new_card_thread(item_id: _ItemId, body: _NewCardThread, engine: _Engine) -> Row:
         about = {"item_id": item_id, "title": body.title, "context": body.context}
-        return _open(engine, body, about)
+        return await _open(engine, body, about)
 
     @app.get("/api/tasks/{task_id}/threads")
     async def task_threads(task_id: _ItemId, engine: _Engine) -> list[Row]:
@@ -368,14 +395,16 @@ def create_chat_app(
 
     @app.post("/api/tasks/{task_id}/threads", status_code=201)
     async def new_task_thread(task_id: _ItemId, body: _NewTaskThread, engine: _Engine) -> Row:
-        return _open(engine, body, {"task_id": task_id, "title": body.title})
+        return await _open(engine, body, {"task_id": task_id, "title": body.title})
 
-    def _open(engine: ChatEngine, body: _NewThread, about: Row | None = None) -> Row:
+    async def _open(engine: ChatEngine, body: _NewThread, about: Row | None = None) -> Row:
         if not engine.offers(body.agent):
             raise HTTPException(422, "Este agente no está disponible.")
         if body.repo not in engine.repos:
             raise HTTPException(422, "Este repositorio no está disponible.")
-        given = (_clean(body), about, _state(body), body.images, body.charge)
+        if engine.store.by_client_id(body.client_id) is None:
+            await check(engine, body.agent, body.options)
+        given = (_clean(body), about, _state(body), body.images, body.charge, body.options)
         try:
             made = _public(engine.open_thread(body.agent, body.repo, body.client_id, *given))
             first = engine.store.by_client_id(body.client_id)
@@ -399,7 +428,10 @@ def create_chat_app(
         return {"thread": _public(thread), "items": items, "more": more, "rev": engine.store.rev}
 
     @app.patch("/api/threads/{thread_id}")
-    async def rename(body: _Name, thread: _Thread, engine: _Engine) -> Row:
+    async def change(body: _Name | _Chosen, thread: _Thread, engine: _Engine) -> Row:
+        if isinstance(body, _Chosen):
+            await check(engine, thread["agent"], body.options)
+            return _public(engine.choose(thread["id"], body.options))
         title = "".join(c for c in " ".join(body.title.split()) if c >= " ")
         if not any(c.isprintable() and c != " " for c in title):
             raise HTTPException(422, "Escribe un nombre.")

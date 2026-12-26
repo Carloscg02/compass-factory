@@ -228,8 +228,24 @@ def options(model):
     (STATE / "model.txt").write_text(model)
     return {
         "configOptions": [
-            {"id": "mode", "currentValue": "x"},
-            {"id": "model", "currentValue": model},
+            {"id": "mode", "category": "mode", "currentValue": "x", "options": [{"value": "auto"}]},
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": model,
+                # In groups, as some do.
+                "options": [
+                    {"group": "g", "options": [{"value": "fake/ciego", "name": "Ciego"}]},
+                    {"value": "fake/listo", "name": "Listo"},
+                    {"value": "no-existe", "name": "Retirado"},
+                ],
+            },
+            {
+                "id": "effort",
+                "category": "thought_level",
+                "currentValue": "low",
+                "options": [{"value": "low", "name": "Bajo"}, {"value": "high", "name": "Alto"}],
+            },
         ]
     }
 

@@ -4,6 +4,7 @@ import type {
   Card,
   ChatAccount,
   ChatBudget,
+  ChatChoice,
   ChatItem,
   ChatMeta,
   ChatPage,
@@ -48,6 +49,8 @@ export const chatApi = {
   imageUrl: (id: string) => `/api/chat/images/${id}`,
   rename: (id: string, title: string) =>
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ title }) }),
+  choose: (id: string, options: Record<string, string>) =>
+    request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ options }) }),
   remove: (id: string) => request<void>(thread(id), { method: "DELETE" }),
   seen: (id: string) => post<void>(`${thread(id)}/seen`, {}),
   cancel: (id: string) => post<unknown>(`${thread(id)}/cancel`, {}),
@@ -65,6 +68,7 @@ export const chatKeys = {
   meta: ["chat", "meta"] as const,
   budget: ["chat", "budget"] as const,
   accounts: ["chat", "accounts"] as const,
+  choices: (agent: string) => ["chat", "choices", agent] as const,
   threads: ["chat", "threads"] as const,
   notices: (key: string) => ["chat", "notices", key] as const,
   search: (text: string) => ["chat", "threads", "search", text] as const,
@@ -99,6 +103,16 @@ export function useChatAccounts(watching: boolean) {
     refetchOnWindowFocus: "always",
     refetchInterval: ({ state }) =>
       watching && state.data?.some(({ attempt }) => attempt && !["done", "failed"].includes(attempt.state)) ? 1500 : false,
+  });
+}
+
+/** The models of an agent. An older service does not say, and then there is nothing to choose. */
+export function useChatChoices(agent: string) {
+  return useQuery({
+    queryKey: chatKeys.choices(agent),
+    queryFn: () => request<ChatChoice[]>(`/chat/agents/${encodeURIComponent(agent)}/choices`),
+    retry: false,
+    staleTime: 10 * 60_000,
   });
 }
 

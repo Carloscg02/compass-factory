@@ -23,7 +23,7 @@ _MAX_IMAGE = 1_600_000  # The service has the exact limit.
 _IMAGES = ("image/jpeg", "image/png", "image/webp")
 _ROUTES = {
     "GET": re.compile(
-        r"meta|accounts|images/[0-9a-f]{32}|threads|threads/[0-9a-f]{32}(/events)?|cards/[A-Za-z0-9_-]{1,64}/threads"
+        r"meta|accounts|agents/[a-z]{1,20}/choices|images/[0-9a-f]{32}|threads|threads/[0-9a-f]{32}(/events)?|cards/[A-Za-z0-9_-]{1,64}/threads"
     ),
     # New threads and messages go through ``chat_state``.
     "POST": re.compile(

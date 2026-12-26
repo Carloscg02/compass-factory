@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from compass_factory.adapters.chat_proxy import ChatLink, ask_service
-from compass_factory.adapters.chat_state import Asked, ClientId, StateSource, ThreadId
+from compass_factory.adapters.chat_state import ClientId, Opening, StateSource, ThreadId
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.backlog_link import compose_item_context_brief, content_rev
 from compass_factory.core.chat_draft import MAX_TITLE, can_rewrite
@@ -35,8 +35,8 @@ _MAX_BRIEF = 60_000
 _ItemId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 
 
-class _Discuss(Asked):
-    agent: str
+class _Discuss(Opening):
+    pass
 
 
 class _Ask(BaseModel):

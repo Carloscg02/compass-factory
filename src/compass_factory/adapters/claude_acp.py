@@ -27,6 +27,25 @@ READ_ONLY = (
     # The person may have connected another account since the conversation began.
     "--allow-account-switch",
 )
+# Its names for the last of each kind: they go on being valid when a new one comes out.
+_DEFAULT = "default"
+_OFFERED = {
+    "model": {
+        _DEFAULT: "Predeterminado",
+        "opus": "Opus",
+        "fable": "Fable",
+        "sonnet": "Sonnet",
+        "haiku": "Haiku",
+    },
+    "effort": {
+        _DEFAULT: "Predeterminado",
+        "low": "Bajo",
+        "medium": "Medio",
+        "high": "Alto",
+        "xhigh": "Muy alto",
+        "max": "Máximo",
+    },
+}
 _KINDS = {"Read": "read", "Grep": "search", "Glob": "search"}
 _NO_ACCOUNT = re.compile(r"authentication|/login|api key|oauth token|\b401\b", re.I)
 
@@ -34,7 +53,7 @@ _NO_ACCOUNT = re.compile(r"authentication|/login|api key|oauth token|\b401\b", r
 class Bridge:
     def __init__(self, talks: Path, command: list[str]) -> None:
         self._talks, self._command = talks, command
-        self._models: dict[str, str] = {}
+        self._chosen: dict[str, dict[str, str]] = {}
         self._running: subprocess.Popen[bytes] | None = None
         self._cancelled = False
         self._lock = threading.Lock()
@@ -62,15 +81,29 @@ class Bridge:
             return self._say(id=request, result={"protocolVersion": 1, "agentCapabilities": can})
         if method == "session/new":
             session = str(uuid.uuid4())
-            self._models[session] = ""
-            return self._say(id=request, result={"sessionId": session})
+            return self._say(id=request, result={"sessionId": session, **self._offer(session)})
         if method == "session/resume" and self._talk(session).is_file():
-            self._models[session] = ""
-            return self._say(id=request, result={})
-        if method == "session/set_config_option" and params.get("configId") == "model":
-            self._models[session] = str(params["value"])
-            return self._say(id=request, result={})
+            return self._say(id=request, result=self._offer(session))
+        option, value = params.get("configId"), params.get("value")
+        if method == "session/set_config_option" and value in _OFFERED.get(str(option), ()):
+            self._chosen.setdefault(session, {})[str(option)] = str(value)
+            return self._say(id=request, result=self._offer(session))
         return self._fail(request, f"{method} is not possible")
+
+    def _offer(self, session: str) -> dict[str, Any]:
+        """What can be chosen, in the way of the protocol."""
+        chosen = self._chosen.get(session, {})
+        return {
+            "configOptions": [
+                {
+                    "id": option,
+                    "category": "model" if option == "model" else "thought_level",
+                    "currentValue": chosen.get(option, _DEFAULT),
+                    "options": [{"value": value, "name": name} for value, name in values.items()],
+                }
+                for option, values in _OFFERED.items()
+            ]
+        }
 
     def _say(self, **frame: Any) -> None:
         with self._lock:
@@ -104,8 +137,9 @@ class Bridge:
     def _prompt(self, request: Any, params: dict[str, Any]) -> None:
         session = params["sessionId"]
         goes_on = "--resume" if self._talk(session).is_file() else "--session-id"
-        model = self._models.get(session)
-        argv = [*self._command, goes_on, session, *(["--model", model] if model else [])]
+        argv = [*self._command, goes_on, session]
+        for option, value in self._chosen.get(session, {}).items():
+            argv += [f"--{option}", value] if value != _DEFAULT else []
         message = {"role": "user", "content": [_block(part) for part in params["prompt"]]}
         with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as running:
             self._running = running

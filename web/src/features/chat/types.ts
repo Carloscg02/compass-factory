@@ -63,6 +63,8 @@ export interface ChatThread {
   updated_at: number;
   /** The backlog item or the task it discusses. */
   about: { item_id: string; title: string } | { task_id: string; title: string } | null;
+  /** What was chosen in it. An older service does not say. */
+  options?: Record<string, string>;
 }
 
 /** `match` is the text before, the word found and the text after; null if only the title has it. */
@@ -109,9 +111,17 @@ export interface ChatMeta {
   push_key?: string | null;
 }
 
-/** The messages of this month for agents that cost money. `reason`: why none can be sent. */
+/** Something that can be chosen of an agent. `value`: what it uses when nothing is. */
+export interface ChatChoice {
+  id: string;
+  kind: "model" | "effort";
+  value: string | null;
+  options: { value: string; name: string }[];
+}
+
+/** The messages of this month for agents that cost money. Null: no limit. `reason`: why none can be sent. */
 export interface ChatBudget {
-  remaining: number;
+  remaining: number | null;
   reason: string | null;
 }
 
@@ -121,6 +131,8 @@ export interface NewChatThread {
   client_id: string;
   text: string;
   images: string[];
+  /** Only what the person chose. */
+  options?: Record<string, string>;
 }
 
 export interface SavedDraft {

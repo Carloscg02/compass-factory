@@ -28,7 +28,7 @@ from support.chat import (
     until,
     wait_idle,
 )
-from support.installed import account, install
+from support.installed import account, asked, install
 
 from compass_factory.adapters import chat_home, chat_login
 from compass_factory.adapters.chat_installed import AGY, CLAUDE, CODEX, INSTALLED, claude_key
@@ -49,11 +49,6 @@ async def nothing() -> None:
 def processes(home: Path) -> set[str]:
     found = subprocess.run(["pgrep", "-f", str(home)], capture_output=True, text=True)
     return set(found.stdout.split())
-
-
-def asked(home: Path) -> list[str]:
-    path = home / "asked"
-    return path.read_text().splitlines() if path.exists() else []
 
 
 # -- talking ------------------------------------------------------------------------------------
@@ -134,9 +129,9 @@ async def test_a_conversation_with_the_program_of_claude(tmp_path):
                 "--tools Read,Grep,Glob --",
                 "--permission-prompts none",
                 "--disable-slash-commands",
-                "--model haiku",
             ):
                 assert rule in given
+            assert "--model" not in given and "--effort" not in given
             assert "cat /home/agent/.kband-key" in given and "sk-ant" not in given
             assert call["env"]["CLAUDE_CODE_MAX_RETRIES"] == "2"
             assert not {"COMPASS_CHAT_TOKEN", "PYTHONPATH"} & call["env"].keys()
@@ -168,7 +163,7 @@ def test_antigravity_writes_nothing_and_obeys_no_repository(tmp_path):
     assert outside.read_text() == "hilos" and not settings.is_symlink()
     denied = json.loads(settings.read_text())["permissions"]["deny"]
     assert denied == ["command(*)", "write_file(*)", "mcp(*)"]
-    assert agent.options["mode"] == "default" and agent.options["model"]
+    assert agent.options == {"mode": "default"}
     # It is not hidden from who has none of that.
     assert "--tmpfs /repo" not in " ".join(agent.launch(tmp_path).argv)
 
@@ -263,7 +258,7 @@ def test_the_jail_of_codex(tmp_path):
     # Otherwise it runs what the repository configures. Tried with the real one.
     assert trusted == {"projects": {"/repo": {"trust_level": "untrusted"}}}
     assert agent.options["model"] == "gpt-6-sol" and agent.options["mode"] == "read-only"
-    assert CODEX.options["model"] != "gpt-6-sol"
+    assert CODEX.options == {"mode": "read-only"}
     assert home.stat().st_mode & 0o777 == 0o700
 
 
