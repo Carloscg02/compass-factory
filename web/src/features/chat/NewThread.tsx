@@ -9,7 +9,7 @@ import { SelectField } from "@/ui/Field";
 import { RowButton, RowList } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
-import { chatApi, chatErrorMessage, chatKeys, useChatBudget, useChatMeta } from "./api";
+import { chatApi, chatErrorMessage, chatKeys, useChatAccounts, useChatBudget, useChatMeta } from "./api";
 import { Accounts } from "./Accounts";
 import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
@@ -131,16 +131,24 @@ function Preparing() {
 
 function Ready({ topic }: { topic?: Topic }) {
   const meta = useChatMeta();
+  const canConnect = (useChatAccounts(false).data ?? []).length > 0;
   return (
     <QueryState
       query={meta}
       isEmpty={({ agents, repos }) => agents.length === 0 || repos.length === 0}
       loading={<Preparing />}
       empty={
-        <EmptyState
-          title="No hay ningún agente disponible"
-          description="Instala opencode en el servidor y reinicia el servicio de chat."
-        />
+        <>
+          <EmptyState
+            title="No hay ningún agente disponible"
+            description={
+              canConnect
+                ? "Conecta uno de los tuyos para empezar."
+                : "Instala opencode en el servidor y reinicia el servicio de chat."
+            }
+          />
+          <Accounts />
+        </>
       }
       errorTitle="No se pudo preparar el chat"
     >

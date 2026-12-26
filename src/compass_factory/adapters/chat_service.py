@@ -252,7 +252,7 @@ def create_chat_app(
                     "billed": a.billed(),
                 }
                 for a in engine.agents.values()
-                if a.ready()
+                if engine.offers(a.name)
             ],
             "repos": sorted(engine.repos),
             "now": time.time(),
@@ -267,7 +267,7 @@ def create_chat_app(
     async def login(name: _Installed, engine: _Engine) -> list[Row]:
         # What is running has the account of before, and could write it again.
         await _release(engine, name)
-        await logins.start(name)
+        await logins.start(name, lambda: engine.release_agent(name, even_busy=True))
         return logins.shown()
 
     @app.post("/api/accounts/{name}/code")
@@ -278,13 +278,19 @@ def create_chat_app(
 
     @app.post("/api/accounts/{name}/stop")
     async def login_stop(name: _Installed) -> list[Row]:
-        await logins.stop()
+        await logins.stop(name)
         return logins.shown()
 
     @app.delete("/api/accounts/{name}")
     async def disconnect(name: _Installed, engine: _Engine) -> list[Row]:
-        await _release(engine, name)
-        await logins.disconnect(name)
+        if name in engine.closed:
+            raise HTTPException(409, "Ya se está desconectando.")
+        engine.closed.add(name)
+        try:
+            await _release(engine, name)
+            await logins.disconnect(name)
+        finally:
+            engine.closed.discard(name)
         return logins.shown()
 
     @app.post("/api/devices", status_code=204)
@@ -361,7 +367,7 @@ def create_chat_app(
         return _open(engine, body, {"task_id": task_id, "title": body.title})
 
     def _open(engine: ChatEngine, body: _NewThread, about: Row | None = None) -> Row:
-        if body.agent not in engine.agents or not engine.agents[body.agent].ready():
+        if not engine.offers(body.agent):
             raise HTTPException(422, "Este agente no está disponible.")
         if body.repo not in engine.repos:
             raise HTTPException(422, "Este repositorio no está disponible.")

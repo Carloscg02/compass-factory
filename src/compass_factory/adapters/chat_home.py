@@ -1,0 +1,82 @@
+"""Files of kband in the home of an agent, which the agent can write.
+
+What it leaves in the way is never followed: a link could lead to the account of another agent.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import shutil
+import stat
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
+
+_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_IN_THE_WAY = (errno.ENOTDIR, errno.ELOOP)
+
+
+def has(home: Path, place: str) -> bool:
+    """Whether there is a file there, without any link on the way."""
+    try:
+        with _parent(home, place) as (folder, name):
+            return stat.S_ISREG(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def write(home: Path, place: str, text: str) -> None:
+    with _parent(home, place, make=True) as (folder, name):
+        half = f"{name}.new"
+        _unlink(half, folder)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with open(os.open(half, flags, 0o600, dir_fd=folder), "w") as file:
+            file.write(text)
+        try:
+            os.replace(half, name, src_dir_fd=folder, dst_dir_fd=folder)
+        except IsADirectoryError:
+            _unlink(name, folder)
+            os.replace(half, name, src_dir_fd=folder, dst_dir_fd=folder)
+
+
+def remove(home: Path, place: str) -> None:
+    """Afterwards nothing is there: neither the file nor what was in the way of it."""
+    with contextlib.suppress(FileNotFoundError), _parent(home, place, clear=True) as found:
+        _unlink(found[1], found[0])
+
+
+@contextlib.contextmanager
+def _parent(
+    home: Path, place: str, *, make: bool = False, clear: bool = False
+) -> Iterator[tuple[int, str]]:
+    """The folder of a file, open. ``make`` creates it; both take away what is not a folder."""
+    *folders, name = PurePosixPath(place).parts
+    at = os.open(home, _FOLDER)
+    try:
+        for folder in folders:
+            try:
+                inside = os.open(folder, _FOLDER, dir_fd=at)
+            except OSError as exc:
+                if exc.errno in _IN_THE_WAY and (make or clear):
+                    os.unlink(folder, dir_fd=at)
+                elif exc.errno != errno.ENOENT:
+                    raise
+                if not make:
+                    raise FileNotFoundError(place) from exc
+                os.mkdir(folder, 0o700, dir_fd=at)
+                inside = os.open(folder, _FOLDER, dir_fd=at)
+            os.close(at)
+            at = inside
+        yield at, name
+    finally:
+        os.close(at)
+
+
+def _unlink(name: str, folder: int) -> None:
+    try:
+        os.unlink(name, dir_fd=folder)
+    except FileNotFoundError:
+        pass
+    except IsADirectoryError:
+        shutil.rmtree(name, dir_fd=folder)

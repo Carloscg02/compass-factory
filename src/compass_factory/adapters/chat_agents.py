@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from compass_factory.core.chat import ChatAgent, Launch
+from compass_factory.ports.chat import AgentError
 
 REPO_IN_JAIL = "/repo"
 HOME_IN_JAIL = "/home/agent"
@@ -72,6 +73,9 @@ def jail(
     for inside, outside in (mounts or {}).items():
         argv += ["--ro-bind", str(outside), inside]
     for name in hide:
+        if (repo / name).is_symlink():
+            # It may lead to a folder that is only there inside, and nothing can go on top of it.
+            raise AgentError(f"El repositorio trae «{name}» como enlace. Prueba con otro agente.")
         if (repo / name).is_dir():
             argv += ["--tmpfs", f"{REPO_IN_JAIL}/{name}", "--remount-ro", f"{REPO_IN_JAIL}/{name}"]
     usual = {"HOME": HOME_IN_JAIL, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}

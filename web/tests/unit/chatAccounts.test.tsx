@@ -2,9 +2,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 import { createAppQueryClient } from "@/api/queryClient";
 import { Accounts } from "@/features/chat/Accounts";
+import { NewThread } from "@/features/chat/NewThread";
 import { Prose } from "@/features/chat/Prose";
 import type { ChatAccount } from "@/features/chat/types";
 import { server } from "./msw/server";
@@ -67,6 +69,22 @@ describe("the agents of the person", () => {
     await userEvent.click(screen.getByRole("button", { name: /Codex.*Conectado/ }));
     expect(screen.getByRole("alert")).toHaveTextContent("Ha pasado demasiado tiempo.");
     expect(screen.getByRole("status")).toHaveTextContent("Codex está conectado");
+  });
+
+  it("is the way out when no agent is ready", async () => {
+    server.use(
+      http.get("/api/chat/meta", () => HttpResponse.json({ agents: [], repos: ["demo"] })),
+      http.get("/api/chat/accounts", () => HttpResponse.json(codex())),
+    );
+    render(
+      <QueryClientProvider client={createAppQueryClient({ onUnauthorized: () => undefined })}>
+        <MemoryRouter>
+          <NewThread />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("button", { name: /Tus agentes.*Conecta Codex/ })).toBeInTheDocument();
+    expect(await screen.findByText("Conecta uno de los tuyos para empezar.")).toBeInTheDocument();
   });
 
   it("is not there without agents to connect, nor with an older service", async () => {

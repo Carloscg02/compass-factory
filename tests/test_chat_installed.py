@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import shutil
 import subprocess
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -27,15 +30,20 @@ from support.chat import (
 )
 from support.installed import account, install
 
-from compass_factory.adapters import chat_login
+from compass_factory.adapters import chat_home, chat_login
 from compass_factory.adapters.chat_installed import AGY, CLAUDE, CODEX, INSTALLED, claude_key
 from compass_factory.adapters.chat_service import create_chat_app
+from compass_factory.ports.chat import AgentError
 
 pytestmark = pytest.mark.skipif(
     not all(map(shutil.which, ("bwrap", "/usr/bin/python3"))), reason="needs bwrap and python3"
 )
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 NAMES = sorted(INSTALLED)
+
+
+async def nothing() -> None:
+    pass
 
 
 def processes(home: Path) -> set[str]:
@@ -101,9 +109,12 @@ async def test_a_conversation_with_the_program_of_claude(tmp_path):
         for text, detail in (
             ("caducada", "cuenta válida"),
             ("limite", "hit your limit"),
-            ("muere", "code 3"),
+            ("muere", "código 3"),
+            ("saturada", "529 overloaded"),
         ):
             assert detail in (await say(text))[-1]["data"]["detail"]
+
+        assert "sin-medida" in bodies(await say("sin-medida"))[0]
 
         session = engine.store.thread(tid)["session_id"]
         assert list(mine.home.rglob(f"*{session}*"))
@@ -111,6 +122,7 @@ async def test_a_conversation_with_the_program_of_claude(tmp_path):
         await agent.forget(session)
         assert not list(mine.home.rglob(f"*{session}*"))
         # A conversation that is gone starts again with what kband knows of it.
+        await engine.release(tid)
         assert "context_restored" in str(await say("vuelve"))
 
         calls = [json.loads(line) for line in asked(mine.home)]
@@ -189,6 +201,52 @@ async def test_a_deleted_conversation_leaves_nothing(tmp_path, name):
             await agent.forget(wrong)
 
 
+@pytest.mark.parametrize("target", ["/repo/otra", "otra", "/no-existe"])
+def test_a_repository_cannot_avoid_that_its_folders_are_hidden(tmp_path, target):
+    """A link that only leads somewhere inside of the jail."""
+    mine, repo = account(tmp_path, "agy"), tmp_path / "repo"
+    (repo / "otra").mkdir(parents=True)
+    (repo / ".agents").symlink_to(target)
+    with pytest.raises(AgentError, match="«.agents» como enlace"):
+        AGY.agent(mine.folder, mine.home).launch(repo)
+
+
+def test_what_an_agent_leaves_in_its_home_is_never_followed(tmp_path):
+    """Its links could lead to the account of another agent."""
+    home, other = tmp_path / "home", tmp_path / "other"
+    place = ".gemini/antigravity-cli/settings.json"
+    for each in (home, other / "antigravity-cli"):
+        each.mkdir(parents=True)
+    theirs = other / "antigravity-cli/settings.json"
+    theirs.write_text("ajeno")
+
+    def leave(what: str) -> None:
+        shutil.rmtree(home)
+        home.mkdir()
+        if what == "link":
+            (home / ".gemini").symlink_to(other)
+        elif what == "inner link":
+            (home / ".gemini").mkdir()
+            (home / ".gemini/antigravity-cli").symlink_to(other / "antigravity-cli")
+        elif what == "last link":
+            (home / place).parent.mkdir(parents=True)
+            (home / place).symlink_to(theirs)
+        elif what == "file":
+            (home / ".gemini").write_text("x")
+        elif what == "folder":
+            (home / place / "x").mkdir(parents=True)
+
+    for what in ("link", "inner link", "last link", "file", "folder", "nothing"):
+        leave(what)
+        assert not chat_home.has(home, place)
+        chat_home.write(home, place, "mio")
+        assert chat_home.has(home, place) and (home / place).read_text() == "mio"
+        leave(what)
+        chat_home.remove(home, place)
+        assert not os.path.lexists(home / place), what
+        assert theirs.read_text() == "ajeno"
+
+
 def test_the_jail_of_codex(tmp_path):
     folder = install(tmp_path / "agents", "codex")
     code = "echo $0; echo x > $0 || echo no; echo x > a || echo no; echo x > ~/a && echo si; env"
@@ -226,6 +284,7 @@ def test_the_key_of_claude_is_private_and_replaces_what_was_there(tmp_path):
     assert key.read_text() == "sk-ant-nueva" and key.stat().st_mode & 0o777 == 0o600
     claude_key(tmp_path / "nueva", "sk-ant-nueva")
     assert (tmp_path / "nueva").stat().st_mode & 0o777 == 0o700
+    # What is in the way of a folder is replaced too.
     (tmp_path / "enlace").symlink_to(home)
     with pytest.raises(OSError):
         claude_key(tmp_path / "enlace", "sk-ant-nueva")
@@ -351,6 +410,13 @@ def test_disconnecting_never_leaves_the_account(web):
     web.delete("/api/accounts/agy").raise_for_status()
     assert not token.exists()
 
+    # Whatever is in the way, the rest goes too.
+    web.homes["claude"].mkdir()
+    (web.homes["claude"] / ".claude").write_text("x")
+    claude_key(web.homes["claude"], "sk-ant-x")
+    web.delete("/api/accounts/claude").raise_for_status()
+    assert not (web.homes["claude"] / ".kband-key").exists()
+
     # While it is answering it waits. Its threads stay.
     claude_key(web.homes["claude"], "sk-ant-x")
     new = {"agent": "claude", "repo": "demo", "charge": "a" * 32}
@@ -368,6 +434,47 @@ def test_disconnecting_never_leaves_the_account(web):
     assert not processes(web.homes["claude"])
     assert web.get(f"/api/threads/{tid}").json()["items"]
     assert not (web.homes["claude"] / ".kband-key").exists()
+
+
+def test_nobody_asks_an_agent_that_is_being_disconnected(web):
+    home, new = web.homes["claude"], {"agent": "claude", "repo": "demo", "charge": "a" * 32}
+    claude_key(home, "sk-ant-x")
+    body = new | {"client_id": "envio-0001", "text": "hola"}
+    tid = web.post("/api/threads", json=body).raise_for_status().json()["id"]
+    wait_idle(web, "/api", tid)
+    (home / "lento").touch()
+    with ThreadPoolExecutor(1) as other:
+        going = other.submit(web.delete, "/api/accounts/claude")
+        while "logout" not in asked(home):
+            time.sleep(0.01)
+        assert ready(web) == set()
+        again = {"client_id": "envio-0002", "text": "otra", "charge": "b" * 32}
+        assert web.post(f"/api/threads/{tid}/messages", json=again).status_code == 409
+        assert web.post("/api/threads", json=body | again).status_code == 422
+        assert web.delete("/api/accounts/claude").status_code == 409
+        (home / "lento").unlink()
+        going.result().raise_for_status()
+    assert not (home / ".kband-key").exists() and not processes(home)
+    # Only for that moment.
+    claude_key(home, "sk-ant-y")
+    assert ready(web) == {"claude"}
+
+
+def test_a_new_account_ends_what_used_the_one_of_before(web):
+    home = web.homes["claude"]
+    claude_key(home, "sk-ant-x")
+    web.post("/api/accounts/claude/login").raise_for_status()
+    attempt(web, "claude", "waiting")
+    body = {"agent": "claude", "repo": "demo", "charge": "a" * 32}
+    body |= {"client_id": "envio-0001", "text": "despacio"}
+    tid = web.post("/api/threads", json=body).raise_for_status().json()["id"]
+    # Another agent does not stop this attempt.
+    web.post("/api/accounts/agy/stop").raise_for_status()
+    web.delete("/api/accounts/agy").raise_for_status()
+    web.post("/api/accounts/claude/code", json={"code": "bueno#1"}).raise_for_status()
+    attempt(web, "claude", "done")
+    assert not processes(home)
+    assert wait_idle(web, "/api", tid)["items"][-1]["status"] == "failed"
 
 
 def test_the_service_takes_the_attempt_with_it(tmp_path):
@@ -388,27 +495,35 @@ async def test_an_attempt_ends_by_itself_and_leaves_no_process(tmp_path, monkeyp
         return processes(mine.home)
 
     logins = chat_login.Logins({"claude": mine}, timeout=1.0)
-    await logins.start("claude")
+    await logins.start("claude", nothing)
     await until(lambda: logins.shown()[0]["attempt"]["state"] == "waiting")
     assert running()
     await until(lambda: logins.shown()[0]["attempt"]["state"] == "failed")
     assert "demasiado tiempo" in logins.shown()[0]["attempt"]["detail"]
     await until(lambda: not running())
-    await logins.start("claude")
+    await logins.start("claude", nothing)
     await until(running)
     first = running()
-    await logins.start("claude")
+    await logins.start("claude", nothing)
     assert not first & running()
     await until(running)
     await logins.stop()
     await until(lambda: not running())
 
+    # Two at once in place of another, as from two devices, are one.
+    await logins.start("claude", nothing)
+    await until(running)
+    await asyncio.gather(*(logins.start("claude", nothing) for _ in range(4)))
+    await until(lambda: logins.shown()[0]["attempt"]["state"] == "waiting")
+    await logins.stop()
+    await until(lambda: not running())
+
     # One that does not even start.
     (mine.folder / "claude").chmod(0o600)
-    await logins.start("claude")
+    await logins.start("claude", nothing)
     await until(lambda: logins.shown()[0]["attempt"]["state"] == "failed")
     monkeypatch.setattr("shutil.which", lambda *a, **k: None)
-    await logins.start("claude")
+    await logins.start("claude", nothing)
     await until(lambda: logins.shown()[0]["attempt"]["state"] == "failed")
 
 
@@ -417,7 +532,7 @@ async def test_the_account_replaces_the_key(tmp_path):
     mine = account(tmp_path, "claude")
     claude_key(mine.home, "sk-ant-x")
     logins = chat_login.Logins({"claude": mine})
-    await logins.start("claude")
+    await logins.start("claude", nothing)
     await until(lambda: logins.shown()[0]["attempt"]["state"] == "waiting")
     logins.answer("claude", "bueno#1")
     await until(lambda: logins.shown()[0]["attempt"]["state"] == "done")

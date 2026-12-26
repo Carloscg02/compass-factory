@@ -236,6 +236,8 @@ class ChatEngine:
         # The answers that wait for that, each with its thread.
         self._unseen: set[tuple[str, asyncio.Event]] = set()
         self._sessions: dict[str, Session] = {}
+        # Agents that cannot be asked for a moment: their account is being taken away.
+        self.closed: set[str] = set()
         self._turns: dict[str, Turn] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._closing: set[asyncio.Future[Any]] = set()
@@ -308,11 +310,16 @@ class ChatEngine:
             closing.add_done_callback(self._closing.discard)
             await asyncio.shield(closing)
 
-    async def release_agent(self, name: str) -> None:
-        """End every process of an agent. Busy if one is answering."""
+    def offers(self, name: str) -> bool:
+        """Whether an agent can be asked now."""
+        agent = self.agents.get(name)
+        return agent is not None and name not in self.closed and agent.ready()
+
+    async def release_agent(self, name: str, *, even_busy: bool = False) -> None:
+        """End every process of an agent. Busy if one is answering, unless that does not matter."""
         threads = {tid: self.store.thread(tid) for tid in {*self._sessions, *self._turns}}
         mine = [tid for tid, thread in threads.items() if thread and thread["agent"] == name]
-        if any(tid in self._turns for tid in mine):
+        if not even_busy and any(tid in self._turns for tid in mine):
             raise Busy
         for thread_id in mine:
             await self.release(thread_id)
@@ -328,8 +335,7 @@ class ChatEngine:
     # -- commands ----------------------------------------------------------------------------
 
     def available(self, thread: Row) -> bool:
-        agent = self.agents.get(thread["agent"])
-        return agent is not None and agent.ready() and thread["repo"] in self.repos
+        return self.offers(thread["agent"]) and thread["repo"] in self.repos
 
     def open_thread(
         self,
@@ -585,7 +591,9 @@ class ChatEngine:
         except AgentError as exc:
             reason, detail = "agent_error", clean(str(exc))[:500]
             if "authentication required" in detail.lower():
-                detail = "El agente no tiene una cuenta válida en el servidor."
+                detail = (
+                    "El agente no tiene una cuenta válida. Conéctala en Hilo nuevo, Tus agentes."
+                )
         except asyncio.CancelledError:
             reason = "server_restart"
             raise

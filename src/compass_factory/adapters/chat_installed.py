@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from compass_factory.adapters import claude_acp
+from compass_factory.adapters import chat_home, claude_acp
 from compass_factory.adapters.chat_agents import (
     FORGET_TIMEOUT,
     HOME_IN_JAIL,
@@ -58,12 +58,12 @@ class Installed:
         return found and (self.name != "codex" or _node(folder) is not None)
 
     def ready(self, home: Path) -> bool:
-        return any((home / account).is_file() for account in self.accounts)
+        return any(chat_home.has(home, account) for account in self.accounts)
 
     def connected(self, home: Path) -> None:
         """The person has just connected an account: it is used instead of a key of the API."""
         if self.name == "claude":
-            (home / _CLAUDE_KEY).unlink(missing_ok=True)
+            chat_home.remove(home, _CLAUDE_KEY)
 
     def run(self, folder: Path, home: Path, repo: Path, *args: str) -> list[str]:
         # Also after somebody deletes it to take the account away.
@@ -174,7 +174,7 @@ def _claude(folder: Path, home: Path, repo: Path, *args: str) -> list[str]:
 
 def _claude_talk(folder: Path, home: Path, repo: Path) -> list[str]:
     args = list(claude_acp.READ_ONLY)
-    if (home / _CLAUDE_KEY).is_file():
+    if chat_home.has(home, _CLAUDE_KEY):
         args += ["--settings", json.dumps({"apiKeyHelper": f"cat {HOME_IN_JAIL}/{_CLAUDE_KEY}"})]
     talks = home / ".claude/projects" / REPO_IN_JAIL.replace("/", "-")
     program = json.dumps(_claude(folder, home, repo, *args))
@@ -198,7 +198,7 @@ CLAUDE = Installed(
 def claude_key(home: Path, key: str) -> None:
     """The key of the API goes in a file of its home: never in its arguments."""
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    _write(home / _CLAUDE_KEY, key)
+    chat_home.write(home, _CLAUDE_KEY, key)
 
 
 # -- Antigravity: its own program, which speaks ACP ---------------------------------------------
@@ -215,8 +215,7 @@ def _agy(folder: Path, home: Path, repo: Path, *args: str) -> list[str]:
 
 def _agy_talk(folder: Path, home: Path, repo: Path) -> list[str]:
     # It does not ask before writing, only obeys this. Each time: it may have changed.
-    (home / _AGY_HOME).mkdir(parents=True, exist_ok=True)
-    _write(home / _AGY_HOME / "settings.json", json.dumps(_AGY_RULES))
+    chat_home.write(home, f"{_AGY_HOME}/settings.json", json.dumps(_AGY_RULES))
     return _agy(folder, home, repo, "acp", "--disable-telemetry")
 
 
@@ -251,14 +250,3 @@ def codex_login(folder: Path, home: Path) -> int:
     with tempfile.TemporaryDirectory() as nothing:
         argv = CODEX.run(folder, home, Path(nothing), *CODEX.login)
         return subprocess.run(argv, env={}, stdin=subprocess.DEVNULL, check=False).returncode
-
-
-def _write(path: Path, text: str) -> None:
-    """The agent could write here: what it left in this place is replaced, never followed."""
-    if path.parent.is_symlink():
-        raise OSError(f"{path.parent} is a link")
-    half = path.with_name(f"{path.name}.new")
-    half.unlink(missing_ok=True)
-    with open(os.open(half, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-        file.write(text)
-    os.replace(half, path)

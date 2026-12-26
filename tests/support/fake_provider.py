@@ -83,6 +83,10 @@ def answer():
 
     say("not json")
     say(json.dumps({"type": "system", "subtype": "init"}))
+    say(json.dumps(None))
+    event("content_block_delta")
+    if text == "saturada":
+        return result(is_error=True, result="API Error: 529 overloaded req_0114012")
     if text == "caducada":
         return result(is_error=True, result="Invalid API key · Please run /login")
     if text == "limite":
@@ -103,11 +107,16 @@ def answer():
         if text == "despacio":
             time.sleep(30)
     model = args[args.index("--model") + 1]
-    result(usage=usage | {"output_tokens": 8}, modelUsage={model: {"contextWindow": 200000}})
+    result(
+        usage=usage | {"output_tokens": 8},
+        modelUsage={model: {"contextWindow": 200000} if text != "sin-medida" else {}},
+    )
 
 
 if "logout" in args:
     note("logout")
+    while (HOME / "lento").exists():
+        time.sleep(0.02)
     if not (HOME / "terco").exists():
         (HOME / ACCOUNT).unlink()
 elif "login" in args:

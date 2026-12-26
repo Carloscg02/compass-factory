@@ -9,6 +9,7 @@ once, inside of the jail, with the conversation it goes on: nothing stays in mem
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -27,7 +28,7 @@ READ_ONLY = (
     "--allow-account-switch",
 )
 _KINDS = {"Read": "read", "Grep": "search", "Glob": "search"}
-_NO_ACCOUNT = ("authentication", "/login", "api key", "oauth token", "401")
+_NO_ACCOUNT = re.compile(r"authentication|/login|api key|oauth token|\b401\b", re.I)
 
 
 class Bridge:
@@ -48,6 +49,7 @@ class Bridge:
                 self._cancel()
             elif method == "session/prompt":
                 # Apart, to hear that it has to stop.
+                self._cancelled = False
                 threading.Thread(target=self._try, args=(frame["id"], params)).start()
             elif "id" in frame:
                 self._answer(frame["id"], str(method), params)
@@ -96,11 +98,10 @@ class Bridge:
         try:
             self._prompt(request, params)
         except Exception as exc:  # Without an answer kband would wait for minutes.
-            self._fail(request, f"Claude could not be asked ({type(exc).__name__})")
+            self._fail(request, f"No se ha podido preguntar a Claude ({type(exc).__name__}).")
             raise
 
     def _prompt(self, request: Any, params: dict[str, Any]) -> None:
-        self._cancelled = False
         session = params["sessionId"]
         goes_on = "--resume" if self._talk(session).is_file() else "--session-id"
         model = self._models.get(session)
@@ -122,7 +123,7 @@ class Bridge:
         if self._cancelled:
             return self._say(id=request, result={"stopReason": "cancelled"})
         if result is None:
-            return self._fail(request, f"Claude ended with code {running.returncode}")
+            return self._fail(request, f"Claude se ha cerrado (código {running.returncode}).")
         if result.get("is_error"):
             return self._fail(request, _why(result))
         reason = {"max_tokens": "max_tokens", "refusal": "refusal"}.get(result.get("stop_reason"))
@@ -136,21 +137,22 @@ class Bridge:
         for line in running.stdout:
             try:
                 event = json.loads(line)
-            except ValueError:
+                kind = event.get("type")
+            except (ValueError, AttributeError):
                 continue
-            kind = event.get("type")
             if kind == "result":
                 result = event
-                sizes = [m.get("contextWindow") for m in (event.get("modelUsage") or {}).values()]
-                if used and sizes and not event.get("is_error"):
-                    self._update(session, "usage_update", used=used, size=max(filter(None, sizes)))
+                models = (event.get("modelUsage") or {}).values()
+                size = max((m.get("contextWindow") or 0 for m in models), default=0)
+                if used and size and not event.get("is_error"):
+                    self._update(session, "usage_update", used=used, size=size)
             elif kind == "stream_event":
                 event = event["event"]
                 if event["type"] == "message_start":
                     message = event["message"].get("id", "")
                     used = _tokens(event["message"].get("usage") or {}) or used
                 elif event["type"] == "content_block_delta":
-                    self._delta(session, message, event["delta"])
+                    self._delta(session, message, event.get("delta") or {})
             elif kind in ("assistant", "user"):
                 content = event["message"].get("content")
                 for part in content if isinstance(content, list) else ():
@@ -196,9 +198,9 @@ def _tokens(usage: dict[str, Any]) -> int:
 
 def _why(result: dict[str, Any]) -> str:
     said = str(result.get("result") or "; ".join(map(str, result.get("errors") or [])))
-    if any(mark in said.lower() for mark in _NO_ACCOUNT):
+    if _NO_ACCOUNT.search(said):
         return "Authentication required"
-    return said or "Claude did not say why it stopped"
+    return said or "Claude se ha detenido sin decir por qué."
 
 
 if __name__ == "__main__":

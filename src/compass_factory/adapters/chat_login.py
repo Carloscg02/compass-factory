@@ -14,9 +14,11 @@ import os
 import re
 import signal
 import tempfile
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from compass_factory.adapters import chat_home
 from compass_factory.adapters.chat_agents import finish
 from compass_factory.adapters.chat_installed import Installed
 from compass_factory.ports.chat import Row
@@ -44,9 +46,12 @@ class Account:
         return self.agent.ready(self.home)
 
 
+OnDone = Callable[[], Awaitable[None]]
+
+
 class _Attempt:
-    def __init__(self, account: Account, timeout: float) -> None:
-        self._account, self._timeout = account, timeout
+    def __init__(self, account: Account, timeout: float, on_done: OnDone) -> None:
+        self._account, self._timeout, self._on_done = account, timeout, on_done
         self.state, self.url, self.code, self.detail = "starting", "", "", ""
         self._process: asyncio.subprocess.Process | None = None
         self._told = False
@@ -63,14 +68,17 @@ class _Attempt:
         try:
             async with asyncio.timeout(self._timeout):
                 ended = await self._talk()
+            done = ended == 0 and self._account.connected
+            if done:
+                self._account.agent.connected(self._account.home)
+                await self._on_done()
         except TimeoutError:
             self.state, self.detail = "failed", "Ha pasado demasiado tiempo. Empieza otra vez."
         except (OSError, RuntimeError):
             log.exception("%s could not be started to connect it", label)
             self.state, self.detail = "failed", f"{label} no arranca en el servidor."
         else:
-            if ended == 0 and self._account.connected:
-                self._account.agent.connected(self._account.home)
+            if done:
                 self.state = "done"
             else:
                 log.warning("%s was not connected: it ended with code %s", label, ended)
@@ -139,7 +147,10 @@ class Logins:
 
     def __init__(self, accounts: dict[str, Account], timeout: float = LOGIN_TIMEOUT) -> None:
         self.accounts, self._timeout = accounts, timeout
-        self._name, self._attempt = "", None
+        self._name = ""
+        self._attempt: _Attempt | None = None
+        # Two at once would leave the program of one of them running, and nobody to stop it.
+        self._one = asyncio.Lock()
 
     def shown(self) -> list[Row]:
         return [
@@ -152,22 +163,35 @@ class Logins:
             for name, account in self.accounts.items()
         ]
 
-    async def start(self, name: str) -> None:
-        await self.stop()
-        self._name, self._attempt = name, _Attempt(self.accounts[name], self._timeout)
+    async def start(self, name: str, on_done: OnDone) -> None:
+        """In place of any other attempt. ``on_done`` runs once there is a new account."""
+        async with self._one:
+            await self._stop()
+            attempt = _Attempt(self.accounts[name], self._timeout, on_done)
+            self._name, self._attempt = name, attempt
 
     def answer(self, name: str, code: str) -> bool:
         return bool(self._attempt and name == self._name and self._attempt.answer(code))
 
-    async def stop(self) -> None:
+    async def stop(self, name: str = "") -> None:
+        """The attempt of an agent, or the one there is."""
+        async with self._one:
+            if name in ("", self._name):
+                await self._stop()
+
+    async def _stop(self) -> None:
         attempt, self._attempt = self._attempt, None
         if attempt:
             await attempt.stop()
 
     async def disconnect(self, name: str) -> None:
         """Tell the provider if it can be, and in any case leave no account here."""
-        await self.stop()
-        account = self.accounts[name]
+        async with self._one:
+            if name == self._name:
+                await self._stop()
+            await self._disconnect(name, self.accounts[name])
+
+    async def _disconnect(self, name: str, account: Account) -> None:
         try:
             with tempfile.TemporaryDirectory() as nothing:
                 argv = account.agent.run(
@@ -178,5 +202,5 @@ class Logins:
                 log.warning("%s ended with code %s when it was disconnected", name, code)
         except (OSError, RuntimeError, TimeoutError):
             log.warning("%s could not be told that it is disconnected", name)
-        for path in account.agent.accounts:
-            (account.home / path).unlink(missing_ok=True)
+        for place in account.agent.accounts:
+            chat_home.remove(account.home, place)
