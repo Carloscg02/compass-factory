@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -68,6 +69,31 @@ def test_opencode_is_launched_read_only_without_server_env(tmp_path, monkeypatch
     assert "edit" not in config["permission"] and "bash" not in config["permission"]
     assert config["permission"]["webfetch"] == config["permission"]["websearch"] == "allow"
     assert launch.argv[launch.argv.index("OPENCODE_ENABLE_EXA") + 1] == "1"
+
+
+def test_opencode_closes_its_own_server_and_has_another_home_when_told(tmp_path):
+    """With the web it could read there its account, and every thread, as one more page."""
+    home, own = tmp_path / "home", tmp_path / "own"
+    own.mkdir()
+    agent = opencode_agent(Path("/usr/bin/true"), home, tmp_path / "no")
+    first, second = agent.launch(tmp_path, own).argv, agent.launch(tmp_path).argv
+    keys = [argv[argv.index("OPENCODE_SERVER_PASSWORD") + 1] for argv in (first, second)]
+    assert len(keys[0]) >= 32 and keys[0] != keys[1]
+    assert f"--bind {own} /home/agent" in " ".join(first) and str(home) not in first
+    assert f"--bind {home} /home/agent" in " ".join(second)
+
+
+def test_the_other_home_of_opencode_follows_what_the_person_configures(tmp_path):
+    home, own, name = tmp_path / "home", tmp_path / "own", ".opencode/opencode.jsonc"
+    home.mkdir()
+    own.mkdir()
+    agent = opencode_agent(Path("/usr/bin/true"), home, tmp_path / "no")
+    chat_home.write(home, name, '{"provider": {}}')
+    agent.launch(tmp_path, own)
+    assert (own / name).read_text() == '{"provider": {}}'
+    chat_home.remove(home, name)
+    agent.launch(tmp_path, own)
+    assert not (own / name).exists()
 
 
 def test_opencode_works_in_a_copy_without_asking_and_without_server_env(tmp_path):
@@ -216,6 +242,11 @@ def test_opencode_is_asked_to_forget_a_session_in_the_same_jail(tmp_path, ending
     else:
         asyncio.run(agent.forget("ses_1"))
     assert (home / "pedido").read_text() == "session delete ses_1\n"
+    own = tmp_path / "own"
+    own.mkdir()
+    with contextlib.suppress(RuntimeError):
+        asyncio.run(agent.forget("ses_2", own))
+    assert (own / "pedido").read_text() == "session delete ses_2\n"
     with pytest.raises(ValueError):
         asyncio.run(agent.forget("--help"))
 

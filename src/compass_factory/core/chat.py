@@ -113,9 +113,11 @@ class Launch:
 class ChatAgent:
     name: str
     label: str
-    launch: Callable[[Path], Launch]
-    # Makes the agent delete its own copy of a session.
-    forget: Callable[[str], Awaitable[None]] | None = None
+    # In a repository and, for a thread about none, in a home of its own: in the usual one is what
+    # it has talked about the others.
+    launch: Callable[..., Launch]
+    # Makes the agent delete its own copy of a session, from the usual home or from another.
+    forget: Callable[..., Awaitable[None]] | None = None
     # Which model to use for images, given the one in use: that one if it can see, another, or
     # None if there is none. An agent without this cannot be sent images.
     sees: Callable[[str], Awaitable[str | None]] | None = None
@@ -292,6 +294,8 @@ class Session:
     fresh: bool = False
     # And there was a conversation before, which has to go in that prompt too.
     needs_history: bool = False
+    # Whether this process has been told what to do with the web.
+    warned: bool = False
     # The model in use, as the agent names it.
     model: str = ""
     # And whether it is known to see images.
@@ -347,12 +351,12 @@ class ChatEngine:
 
     async def start(self) -> None:
         self.store.recover("server_restart")
+        for name in self.agents:  # It may have been cut in the middle of an answer.
+            try:
+                self.share_account(name)
+            except OSError:
+                log.exception("the account of a copy could not be brought back")
         if self.work:
-            for name in self.agents:  # It may have been cut in the middle of an answer.
-                try:
-                    self.share_account(name)
-                except OSError:
-                    log.exception("the account of a copy could not be brought back")
             for left in self.work.others(self.store.copies()):
                 self._spawn(self._drop(left))
         self._janitor = asyncio.create_task(self._tidy())
@@ -398,9 +402,12 @@ class ChatEngine:
                 self._sweep = True  # An answer goes first: later.
                 return
             forget = self.agents[name].forget if name in self.agents else None
+            aside = self._aside(name)
             try:
                 if forget:
                     await forget(session_id)
+                    if aside and aside.is_dir():  # Nobody noted in which of the two it was.
+                        await forget(session_id, aside)
                     self.store.drop_leftover(name, session_id)
             except Exception:
                 log.exception("a session of %s could not be deleted", name)
@@ -529,9 +536,13 @@ class ChatEngine:
         for thread_id in mine:
             await self.release(thread_id)
 
-    def _share(self, agent: ChatAgent, copy: str) -> None:
-        if agent.share and self.work:
-            agent.share(self.work.home(copy), not self.connecting(agent.name))
+    def _aside(self, name: str) -> Path | None:
+        """The home of an agent in the threads about no repository."""
+        return self.blank.with_name("general") / name if self.blank else None
+
+    def _share(self, agent: ChatAgent, home: Path) -> None:
+        if agent.share:
+            agent.share(home, not self.connecting(agent.name))
 
     async def account_changed(self, name: str) -> None:
         """The person has connected another one: nothing of the one of before may come back."""
@@ -543,14 +554,17 @@ class ChatEngine:
         self.share_account(name, back=False)
 
     def share_account(self, name: str, back: bool = True) -> None:
-        """The account of an agent, or that it has none, the same in all of its copies."""
+        """The account of an agent, or that it has none, the same in all of its homes."""
         share = self.agents[name].share
-        if not self.work or not share:
+        if not share:
             return
-        failed = None
-        for copy, whose in self.store.copies().items():
-            home = self.work.home(copy)
-            if whose == name and home.is_dir():
+        failed, aside = None, self._aside(name)
+        homes = [aside] if aside else []
+        if self.work:
+            copies = self.store.copies().items()
+            homes += [self.work.home(copy) for copy, whose in copies if whose == name]
+        for home in homes:
+            if home.is_dir():
                 try:
                     share(home, back)
                 except OSError as exc:  # The others have to go anyway.
@@ -860,13 +874,18 @@ class ChatEngine:
         except (OSError, WorkError):
             log.exception("a copy could not be deleted; it will be tried again at the next start")
 
-    async def _place(self, thread: Row) -> tuple[Launch, str]:
-        """How to start its agent, where it is allowed to, and in which copy."""
+    async def _place(self, thread: Row) -> tuple[Launch, str, Path | None]:
+        """How to start its agent, where it is allowed to, in which copy and in which home."""
         agent = self.agents[thread["agent"]]
-        repo = self.blank if thread["repo"] == GENERAL else self.repos[thread["repo"]]
-        assert repo is not None
+        if thread["repo"] == GENERAL:
+            aside = self._aside(agent.name)
+            assert self.blank and aside
+            aside.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self._share(agent, aside)
+            return agent.launch(self.blank, aside), "", aside
+        repo = self.repos[thread["repo"]]
         if thread["work"] is None:
-            return agent.launch(repo), ""
+            return agent.launch(repo), "", None
         if self.work is None or agent.works is None:
             raise AgentError("Este agente no puede cambiar código. Empieza otro hilo.")
         work = thread["work"]
@@ -875,8 +894,9 @@ class ChatEngine:
             work = _NO_COPY | {"copy": copy, "base": base, "told": work.get("told")}
             self._update_thread(thread["id"], work=work)
         copy = work["copy"]
-        self._share(agent, copy)
-        return agent.works(self.work.where(copy), self.work.home(copy)), copy
+        home = self.work.home(copy)
+        self._share(agent, home)
+        return agent.works(self.work.where(copy), home), copy, home
 
     # -- a turn ------------------------------------------------------------------------------
 
@@ -914,7 +934,10 @@ class ChatEngine:
                     "Esta conversación trata de una ficha del backlog de kband. Este es su texto y"
                     f" el estado del repositorio:\n\n{about}",
                 )
-            if session.fresh:
+            if not session.warned:
+                # Each time it starts, and not only in a new session: those of before the agents
+                # had the web know nothing of it.
+                session.warned = True
                 thread = self.store.thread(thread_id)
                 general = thread is not None and thread["repo"] == GENERAL
                 parts.insert(0, f"{_ABOUT_NOTHING}\n\n{_WEB}" if general else _WEB)
@@ -1031,15 +1054,15 @@ class ChatEngine:
         thread = self.store.thread(thread_id)
         assert thread is not None
         agent = self.agents[thread["agent"]]
-        launch, copy = await self._place(thread)
+        launch, copy, home = await self._place(thread)
         process = self._connect(
             launch,
             lambda session_id, update: self._on_update(thread_id, session_id, update),
             lambda params: self._on_permission(thread_id, params),
         )
         session = self._sessions[thread_id] = Session(process, launch.cwd, works=bool(copy))
-        if copy:
-            session.share = functools.partial(self._share, agent, copy)
+        if home:
+            session.share = functools.partial(self._share, agent, home)
         await process.start()
         place: Row = {"cwd": launch.cwd, "mcpServers": []}
         if agent.meta:

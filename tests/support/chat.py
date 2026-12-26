@@ -44,15 +44,16 @@ def async_test(function: Any) -> Any:
 
 
 def fake_agents(state_dir: Path, start_delay: float = 0) -> dict[str, ChatAgent]:
-    def launch(repo: Path, **more: str) -> Launch:
-        env = {"FAKE_STATE": str(state_dir), "FAKE_START_DELAY": str(start_delay), **more}
+    def launch(repo: Path, own: Path | None = None, **more: str) -> Launch:
+        # In a home of its own it remembers there, as the real ones do.
+        env = {"FAKE_STATE": str(own or state_dir), "FAKE_START_DELAY": str(start_delay), **more}
         return Launch([sys.executable, "-I", str(FAKE_AGENT)], str(repo), env)
 
     def works(copy: Path, own: Path) -> Launch:
         return launch(copy, FAKE_WORKS=str(copy), FAKE_HOME=str(own))
 
-    async def forget(session_id: str) -> None:
-        (state_dir / f"fake-{session_id}.json").unlink(missing_ok=True)
+    async def forget(session_id: str, own: Path | None = None) -> None:
+        ((own or state_dir) / f"fake-{session_id}.json").unlink(missing_ok=True)
 
     async def sees(current: str) -> str | None:
         return "fake/con-vista"

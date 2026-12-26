@@ -195,7 +195,14 @@ async def test_a_deleted_conversation_leaves_nothing(tmp_path, name):
     if name == "agy":
         (mine.home / "brain" / session).mkdir(parents=True)
         (mine.home / "brain" / session / "nota").touch()
+    other = tmp_path / "otra"
+    other.mkdir()
+    (other / f"{session}.db").touch()
     await agent.forget(session)
+    assert list(other.iterdir())
+    if name == "agy":
+        await agent.forget(session, other)
+        assert not list(other.glob(f"*{session}*"))
     # Already gone: there is nothing to try again.
     (mine.home / "broken").touch()
     await agent.forget(session)
@@ -646,6 +653,18 @@ def test_a_new_account_is_that_of_the_copies_at_once(web, tmp_path, monkeypatch)
     place = INSTALLED["claude"].accounts[0]
     assert (copy / "home" / place).read_text() == (home / place).read_text()
     assert not (copy / "home/.kband-key").exists()
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_thread_about_no_repository_has_another_home(tmp_path, name):
+    mine, own = account(tmp_path, name), tmp_path / "suya"
+    own.mkdir()
+    agent = mine.agent.agent(mine.folder, mine.home)
+    alone = " ".join(agent.launch(tmp_path, own).argv).replace('", "', " ")
+    assert f"--bind {own} /home/agent" in alone and f"--bind {mine.home} " not in alone
+    assert f"--ro-bind {tmp_path} /repo" in alone
+    if name == "agy":
+        assert "command(*)" in (own / ".gemini/antigravity-cli/settings.json").read_text()
 
 
 @pytest.mark.parametrize("name", NAMES)

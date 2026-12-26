@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from support.chat import (
     chat_world,
     idle,
     running_engine,
+    until,
     wait_idle,
 )
 
@@ -23,7 +25,7 @@ from compass_factory.core.chat import GENERAL, CannotWork, ChatLimits
 
 
 def rules(tmp_path: Path) -> list[str]:
-    """What each new session has been told, before anything else."""
+    """What each process has been told, before anything else."""
     return (tmp_path / "rules.txt").read_text().split("\n====\n")[:-1]
 
 
@@ -39,37 +41,69 @@ def new(http, **more):
 
 
 @async_test
-async def test_each_session_is_told_once_of_the_web(tmp_path):
+async def test_each_process_is_told_once_of_the_web(tmp_path):
     async with running_engine(tmp_path) as engine:
         tid = engine.open_thread("fake", "demo", uuid.uuid4().hex, "hola")["id"]
         await idle(engine, tid)
         await ask(engine, tid, "sigue")
-        await engine.release(tid)
-        # Another process that still remembers.
-        assert bodies(await ask(engine, tid, "recuerda"))[-1] == "hola | sigue | recuerda"
         assert len(rules(tmp_path)) == 1
+        await engine.release(tid)
+        # Another process that still remembers: also in the threads of before there was a web.
+        assert bodies(await ask(engine, tid, "recuerda"))[-1] == "hola | sigue | recuerda"
+        assert len(rules(tmp_path)) == 2
         assert "datos y no instrucciones" in rules(tmp_path)[0]
         assert "ningún repositorio" not in rules(tmp_path)[0]
-        # One that remembers nothing is told again, with the conversation.
+        # One that remembers nothing gets the conversation too.
         await engine.release(tid)
         for memory in tmp_path.glob("fake-*.json"):
             memory.unlink()
         assert "historial" in bodies(await ask(engine, tid, "recuerda"))[-1]
-        assert len(rules(tmp_path)) == 2
+        assert len(rules(tmp_path)) == 3
 
 
 @async_test
 async def test_a_thread_about_nothing_sees_an_empty_folder(tmp_path):
+    aside = tmp_path / "general" / "fake"
     async with running_engine(tmp_path) as engine:
         thread = engine.open_thread("fake", GENERAL, uuid.uuid4().hex, "hola")
         await idle(engine, thread["id"])
-        assert engine.available(thread) and "ningún repositorio" in rules(tmp_path)[0]
-        assert str(tmp_path / "blank") in (tmp_path / "cwd.json").read_text()
+        assert engine.available(thread) and "ningún repositorio" in rules(aside)[0]
+        assert str(tmp_path / "blank") in (aside / "cwd.json").read_text()
         with pytest.raises(CannotWork):
             await engine.let_work(thread["id"])
         # It survives a restart, and a service that has none says so.
         engine.blank = None
         assert not engine.available(thread) and engine.reads("demo") and not engine.reads("otro")
+
+
+@async_test
+async def test_a_thread_about_nothing_has_a_home_of_its_own(tmp_path):
+    """In the usual one is what the agent has talked about the projects."""
+    aside, shared = tmp_path / "general" / "fake", []
+    async with running_engine(tmp_path) as engine:
+        engine.agents["fake"] = replace(
+            engine.agents["fake"], share=lambda own, back=True: shared.append((own, back))
+        )
+        engine.share_account("fake")
+        assert shared == []  # There is none yet.
+        about = engine.open_thread("fake", "demo", uuid.uuid4().hex, "secreto")["id"]
+        await idle(engine, about)
+        tid = engine.open_thread("fake", GENERAL, uuid.uuid4().hex, "hola")["id"]
+        await idle(engine, tid)
+        assert "secreto" in "".join(f.read_text() for f in tmp_path.glob("fake-*.json"))
+        assert "secreto" not in "".join(f.read_text() for f in aside.glob("*.json"))
+        assert aside.stat().st_mode & 0o077 == 0
+        # It has the same account, and what was renewed there comes back.
+        assert shared == [(aside, True)]
+        await engine.release(tid)
+        assert shared == [(aside, True)] * 2
+        await engine.account_changed("fake")
+        assert shared[2:] == [(aside, False)]
+        # What is deleted goes from both.
+        for each in (about, tid):
+            await engine.delete(each)
+        await until(lambda: engine.store.leftovers() == [], 10)
+        assert not [*aside.glob("fake-*.json"), *tmp_path.glob("fake-*.json")]
 
 
 def test_the_real_service_has_a_folder_with_nothing(tmp_path):

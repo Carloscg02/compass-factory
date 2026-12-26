@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -180,6 +181,9 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
             "OPENCODE_CONFIG_CONTENT": json.dumps(config),
             # Its search of the web, that otherwise only its own models have. It needs no key.
             "OPENCODE_ENABLE_EXA": "1",
+            # It opens a server for itself, with its account and all it has talked about: without
+            # this it could read it as one more page. It is another one each time.
+            "OPENCODE_SERVER_PASSWORD": secrets.token_urlsafe(24),
         }
         # This server runs npm on this folder: the agent must not write in it.
         mounts = {}
@@ -188,24 +192,32 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
             env["XDG_CONFIG_HOME"] = CONFIG_IN_JAIL
         return jail(binary, args, repo=repo, home=home, env=env, mounts=mounts, write=write)
 
-    def launch(repo: Path) -> Launch:
-        return Launch(command(["acp"], repo), REPO_IN_JAIL, {})
+    def settle(own: Path) -> None:
+        """What the person configured, in another home."""
+        for name in settings:
+            said = chat_home.read(home, name) if "/" in name else None
+            if said:
+                chat_home.write(own, name, said[0])
+
+    def launch(repo: Path, own: Path | None = None) -> Launch:
+        if own:  # Nobody else writes there, so what the person took away goes too.
+            for name in settings:
+                chat_home.remove(own, name)
+            settle(own)
+        return Launch(command(["acp"], repo, own or home), REPO_IN_JAIL, {})
 
     def share(own: Path, back: bool = True) -> None:
         chat_account.share(home, own, account, back)
 
     def works(copy: Path, own: Path) -> Launch:
-        for name in settings:
-            said = chat_home.read(home, name) if "/" in name else None
-            if said:
-                chat_home.write(own, name, said[0])
+        settle(own)
         return Launch(command(["acp"], copy, own, write=True), REPO_IN_JAIL, {})
 
-    async def forget(session_id: str) -> None:
+    async def forget(session_id: str, own: Path | None = None) -> None:
         if session_id.startswith("-"):
             raise ValueError("not a session but an option")
         with tempfile.TemporaryDirectory() as nothing:
-            argv = command(["session", "delete", session_id], Path(nothing))
+            argv = command(["session", "delete", session_id], Path(nothing), own or home)
             code, output = await finish(argv, FORGET_TIMEOUT)
         if code and b"Session not found" not in output:
             raise RuntimeError(f"opencode ended with code {code}")

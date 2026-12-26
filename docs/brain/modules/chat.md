@@ -125,8 +125,9 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 
 ## Internet y chats sin proyecto
 - **Todos buscan en la web, en todos los hilos**, con su propio buscador: opencode con Exa (`OPENCODE_ENABLE_EXA`), Claude con `WebFetch` y `WebSearch`, Codex con `web_search = live` y Antigravity con el suyo.
-- **Una página puede traer instrucciones.** A cada sesión nueva se le dice que son datos, pero no se puede impedir. Para lo delicado, un chat general: no ve ningún proyecto.
-- **`repo` vacío es un chat general**: carpeta vacía (`data/blank`), sin estado de los proyectos, sin fichas y sin cambiar código.
+- **Una página puede traer instrucciones.** Cada vez que arranca un agente se le dice que son datos, pero eso no lo impide. Para lo delicado, un chat general: no ve ningún proyecto.
+- **opencode abre un servidor dentro de su jaula**, con su cuenta y sus conversaciones. Lleva una contraseña aleatoria (`OPENCODE_SERVER_PASSWORD`): sin ella lo leería como una página más.
+- **`repo` vacío es un chat general**: carpeta vacía (`data/blank`), otra carpeta personal (`data/general/<agente>`, con la misma cuenta) para que no lea lo hablado de los proyectos, sin estado de los proyectos, sin fichas y sin cambiar código.
 
 ## La red de los agentes
 - **Una jaula no tiene red.** Al arrancar, `chat_net.py` abre un puerto dentro y atiende fuera: solo `CONNECT`, a los puertos 80 y 443 y a direcciones públicas que no sean de este servidor. El nombre se resuelve una sola vez, fuera.

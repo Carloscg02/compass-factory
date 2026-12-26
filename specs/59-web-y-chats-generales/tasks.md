@@ -8,6 +8,8 @@
   - **Prueba Observada**: `vitest run` → 275 pasan. `playwright test` → 197 pasan y una se salta; de ellas, 4 nuevas a 375 y 1280 px, en claro y oscuro, sin errores de consola ni de accesibilidad.
 - [x] T4 · Regresión
   - **Prueba Observada**: suite de Python → 1.791 pasan. `ruff`, `tsc`, `eslint` y `check:tokens` limpios.
-- [ ] T5 · Auditoría independiente
-- [ ] T6 · Entrega: `chat.sh install` y `master`. Espera a que el operador lo pida
-- [ ] T7 · Codex, Claude y Antigravity con la cuenta de la persona (CA-9, `manual-only`)
+- [x] T5 · Correcciones de la primera auditoría (`REQUEST_CHANGES`: 2 altos, 1 medio, 2 menores) (CA-4, CA-10, CA-11)
+  - **Prueba Observada**: opencode real, al pedirle `http://127.0.0.1:4096/session`, recibe `401`; sin la contraseña devuelve sus conversaciones. `pytest tests/test_chat_general.py tests/test_chat_agents.py tests/test_chat_installed.py` → pasan, con casos nuevos de la carpeta aparte, su cuenta, el borrado en las dos y el aviso en cada arranque.
+- [ ] T6 · Auditoría independiente de las correcciones
+- [ ] T7 · Entrega: `chat.sh install` y `master`. Espera a que el operador lo pida
+- [ ] T8 · Codex, Claude y Antigravity con la cuenta de la persona, y qué abre `read_url` (CA-9, `manual-only`)

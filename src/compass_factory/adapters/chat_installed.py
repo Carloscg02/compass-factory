@@ -79,9 +79,9 @@ class Installed:
         if not self.installed(folder):
             return None
 
-        def launch(repo: Path) -> Launch:
+        def launch(repo: Path, own: Path | None = None) -> Launch:
             home.mkdir(parents=True, exist_ok=True, mode=0o700)
-            return Launch(_TALK[self.name](folder, home, repo, False), REPO_IN_JAIL, {})
+            return Launch(_TALK[self.name](folder, own or home, repo, False), REPO_IN_JAIL, {})
 
         def share(own: Path, back: bool = True) -> None:
             for account in self.accounts:
@@ -91,18 +91,19 @@ class Installed:
             home.mkdir(parents=True, exist_ok=True, mode=0o700)
             return Launch(_TALK[self.name](folder, own, copy, True), REPO_IN_JAIL, {})
 
-        async def forget(session_id: str) -> None:
+        async def forget(session_id: str, own: Path | None = None) -> None:
+            at = own or home
             if not _SESSION.fullmatch(session_id):
                 raise ValueError("not a session")
             args = _DELETE.get(self.name)
             if args:
                 with tempfile.TemporaryDirectory() as nothing:
-                    argv = self.run(folder, home, Path(nothing), *args, session_id)
+                    argv = self.run(folder, at, Path(nothing), *args, session_id)
                     code, _ = await finish(argv, FORGET_TIMEOUT)
-                if code and any(home.rglob(_TALKS[self.name].format(session_id))):
+                if code and any(at.rglob(_TALKS[self.name].format(session_id))):
                     raise RuntimeError(f"{self.name} ended with code {code}")
             if self.name != "codex":
-                _erase(home, session_id)
+                _erase(at, session_id)
 
         async def sees(current: str) -> str:
             return current  # All of theirs do.
