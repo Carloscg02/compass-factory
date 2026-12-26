@@ -13,4 +13,5 @@
 - [x] T6 · Revisión fuera de la fábrica. La tarea `task-5a99005c99` construyó T1 a T5 y se detuvo en `check` porque la suite supera los 300 segundos del VPS. Se recuperó su trabajo y se corrigió antes de integrarlo.
   - La consola conserva sus líneas en lugar de pintarse como Markdown. El chat mantiene su aspecto: `ThreadTab` usa el `Prose` del chat y `web/src/ui/Prose.tsx` no existe.
   - El detalle se guarda solo si añade algo al resumen, y con las credenciales reconocibles tapadas.
+  - Primera auditoría: el Markdown podía ocultar líneas. Se conservan los saltos y «Ver texto original» muestra la salida exacta. `/ask` sigue recibiendo el relevo largo y las preguntas de la spec guardan su texto entero.
   - **Prueba Observada**: `test_only_what_the_summary_leaves_out_is_kept_and_without_credentials` y «keeps the lines of a command as the console printed them».

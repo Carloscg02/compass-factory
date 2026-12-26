@@ -130,6 +130,20 @@ function renderThread(detail: TaskDetailResponse) {
 }
 
 describe("ThreadTab legible output review", () => {
+  it("shows the text exactly as the agent wrote it when asked", async () => {
+    const output = 'Resultado:\n\n[error]: build_failed\n\n{"a":"b\\.c"}';
+    server.use(
+      http.get("/api/tasks/:taskId/steps/:stepId/output", () =>
+        HttpResponse.json({ step_id: 31, stage_id: "build", output, char_count: output.length }),
+      ),
+    );
+    renderThread(makeDetail(makeTask(), [makeStep({ id: 31, has_full_output: true })]));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Ver detalle completo" }));
+    await user.click(await screen.findByRole("button", { name: "Ver texto original" }));
+    expect(screen.getByText(/build_failed/).textContent).toBe(output);
+  });
+
   it("keeps the lines of a command as the console printed them", async () => {
     const task = makeTask();
     const output = "$ pytest -q\nexit_code: 1\n# not a title\nFAILED tests/a.py";

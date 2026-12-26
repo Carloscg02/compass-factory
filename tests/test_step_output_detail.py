@@ -561,5 +561,7 @@ def test_output_endpoint_is_readonly_and_adds_no_prompt_chars(tmp_path: Path) ->
 
 def test_only_what_the_summary_leaves_out_is_kept_and_without_credentials() -> None:
     assert _output_beyond("corto", " corto\n") is None and _output_beyond(None, " ") is None
-    kept = _output_beyond("largo...", "largo\nghp_" + "a" * 36 + "\nfinal")
-    assert kept is not None and "ghp_" not in kept and kept.endswith("final")
+    secrets = ["ghp_" + "a" * 36, "GITHUB_TOKEN=abcdef123456", "https://u:clave123@host/x"]
+    kept = _output_beyond("largo...", "\n".join(["largo", *secrets, "final"]))
+    assert kept is not None and kept.endswith("final")
+    assert not any(s in kept for s in ("ghp_", "abcdef123456", "clave123"))

@@ -140,4 +140,5 @@ dependencias: []
 ## 5. Registro de Cobertura Pendiente
 
 - Todos los criterios de aceptación (`CA-1` a `CA-7`) quedan cubiertos por pruebas automatizadas (`new-seam-test`, `visual-check` con Playwright *Agent Eyes* y `existing-test`), sin criterios `manual-only`.
+- Tapar credenciales es de mejor esfuerzo: reconoce formatos conocidos, no cualquier secreto. También tapa rutas personales y algún valor inocente.
 - **Nota de alcance explícito**: Las salidas de tareas ya ejecutadas antes de esta versión que fueron truncadas en `step_runs.summary` no pueden reconstruirse retroactivamente; la cobertura verifica su detección determinista y el aviso claro en `ThreadTab` (`CA-4`, `CA-6`). Tampoco se añade soporte de tablas GFM (`remark-gfm`) para evitar introducir nuevas dependencias externas en `web/package.json`.

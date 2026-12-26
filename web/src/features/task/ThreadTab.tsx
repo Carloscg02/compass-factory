@@ -131,10 +131,10 @@ function LiveThreadSection() {
   );
 }
 
-/** Text of an agent. Long words wrap so that nothing leaves the phone. */
+/** Text of an agent. It keeps its line breaks and wraps long words. */
 function AgentText({ text }: { text: string }) {
   return (
-    <div className="min-w-0 wrap-anywhere">
+    <div className="min-w-0 wrap-anywhere [&_p]:whitespace-pre-line">
       <Prose text={text} />
     </div>
   );
@@ -151,6 +151,8 @@ function StepOutputDetail({
   isCommand: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  // Markdown can hide a line or change a character. The original is one tap away.
+  const [original, setOriginal] = useState(false);
   const regionId = useId();
   const detail = useStepRunOutput(taskId, stepId, open);
   const output = detail.data?.output ?? "";
@@ -206,12 +208,26 @@ function StepOutputDetail({
               title="Sin salida completa"
               description="La etapa no guardó texto de detalle."
             />
-          ) : isCommand ? (
-            <pre className="rounded-control border border-border-strong bg-surface-subtle p-3 font-mono text-mono whitespace-pre-wrap wrap-anywhere text-text-secondary">
-              {output}
-            </pre>
           ) : (
-            <AgentText text={output} />
+            <>
+              {!isCommand && (
+                <button
+                  type="button"
+                  aria-pressed={original}
+                  onClick={() => setOriginal((value) => !value)}
+                  className="inline-flex min-h-touch items-center text-meta text-text-muted underline transition-colors duration-150 ease-kb hover:text-text-primary active:opacity-70"
+                >
+                  Ver texto original
+                </button>
+              )}
+              {isCommand || original ? (
+                <pre className="rounded-control border border-border-strong bg-surface-subtle p-3 font-mono text-mono whitespace-pre-wrap wrap-anywhere text-text-secondary">
+                  {output}
+                </pre>
+              ) : (
+                <AgentText text={output} />
+              )}
+            </>
           ))}
       </div>
     </div>

@@ -147,8 +147,8 @@ from compass_factory.core.operational_context import (
     format_operational_context_for_stage,
     parse_operational_trace_block,
     resolve_operational_context,
-    sanitize_operational_text,
 )
+from compass_factory.core.project_state import hide_secrets
 from compass_factory.core.quota import is_hard_quota_exhausted
 from compass_factory.core.registry import RunnerRegistry
 from compass_factory.core.retry import (
@@ -562,7 +562,7 @@ def _summarize_text(text: str, limit: int = 400) -> str | None:
 def _output_beyond(summary: str | None, output: str) -> str | None:
     """Whole output to keep, without credentials. None when the summary already shows it."""
     text = output.strip()
-    return sanitize_operational_text(text)[0] if text and text != summary else None
+    return hide_secrets(text) if text and text != summary else None
 
 
 def _format_command_stage_output(report: StageCheckReport) -> str:
@@ -3407,7 +3407,8 @@ class SddPipelineOrchestrator:
                         stage_id=current_stage.id,
                         runner="semantic_decision_gate",
                         status="awaiting_decision",
-                        summary=_summarize_text(pending_decision.summary),
+                        summary=(asked_summary := _summarize_text(pending_decision.summary)),
+                        full_output=_output_beyond(asked_summary, pending_decision.summary),
                     ),
                 )
                 asked = self._ask_open_decisions(
