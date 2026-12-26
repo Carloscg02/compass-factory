@@ -15,8 +15,6 @@
 - [ ] T7 · Auditoría independiente y consolidación.
   - Primera ronda: `REQUEST_CHANGES` con uno crítico, uno alto y dos medios. Corregidos con pruebas que fallaban antes.
   - Segunda ronda: los cuatro confirmados como resueltos. `REQUEST_CHANGES` por uno medio (una auditoría de más cuando otros fusionan dos veces el mismo archivo ajeno). Corregido igual, junto con uno bajo (código que entra por un conflicto en un cambio de solo documentos).
-  - Tercera ronda, sobre `0857e48`: `REQUEST_CHANGES` por uno medio que introdujo la corrección anterior. **Detenida aquí por el límite de tres rondas. No fusionar así.**
-    - Fallo: `_sync_before_push` no anota nada cuando la rama ya está al día (`UP_TO_DATE`), y `_main_base` devuelve una revisión antigua de la rama principal. Si otros cambian dos veces un archivo protegido y el agente fusiona por su cuenta dejando el valor anterior, ese archivo no cuenta como de la tarea y se fusiona con una auditoría solo parcial.
-    - Arreglo ensayado en una copia, sin aplicar: anotar también un paso `git_sync` correcto con `main=<sha>` cuando está al día y ese sha difiere de `_main_base`. Rechaza el caso y pasan las 80 pruebas de la spec. Falta la suite completa y comprobar la lógica que mira los últimos pasos.
+  - Tercera ronda, sobre `0857e48`: `REQUEST_CHANGES` por uno medio que introdujo la corrección anterior. Si el agente fusionaba la rama principal por su cuenta, la sincronización no anotaba nada y `_main_base` devolvía una revisión antigua. Un archivo protegido devuelto a su valor anterior no contaba como de la tarea. Ahora `_sync_before_push` anota también lo que el candidato ya contenía. Con prueba que fallaba antes.
     - Bajo, sin corregir: si el Builder fusiona la rama principal antes de la primera sincronización, un archivo ajeno puede pagar una auditoría de más.
     - Bajo, sin volver a probar: dos aprobaciones casi simultáneas por canales distintos pueden dejar en cola una tarea ya publicada.

@@ -45,6 +45,7 @@ from compass_factory.core.models import (
     StepRunInput,
     TaskStatus,
 )
+from compass_factory.ports.pr_delivery import PrDeliveryError
 from compass_factory.ports.worktree_manager import WorktreeError
 
 HIGH = RiskPolicyConfig(protected_paths=("app.py",))
@@ -636,6 +637,65 @@ def test_what_others_merge_twice_is_never_paid_as_a_change_of_the_task(
         expected_revision=head(lab),
     )
     assert done.status == TaskStatus.COMPLETED and lab.calls.count("code_audit") == 2
+
+
+def test_protected_file_undone_by_a_merge_of_the_agent_is_audited(tmp_path, monkeypatch):
+    """The agent merges the main branch by itself, so synchronizing finds nothing to do."""
+    policy = RiskPolicyConfig(protected_paths=("guard.py",))
+    nothing_open = dict(blockers=[], suggestions=[], verified=[])
+    audits = [
+        "VERDICT: APPROVED", rejected(finding("a")), approved(3),
+        f"AUDIT_V1: {json.dumps(nothing_open)}\nVERDICT: APPROVED",
+    ]
+    lab = Lab(tmp_path, risk_policy=policy, audits=audits)
+    (lab.repo / "guard.py").write_text("GUARD = 0\n")
+    git(lab.repo, "add", ".")
+    git(lab.repo, "commit", "-qm", "guard")
+    identified(lab, monkeypatch, "github.com/a/b")
+    calls = with_delivery(lab)
+    follows_main(lab, tmp_path)
+    deliver = lab.orch._pr_delivery.deliver_pr
+
+    def broken(**_kwargs):
+        raise PrDeliveryError("network down")
+
+    lab.orch._pr_delivery.deliver_pr = broken
+    agent = lab.run
+
+    def run(req):
+        result, worktree = agent(req), req.workspace_dir
+        if lab.calls[-1] == "build" and lab.calls.count("build") == 1:
+            others_merge(tmp_path, "guard.py", "GUARD = 1\n")
+        elif lab.calls[-1] == "build" and lab.calls.count("build") == 3:
+            others_merge(tmp_path, "guard.py", "GUARD = 2\n")
+            git(worktree, "add", "-A")
+            git(worktree, "commit", "-qm", "wip")
+            git(worktree, "fetch", "-q", "origin")
+            git(worktree, "merge", "-q", "--no-edit", "-X", "ours", "origin/main")
+            (worktree / "guard.py").write_text("GUARD = 1\n")
+        return result
+
+    lab.run = run
+    assert lab.start().status == TaskStatus.FAILED
+    lab.orch._pr_delivery.deliver_pr = deliver
+    lab.orch.retry_task(lab.task_id, target_stage="build", config=lab.cfg)
+    assert lab.go().status == TaskStatus.AWAITING_APPROVAL
+    published = len(calls)
+
+    def approve():
+        return lab.orch.approve_task(
+            lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator",
+            expected_revision=head(lab),
+        )
+
+    with pytest.raises(MergeAuthorizationError, match="solo revisó la corrección"):
+        approve()
+    assert len(calls) == published
+    assert lab.go().status == TaskStatus.AWAITING_APPROVAL
+    last = lab.store.list_audit_reports(lab.task_id)[-1]["scope"]
+    assert (last["mode"], last["files"]) == ("full", ["app.py", "guard.py"])
+    assert lab.calls.count("code_audit") == 4
+    assert approve().status == TaskStatus.COMPLETED
 
 
 def test_code_added_by_a_conflict_to_unreviewed_documents_is_not_published(

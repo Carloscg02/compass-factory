@@ -4866,6 +4866,19 @@ class SddPipelineOrchestrator:
         main_revision = f" main={merge_res.target_sha}" if merge_res.target_sha else ""
         if merge_res.target_sha:
             self._synced_bases[task.task_id] = merge_res.target_sha
+        if merge_res.status == MergeSyncStatus.UP_TO_DATE and merge_res.target_sha not in {
+            None, self._main_base(task, task.base_ref or ""),
+        }:
+            # An agent merged it by itself. Without this, an older revision would be compared.
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id="git_sync",
+                    runner="git_sync",
+                    status="success",
+                    summary=f"Already contains {merge_res.target_ref}{main_revision}",
+                ),
+            )
         if merge_res.status in {MergeSyncStatus.SKIPPED_NO_REMOTE, MergeSyncStatus.UP_TO_DATE}:
             return True, None, None
 
