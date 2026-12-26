@@ -13,7 +13,7 @@ test.describe("Choosing who answers, against the real servers", () => {
       await page.addInitScript((value) => localStorage.setItem("kband.theme", value), theme);
       await page.goto(`${stack.url}/chat/nuevo`);
       await page.getByRole("combobox", { name: "Agente" }).selectOption({ label: "Codex · tu cuenta" });
-      await expect(model).toHaveValue("fake/ciego");
+      await expect(model).toHaveValue("");
       await model.selectOption({ label: "Listo" });
       await effort.selectOption({ label: "Alto" });
       // Nothing is counted when nobody has set a limit.
@@ -39,7 +39,7 @@ test.describe("Choosing who answers, against the real servers", () => {
       await page.goto(`${stack.url}/chat/nuevo`);
       await expect(model).toHaveValue("fake/listo");
       await page.getByRole("combobox", { name: "Agente" }).selectOption({ label: "Simulado" });
-      await expect(model).toHaveValue("fake/ciego");
+      await expect(model).toHaveValue("");
     });
   }
 });

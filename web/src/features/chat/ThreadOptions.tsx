@@ -5,7 +5,7 @@ import { Button } from "@/ui/Button";
 import { TextField } from "@/ui/Field";
 import { Sheet } from "@/ui/Sheet";
 import { chatApi, chatErrorMessage, chatKeys, useChatChoices } from "./api";
-import { Choices } from "./Choices";
+import { Choices, stillOffered, withChoice } from "./Choices";
 import { forgetThread } from "./localText";
 import type { ChatThread } from "./types";
 
@@ -29,17 +29,27 @@ export function ThreadOptions({
   const [before] = useState(thread.title);
   const [title, setTitle] = useState(before);
   const [confirming, setConfirming] = useState(false);
-  const choices = useChatChoices(thread.agent);
   const [picked, setPicked] = useState<Record<string, string>>({});
+  const chosen = { ...thread.options, ...picked };
+  const choices = useChatChoices(thread.agent, chosen.model);
+  // Another model may not have the effort that was picked before.
+  const changes = Object.keys(picked).length > 0 ? stillOffered(picked, choices.data) : {};
+  const changed = Object.keys(changes).length > 0;
+  const waiting = Object.keys(picked).length > 0 && choices.isLoading;
   const name = title.trim();
   const running = thread.status === "running";
 
   const rename = useMutation({
     mutationFn: async () => {
-      let changed = thread;
-      if (Object.keys(picked).length > 0) changed = await chatApi.choose(thread.id, picked);
-      if (name !== before) changed = await chatApi.rename(thread.id, name);
-      return changed;
+      let saved = thread;
+      if (name !== before) saved = await chatApi.rename(thread.id, name);
+      if (changed) {
+        saved = await chatApi.choose(thread.id, changes).catch((error: unknown) => {
+          void queryClient.invalidateQueries({ queryKey: chatKeys.choices });
+          throw error;
+        });
+      }
+      return saved;
     },
     onSuccess: (renamed) => {
       onRenamed(renamed);
@@ -104,7 +114,7 @@ export function ThreadOptions({
           <Button variant="danger" className="mr-auto" onClick={() => setConfirming(true)}>
             Borrar hilo
           </Button>
-          <Button form="thread-name" type="submit" variant="primary" busy={rename.isPending} disabled={!name}>
+          <Button form="thread-name" type="submit" variant="primary" busy={rename.isPending} disabled={!name || waiting}>
             Guardar
           </Button>
         </>
@@ -115,7 +125,7 @@ export function ThreadOptions({
         className="flex flex-col gap-4 px-4 py-4 lg:px-6"
         onSubmit={(event) => {
           event.preventDefault();
-          if (name === before && Object.keys(picked).length === 0) onClose();
+          if (name === before && !changed) onClose();
           else if (name) rename.mutate();
         }}
       >
@@ -124,15 +134,20 @@ export function ThreadOptions({
           value={title}
           maxLength={MAX_TITLE}
           onChange={(event) => setTitle(event.target.value)}
-          error={rename.error && chatErrorMessage(rename.error)}
         />
         <Choices
           query={choices}
-          chosen={{ ...thread.options, ...picked }}
-          onChoose={(id, value) => setPicked({ ...picked, [id]: value })}
+          chosen={{ ...thread.options, ...(waiting ? picked : changes) }}
+          saved={thread.options}
+          onChoose={(id, value) => setPicked(withChoice(picked, id, value))}
           disabled={rename.isPending}
         />
-        {running && Object.keys(picked).length > 0 && (
+        {rename.error && (
+          <p role="alert" className="text-dense text-signal-fail lg:text-meta">
+            {chatErrorMessage(rename.error)}
+          </p>
+        )}
+        {running && changed && (
           <p className="text-dense text-text-secondary lg:text-meta">Se usará a partir de tu próximo mensaje.</p>
         )}
       </form>

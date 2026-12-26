@@ -224,6 +224,14 @@ def note(what):
         file.write(json.dumps(what) + "\n")
 
 
+EFFORT = {
+    "id": "effort",
+    "category": "thought_level",
+    "currentValue": "low",
+    "options": [{"value": "low", "name": "Bajo"}, {"value": "high", "name": "Alto"}],
+}
+
+
 def options(model):
     (STATE / "model.txt").write_text(model)
     return {
@@ -237,15 +245,15 @@ def options(model):
                 "options": [
                     {"group": "g", "options": [{"value": "fake/ciego", "name": "Ciego"}]},
                     {"value": "fake/listo", "name": "Listo"},
+                    {"value": "fake/simple", "name": "Simple"},
                     {"value": "no-existe", "name": "Retirado"},
                 ],
             },
-            {
-                "id": "effort",
-                "category": "thought_level",
-                "currentValue": "low",
-                "options": [{"value": "low", "name": "Bajo"}, {"value": "high", "name": "Alto"}],
-            },
+            # Nothing of this makes sense, and nothing may break.
+            "basura",
+            {"category": ["model"]},
+            {"id": 3, "category": "model", "options": "x"},
+            *([] if model == "fake/simple" else [EFFORT]),
         ]
     }
 

@@ -10,7 +10,7 @@ import { RowButton, RowList } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
 import { chatApi, chatErrorMessage, chatKeys, useChatAccounts, useChatBudget, useChatChoices, useChatMeta } from "./api";
-import { Choices, stillOffered } from "./Choices";
+import { Choices, stillOffered, withChoice } from "./Choices";
 import { Accounts } from "./Accounts";
 import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
@@ -184,8 +184,8 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   // The one that was chosen may have been disconnected meanwhile.
   const chosen = meta.agents.find(({ name }) => name === wanted) ?? meta.agents[0];
   const agent = chosen.name;
-  const choices = useChatChoices(agent);
   const [picked, setPicked] = useState<Record<string, string>>(() => before.options ?? {});
+  const choices = useChatChoices(agent, picked.model);
   const options = stillOffered(picked, choices.data);
   // What was chosen the last time cannot be sent until it is known to go on being offered.
   const waiting = choices.isLoading && Object.keys(picked).length > 0;
@@ -272,8 +272,8 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
             )}
             <Choices
               query={choices}
-              chosen={options}
-              onChoose={(id, value) => setPicked({ ...options, [id]: value })}
+              chosen={waiting ? picked : options}
+              onChoose={(id, value) => setPicked(withChoice(picked, id, value))}
               disabled={busy}
             />
             {error && (

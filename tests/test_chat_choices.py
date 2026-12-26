@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import uuid
@@ -13,8 +14,10 @@ from support.chat import (
     ask,
     async_test,
     begin,
+    bodies,
     build_engine,
     chat_world,
+    fake_agents,
     idle,
     running_engine,
     until,
@@ -23,6 +26,7 @@ from support.chat import (
 from support.installed import account, asked
 
 from compass_factory.core.chat import NotOffered
+from compass_factory.ports.chat import AgentError, AgentExited
 
 HIGH = {"model": "fake/listo", "effort": "high"}
 
@@ -58,16 +62,16 @@ def test_a_thread_starts_with_what_was_chosen_and_changes_later(world):
     assert made["options"] == HIGH
     place = f"/api/chat/threads/{made['id']}"
     wait_idle(http, "/api/chat", made["id"])
-    assert world.told() == [["model", "fake/listo"], ["effort", "high"]]
+    assert world.told()[-2:] == [["model", "fake/listo"], ["effort", "high"]]
 
     # Only what is named changes, and it is told to the agent with the next message.
     changed = http.patch(place, json={"options": {"effort": "low"}})
     assert changed.json()["options"] == HIGH | {"effort": "low"}
-    assert len(world.told()) == 2
+    before = len(world.told())
     for text in ("sigue", "y sigue"):
         http.post(f"{place}/messages", json={"client_id": uuid.uuid4().hex, "text": text})
         page = wait_idle(http, "/api/chat", made["id"])
-    assert world.told()[2:] == [["model", "fake/listo"], ["effort", "low"]]
+    assert world.told()[before:] == [["model", "fake/listo"], ["effort", "low"]]
     # It is the same conversation, and its name is changed in the same place.
     assert not [i for i in page["items"] if i["data"].get("reason") == "context_restored"]
     assert http.patch(place, json={"title": "Otro"}).json()["options"]["effort"] == "low"
@@ -113,14 +117,79 @@ async def test_the_mode_is_always_ours_and_a_model_that_goes_is_told(tmp_path):
         ]
 
         with pytest.raises(NotOffered):
-            await engine.check("fake", {"mode": "auto"})
+            await engine.check("fake", {}, {"mode": "auto"})
         engine.choose(tid, {"model": "no-existe"})
-        end = (await ask(engine, tid, "otra"))[-1]
+        end = (await ask(engine, tid, "no te pierdas"))[-1]
         assert end["status"] == "failed" and "«no-existe»" in end["data"]["detail"]
         engine.choose(tid, {"model": "fake/listo", "effort": "no-existe"})
         assert "«no-existe»" in (await ask(engine, tid, "otra"))[-1]["data"]["detail"]
-        engine.choose(tid, {"effort": "low"})
-        assert (await ask(engine, tid, "vuelve"))[-1]["status"] == "done"
+        engine.choose(tid, {"model": "fake/listo", "effort": "low"})
+        # The message that was not asked is not lost.
+        items = await ask(engine, tid, "recuerda")
+        assert items[-1]["status"] == "done" and "no te pierdas" in bodies(items)[-1]
+
+
+def test_each_model_has_its_own_efforts(world):
+    http, place = world.http, "/api/chat/agents/fake/choices"
+    kinds = lambda model: [o["kind"] for o in http.get(place, params=model).json()]  # noqa: E731
+    assert kinds({"model": "fake/listo"}) == ["model", "effort"]
+    assert kinds({"model": "fake/simple"}) == ["model"]
+    simple = {"model": "fake/simple"}
+    assert http.post("/api/chat/threads", json=new(options=HIGH | simple)).status_code == 422
+    made = http.post("/api/chat/threads", json=new(options=HIGH)).json()
+    wait_idle(http, "/api/chat", made["id"])
+    # The effort of before goes away with a model that has none, and nothing fails.
+    changed = http.patch(f"/api/chat/threads/{made['id']}", json={"options": simple})
+    assert changed.json()["options"] == simple
+    body = {"client_id": uuid.uuid4().hex, "text": "sigue"}
+    http.post(f"/api/chat/threads/{made['id']}/messages", json=body)
+    page = wait_idle(http, "/api/chat", made["id"])
+    assert page["items"][-1]["status"] == "done"
+    refused = http.patch(f"/api/chat/threads/{made['id']}", json={"options": {"effort": "high"}})
+    assert refused.status_code == 422
+
+
+@async_test
+async def test_the_efforts_are_those_of_the_model_of_the_operator(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        fake = replace(engine.agents["fake"], options={"model": "fake/simple"})
+        engine.agents["fake"] = fake
+        assert [(o["id"], o["value"]) for o in await engine.choices("fake")] == [
+            ("model", "fake/simple")
+        ]
+
+
+@async_test
+async def test_taking_the_account_away_ends_who_was_asking(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        engine.agents |= fake_agents(tmp_path, start_delay=5)
+        for wait in (0, 0.3):
+            asking = asyncio.create_task(engine.choices("fake"))
+            await asyncio.sleep(wait)
+            await until(lambda: engine._looking)
+            process = engine._looking["fake"]
+            async with asyncio.timeout(3):
+                await engine.release_agent("fake")
+                with pytest.raises((AgentExited, AgentError)):
+                    await asking
+            assert not process.alive and not engine._choices and not engine._looking
+        engine.closed.add("fake")
+        with pytest.raises(AgentExited):
+            await engine.choices("fake")
+
+
+@async_test
+async def test_one_that_hangs_does_not_hold_the_others(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        slow = fake_agents(tmp_path, start_delay=5)["fake"]
+        engine.agents["slow"] = replace(slow, name="slow")
+        asking = asyncio.create_task(engine.choices("slow"))
+        await until(lambda: engine._looking)
+        async with asyncio.timeout(3):
+            assert await engine.choices("fake")
+        await engine.release_agent("slow")
+        with pytest.raises((AgentExited, AgentError)):
+            await asking
 
 
 @async_test
@@ -170,7 +239,8 @@ async def test_claude_says_what_it_has_and_gets_what_was_chosen(tmp_path):
     mine = account(tmp_path, "claude")
     async with running_engine(tmp_path) as engine:
         claude = mine.agent.agent(mine.folder, mine.home)
-        engine.agents["claude"] = replace(claude, billed=lambda: False)
+        free = replace(claude, billed=lambda: False, ready=lambda: True)
+        engine.agents["claude"] = free
         offered = {option["id"]: option for option in await engine.choices("claude")}
         assert {"opus", "sonnet", "haiku"} < {o["value"] for o in offered["model"]["options"]}
         assert offered["effort"]["value"] == "default" and not asked(mine.home)

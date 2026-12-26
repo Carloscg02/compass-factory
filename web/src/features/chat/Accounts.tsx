@@ -82,7 +82,8 @@ function Account({ account, onBack }: { account: ChatAccount; onBack: () => void
   // It can be chosen, or not any more: the list of agents has changed.
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: chatKeys.meta });
-  }, [queryClient, connected]);
+    void queryClient.invalidateQueries({ queryKey: chatKeys.choices });
+  }, [queryClient, connected, state]);
 
   async function run(work: () => Promise<ChatAccount[]>) {
     setBusy(true);
@@ -114,8 +115,7 @@ function Account({ account, onBack }: { account: ChatAccount; onBack: () => void
       <>
         {failed}
         <p role="status">
-          {label} está conectado. Elígelo en «Agente» al empezar un hilo. Cada mensaje gasta cuota de tu cuenta y una
-          llamada de las que kband reserva al chat.
+          {label} está conectado. Elígelo en «Agente» al empezar un hilo. Cada mensaje gasta cuota de tu cuenta.
         </p>
         {leaving ? (
           <>

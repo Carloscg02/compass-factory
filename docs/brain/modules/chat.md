@@ -104,7 +104,8 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **Para saberlos se abre una sesión vacía** en una carpeta vacía y se borra. La respuesta dura una hora o hasta que cambie la cuenta. Codex solo contesta con cuenta.
 - **El modo no se puede elegir**: es lo que impide escribir. Se fija el último, después de lo que elija la persona.
 - La elección vive en el hilo (`threads.options`) y se aplica antes de cada mensaje si ha cambiado. Sin elección, lo que use el proveedor o lo fijado con `--model`.
-- Los niveles pueden depender del modelo: por eso el modelo va primero. Si uno deja de valer, el turno falla y dice cuál.
+- **Los niveles dependen del modelo**: se piden con ese modelo puesto y, al cambiarlo, se olvida el que no tenga. El modelo se fija antes que el nivel. Si algo deja de valer, el turno falla, dice cuál y el siguiente mensaje lleva la conversación entera.
+- Quitar o cambiar una cuenta termina también la consulta en marcha: podría volver a escribir la de antes.
 
 ## Pendiente
 - Una respuesta de Codex, Claude y Antigravity en el servidor con la cuenta de la persona, y su memoria.

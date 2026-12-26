@@ -68,7 +68,7 @@ export const chatKeys = {
   meta: ["chat", "meta"] as const,
   budget: ["chat", "budget"] as const,
   accounts: ["chat", "accounts"] as const,
-  choices: (agent: string) => ["chat", "choices", agent] as const,
+  choices: ["chat", "choices"] as const,
   threads: ["chat", "threads"] as const,
   notices: (key: string) => ["chat", "notices", key] as const,
   search: (text: string) => ["chat", "threads", "search", text] as const,
@@ -106,14 +106,32 @@ export function useChatAccounts(watching: boolean) {
   });
 }
 
-/** The models of an agent. An older service does not say, and then there is nothing to choose. */
-export function useChatChoices(agent: string) {
-  return useQuery({
-    queryKey: chatKeys.choices(agent),
-    queryFn: () => request<ChatChoice[]>(`/chat/agents/${encodeURIComponent(agent)}/choices`),
+/**
+ * The models of an agent, and the efforts of the one that is chosen: each model has its own.
+ * An older service does not say, and then there is nothing to choose.
+ */
+export function useChatChoices(agent: string, model = "") {
+  const ask = (of: string) => ({
+    queryKey: [...chatKeys.choices, agent, of],
+    queryFn: () =>
+      request<ChatChoice[]>(
+        `/chat/agents/${encodeURIComponent(agent)}/choices${of && `?model=${encodeURIComponent(of)}`}`,
+      ),
     retry: false,
     staleTime: 10 * 60_000,
   });
+  const first = useQuery(ask(""));
+  const known = first.data?.some(({ kind, options }) => kind === "model" && options.some(({ value }) => value === model));
+  const chosen = useQuery({ ...ask(model), enabled: model !== "" && known === true });
+  const asked = known && model !== "" ? chosen : first;
+  const models = first.data?.filter(({ kind }) => kind === "model") ?? [];
+  return {
+    // Only what is known for sure: with a failure nothing can be chosen, nor sent.
+    data: first.isError || asked.isError || !asked.data ? undefined : [...models, ...asked.data.filter(({ kind }) => kind !== "model")],
+    models: first.isError ? [] : models,
+    isLoading: first.isLoading || asked.isLoading,
+    error: first.error ?? asked.error,
+  };
 }
 
 /** Only for an agent that costs money. */

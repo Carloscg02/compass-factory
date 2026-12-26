@@ -69,10 +69,13 @@ describe("choosing the model", () => {
 
   it("sends only what was chosen, and forgets it with another agent", async () => {
     open("/chat/nuevo", all);
-    expect(await select("Modelo")).toHaveValue("uno");
+    expect(await select("Modelo")).toHaveDisplayValue("Predeterminado (UNO)");
     await userEvent.selectOptions(await select("Modelo"), "dos");
     await userEvent.selectOptions(await select("Agente"), "Codex");
-    expect(await select("Modelo")).toHaveValue("uno");
+    expect(await select("Modelo")).toHaveValue("");
+    // And it can be left to the agent again.
+    await userEvent.selectOptions(await select("Modelo"), "dos");
+    await userEvent.selectOptions(await select("Modelo"), "");
     await userEvent.selectOptions(await select("Razonamiento"), "alto");
     await message();
     await userEvent.click(sendButton());
@@ -91,10 +94,36 @@ describe("choosing the model", () => {
     await message();
     expect(sendButton()).toBeDisabled();
     tell();
-    expect(await select("Modelo")).toHaveValue("uno");
+    expect(await select("Modelo")).toHaveValue("");
     await userEvent.click(sendButton());
     await waitFor(() => expect(sent).toHaveLength(1));
     expect((sent[0] as { options: object }).options).toEqual({ effort: "alto" });
+  });
+
+  it("shows the efforts of the model that is chosen, and forgets one it does not have", async () => {
+    open("/chat/nuevo", all);
+    await userEvent.selectOptions(await select("Razonamiento"), "alto");
+    server.use(
+      http.get("/api/chat/agents/:name/choices", ({ request }) =>
+        HttpResponse.json(new URL(request.url).searchParams.get("model") === "dos" ? OFFERED.slice(0, 1) : OFFERED)),
+    );
+    await userEvent.selectOptions(await select("Modelo"), "dos");
+    await message();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.queryByRole("combobox", { name: "Razonamiento" })).toBeNull();
+    await userEvent.click(sendButton());
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect((sent[0] as { options: object }).options).toEqual({ model: "dos" });
+  });
+
+  it("says apart that the model was refused, with the name as it was", async () => {
+    open(`/chat/${ID}`, all);
+    server.use(http.patch(`/api/chat/threads/${ID}`, () => HttpResponse.json({ detail: "Ya no se ofrece." }, { status: 422 })));
+    await userEvent.click(await screen.findByRole("button", { name: "Opciones del hilo" }));
+    await userEvent.selectOptions(await select("Modelo"), "dos");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    expect(await screen.findByText("Ya no se ofrece.")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Nombre" })).toBeValid();
   });
 
   it("works with a service that does not offer any, and says when it fails", async () => {
@@ -102,10 +131,10 @@ describe("choosing the model", () => {
     await message();
     await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(screen.queryByRole("combobox", { name: "Modelo" })).toBeNull();
-    expect(screen.queryByText(/No se han podido cargar/)).toBeNull();
+    expect(screen.queryByText(/no se puede elegir/)).toBeNull();
     server.use(http.get("/api/chat/agents/:name/choices", () => HttpResponse.json({ detail: "x" }, { status: 409 })));
     await userEvent.selectOptions(await select("Agente"), "Codex");
-    expect(await screen.findByText(/No se han podido cargar los modelos/)).toBeInTheDocument();
+    expect(await screen.findByText(/Ahora no se puede elegir modelo/)).toBeInTheDocument();
     expect(sendButton()).toBeEnabled();
   });
 

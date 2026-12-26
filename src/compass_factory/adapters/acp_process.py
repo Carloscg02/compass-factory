@@ -39,6 +39,7 @@ class AcpProcess:
         self._proc: asyncio.subprocess.Process | None = None
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._next_id = 0
+        self._closed = False
         self._tasks: set[asyncio.Task[Any]] = set()
         self.capabilities: Row = {}
 
@@ -65,6 +66,9 @@ class AcpProcess:
                 )
         except OSError as exc:
             raise AgentExited("agent could not be started") from exc
+        if self._closed:
+            await self.close()
+            raise AgentExited("agent was closed while it started")
         self._spawn(self._read_loop(self._proc))
         result = await self.request(
             "initialize",
@@ -175,8 +179,9 @@ class AcpProcess:
                 os.killpg(self._proc.pid, sig)
 
     async def close(self) -> None:
+        self._closed = True
         if self._proc is None:
-            return
+            return  # ``start`` will see it, if it was starting.
         if self.alive:
             self._signal(signal.SIGTERM)
             try:

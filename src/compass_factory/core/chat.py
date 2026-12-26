@@ -71,16 +71,26 @@ _CHOICES = {"model": "model", "thought_level": "effort"}
 
 def _choices(result: Row | None) -> list[Row]:
     """The model and the effort to choose from, as the agent announces them."""
+
+    def rows(of: Any) -> list[Row]:
+        return [row for row in of if isinstance(row, dict)] if isinstance(of, list) else []
+
     found = []
-    for option in (result or {}).get("configOptions") or []:
-        kind = _CHOICES.get(option.get("category") or "")
+    for option in rows((result or {}).get("configOptions")):
+        category, current = option.get("category"), option.get("currentValue")
+        kind = _CHOICES.get(category) if isinstance(category, str) else None
         values = []
-        for value in option.get("options") or []:
-            values += value.get("options") or [value]  # They may come in groups.
-        named = [{"value": v["value"], "name": v.get("name") or v["value"]} for v in values]
-        if kind and named and option.get("id") != "mode":
-            current = option.get("currentValue")
-            found.append({"id": option["id"], "kind": kind, "value": current, "options": named})
+        for value in rows(option.get("options")):
+            values += rows(value.get("options")) or [value]  # They may come in groups.
+        named = [
+            {"value": v["value"], "name": str(v.get("name") or v["value"])}
+            for v in values
+            if isinstance(v.get("value"), str)
+        ]
+        name = option.get("id")
+        if kind and named and isinstance(name, str) and name != "mode":
+            current = current if isinstance(current, str) else None
+            found.append({"id": name, "kind": kind, "value": current, "options": named})
     return found
 
 
@@ -120,8 +130,8 @@ class Busy(Exception):
     """The thread already has a turn in progress."""
 
 
-class _NoSight(Exception):
-    """The message brings images and no model can see them. The agent was not asked."""
+class _NotAsked(Exception):
+    """The agent was not asked: it cannot see the images, or be set as it has to."""
 
 
 class NotOffered(Exception):
@@ -269,8 +279,10 @@ class ChatEngine:
         self._sessions: dict[str, Session] = {}
         # Agents that cannot be asked for a moment: their account is being taken away.
         self.closed: set[str] = set()
-        self._choices: dict[str, tuple[float, list[Row]]] = {}
-        self._asking = asyncio.Lock()
+        # By agent and model, until when it is worth and what it said.
+        self._choices: dict[str, dict[str, tuple[float, list[Row]]]] = {}
+        self._asking: dict[str, asyncio.Lock] = {}
+        self._looking: dict[str, AgentProcessPort] = {}
         self._turns: dict[str, Turn] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._closing: set[asyncio.Future[Any]] = set()
@@ -348,32 +360,55 @@ class ChatEngine:
         agent = self.agents.get(name)
         return agent is not None and name not in self.closed and agent.ready()
 
-    async def choices(self, name: str) -> list[Row]:
-        """What can be chosen of an agent. AgentError or AgentExited if it does not say."""
-        async with self._asking:
-            known = self._choices.get(name)
+    async def choices(self, name: str, model: str = "") -> list[Row]:
+        """What can be chosen of an agent with that model, or with the one it starts with.
+
+        AgentError or AgentExited if it does not say.
+        """
+        async with self._asking.setdefault(name, asyncio.Lock()):
+            known = self._choices.get(name, {}).get(model)
             if known and time.monotonic() < known[0]:
                 return known[1]
+            if not self.offers(name):
+                raise AgentExited("its account is being taken away")
             agent = self.agents[name]
             with tempfile.TemporaryDirectory() as nothing:
                 launch = agent.launch(Path(nothing))
                 process = self._connect(launch, lambda *_: None, _refuse)
-                session_id = ""
+                self._looking[name], session_id = process, ""
                 try:
                     await process.start()
+                    if self._looking.get(name) is not process:
+                        raise AgentExited("its account has just changed")
                     place: Row = {"cwd": launch.cwd, "mcpServers": []}
                     place |= {"_meta": agent.meta} if agent.meta else {}
                     result = await process.request("session/new", place, timeout=REQUEST_TIMEOUT)
+                    if not isinstance(result, dict) or not isinstance(result.get("sessionId"), str):
+                        raise AgentError("it does not open a session")
                     session_id = result["sessionId"]
+                    wanted = {**agent.options, **({"model": model} if model else {})}
+                    if "model" in wanted:
+                        # Which efforts there are depends on it.
+                        place = {"configId": "model", "value": wanted["model"]}
+                        place["sessionId"] = session_id
+                        changed = await process.request(
+                            "session/set_config_option", place, timeout=REQUEST_TIMEOUT
+                        )
+                        if isinstance(changed, dict) and _choices(changed):
+                            result = changed
                 finally:
                     await process.close()
                     if session_id and agent.forget:
                         self._spawn(self._forget_quietly(agent, session_id))
+                    ours = self._looking.get(name) is process
+                    if ours:
+                        del self._looking[name]
+            if not ours:
+                raise AgentExited("its account has just changed")
             found = _choices(result)
             for option in found:
-                # The operator may have set another one.
-                option["value"] = agent.options.get(option["id"], option["value"])
-            self._choices[name] = time.monotonic() + _CHOICES_LAST, found
+                option["value"] = wanted.get(option["id"], option["value"])
+            self._choices.setdefault(name, {})[model] = time.monotonic() + _CHOICES_LAST, found
             return found
 
     async def _forget_quietly(self, agent: ChatAgent, session_id: str) -> None:
@@ -383,25 +418,42 @@ class ChatEngine:
         except Exception:  # There is nothing of the person in it.
             log.warning("%s kept an empty session", agent.name)
 
-    async def check(self, name: str, options: dict[str, str]) -> None:
-        """NotOffered unless the agent announces all of it."""
-        if not options:
-            return
-        offered = {o["id"]: {v["value"] for v in o["options"]} for o in await self.choices(name)}
-        if any(value not in offered.get(option, ()) for option, value in options.items()):
+    async def check(
+        self, name: str, options: dict[str, str], new: dict[str, str]
+    ) -> dict[str, str]:
+        """``options`` with the ``new`` ones. NotOffered unless the agent announces those.
+
+        One of before that does not go with the new model is left out.
+        """
+        if not new:
+            return options
+        offered = await self._offered(name)
+        model = new.get("model", options.get("model", ""))
+        if model:
+            if "model" in new and model not in offered.get("model", ()):
+                raise NotOffered
+            if model in offered.get("model", ()):
+                offered = await self._offered(name, model)
+        if any(value not in offered.get(option, ()) for option, value in new.items()):
             raise NotOffered
+        return {o: v for o, v in options.items() if v in offered.get(o, ())} | new
+
+    async def _offered(self, name: str, model: str = "") -> dict[str, set[str]]:
+        found = await self.choices(name, model)
+        return {option["id"]: {v["value"] for v in option["options"]} for option in found}
 
     def choose(self, thread_id: str, options: dict[str, str]) -> Row:
-        """From the next message on. What is not named stays as it was."""
-        before = self.store.thread(thread_id)
-        assert before is not None
-        thread = self.store.choose(thread_id, before["options"] | options)
+        """What its agent uses from the next message on. KeyError if the thread is gone."""
+        thread = self.store.choose(thread_id, options)
         self._publish_thread(thread)
         return thread
 
     async def release_agent(self, name: str, *, even_busy: bool = False) -> None:
         """End every process of an agent. Busy if one is answering, unless that does not matter."""
         self._choices.pop(name, None)  # Another account may have other models.
+        looking = self._looking.pop(name, None)
+        if looking:
+            await looking.close()  # Otherwise it could write the account of before again.
         threads = {tid: self.store.thread(tid) for tid in {*self._sessions, *self._turns}}
         mine = [tid for tid, thread in threads.items() if thread and thread["agent"] == name]
         if not even_busy and any(tid in self._turns for tid in mine):
@@ -671,7 +723,7 @@ class ChatEngine:
             reason = await self._prompt(thread_id, session, turn, "\n\n---\n".join(parts))
         except AgentExited:
             reason = "agent_exited"
-        except _NoSight as exc:
+        except _NotAsked as exc:
             reason, detail = "agent_error", str(exc)
             # As when it is stopped before being asked: a new session will get the whole history.
             self._update_thread(thread_id, session_id=None)
@@ -732,7 +784,7 @@ class ChatEngine:
                 turn.images = self.store.last_images(thread_id, MAX_IMAGES)
             if not session.sees:
                 if asked:
-                    raise _NoSight("Ahora mismo no hay ningún modelo disponible que vea imágenes.")
+                    raise _NotAsked("Ahora mismo no hay ningún modelo disponible que vea imágenes.")
                 # Talking goes on without them, but nobody pretends to have seen them.
                 turn.images, turn.blind = [], True
                 self._say_who_sees(thread_id, None)
@@ -807,10 +859,10 @@ class ChatEngine:
                 # Without its mode it could do more than read.
                 if name == "mode":
                     said = "El agente no acepta el modo de solo lectura. No se le ha preguntado."
-                    raise AgentError(said) from exc
+                    raise _NotAsked(said) from exc
                 if name in chosen or name == "model":
                     said = f"El agente ya no ofrece «{value}». Elige otro en las opciones del hilo."
-                    raise AgentError(said) from exc
+                    raise _NotAsked(said) from exc
             else:
                 if name == "model" and value != session.model:
                     session.model, session.sees = value, False

@@ -269,18 +269,20 @@ def create_chat_app(
         }
 
     @app.get("/api/agents/{name}/choices")
-    async def choices(name: str, engine: _Engine) -> list[Row]:
+    async def choices(
+        name: str, engine: _Engine, model: Annotated[str, Query(max_length=200)] = ""
+    ) -> list[Row]:
         if not engine.offers(name):
             raise HTTPException(404, "Este agente no está disponible.")
         try:
-            return await engine.choices(name)
+            return await engine.choices(name, model)
         except (AgentError, AgentExited, OSError, RuntimeError) as exc:
             log.warning("%s did not say what can be chosen: %s", name, type(exc).__name__)
             raise HTTPException(409, "El agente no dice qué modelos tiene.") from exc
 
-    async def check(engine: ChatEngine, agent: str, options: dict[str, str]) -> None:
+    async def check(engine: ChatEngine, agent: str, options: Row, new: Row) -> Row:
         try:
-            await engine.check(agent, options)
+            return await engine.check(agent, options, new)
         except NotOffered as exc:
             raise HTTPException(422, "El agente ya no ofrece ese modelo. Elige otro.") from exc
         except (AgentError, AgentExited, OSError, RuntimeError) as exc:
@@ -403,7 +405,9 @@ def create_chat_app(
         if body.repo not in engine.repos:
             raise HTTPException(422, "Este repositorio no está disponible.")
         if engine.store.by_client_id(body.client_id) is None:
-            await check(engine, body.agent, body.options)
+            await check(engine, body.agent, {}, body.options)
+            if not engine.offers(body.agent):  # Its account may be gone by now.
+                raise HTTPException(422, "Este agente no está disponible.")
         given = (_clean(body), about, _state(body), body.images, body.charge, body.options)
         try:
             made = _public(engine.open_thread(body.agent, body.repo, body.client_id, *given))
@@ -430,8 +434,11 @@ def create_chat_app(
     @app.patch("/api/threads/{thread_id}")
     async def change(body: _Name | _Chosen, thread: _Thread, engine: _Engine) -> Row:
         if isinstance(body, _Chosen):
-            await check(engine, thread["agent"], body.options)
-            return _public(engine.choose(thread["id"], body.options))
+            options = await check(engine, thread["agent"], thread["options"], body.options)
+            try:
+                return _public(engine.choose(thread["id"], options))
+            except KeyError as exc:
+                raise HTTPException(404, "Este hilo ya no existe.") from exc
         title = "".join(c for c in " ".join(body.title.split()) if c >= " ")
         if not any(c.isprintable() and c != " " for c in title):
             raise HTTPException(422, "Escribe un nombre.")
