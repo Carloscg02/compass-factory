@@ -36,7 +36,12 @@ jobs:
           command -v bwrap >/dev/null || sudo apt-get install -y -q bubblewrap
           for tool in curl ss openssl git; do command -v $tool; done
           bwrap --unshare-all --ro-bind / / /usr/bin/true
-          python -m pytest -q -rs -n auto --dist loadfile
+          # What fails is also said in the notices of the run, which can be read without an account.
+          set -o pipefail
+          python -m pytest -q -rsfE -n auto --dist loadfile | tee "$RUNNER_TEMP/pytest.log" || {
+            grep -E '^(FAILED|ERROR|E  ) ' "$RUNNER_TEMP/pytest.log" | head -9 | sed 's/^/::error::/'
+            exit 1
+          }
 
       - uses: actions/setup-node@v4
         with:
