@@ -25,6 +25,7 @@ from compass_factory.core.contract import (
     draft_contract,
     load_contract,
     repeats,
+    same_terms,
     source_revision,
     without_block,
 )
@@ -1259,7 +1260,7 @@ class DiscoveryService:
         if agreement is None or repeats(task.contract_json, agreement):
             return
         frozen = load_contract(task.contract_json)
-        if agreement.confirm or frozen is None or frozen.digest != agreement.digest:
+        if agreement.confirm or frozen is None or not same_terms(frozen, agreement):
             raise ContractConflictError(
                 f"Esta conversación ya lanzó la tarea {task.task_id} con otro contrato."
             )

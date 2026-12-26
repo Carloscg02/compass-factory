@@ -42,6 +42,8 @@ VERSION = 2
 RUNNER = "order_contract"
 ASSISTED = "contract:assisted"
 STALE = "contract:stale-evidence"
+# Rules that name a file of the candidate.
+PATH_RULES = ("contract:forbidden:", "contract:outside-scope:")
 ASKED = "open_decisions"
 ANSWER = "answer"
 # Channels that show the whole contract and send back exactly what was shown.
@@ -166,8 +168,13 @@ class TaskContract:
     title: str
     terms: Terms
     max_calls: int
-    delivery: str
     order: str
+    # Settings of the factory when it was shown. They are a ceiling, never a permission.
+    publish: bool = False
+    base_branch: str = ""
+    automatic_merge: bool = False
+    # A person had these settings in front when launching, confirmed or not.
+    shown: bool = False
     notes: tuple[str, ...] = ()
     # First order that this one is a part of. Only the factory writes it.
     origin: str = ""
@@ -178,9 +185,15 @@ class TaskContract:
     def digest(self) -> str:
         body = [
             self.version, self.key, self.title, dump_terms(self.terms), self.max_calls,
-            self.delivery,
+            self.publish, self.base_branch, self.automatic_merge,
         ]
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+    @property
+    def delivery(self) -> str:
+        if not self.publish:
+            return "Rama local, sin PR"
+        return f"PR contra {self.base_branch or 'la rama principal'}"
 
     @property
     def confirmed(self) -> bool:
@@ -374,8 +387,11 @@ def order_text(item: BacklogItemRecord) -> str:
 def source_revision(
     brief: str | None, item: BacklogItemRecord | None, session: DiscoverySessionRecord | None
 ) -> str:
-    """Fingerprint of the texts that a draft comes from."""
-    body: list = [content_rev(item) if item else None]
+    """Fingerprint of what a draft comes from.
+
+    The earlier task of the item counts, so a confirmation cannot launch it again once cancelled.
+    """
+    body: list = [[content_rev(item), item.task_id] if item else None]
     if session is not None:
         body += [session.session_id, session.latest_brief, len(session.turns)]
     elif item is None:
@@ -420,8 +436,6 @@ def draft_contract(
     notes.extend(f"El texto parece tener algo por decidir: «{line[:200]}»" for line in hints[:3])
     found = _KEY.search(text)
     key = (item.source_key or item.item_id) if item is not None else found[1] if found else ""
-    target = config.delivery
-    delivery = f"PR contra {target.base_branch or 'la rama principal'}"
     return TaskContract(
         source=(
             "issue" if from_issue
@@ -433,8 +447,10 @@ def draft_contract(
         title=title.strip(),
         terms=terms,
         max_calls=config.budget.max_order_calls,
-        delivery=delivery if target.enabled else "Rama local, sin PR",
         order=text.strip(),
+        publish=config.delivery.enabled,
+        base_branch=config.delivery.base_branch or "",
+        automatic_merge=config.risk_policy.auto_merge_low_risk,
         notes=tuple(dict.fromkeys(filter(None, notes))),
         origin=(item.origin_key or "") if item is not None else "",
     )
@@ -575,7 +591,7 @@ def seal(
     invariants: Collection[str] = (),
 ) -> TaskContract:
     """Freeze what a person saw. Any difference with the current draft launches nothing."""
-    contract = replace(draft, terms=parse_terms(agreement.terms))
+    contract = replace(draft, terms=parse_terms(agreement.terms), shown=True)
     if agreement.source_rev != source_rev or agreement.digest != contract.digest:
         raise ContractConflictError(
             "El encargo ha cambiado desde que lo abriste. Revísalo de nuevo antes de lanzar."
@@ -596,6 +612,12 @@ def seal(
     )
 
 
+def same_terms(contract: TaskContract, agreement: Agreement) -> bool:
+    """The digest has to belong to the terms that come with it, not only to the frozen ones."""
+    sent = replace(contract, terms=parse_terms(agreement.terms))
+    return contract.digest == agreement.digest == sent.digest
+
+
 def repeats(raw: str | None, agreement: Agreement) -> bool:
     """The task that is already queued comes from this same confirmation."""
     contract = load_contract(raw)
@@ -603,8 +625,33 @@ def repeats(raw: str | None, agreement: Agreement) -> bool:
         agreement.confirm
         and contract is not None
         and contract.confirmed
-        and contract.confirmation.digest == agreement.digest
         and contract.confirmation.source_rev == agreement.source_rev
+        and same_terms(contract, agreement)
+    )
+
+
+def within_agreement(config: FactoryConfig, contract: TaskContract | None) -> FactoryConfig:
+    """Later settings can narrow what a person saw when launching, never widen it.
+
+    More calls need an explicit grant, which the ledger adds on top of this limit.
+    """
+    if contract is None or not contract.shown:
+        return config
+    limits = (contract.max_calls, config.budget.max_order_calls)
+    return replace(
+        config,
+        budget=replace(config.budget, max_order_calls=min(filter(None, limits), default=0)),
+        delivery=replace(
+            config.delivery,
+            enabled=config.delivery.enabled and contract.publish,
+            base_branch=contract.base_branch or None,
+        ),
+        risk_policy=replace(
+            config.risk_policy,
+            auto_merge_low_risk=(
+                config.risk_policy.auto_merge_low_risk and contract.automatic_merge
+            ),
+        ),
     )
 
 

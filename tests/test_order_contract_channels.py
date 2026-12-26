@@ -6,11 +6,24 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from test_order_contract import ORDER, QUESTION, UNDECIDED, discovery_brief
-from test_review_pause_channels import telegram
+from order_contract_support import confirmed
+from test_order_contract import (
+    ORDER,
+    QUESTION,
+    UNDECIDED,
+    also_writes,
+    consumer,
+    discovery_brief,
+    head,
+)
+from test_review_pause_channels import buttons, telegram
+from test_telegram_decision_buttons import FakeTelegramClient
 from test_web_api import TEST_TOKEN, _build_web_context
+from test_web_api_auth_and_rest import _build_test_context
 from typer.testing import CliRunner
 
+from compass_factory.adapters.config_loader import CascadeConfigLoader
+from compass_factory.adapters.notifiers import TelegramNotifier
 from compass_factory.adapters.web_api import create_web_app
 from compass_factory.cli import app
 from compass_factory.core.backlog import BacklogService
@@ -159,3 +172,45 @@ def test_every_channel_shows_a_later_change_before_retrying(lab):
     bot = SimpleNamespace(store=store, orch=ctx.orchestrator, cfg=ctx.config, repo=repo)
     client = telegram(bot, f"retry_options:{task.task_id}")
     assert "respuesta: texto" in client.sent_messages[0]["text"]
+
+
+def test_kband_and_the_terminal_show_the_calls_that_were_agreed(tmp_path):
+    ctx, store, _, _, repo = _build_test_context(tmp_path)
+    trusted = tmp_path / "trusted.yaml"
+    ctx.global_config_path = trusted
+    trusted.write_text("budget: {max_order_calls: 1, max_month_calls: 9}")
+    cfg = CascadeConfigLoader().load(repo, global_config_path=trusted)
+    ctx.orchestrator.enqueue_task(
+        repo, "encargo", cfg, task_id="t", **confirmed("encargo", cfg)
+    )
+    trusted.write_text("budget: {max_order_calls: 6, max_month_calls: 9}")
+    client = TestClient(create_web_app(ctx), headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+    args = ["budget", "t", "--db", str(ctx.config.db_path), "--global-config", str(trusted)]
+    shown = CliRunner().invoke(app, [*args, "--json"])
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.stdout) == client.get("/api/tasks/t").json()["call_budget"]
+    assert json.loads(shown.stdout)["order_remaining"] == 1
+
+
+def test_telegram_buttons_say_which_revision_was_shown(tmp_path):
+    lab, _, _, _ = consumer(tmp_path)
+    client = FakeTelegramClient()
+    lab.notify = TelegramNotifier(client=client, chat_ids=[7]).notify
+    also_writes(lab, "extra.py")
+    lab.task_id = lab.orch.enqueue_task(
+        lab.repo, "encargo", lab.cfg, context_brief=ORDER, pause_after_spec=True
+    ).task_id
+    lab.go()
+    lab.orch.approve_task(lab.task_id, config=lab.cfg)
+    lab.go()
+    shown = buttons(client.sent_messages[-1])
+    short = head(lab)[:12]
+    assert f"approve:{lab.task_id}:{short}" in shown
+    assert f"approve_only:{lab.task_id}:{short}" in shown
+    assert all(len(data.encode()) <= 64 for data in shown)  # Limit of Telegram.
+    # A button of an earlier message has no revision, so it cannot accept the new file.
+    old = telegram(lab, f"approve:{lab.task_id}", f"/approve {lab.task_id}")
+    assert all("extra.py" in message["text"] for message in old.sent_messages)
+    assert lab.store.get_task(lab.task_id).status == TaskStatus.AWAITING_APPROVAL
+    telegram(lab, f"approve_only:{lab.task_id}:{short}")
+    assert lab.store.get_task(lab.task_id).status == TaskStatus.COMPLETED

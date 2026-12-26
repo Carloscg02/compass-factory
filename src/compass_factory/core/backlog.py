@@ -878,7 +878,7 @@ class BacklogService:
                     ids, titles, texts, resolved_proposals, strict=True
                 )
             ],
-            session_id=session_id,
+            session=session,
         )
 
     def _resolve_repo_markdown_path(

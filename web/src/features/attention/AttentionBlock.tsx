@@ -588,6 +588,7 @@ export function AttentionBlock({
                   taskId: task.task_id,
                   note: note.trim() || undefined,
                   merge: false,
+                  expectedRevision,
                 })
               }
             >
@@ -623,6 +624,7 @@ export function AttentionBlock({
               approveMutation.mutate({
                 taskId: task.task_id,
                 note: note.trim() || undefined,
+                expectedRevision,
               })
             }
           >

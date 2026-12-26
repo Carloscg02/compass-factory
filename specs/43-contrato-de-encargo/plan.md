@@ -20,6 +20,13 @@ La atomicidad se apoya en `create_task`, que ya compara ficha y conversación de
 3. `adapters/sqlite_store.py`. Columna `origin_key` y creación de las partes en una transacción.
 4. `core/delivery_report.py`. Suma por origen.
 
+## Correcciones de la auditoría externa
+
+1. `core/contract.py`. `within_agreement` recorta la configuración a lo mostrado. La orquestación resuelve toda configuración de una tarea en un solo sitio y allí lo aplica.
+2. `core/orchestrator.py`. Aceptar límites nuevos después de otra aprobación exige la revisión actual. Reutiliza `expected_revision`, que ya envían los tres canales.
+3. `core/contract.py`. La revisión de origen incluye la tarea anterior de la ficha, y repetir compara también los términos.
+4. `adapters/sqlite_store.py`. La división compara la sesión entera, como ya hace `create_task`.
+
 ## Costuras de prueba
 
 Base SQLite, repositorio Git y API reales, con agentes simulados. Playwright a 375 y 1280 px.

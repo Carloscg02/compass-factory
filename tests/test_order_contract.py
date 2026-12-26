@@ -20,6 +20,7 @@ from compass_factory.adapters.git_worktree import (
 from compass_factory.adapters.notifiers import TelegramNotifier
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+from compass_factory.core.backlog import BacklogService
 from compass_factory.core.contract import (
     CONTRACT_TEMPLATE,
     ContractConflictError,
@@ -44,6 +45,7 @@ from compass_factory.core.criteria import parse_criteria_markdown
 from compass_factory.core.delivery_report import summarize_delivery
 from compass_factory.core.delivery_usage import summarize_usage
 from compass_factory.core.discovery import build_discovery_prompt, parse_discovery_response_full
+from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.merge_governance import MergeAuthorizationError
 from compass_factory.core.models import (
     DeliveryConfig,
@@ -142,14 +144,140 @@ def test_digest_notices_every_term_the_budget_and_the_delivery():
         ("prohibir: []", "prohibir: [x]"), ("dependencias: []", "dependencias: [3.2a]"),
     ]
     digests = {draft(ORDER.replace(*change)).digest for change in changed}
-    digests |= {base.digest, replace(base, max_calls=1).digest, replace(base, delivery="x").digest}
-    assert len(digests) == len(changed) + 3
+    settings = [
+        {"max_calls": base.max_calls + 1}, {"publish": not base.publish}, {"base_branch": "x"},
+        {"automatic_merge": not base.automatic_merge},
+    ]
+    digests |= {base.digest, *(replace(base, **row).digest for row in settings)}
+    assert len(digests) == len(changed) + 5
 
 
 def test_altered_record_is_not_confirmed():
     data = json.loads(serialize_contract(sealed()))
     data["terms"]["alcance"]["permitir"].append("otro/")
     assert not load_contract(json.dumps(data)).confirmed
+
+
+def consumer(tmp_path):
+    """Item of an unprotected project, with the real governance and a simulated delivery."""
+    lab = Lab(tmp_path)
+    git(lab.repo, "remote", "add", "origin", "https://github.com/a/b.git")
+    sent = with_delivery(lab)
+    lab.cfg = replace(
+        lab.cfg,
+        # No network in tests.
+        git_sync=replace(lab.cfg.git_sync, fetch_before_worktree=False, merge_before_push=False),
+        risk_policy=replace(lab.cfg.risk_policy, auto_merge_low_risk=True),
+    )
+    backlog = BacklogService(store=lab.store, orchestrator=lab.orch)
+    item = backlog.create_item(
+        repo_alias="a", repo_path=lab.repo, title="encargo", details_md=ORDER
+    )
+    return lab, backlog, item, sent
+
+
+def launch(lab, backlog, item, cfg, *, confirm=True):
+    agreement = agree(item.title, cfg, item=item, confirm=confirm)
+    _, task = backlog.launch_item(item.item_id, config=cfg, agreement=agreement)
+    lab.task_id = task.task_id
+    return agreement
+
+
+def limited(cfg, order, month=30):
+    return replace(cfg, budget=replace(cfg.budget, max_order_calls=order, max_month_calls=month))
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_a_higher_limit_does_not_raise_the_calls_that_were_shown(tmp_path, confirm):
+    lab, backlog, item, _ = consumer(tmp_path)
+    launch(lab, backlog, item, limited(lab.cfg, 1), confirm=confirm)
+    lab.cfg = limited(lab.cfg, 6)
+    assert "agotado" in lab.go().error and lab.calls == ["spec"]
+    # An explicit extension does.
+    lab.store.grant_calls(lab.task_id, 2, "ampliar-1")
+    lab.orch.retry_task(lab.task_id, config=lab.cfg)
+    lab.go()
+    assert lab.calls == ["spec", "build", "code_audit"]
+
+
+def test_removing_the_limits_does_not_open_a_task_that_had_them(tmp_path):
+    lab, backlog, item, _ = consumer(tmp_path)
+    launch(lab, backlog, item, limited(lab.cfg, 1))
+    assert lab.cfg.budget.max_order_calls == 0
+    assert lab.go().status == TaskStatus.FAILED and lab.calls == []
+
+
+@pytest.mark.parametrize(("shown", "now"), [(6, 1), (0, 1)])
+def test_a_lower_limit_does_restrict_what_was_shown(tmp_path, shown, now):
+    lab, backlog, item, _ = consumer(tmp_path)
+    launch(lab, backlog, item, limited(lab.cfg, shown, month=shown and 30))
+    lab.cfg = limited(lab.cfg, now)
+    lab.go()
+    assert lab.calls == ["spec"]
+
+
+def test_an_order_that_nobody_saw_follows_the_current_settings(tmp_path):
+    lab, backlog, item, sent = consumer(tmp_path)
+    local = replace(lab.cfg, delivery=replace(lab.cfg.delivery, enabled=False))
+    _, task = backlog.launch_item(item.item_id, config=limited(local, 1))
+    lab.task_id, lab.cfg = task.task_id, limited(lab.cfg, 6)
+    assert lab.go().status == TaskStatus.COMPLETED
+    assert len(lab.calls) == 3 and [call["auto_merge"] for call in sent] == [False]
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_an_order_shown_as_local_is_never_published(tmp_path, confirm):
+    lab, backlog, item, sent = consumer(tmp_path)
+    launch(
+        lab, backlog, item, replace(lab.cfg, delivery=replace(lab.cfg.delivery, enabled=False)),
+        confirm=confirm,
+    )
+    assert frozen(lab, lab.task_id).delivery == "Rama local, sin PR"
+    if lab.go().status == TaskStatus.AWAITING_APPROVAL:
+        lab.orch.approve_task(
+            lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator"
+        )
+    assert lab.store.get_task(lab.task_id).status == TaskStatus.COMPLETED and sent == []
+
+
+def test_the_pull_request_goes_to_the_branch_that_was_shown(tmp_path):
+    lab, backlog, item, sent = consumer(tmp_path)
+    launch(lab, backlog, item, lab.cfg)
+    lab.cfg = replace(lab.cfg, delivery=replace(lab.cfg.delivery, base_branch="produccion"))
+    lab.go()
+    assert [call["delivery_config"].base_branch for call in sent] == [None]
+
+
+def test_delivery_can_be_turned_off_after_confirming(tmp_path):
+    lab, backlog, item, sent = consumer(tmp_path)
+    launch(lab, backlog, item, lab.cfg)
+    lab.cfg = replace(lab.cfg, delivery=replace(lab.cfg.delivery, enabled=False))
+    assert lab.go().status == TaskStatus.COMPLETED and sent == []
+
+
+@pytest.mark.parametrize("shown", [True, False])
+@pytest.mark.parametrize("now", [True, False])
+def test_automatic_merge_needs_the_policy_when_confirming_and_when_delivering(
+    tmp_path, shown, now
+):
+    lab, backlog, item, sent = consumer(tmp_path)
+    policy = lab.cfg.risk_policy
+    launch(
+        lab, backlog, item,
+        replace(lab.cfg, risk_policy=replace(policy, auto_merge_low_risk=shown)),
+    )
+    lab.cfg = replace(lab.cfg, risk_policy=replace(policy, auto_merge_low_risk=now))
+    lab.go()
+    assert any(call["auto_merge"] for call in sent) is (shown and now)
+
+
+def test_a_merge_policy_that_changed_after_showing_it_launches_nothing(tmp_path):
+    lab, backlog, item, _ = consumer(tmp_path)
+    policy = replace(lab.cfg.risk_policy, auto_merge_low_risk=False)
+    shown = agree(item.title, replace(lab.cfg, risk_policy=policy), item=item)
+    with pytest.raises(ContractConflictError):
+        backlog.launch_item(item.item_id, config=lab.cfg, agreement=shown)
+    assert lab.store.list_tasks() == []
 
 
 def test_no_stage_changes_the_frozen_contract(tmp_path):
@@ -407,6 +535,56 @@ def test_repeating_the_same_confirmation_returns_the_same_task(tmp_path):
         )
 
 
+@pytest.mark.parametrize("confirm", [True, False])
+def test_an_old_confirmation_does_not_relaunch_a_cancelled_order(tmp_path, confirm):
+    lab, backlog, item, _ = consumer(tmp_path)
+    old = launch(lab, backlog, item, lab.cfg, confirm=confirm)
+    for _ in range(2):
+        lab.orch.cancel_task(lab.task_id)
+        backlog.sync_task_status(lab.task_id)
+        with pytest.raises(ContractConflictError):
+            backlog.launch_item(item.item_id, config=lab.cfg, agreement=old)
+        # Confirming again what is shown now does launch it, and only once.
+        first = lab.task_id
+        old = launch(lab, backlog, backlog.get_item(item.item_id), lab.cfg, confirm=confirm)
+        assert lab.task_id != first
+    if confirm:
+        assert backlog.launch_item(item.item_id, config=lab.cfg, agreement=old)[1].task_id == (
+            lab.task_id
+        )
+    states = [task.status for task in lab.store.list_tasks()]
+    assert states.count(TaskStatus.QUEUED) == 1 and len(states) == 3
+
+
+def test_a_known_digest_does_not_cover_other_terms(tmp_path):
+    lab, backlog, item, _ = consumer(tmp_path)
+    agreement = launch(lab, backlog, item, lab.cfg)
+    for terms in ({**agreement.terms, "resultado": "otro"}, {"resultado": 3}):
+        with pytest.raises((InvalidStateTransitionError, ContractFormatError)):
+            backlog.launch_item(
+                item.item_id, config=lab.cfg, agreement=replace(agreement, terms=terms)
+            )
+    assert len(lab.store.list_tasks()) == 1
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_a_launched_conversation_compares_the_terms_and_not_only_the_digest(tmp_path, confirm):
+    repo, cfg, _, _, discovery, _ = _setup_services(tmp_path, [discovery_brief()])
+    session, _ = discovery.start_session(
+        chat_id=1, repo_alias="demo", repo_path=repo, initial_idea="idea", config=cfg
+    )
+    agreement = agree(
+        discovery.preview_contract(session, cfg)[0].title, cfg, session=session, confirm=confirm
+    )
+    launch = {"session_id": session.session_id, "config": cfg}
+    _, task = discovery.confirm_session(**launch, agreement=agreement)
+    other = replace(agreement, terms={**agreement.terms, "resultado": "otro"})
+    with pytest.raises(ContractConflictError):
+        discovery.confirm_session(**launch, agreement=other)
+    again = discovery.confirm_session(**launch, agreement=agreement)[1]
+    assert again.task_id == task.task_id
+
+
 def test_a_confirmed_conversation_does_not_accept_another_contract(tmp_path):
     repo, cfg, store, _, discovery, backlog = _setup_services(tmp_path, [discovery_brief()])
     item = backlog.create_item(repo_alias="demo", repo_path=repo, title="encargo")
@@ -507,6 +685,33 @@ def git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
+def head(lab) -> str:
+    """What the candidate of the task is now, read from Git."""
+    cwd = lab.store.get_task(lab.task_id).worktree_path
+    done = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=cwd, check=True, capture_output=True, text=True
+    )
+    return done.stdout.strip()
+
+
+def reviewed_revision(lab) -> str:
+    """What the person has on screen and sends back."""
+    task = lab.store.get_task(lab.task_id)
+    evidence = deserialize_verification_evidence(task.verification_evidence_json)
+    return evidence.merge_governance.candidate_head_sha
+
+
+def identified(lab, monkeypatch, remote):
+    """The remote is a local folder, so its name has to be simulated."""
+    manager = lab.orch._worktree_manager
+    identity = manager.inspect_repo_identity
+    monkeypatch.setattr(
+        manager,
+        "inspect_repo_identity",
+        lambda *a, **k: replace(identity(*a, **k), normalized_remote=remote, identity_issues=()),
+    )
+
+
 def with_remote(lab, tmp_path, theirs):
     """Real remote whose main branch advances while the task is being built."""
     git(tmp_path, "init", "--bare", "remote.git")
@@ -581,11 +786,13 @@ def test_an_approval_does_not_cover_what_a_later_conflict_adds(tmp_path, monkeyp
     assert start(brief=brief, confirm=True).status == TaskStatus.AWAITING_APPROVAL
     assert calls == []
 
-    def approve():
+    def approve(revision=None):
         return lab.orch.approve_task(
-            lab.task_id, merge=merge, config=lab.cfg, approved_by="web:operator"
+            lab.task_id, merge=merge, config=lab.cfg, approved_by="web:operator",
+            expected_revision=revision,
         )
 
+    seen = head(lab)
     with pytest.raises(MergeAuthorizationError, match="extra.py") as refused:
         approve()
     assert refused.value.status_code == 409
@@ -593,7 +800,108 @@ def test_an_approval_does_not_cover_what_a_later_conflict_adds(tmp_path, monkeyp
     assert "extra.py" in calls[0]["body"] and "extra.py" in lab.events[-1].message
     assert lab.store.get_task(lab.task_id).status == TaskStatus.AWAITING_APPROVAL
     assert "contract:forbidden:extra.py" in rules_of(lab)
-    assert approve().status == TaskStatus.COMPLETED and calls[-1]["auto_merge"] is True
+    # The same request again, or the one of the earlier candidate, is not a new decision.
+    for revision in (None, seen, head(lab)[:12]):
+        with pytest.raises(MergeAuthorizationError, match="extra.py") as refused:
+            approve(revision)
+        assert refused.value.status_code == 409 and head(lab) in str(refused.value)
+    assert len(calls) == 1 and lab.store.get_task(lab.task_id).status == (
+        TaskStatus.AWAITING_APPROVAL
+    )
+    done = approve(head(lab))
+    assert done.status == TaskStatus.COMPLETED and calls[-1]["auto_merge"] is True
+
+
+@pytest.mark.parametrize("error", [None, 409])
+def test_a_failed_delivery_while_approving_does_not_accept_the_old_request(
+    tmp_path, monkeypatch, error
+):
+    """Unprotected project with the real governance. The delivery fails after synchronizing."""
+    lab = Lab(tmp_path)
+    remote = "github.com/a/b"
+    identified(lab, monkeypatch, remote)
+    calls = with_delivery(lab)
+    deliver = lab.orch._pr_delivery.deliver_pr
+    failures = [PrDeliveryError("connection reset", status_code=error)] if error else [
+        PrDeliveryError("connection reset")
+    ]
+
+    def flaky(**kwargs):
+        if failures:
+            raise failures.pop()
+        return deliver(**kwargs)
+
+    lab.orch._pr_delivery = SimpleNamespace(deliver_pr=flaky)
+    lab.cfg = replace(
+        lab.cfg, delivery=replace(lab.cfg.delivery, draft_on_high_risk=False),
+    )
+    also_writes(lab, "other.py")
+    with_remote(lab, tmp_path, "app.py")
+    brief = ORDER.replace("ir: []", "ir: [extra.py]")
+    assert lab.start(brief=brief, confirm=True).status == TaskStatus.AWAITING_APPROVAL
+    old = reviewed_revision(lab)
+    assert old == head(lab)
+
+    def approve(revision):
+        return lab.orch.approve_task(
+            lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator",
+            expected_revision=revision,
+        )
+
+    with pytest.raises((PrDeliveryError, MergeAuthorizationError), match="extra.py"):
+        approve(old)
+    for revision in (old, None):
+        with pytest.raises(MergeAuthorizationError, match="extra.py"):
+            approve(revision)
+    assert calls == [] and reviewed_revision(lab) == head(lab) != old
+    assert approve(reviewed_revision(lab)).status == TaskStatus.COMPLETED
+    assert [call["auto_merge"] for call in calls] == [True]
+
+
+@pytest.mark.parametrize("delivery", [True, False])
+def test_approving_the_plan_does_not_approve_what_the_build_adds(tmp_path, delivery):
+    lab, _, _, sent = consumer(tmp_path)
+    lab.cfg = replace(
+        lab.cfg,
+        delivery=replace(lab.cfg.delivery, enabled=delivery),
+        stages=tuple(s for s in lab.cfg.stages if s.id != "risk_gate"),
+    )
+    also_writes(lab, "extra.py")
+    lab.task_id = lab.orch.enqueue_task(
+        lab.repo, "encargo", lab.cfg, context_brief=ORDER, pause_after_spec=True,
+        agreement=agree("encargo", lab.cfg, brief=ORDER),
+    ).task_id
+
+    def approve(revision=None):
+        return lab.orch.approve_task(
+            lab.task_id, config=lab.cfg, approved_by="web:operator", expected_revision=revision
+        )
+
+    assert lab.go().status == TaskStatus.AWAITING_APPROVAL
+    approve()
+    assert lab.go().status == TaskStatus.AWAITING_APPROVAL
+    with pytest.raises(MergeAuthorizationError, match="extra.py"):
+        approve()
+    assert reviewed_revision(lab) == head(lab)
+    assert approve(reviewed_revision(lab)).status == TaskStatus.COMPLETED
+    assert not any(call["auto_merge"] for call in sent)
+
+
+def test_limits_of_an_earlier_build_do_not_block_approving_a_new_plan(tmp_path):
+    lab, _, _, _ = consumer(tmp_path)
+    also_writes(lab, "extra.py")
+    lab.task_id = lab.orch.enqueue_task(
+        lab.repo, "encargo", lab.cfg, context_brief=ORDER, pause_after_spec=True
+    ).task_id
+    lab.go()
+    lab.orch.approve_task(lab.task_id, config=lab.cfg)
+    assert lab.go().current_stage == "risk_gate"
+    lab.orch.feedback_task(lab.task_id, "otro plan", target_stage="spec", config=lab.cfg)
+    assert lab.go().current_stage == "spec"
+    assert lab.orch.approve_task(lab.task_id, config=lab.cfg).status == TaskStatus.QUEUED
+    assert lab.go().current_stage == "risk_gate"
+    with pytest.raises(MergeAuthorizationError, match="extra.py"):
+        lab.orch.approve_task(lab.task_id, config=lab.cfg)
 
 
 def test_a_stage_after_the_gate_cannot_leave_the_limits_without_delivery(tmp_path):
@@ -674,13 +982,8 @@ def test_a_protected_merge_can_approve_the_new_exact_revision(tmp_path, monkeypa
         return PrDeliveryResult(kwargs["branch_name"], url)
 
     lab.orch._pr_delivery = SimpleNamespace(deliver_pr=deliver)
-    manager = lab.orch._worktree_manager
-    identity, remote = manager.inspect_repo_identity, "github.com/org/compass-factory"
-    monkeypatch.setattr(
-        manager,
-        "inspect_repo_identity",
-        lambda *a, **k: replace(identity(*a, **k), normalized_remote=remote, identity_issues=()),
-    )
+    remote = "github.com/org/compass-factory"
+    identified(lab, monkeypatch, remote)
     lab.cfg = replace(
         lab.cfg,
         delivery=replace(lab.cfg.delivery, enabled=True),
@@ -696,9 +999,7 @@ def test_a_protected_merge_can_approve_the_new_exact_revision(tmp_path, monkeypa
     git(other, "push", "origin", "main")
 
     def reviewed():
-        task = lab.store.get_task(lab.task_id)
-        evidence = deserialize_verification_evidence(task.verification_evidence_json)
-        return evidence.merge_governance.candidate_head_sha
+        return reviewed_revision(lab)
 
     def approve(revision):
         return lab.orch.approve_task(

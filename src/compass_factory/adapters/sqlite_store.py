@@ -2341,7 +2341,11 @@ class SqliteTaskStore(SqliteBudgetMixin):
             return _row_to_backlog_item(self._require_backlog_row(conn, item_id))
 
     def split_backlog_item(
-        self, origin: BacklogItemRecord, parts: Sequence[BacklogItemRecord], *, session_id: str
+        self,
+        origin: BacklogItemRecord,
+        parts: Sequence[BacklogItemRecord],
+        *,
+        session: DiscoverySessionRecord,
     ) -> tuple[BacklogItemRecord, tuple[BacklogItemRecord, ...]]:
         """Create every part of an order or none. A single feature leaves the queue.
 
@@ -2377,6 +2381,14 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 raise InvalidStateTransitionError(
                     "La ficha ha cambiado mientras se dividía. Revísala y vuelve a intentarlo."
                 )
+            stored = _row_to_discovery_session(
+                self._require_discovery_row(conn, session.session_id)
+            )
+            if stored != session:
+                raise InvalidStateTransitionError(
+                    "La conversación ha cambiado mientras se dividía. Revísala y vuelve a "
+                    "intentarlo."
+                )
             last = conn.execute(
                 "SELECT COALESCE(MAX(position), -1) AS last FROM backlog_items "
                 "WHERE repo_alias = ? AND parent_id IS ?;",
@@ -2395,7 +2407,7 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         part.item_id, part.repo_alias, part.repo_path, part.parent_id,
                         part.kind.value, part.title, part.summary, part.details_md,
                         part.priority.value, part.status.value, last + offset, part.origin_key,
-                        session_id, now, now,
+                        session.session_id, now, now,
                     ),
                 )
             if origin.kind != BacklogItemKind.PHASE:

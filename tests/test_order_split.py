@@ -325,6 +325,28 @@ def test_a_discarded_conversation_divides_nothing(tmp_path):
     assert count(store) == before
 
 
+@pytest.mark.parametrize("kind", list(BacklogItemKind))
+def test_a_conversation_that_changes_while_dividing_stops_it(tmp_path, monkeypatch, kind):
+    _, store, _, backlog, item, session = split_lab(tmp_path, kind=kind)
+    save, before = store.split_backlog_item, count(store)
+    pending = [TWO.replace("prohibir: [src/claves.py]", "prohibir: [src/claves.py, src/nuevo.py]")]
+
+    def race(*args, **kwargs):
+        if pending:
+            store.append_discovery_turn(
+                session.session_id, "assistant", "nuevo", latest_brief=pending.pop()
+            )
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(store, "split_backlog_item", race)
+    with pytest.raises(InvalidStateTransitionError, match="conversación ha cambiado"):
+        backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+    assert count(store) == before and backlog.get_item(item.item_id).status == item.status
+    # Dividing again starts from what the conversation says now.
+    _, parts = backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+    assert all("src/nuevo.py" in read_block(p.details_md)[0].forbidden for p in parts)
+
+
 def test_a_failure_halfway_creates_nothing(tmp_path):
     _, store, _, backlog, item, session = split_lab(tmp_path)
     before = count(store)

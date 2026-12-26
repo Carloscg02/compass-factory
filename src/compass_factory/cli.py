@@ -46,6 +46,7 @@ from compass_factory.core.acceptance import evaluate, select_scenarios
 from compass_factory.core.acceptance_report import summarize_acceptance
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.call_budget import balance
+from compass_factory.core.contract import load_contract, within_agreement
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     format_decision_for_notification,
@@ -707,6 +708,8 @@ def budget_command(
     """Inspect call limits for a task or Discovery with the worker's global configuration."""
     store, repo = _budget_owner(db, owner)
     cfg = _load_effective_config(repo=repo, global_config=global_config, db=db)
+    if task := store.get_task(owner):
+        cfg = within_agreement(cfg, load_contract(task.contract_json))
     state = balance(store, owner, cfg.budget)
     if json_output:
         typer.echo(json.dumps(state))

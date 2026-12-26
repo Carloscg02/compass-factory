@@ -47,11 +47,16 @@ class BacklogStorePort(Protocol):
         ...
 
     def split_backlog_item(
-        self, origin: BacklogItemRecord, parts: Sequence[BacklogItemRecord], *, session_id: str
+        self,
+        origin: BacklogItemRecord,
+        parts: Sequence[BacklogItemRecord],
+        *,
+        session: DiscoverySessionRecord,
     ) -> tuple[BacklogItemRecord, tuple[BacklogItemRecord, ...]]:
         """Create every part of an order in one step. Repeating it returns the same parts.
 
-        A part that exists with another text rejects the whole split.
+        A part that exists with another text rejects the whole split. So does an origin or a
+        conversation that is no longer the one that was divided.
         """
         ...
 

@@ -178,10 +178,17 @@ class TelegramNotifier:
                 )
                 keyboard = (option_row, action_row)
             else:
+                # The button approves what this message shows, not a later candidate.
+                effective_sha = event.candidate_head_sha or (
+                    event.evidence.merge_governance.candidate_head_sha
+                    if event.evidence is not None and event.evidence.merge_governance is not None
+                    else None
+                )
+                target = (
+                    f"{event.task_id}:{effective_sha[:12]}" if effective_sha else event.task_id
+                )
                 row0 = (
-                    TelegramInlineButton(
-                        text="✅ Aprobar", callback_data=f"approve:{event.task_id}"
-                    ),
+                    TelegramInlineButton(text="✅ Aprobar", callback_data=f"approve:{target}"),
                     TelegramInlineButton(
                         text="💬 Feedback", callback_data=f"feedback:{event.task_id}"
                     ),
@@ -192,25 +199,14 @@ class TelegramNotifier:
                 if event.needs_answer:
                     keyboard = (row0[1:],)  # Approving in silence would not answer.
                 elif event.pr_url:
-                    effective_sha = event.candidate_head_sha or (
-                        event.evidence.merge_governance.candidate_head_sha
-                        if event.evidence is not None
-                        and event.evidence.merge_governance is not None
-                        else None
-                    )
-                    merge_cb = (
-                        f"approve_merge:{event.task_id}:{effective_sha[:12]}"
-                        if effective_sha
-                        else f"approve_merge:{event.task_id}"
-                    )
                     row1 = (
                         TelegramInlineButton(
                             text="🚀 Aprobar y mergear",
-                            callback_data=merge_cb,
+                            callback_data=f"approve_merge:{target}",
                         ),
                         TelegramInlineButton(
                             text="⏸️ Solo PR",
-                            callback_data=f"approve_only:{event.task_id}",
+                            callback_data=f"approve_only:{target}",
                         ),
                     )
                     keyboard = (row0, row1)

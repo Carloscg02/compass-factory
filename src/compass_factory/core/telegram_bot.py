@@ -1063,7 +1063,7 @@ class TelegramBotService:
         if action in {"approve", "approve_merge", "approve_only"}:
             expected_revision: str | None = None
             target_task_id = task_id
-            if action == "approve_merge" and ":" in task_id:
+            if ":" in task_id:
                 sub = task_id.split(":", 1)
                 target_task_id = sub[0].strip()
                 expected_revision = sub[1].strip() or None

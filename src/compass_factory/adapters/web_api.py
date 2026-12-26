@@ -41,7 +41,9 @@ from compass_factory.core.contract import (
     Agreement,
     dump_terms,
     find_gaps,
+    load_contract,
     parse_terms,
+    within_agreement,
     without_block,
 )
 from compass_factory.core.criteria import active_acceptance_scenarios
@@ -885,7 +887,11 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
     find_item = getattr(ctx.store, "find_backlog_item_for_task", None)
     return {
         "call_budget": balance(
-            ctx.store, task.task_id, _resolve_repo_config(ctx, Path(task.repo_path)).budget
+            ctx.store,
+            task.task_id,
+            within_agreement(
+                _resolve_repo_config(ctx, Path(task.repo_path)), load_contract(task.contract_json)
+            ).budget,
         ),
         "backlog_item_id": find_item(task) if callable(find_item) else None,
         "task": serialized,
@@ -1983,7 +1989,7 @@ def create_web_app(
             "max_calls": draft.max_calls,
             "delivery": draft.delivery,
             # A policy of the project. Confirming a contract neither turns it on nor replaces it.
-            "automatic_merge": cfg.risk_policy.auto_merge_low_risk,
+            "automatic_merge": draft.automatic_merge,
         }
 
     @app.post("/api/backlog/{item_id}/launch", dependencies=[Depends(_authenticate)])

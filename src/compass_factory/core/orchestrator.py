@@ -33,6 +33,7 @@ from compass_factory.core.base_red import (
 from compass_factory.core.call_budget import BudgetStop, calls_left, run_budgeted
 from compass_factory.core.contract import (
     ASKED,
+    PATH_RULES,
     Agreement,
     EffectiveContract,
     contract_rules,
@@ -46,6 +47,7 @@ from compass_factory.core.contract import (
     seal,
     serialize_contract,
     source_revision,
+    within_agreement,
     without_block,
 )
 from compass_factory.core.contract import RUNNER as CONTRACT_RUNNER
@@ -81,6 +83,7 @@ from compass_factory.core.merge_governance import (
     build_merge_governance_receipt,
     evaluate_merge_governance,
     extract_pr_repo_slug,
+    revisions_match,
     validate_merge_authorization,
 )
 from compass_factory.core.models import (
@@ -689,6 +692,26 @@ class SddPipelineOrchestrator:
             global_workflows_dir=self._global_workflows_dir,
             registered_runners=self.list_registered_runners() if validate_runners else None,
         )
+
+    def _settings_of(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig,
+        *,
+        repo_path: Path | None = None,
+        validate_runners: bool = False,
+    ) -> FactoryConfig:
+        """Current settings for a queued task, within what a person saw when launching it."""
+        resolved = self._resolve_task_config(
+            base_config=config,
+            task_title=task.title,
+            repo_path=repo_path or (Path(task.repo_path) if task.repo_path else None),
+            workflow_name=task.workflow_name,
+            model_preset=task.model_preset,
+            role_overrides=task.role_overrides_json,
+            validate_runners=validate_runners,
+        )
+        return within_agreement(resolved, load_contract(task.contract_json))
 
     def _emit_notification(
         self,
@@ -1314,14 +1337,8 @@ class SddPipelineOrchestrator:
         """Execute or resume a task across declarative Level-2 pipeline stages."""
         task = self._activate_task(task_id)
         try:
-            effective_config = self._resolve_task_config(
-                base_config=config,
-                task_title=task.title,
-                repo_path=repo_path,
-                workflow_name=task.workflow_name,
-                model_preset=task.model_preset,
-                role_overrides=task.role_overrides_json,
-                validate_runners=True,
+            effective_config = self._settings_of(
+                task, config, repo_path=repo_path, validate_runners=True
             )
             self._acceptance.check_policy(task_id, effective_config.acceptance)
             validated_stages = validate_pipeline_stages(effective_config.stages)
@@ -1393,15 +1410,7 @@ class SddPipelineOrchestrator:
 
         effective_config: FactoryConfig | None = None
         if config is not None:
-            effective_config = self._resolve_task_config(
-                base_config=config,
-                task_title=task.title,
-                repo_path=Path(task.repo_path) if task.repo_path else None,
-                workflow_name=task.workflow_name,
-                model_preset=task.model_preset,
-                role_overrides=task.role_overrides_json,
-                validate_runners=False,
-            )
+            effective_config = self._settings_of(task, config)
 
         self._acceptance.check_policy(
             task_id, effective_config.acceptance if effective_config else None
@@ -1422,7 +1431,9 @@ class SddPipelineOrchestrator:
 
         if budget_paused or next_stage is not None:
             if not budget_paused:
-                self._record_approved_limits(task)
+                self._approve_shown_limits(
+                    task, effective_config, expected_revision, allow_revision_prefix
+                )
             # Intermediate checkpoints never grant merge authorization.
             self._store.record_step_run(
                 task_id,
@@ -1534,7 +1545,9 @@ class SddPipelineOrchestrator:
                 record_rejection(exc, gov_eval, pre_head_sha)
                 raise
 
-        self._record_approved_limits(task)
+        self._approve_shown_limits(
+            task, effective_config, expected_revision, allow_revision_prefix
+        )
         self._store.record_step_run(
             task_id,
             StepRunInput(
@@ -1586,8 +1599,19 @@ class SddPipelineOrchestrator:
             _, broken = self._recheck_contract(task, Path(task.worktree_path), post_files)
             if broken:
                 # Publish it without merging, so that the person can review this exact revision.
-                evidence = self._load_task_evidence(self._store.get_task(task_id))
                 should_merge = False
+                # From now on nobody approves the earlier one, even if the delivery fails. Without
+                # its PR this one cannot be merged in a protected repository.
+                prior_gov = build_merge_governance_receipt(
+                    final_gov_eval,
+                    candidate_head_sha=final_head_sha,
+                    candidate_digest=final_digest,
+                    pr_url=None,
+                    decision="blocked",
+                )
+                evidence = self._persist_governance_receipt(
+                    task_id, task.current_stage, prior_gov
+                )
             try:
                 if should_merge and post_gov_required:
                     if not final_gov_eval.identity_verified:
@@ -1769,15 +1793,7 @@ class SddPipelineOrchestrator:
             )
 
         if config is not None:
-            effective_config = self._resolve_task_config(
-                base_config=config,
-                task_title=task.title,
-                repo_path=Path(task.repo_path) if task.repo_path else None,
-                workflow_name=task.workflow_name,
-                model_preset=task.model_preset,
-                role_overrides=task.role_overrides_json,
-                validate_runners=False,
-            )
+            effective_config = self._settings_of(task, config)
             self._acceptance.check_policy(task_id, effective_config.acceptance)
             resolved_stage = resolve_feedback_target_stage(
                 effective_config.stages,
@@ -1960,15 +1976,7 @@ class SddPipelineOrchestrator:
     ) -> tuple[tuple[PipelineStageConfig, ...], bool]:
         if config is not None:
             try:
-                eff = self._resolve_task_config(
-                    base_config=config,
-                    task_title=task.title,
-                    repo_path=Path(task.repo_path) if task.repo_path else None,
-                    workflow_name=task.workflow_name,
-                    model_preset=task.model_preset,
-                    role_overrides=task.role_overrides_json,
-                    validate_runners=False,
-                )
+                eff = self._settings_of(task, config)
                 return validate_pipeline_stages(eff.stages), True
             except Exception:
                 return DEFAULT_PIPELINE_STAGES, False
@@ -2080,10 +2088,50 @@ class SddPipelineOrchestrator:
         """What was agreed at launch plus what a person added later."""
         return effective_contract(task.contract_json, self._store.list_step_runs(task.task_id))
 
-    def _record_approved_limits(self, task: TaskRecord) -> None:
-        """The person approves the limits that the task was showing, not later ones."""
+    def _candidate_head(self, task: TaskRecord) -> str | None:
+        inspect = getattr(self._worktree_manager, "inspect_repo_identity", None)
+        if not callable(inspect) or not task.repo_path or not task.worktree_path:
+            return None
+        try:
+            return inspect(
+                Path(task.repo_path), worktree_path=Path(task.worktree_path)
+            ).head_sha
+        except Exception:
+            return None
+
+    def _approve_shown_limits(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig | None,
+        expected_revision: str | None,
+        allow_revision_prefix: bool,
+    ) -> None:
+        """The person approves the limits that the task was showing, not later ones.
+
+        After an earlier decision the same request may arrive again, so accepting a new limit
+        needs the revision that shows it.
+        """
+        stages = [stage for stage in config.stages if stage.enabled] if config else []
+        position = next((n for n, s in enumerate(stages) if s.id == task.current_stage), None)
+        if position is not None and any(map(is_build_stage, stages[position + 1 :])):
+            return  # What was shown belongs to an earlier build. The next one asks again.
         evidence = self._load_task_evidence(task)
         rules = evidence.triggered_risk_rules if evidence is not None else ()
+        steps = self._store.list_step_runs(task.task_id)
+        approved = _approved_limits(steps)
+        new = [rule for rule in rules if rule.startswith(PATH_RULES) and rule not in approved]
+        decided = any(
+            step.runner == "human_governance" and step.status in {"approved", "feedback"}
+            for step in steps
+        )
+        if new and (decided or expected_revision):
+            head = self._candidate_head(task)
+            if not revisions_match(expected_revision, head, allow_prefix=allow_revision_prefix):
+                raise MergeAuthorizationError(
+                    f"{_describe_broken_limits(new)} Esta aprobación no es para la revisión "
+                    f"actual ({head or 'desconocida'}). Revísala y apruébala indicando cuál es.",
+                    reason_code="revision_mismatch",
+                )
         if shown := [rule for rule in rules if rule.startswith("contract:")]:
             self._store.record_step_run(
                 task.task_id,
@@ -4872,7 +4920,7 @@ class SddPipelineOrchestrator:
                     summary=f"{res.action}: {res.pr_url}",
                 ),
             )
-            if gov_eval.requires_explicit_merge_approval:
+            if gov_eval.requires_explicit_merge_approval or broken:
                 gov_receipt = build_merge_governance_receipt(
                     gov_eval,
                     candidate_head_sha=final_head_sha,
@@ -4912,9 +4960,30 @@ class SddPipelineOrchestrator:
 
         elif current_task:
             evidence = self._delivery_evidence(current_task, config, worktree_path, pushing=False)
-            files, _ = self._inspect_changed_files_for_governance(current_task, worktree_path)
+            files, diff_failed = self._inspect_changed_files_for_governance(
+                current_task, worktree_path
+            )
             _, broken = self._recheck_contract(current_task, worktree_path, files)
             if broken:
+                if config is not None:
+                    gov_eval, repo_identity = self._evaluate_task_merge_governance(
+                        task=current_task,
+                        config=config,
+                        worktree_path=worktree_path,
+                        changed_files=files,
+                        diff_inspection_failed=diff_failed,
+                    )
+                    self._persist_governance_receipt(
+                        task_id,
+                        final_stage or current_task.current_stage,
+                        build_merge_governance_receipt(
+                            gov_eval,
+                            candidate_head_sha=repo_identity.head_sha if repo_identity else None,
+                            candidate_digest=self._safe_candidate_digest(worktree_path),
+                            pr_url=pr_url,
+                            decision="blocked",
+                        ),
+                    )
                 awaiting = self._store.transition_task(
                     task_id,
                     TaskStatus.AWAITING_APPROVAL,

@@ -824,7 +824,8 @@ describe("AttentionBlock", () => {
     await user.click(screen.getByRole("button", { name: "Recargar revisión" }));
     await user.click(screen.getByRole("button", { name: "Solo aprobar" }));
     await waitFor(() => expect(capturedBodies).toHaveLength(2));
-    expect(capturedBodies[1]).toEqual({ merge: false });
+    // It does not merge, but it does say which revision was on screen.
+    expect(capturedBodies[1]).toEqual({ merge: false, expected_revision: headSha });
   });
 
   it("blocks Aprobar y mergear when repository identity is unverified", async () => {
