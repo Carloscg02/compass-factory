@@ -521,6 +521,14 @@ def test_an_essential_criterion_without_a_proof_keeps_its_text(proof):
     assert "how each criterion is verified" in format_missing_terms(agreed)
 
 
+def test_an_empty_criterion_does_not_erase_the_text_of_the_plan():
+    order = draft(ORDER)
+    blank = replace(order.terms.criteria[0], text="")
+    agreed = EffectiveContract(replace(order, terms=replace(order.terms, criteria=(blank,))))
+    plan = planned("new-seam-test")
+    assert protect_criteria(agreed, plan) == (plan, ())
+
+
 def test_the_planner_keeps_what_the_person_did_write():
     text = """Leer mejor.
 

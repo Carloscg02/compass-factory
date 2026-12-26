@@ -739,6 +739,8 @@ class EffectiveContract:
         """Agreed criteria. Without a readable proof, a person has to look."""
         found = []
         for item in self.terms.criteria:
+            if not item.text:
+                continue
             try:
                 kind, raw, invariant = parse_verification_vehicle(item.proof)
             except CriteriaContractError:
