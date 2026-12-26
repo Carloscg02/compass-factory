@@ -20,7 +20,7 @@ async function openLaunch(page: Page, preview: object = {}) {
     "GET /api/backlog/bl-order": { body: { item, children: [] } },
     "POST /api/contracts/preview": (req) => {
       const { terms } = req.bodyJson as { terms?: object };
-      const edited = terms ? { terms, digest: "d2", gaps: [] } : {};
+      const edited = terms ? { terms, digest: "d2", gaps: [], errors: [] } : {};
       return { body: { ...contract, ...preview, ...edited } };
     },
     "POST /api/backlog/bl-order/launch": {
@@ -38,36 +38,36 @@ async function openLaunch(page: Page, preview: object = {}) {
 }
 
 for (const colorScheme of ["light", "dark"] as const) {
-  test(`a complete contract is confirmed and launched in one action (${colorScheme})`, async ({ page }) => {
+  test(`a complete contract is launched in one action (${colorScheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });
     const guard = attachConsoleGuard(page);
     const { view, launched } = await openLaunch(page);
-    await expect(view.getByText("Listo para confirmar")).toBeVisible();
+    await expect(view.getByText("Listo para lanzar")).toBeVisible();
     await expect(view.getByText(contract.terms.resultado)).toBeVisible();
     await expect(view.getByText("src/metrics/")).toHaveCount(0);
     await captureMobileEvidence(page, `order-contract-ready-${colorScheme}`);
     await expectHealthyView(page, `order-contract-ready-${colorScheme}`, guard);
-    await page.getByRole("button", { name: "Confirmar y lanzar" }).click();
+    await page.getByRole("button", { name: "Lanzar", exact: true }).click();
     await expect.poll(() => launched()?.contract).toEqual({
       terms: contract.terms, digest: "d1", source_rev: "r1", confirm: true,
     });
   });
 }
 
-test("a pending decision is answered in the same place and then confirmed", async ({ page }) => {
+test("an unusable path stops the launch until it is corrected", async ({ page }) => {
   const guard = attachConsoleGuard(page);
   const question = "¿Se guarda el historial?";
   const { view, launched } = await openLaunch(page, {
     terms: { ...contract.terms, decisiones: [{ pregunta: question, respuesta: "" }] },
-    gaps: [
-      `Falta decidir: ${question}`,
+    gaps: [`Falta decidir: ${question}`],
+    errors: [
       "La ruta «src/una/ruta/muy/larga/que/no/cabe/en/una/pantalla/estrecha/**/*.ts» tiene que ser un archivo o una carpeta concretos.",
     ],
     notes: ["Discovery amplía el alcance de la ficha: deploy/."],
   });
-  const confirm = page.getByRole("button", { name: "Confirmar y lanzar" });
+  const confirm = page.getByRole("button", { name: "Lanzar", exact: true });
   await expect(confirm).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Lanzar asistida" })).toBeInViewport({ ratio: 1 });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
   await captureMobileEvidence(page, "order-contract-gaps");
   await expectHealthyView(page, "order-contract-gaps", guard);
   await view.getByLabel(question).fill("No");
@@ -75,6 +75,23 @@ test("a pending decision is answered in the same place and then confirmed", asyn
   await expect.poll(() => launched()?.contract).toMatchObject({
     terms: { decisiones: [{ pregunta: question, respuesta: "No" }] }, digest: "d2", confirm: true,
   });
+});
+
+test("a plain idea is launched without filling anything in", async ({ page }) => {
+  const guard = attachConsoleGuard(page);
+  const terms = {
+    ...contract.terms, resultado: "", criterios: [], decisiones: [],
+    alcance: { permitir: [], prohibir: [] },
+  };
+  const { view, launched } = await openLaunch(page, {
+    terms, automatic_merge: true, gaps: ["Falta al menos un criterio esencial."],
+  });
+  await expect(view.getByText(/La fábrica completa lo que falta/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Lanzar sin fusión automática" })).toBeInViewport({ ratio: 1 });
+  await captureMobileEvidence(page, "order-contract-idea");
+  await expectHealthyView(page, "order-contract-idea", guard);
+  await page.getByRole("button", { name: "Lanzar", exact: true }).click();
+  await expect.poll(() => launched()?.contract).toMatchObject({ terms, confirm: false });
 });
 
 test("technical details can be unfolded and edited", async ({ page }) => {

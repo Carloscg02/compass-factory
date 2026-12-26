@@ -2,12 +2,13 @@
 
 No hace falta escribir nada especial. Cuéntale la idea a Discovery y prepara el contrato en la misma respuesta. Al pulsar **Lanzar a fábrica**, kband enseña el resultado, cómo se comprueba, las decisiones, el alcance, el presupuesto y la entrega.
 
-- **Confirmar y lanzar.** Congela exactamente lo que ves. Si alguien cambió la ficha mientras la leías, kband avisa y no lanza nada.
-- **Lanzar asistida.** Sirve cuando falta algo. Trabaja igual y prepara la entrega, pero nunca se fusiona sin ti.
-- **Decisiones.** Se contestan en esa misma pantalla. Si lanzas con una pendiente, la tarea se detiene antes de construir y te la pregunta.
+- **Lanzar.** Basta con una frase. Lo que falte (criterios, pruebas o alcance) lo propone la fábrica al planificar, y ese encargo nunca se fusiona sin ti. Congela lo que ves. Si alguien cambió la ficha mientras la leías, kband avisa y no lanza nada.
+- **Lanzar sin fusión automática.** Solo aparece si el proyecto permite fusionar cambios de bajo riesgo sin preguntarte.
+- **Decisiones.** Se contestan en esa misma pantalla. Si dejas una en blanco, la tarea se detiene antes de construir y te la pregunta.
+- **Hay que corregirlo.** Solo aparece si algo no se puede usar, por ejemplo una ruta mal escrita.
 - **Detalles.** Las rutas, los identificadores y el tipo de prueba están en «Ver y editar los detalles».
 
-Confirmar autoriza a trabajar, no a fusionar. Factory y Harness siempre piden tu aprobación de la revisión exacta.
+Lanzar autoriza a trabajar, no a fusionar. Factory y Harness siempre piden tu aprobación de la revisión exacta.
 
 Lo que ves al lanzar es el máximo: si después suben las llamadas permitidas, se activa la entrega por PR o la fusión automática, ese encargo no cambia. Si bajan, sí. Para darle más llamadas usa `factory budget-grant`.
 

@@ -661,7 +661,10 @@ export interface ContractPreview {
   terms: ContractTerms;
   digest: string;
   source_rev: string;
+  /** What is missing to confirm it. The factory settles it when planning. */
   gaps: string[];
+  /** What cannot be used as written. It is the only thing that prevents launching. */
+  errors: string[];
   notes: string[];
   max_calls: number;
   delivery: string;

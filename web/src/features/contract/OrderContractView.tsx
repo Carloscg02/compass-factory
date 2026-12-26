@@ -174,6 +174,8 @@ function TermsFields({
   );
 }
 
+const PROPOSED = "Lo propone la fábrica";
+
 /** What a person agrees to when launching, in plain words. Paths and ids stay folded. */
 export function OrderContractView({
   contract,
@@ -204,21 +206,24 @@ export function OrderContractView({
       aria-label="Contrato del encargo"
       className="flex min-w-0 flex-col gap-4 border-b border-border-subtle pb-3"
     >
-      {shown.gaps.length > 0 ? (
+      {shown.errors.length > 0 ? (
         <div className="flex flex-col gap-1">
-          <SignalLabel tone="attention">Falta por cerrar</SignalLabel>
-          <Lines items={shown.gaps} />
-          <p className="text-meta text-text-secondary">
-            Complétalo para confirmar, o lánzala asistida. Así trabaja igual y prepara la entrega,
-            pero nunca se fusiona sin ti.
-          </p>
+          <SignalLabel tone="attention">Hay que corregirlo</SignalLabel>
+          <Lines items={shown.errors} />
         </div>
       ) : (
-        <SignalLabel tone="pass">Listo para confirmar</SignalLabel>
+        <div className="flex flex-col gap-1">
+          <SignalLabel tone="pass">Listo para lanzar</SignalLabel>
+          {shown.gaps.length > 0 && (
+            <p className="text-meta text-text-secondary">
+              La fábrica completa lo que falta al planificar. No se fusiona sin ti.
+            </p>
+          )}
+        </div>
       )}
-      <Block title="Resultado">{terms.resultado || "Sin definir"}</Block>
+      <Block title="Resultado">{terms.resultado || PROPOSED}</Block>
       <Block title="Cómo sabrás que está bien">
-        {essential.length === 0 && <p>Sin criterios esenciales</p>}
+        {essential.length === 0 && <p>{PROPOSED}</p>}
         {essential.map((criterion, index) => (
           <p key={index}>{criterion.texto}</p>
         ))}
@@ -235,6 +240,7 @@ export function OrderContractView({
             key={index}
             label={decision.pregunta}
             placeholder="Tu respuesta"
+            hint={decision.respuesta ? undefined : "Si la dejas en blanco, te la preguntará antes de construir."}
             value={decision.respuesta}
             disabled={disabled}
             onChange={(event) => answer(index, event.target.value)}
@@ -243,7 +249,7 @@ export function OrderContractView({
       </Block>
       <Block title="Alcance">
         <p>
-          {allowed === 0 ? "Sin definir" : `Puede cambiar ${parts(allowed)}.`}
+          {allowed === 0 ? PROPOSED : `Puede cambiar ${parts(allowed)}.`}
           {forbidden > 0 && ` Tiene prohibido tocar ${parts(forbidden)}.`}
         </p>
       </Block>
@@ -258,8 +264,8 @@ export function OrderContractView({
         <p>{shown.delivery}</p>
         <p className="text-meta text-text-secondary">
           {shown.automatic_merge
-            ? "Si confirmas y el riesgo es bajo, la política del proyecto permite fusionar sin preguntarte. Factory y Harness siempre esperan tu aprobación."
-            : "Confirmar autoriza a trabajar, no a fusionar."}
+            ? "Si el encargo está completo y el riesgo es bajo, la política del proyecto permite fusionar sin preguntarte. Factory y Harness siempre esperan tu aprobación."
+            : "Lanzar autoriza a trabajar, no a fusionar."}
         </p>
       </Block>
       {shown.notes.length > 0 && (
@@ -291,7 +297,7 @@ export function LaunchError({ error, onReload }: { error: unknown; onReload: () 
   );
 }
 
-/** Always in view: the person can confirm without looking for the button. */
+/** Always in view: the person can launch without looking for the button. */
 export function LaunchActions({
   contract,
   submitting,
@@ -300,23 +306,25 @@ export function LaunchActions({
 }: {
   contract: OrderContractState;
   submitting: "confirm" | "assisted" | null;
-  /** Only this button confirms. Pressing Enter in a field does not. */
+  /** Only this button launches. Pressing Enter in a field does not. */
   onConfirm: () => void;
   onAssisted: () => void;
 }) {
   const busy = submitting !== null;
   return (
     <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border-subtle bg-surface-elevated px-4 py-3 lg:px-6">
-      <Button onClick={onAssisted} disabled={!contract.shown || busy} busy={submitting === "assisted"}>
-        Lanzar asistida
-      </Button>
+      {contract.shown?.automatic_merge && (
+        <Button onClick={onAssisted} disabled={!contract.canLaunch || busy} busy={submitting === "assisted"}>
+          Lanzar sin fusión automática
+        </Button>
+      )}
       <Button
         variant="primary"
         onClick={onConfirm}
-        disabled={!contract.canConfirm || busy}
+        disabled={!contract.canLaunch || busy}
         busy={submitting === "confirm"}
       >
-        Confirmar y lanzar
+        Lanzar
       </Button>
     </div>
   );

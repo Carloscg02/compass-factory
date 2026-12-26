@@ -120,6 +120,7 @@ Registro de fichas tecnicas de cada modulo implementado en el proyecto.
 - [x] **43 · [Contrato del encargo](../../specs/43-contrato-de-encargo/spec.md)** · Ficha 3.3. [Confirmación en kband, presupuesto y alcance](modules/order-contract.md). [Guía del operador](../../specs/43-contrato-de-encargo/guia.md).
 - [x] **44 · [Revisión por cambio y auditoría final](../../specs/44-revision-incremental/spec.md)** · Ficha 3.3b. [Qué cubre cada auditoría](modules/incremental-review.md).
 - [x] **45 · [Revisión legible en la PWA](../../specs/45-revision-legible-pwa-threadtab/spec.md)** · El Hilo muestra Markdown y la salida completa de cada etapa bajo demanda (`step_run_outputs`). El Builder recibe aparte su relevo acotado (`handoff_text`).
+- [x] **60 · [Lanzar sin rellenar un formulario](../../specs/60-lanzar-sin-formulario/spec.md)** · Basta una frase. La fábrica propone [lo que falta](modules/order-contract.md) y un encargo incompleto nunca se fusiona solo.
 
 *(Bloque posterior — Fase 4B / Fase 5: empaquetado open-source + web pública/branding en VPS o Cloudflare Pages + concurrencia `> 1` escalando OCI hasta 4 OCPUs / 24 GB gratis + `Factory Brain` / App de Vida en Vault privado).*
 

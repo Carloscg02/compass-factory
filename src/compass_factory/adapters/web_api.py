@@ -42,6 +42,7 @@ from compass_factory.core.call_budget import BudgetStop, balance
 from compass_factory.core.contract import (
     Agreement,
     dump_terms,
+    find_errors,
     find_gaps,
     load_contract,
     parse_terms,
@@ -2032,6 +2033,7 @@ def create_web_app(
             "digest": draft.digest,
             "source_rev": source_rev,
             "gaps": list(find_gaps(draft.terms, invariants)),
+            "errors": list(find_errors(draft.terms)),
             "notes": list(draft.notes),
             "max_calls": draft.max_calls,
             "delivery": draft.delivery,

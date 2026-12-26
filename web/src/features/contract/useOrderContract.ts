@@ -27,8 +27,8 @@ export function useOrderContract(source: ContractSource) {
   const [edited, setEdited] = useState<ContractTerms | null>(null);
   const shown = query.data;
 
-  /** What to send. Edited terms are checked first and must leave nothing to settle. */
-  async function prepare(confirm: boolean): Promise<ContractSubmission> {
+  /** What to send. Edited terms are checked first. Only a complete order is confirmed. */
+  async function prepare(mayConfirm: boolean): Promise<ContractSubmission> {
     if (!shown) throw new Error("El contrato todavía no está listo.");
     let current: ContractPreview = shown;
     if (edited) {
@@ -45,9 +45,9 @@ export function useOrderContract(source: ContractSource) {
       queryClient.setQueryData(queryKey, current);
       setEdited(null);
     }
-    if (confirm && current.gaps.length > 0) throw new Error(current.gaps.join(" "));
+    if (current.errors.length > 0) throw new Error(current.errors.join(" "));
     const { terms, digest, source_rev } = current;
-    return { terms, digest, source_rev, confirm };
+    return { terms, digest, source_rev, confirm: mayConfirm && current.gaps.length === 0 };
   }
 
   function reload() {
@@ -62,7 +62,7 @@ export function useOrderContract(source: ContractSource) {
     edit: setEdited,
     prepare,
     reload,
-    canConfirm: Boolean(shown) && (edited !== null || shown?.gaps.length === 0),
+    canLaunch: Boolean(shown) && (edited !== null || shown?.errors.length === 0),
   };
 }
 

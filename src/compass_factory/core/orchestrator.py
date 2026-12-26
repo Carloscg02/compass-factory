@@ -41,6 +41,7 @@ from compass_factory.core.contract import (
     draft_contract,
     effective_contract,
     format_contract,
+    format_missing_terms,
     format_open_decisions,
     load_contract,
     protect_criteria,
@@ -3942,6 +3943,10 @@ class SddPipelineOrchestrator:
             frozen_contract = format_contract(self._contract(task))
             if frozen_contract:
                 criteria_parts.append(frozen_contract)
+            if criteria_role == "planner" and (
+                missing_terms := format_missing_terms(self._contract(task))
+            ):
+                criteria_parts.append(missing_terms)
         criteria_context = "\n\n".join(criteria_parts) if criteria_parts else None
 
         prompt = build_stage_prompt(

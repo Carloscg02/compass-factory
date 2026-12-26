@@ -32,7 +32,10 @@ from compass_factory.core.contract import (
     draft_contract,
     dump_terms,
     effective_contract,
+    find_errors,
     find_gaps,
+    format_contract,
+    format_missing_terms,
     load_contract,
     parse_terms,
     protect_criteria,
@@ -457,6 +460,54 @@ def test_incomplete_terms_cannot_be_confirmed(change, gap):
     assert any(gap in line for line in find_gaps(draft(text).terms))
     with pytest.raises(ContractIncompleteError, match="."):
         sealed(text)
+
+
+@pytest.mark.parametrize(
+    ("change", "unusable"),
+    [
+        (("permitir: [", "permitir: [../x, "), True),
+        (("ir: []", "ir: [app.py]"), True),
+        (("respuesta: un entero", 'respuesta: ""'), False),
+    ],
+)
+def test_only_unusable_terms_are_errors(change, unusable):
+    text = ORDER.replace(*change)
+    assert text != ORDER
+    errors = find_errors(draft(text).terms)
+    assert bool(errors) is unusable and set(errors) <= set(find_gaps(draft(text).terms))
+
+
+def test_a_plain_idea_leaves_the_terms_to_the_planner_and_never_merges_alone(tmp_path, monkeypatch):
+    lab = Lab(tmp_path)
+    permissive(lab, monkeypatch)
+    calls = with_delivery(lab)
+    lab.task_id = lab.orch.enqueue_task(
+        lab.repo, "quiero leer mejor el hilo", lab.cfg, context_brief="quiero leer mejor el hilo"
+    ).task_id
+    lab.go()
+    plan, build = lab.prompts["spec"][0], lab.prompts["build"][0]
+    assert "launched without settling: the expected outcome; the essential criteria" in plan
+    assert "Never ask about paths" in plan and "Never ask about paths" not in build
+    assert not any(call["auto_merge"] for call in calls)
+
+
+def test_the_planner_keeps_what_the_person_did_write():
+    text = """Leer mejor.
+
+```contrato
+version: 2
+criterios:
+  - id: CA-1
+    texto: se lee entero
+    prueba: new-seam-test
+```
+"""
+    contract = EffectiveContract(draft(text))
+    missing = format_missing_terms(contract)
+    assert "the files or folders" in missing and "essential criteria" not in missing
+    assert "CA-1: se lee entero" in format_contract(contract)
+    assert "other files are not authorized" not in format_contract(contract)
+    assert format_missing_terms(EffectiveContract(sealed())) == ""
 
 
 @pytest.mark.parametrize("by", ["", "web:agent", "web:builder", "telegram:1", "cli:ana", "agent"])

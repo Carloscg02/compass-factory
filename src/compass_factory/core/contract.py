@@ -553,7 +553,7 @@ def _path_problem(path: str) -> str:
 
 def find_gaps(terms: Terms, invariants: Collection[str] = ()) -> tuple[str, ...]:
     """What prevents a person from confirming these terms, in their words."""
-    gaps = []
+    gaps = list(find_errors(terms))
     if not terms.outcome:
         gaps.append("Falta el resultado esperado.")
     if not any(c.essential for c in terms.criteria):
@@ -563,9 +563,7 @@ def find_gaps(terms: Terms, invariants: Collection[str] = ()) -> tuple[str, ...]
         name = criterion.id or criterion.text or "sin nombre"
         if not _CRITERION_ID.fullmatch(criterion.id) or not criterion.text:
             gaps.append(f"Al criterio «{name}» le falta un identificador o el texto.")
-        elif ids.count(criterion.id) > 1:
-            gaps.append(f"El identificador {name} está repetido.")
-        else:
+        elif ids.count(criterion.id) == 1:
             try:
                 parse_verification_vehicle(criterion.proof, available_invariants=invariants)
             except CriteriaContractError:
@@ -573,13 +571,20 @@ def find_gaps(terms: Terms, invariants: Collection[str] = ()) -> tuple[str, ...]
     gaps.extend(f"Falta decidir: {question}" for question in terms.open_questions)
     if not terms.allowed:
         gaps.append("Falta decir qué partes del proyecto se pueden cambiar.")
+    return tuple(dict.fromkeys(gaps))
+
+
+def find_errors(terms: Terms) -> tuple[str, ...]:
+    """Terms that say something unusable. What is only missing is not an error."""
+    ids = [c.id for c in terms.criteria if _CRITERION_ID.fullmatch(c.id) and c.text]
+    errors = [f"El identificador {name} está repetido." for name in ids if ids.count(name) > 1]
     for path in (*terms.allowed, *terms.forbidden):
         if problem := _path_problem(path):
-            gaps.append(f"La ruta «{path}» {problem}.")
+            errors.append(f"La ruta «{path}» {problem}.")
     for path in terms.allowed:
         if _within(path, terms.forbidden):
-            gaps.append(f"«{path}» está permitida y prohibida a la vez.")
-    return tuple(dict.fromkeys(gaps))
+            errors.append(f"«{path}» está permitida y prohibida a la vez.")
+    return tuple(dict.fromkeys(errors))
 
 
 def seal(
@@ -859,12 +864,42 @@ def format_contract(contract: EffectiveContract | None) -> str:
             "- The factory asks the operator about what is open before the build. Plan around "
             "it and do not raise it again with NEEDS_HUMAN_DECISION."
         )
+    others = " and other files are not authorized" if terms.allowed else ""
     lines.append(
         "It prevails over any later spec or plan. Essential criteria cannot be dropped, reworded "
-        "or made optional, and other files are not authorized. If the order cannot be met "
+        f"or made optional{',' if others else ''}{others}. If the order cannot be met "
         "within it, say so explicitly instead of widening it."
     )
     return "\n".join(lines)
+
+
+def format_missing_terms(contract: EffectiveContract | None) -> str:
+    """Ask the planner to settle what the person left out, instead of asking the person."""
+    if contract is None or contract.confirmed:
+        return ""
+    terms = contract.terms
+    missing = [
+        text
+        for absent, text in (
+            (not terms.outcome, "the expected outcome"),
+            (not any(c.essential for c in terms.criteria), "the essential criteria"),
+            (
+                not terms.criteria or any(not c.proof for c in terms.criteria),
+                "how each criterion is verified",
+            ),
+            (not terms.allowed, "the files or folders that need to change"),
+        )
+        if absent
+    ]
+    if not missing:
+        return ""
+    return (
+        f"The operator launched without settling: {'; '.join(missing)}. Settle it yourself from "
+        "the order and the code, keep it as small as the order allows, and write it in the spec. "
+        "Whatever the operator did write still binds you. Never ask about paths, kinds of test "
+        "or technical choices. Use NEEDS_HUMAN_DECISION only for a product decision that changes "
+        "the result and that neither the order nor the code answers."
+    )
 
 
 def format_open_decisions(contract: EffectiveContract) -> str:
