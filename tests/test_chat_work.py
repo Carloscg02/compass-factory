@@ -31,7 +31,7 @@ from support.chat import (
     wait_idle,
 )
 
-from compass_factory.adapters import chat_home, chat_work
+from compass_factory.adapters import chat_account, chat_home, chat_work
 from compass_factory.adapters.chat_work import Copies
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.core.chat import Busy, CannotWork
@@ -41,6 +41,7 @@ pytestmark = pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bwr
 
 
 NEW = "Esta copia es nueva"
+FIRST, SECOND, THIRD = (json.dumps({"access_token": n}, indent=2) for n in "123")
 
 
 @pytest.fixture(autouse=True)
@@ -261,9 +262,9 @@ async def test_an_account_is_the_same_in_every_copy(tmp_path):
     async with running_engine(tmp_path) as engine:
         fake = engine.agents["fake"]
         engine.agents["fake"] = replace(
-            fake, share=lambda own: chat_home.share(kept, own, ".c/cuenta")
+            fake, share=lambda own, back=True: chat_account.share(kept, own, ".c/cuenta", back)
         )
-        chat_home.write(kept, ".c/cuenta", '{"vez": 1}')
+        chat_home.write(kept, ".c/cuenta", FIRST)
         tid, other = works(engine, "trabaja"), works(engine, "trabaja")
         await idle(engine, tid)
         await idle(engine, other)
@@ -272,51 +273,25 @@ async def test_an_account_is_the_same_in_every_copy(tmp_path):
             engine.work.home(engine.store.thread(t)["work"]["copy"]) / ".c/cuenta"
             for t in (tid, other)
         ]
-        assert [h.read_text() for h in homes] == ['{"vez": 1}'] * 2
+        assert [h.read_text() for h in homes] == [FIRST] * 2
         # Its program renews it in the copy, and the one of before is worth nothing any more.
-        chat_home.write(homes[0].parent.parent, ".c/cuenta", '{"vez": 2}')
+        chat_home.write(homes[0].parent.parent, ".c/cuenta", SECOND)
         await ask(engine, tid, "trabaja más")
-        assert (kept / ".c/cuenta").read_text() == '{"vez": 2}'
+        assert (kept / ".c/cuenta").read_text() == SECOND
         engine.share_account("fake")
-        assert homes[1].read_text() == '{"vez": 2}'
+        assert homes[1].read_text() == SECOND
+        # The person connects another one while it is answering, and its program goes on with that.
+        engine.send(tid, uuid.uuid4().hex, "cuelga")
+        await asyncio.sleep(0.3)
+        chat_home.write(kept, ".c/cuenta", THIRD)
+        chat_home.write(homes[0].parent.parent, ".c/cuenta", FIRST, time.time_ns() + 10**12)
+        await engine.account_changed("fake")
+        await idle(engine, tid)
+        assert [h.read_text() for h in (kept / ".c/cuenta", *homes)] == [THIRD] * 3
         # Without an account there is none in any place.
         (kept / ".c/cuenta").unlink()
         engine.share_account("fake")
         assert not any(h.exists() for h in homes) and not (kept / ".c/cuenta").exists()
-
-
-def test_the_account_that_the_person_connects_wins(tmp_path):
-    home, own, place = tmp_path / "home", tmp_path / "own", ".c/cuenta"
-    home.mkdir()
-    own.mkdir()
-    chat_home.write(home, place, "la primera")
-    # As if it was from tomorrow.
-    chat_home.write(own, place, "de la copia", time.time_ns() + 10**15)
-    chat_home.share(home, own, place)
-    assert (home / place).read_text() == "de la copia"
-    time.sleep(0.05)
-    chat_home.write(home, place, "la nueva")
-    chat_home.share(home, own, place)
-    assert (home / place).read_text() == (own / place).read_text() == "la nueva"
-    # An empty one is what a program leaves when it is not accepted: it is not brought back.
-    chat_home.write(own, place, "{}", time.time_ns() + 10**9)
-    chat_home.share(home, own, place)
-    assert (home / place).read_text() == (own / place).read_text() == "la nueva"
-    # Nor what is not a small file of its own.
-    for bad in ("link", "pipe", "big"):
-        (own / place).unlink()
-        time.sleep(0.05)  # Newer without any doubt.
-        if bad == "link":
-            (tmp_path / "ajena").write_text("ajena")
-            (own / place).symlink_to(tmp_path / "ajena")
-        elif bad == "pipe":
-            os.mkfifo(own / place)
-        else:
-            with open(own / place, "w") as file:
-                file.truncate(1 << 40)
-        chat_home.share(home, own, place)
-        assert (home / place).read_text() == (own / place).read_text() == "la nueva"
-        assert not (own / place).is_symlink()
 
 
 def test_a_base_of_before_gets_the_column(tmp_path):

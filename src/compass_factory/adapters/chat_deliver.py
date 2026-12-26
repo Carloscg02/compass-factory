@@ -160,10 +160,15 @@ def _commit(repo: Path, branch: str, base: str, patch: bytes, title: str) -> Non
                 "La rama del PR ha cambiado en GitHub y ya no tiene los cambios de este hilo."
                 " Descarta la copia y empieza otra."
             )
-    if _git(repo, "rev-parse", f"{tip}^{{tree}}") == tree:
+    if _tree_of(repo, tip) == tree:
         if not published:
             raise Refused("No hay cambios que proponer.")
         commit = published
+        if published != tip and _with(repo, published, base, tree) != _tree_of(repo, published):
+            raise Refused(
+                "No hay nada nuevo que añadir, y alguien ha cambiado después lo mismo en el PR."
+                " Míralo en GitHub."
+            )
     else:
         commit = _git(repo, "commit-tree", tree, "-p", tip, "-m", title, "-m", ours)
         if published and published != tip:
@@ -173,17 +178,55 @@ def _commit(repo: Path, branch: str, base: str, patch: bytes, title: str) -> Non
 
 def _joined(repo: Path, published: str, tip: str, commit: str) -> str:
     """Only what is new since the last proposal: the rest of the branch is not ours to undo."""
-    apart = ("--binary", "--full-index", "--no-ext-diff", "--no-textconv")
-    new = _raw(repo, "diff-tree", "-r", "-p", *apart, tip, commit)
-    try:
-        tree = _tree(repo, published, new)
-    except Refused as exc:
+    tree = _with(repo, published, tip, commit)
+    if not tree:
         raise Refused(
-            "Alguien ha cambiado lo mismo en el PR desde GitHub. Únelo allí, o descarta la copia"
-            " y empieza otra."
-        ) from exc
+            "Alguien ha cambiado lo mismo en el PR desde GitHub, y kband no elige por ti. Fusiona"
+            " o cierra ese PR, y descarta la copia para seguir desde lo que haya."
+        )
     said = "Une los cambios del chat con los del PR"
     return _git(repo, "commit-tree", tree, "-p", published, "-p", commit, "-m", said)
+
+
+def _with(repo: Path, published: str, before: str, after: str) -> str:
+    """What a branch would be with what has changed between those two, or nothing if it clashes.
+
+    As when joining branches, and not by the lines around, which may be the same elsewhere. It is
+    done by hand because git 2.34, that of the server, only does it in a folder with the files.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        index = f"{folder}/index"
+        trees = (before, published, after)
+        try:
+            _git(repo, "read-tree", "-i", "-m", "--aggressive", *trees, index=index)
+            left: dict[str, dict[str, tuple[str, str]]] = {}
+            for entry in _raw(repo, "ls-files", "-uz", index=index).split(b"\0")[:-1]:
+                about, _, name = os.fsdecode(entry).partition("\t")
+                mode, blob, stage = about.split()
+                left.setdefault(name, {})[stage] = mode, blob
+            for name, sides in left.items():
+                if set(sides) != {"1", "2", "3"} or any(m[:3] != "100" for m, _ in sides.values()):
+                    return ""  # Taken away in one place and changed in the other, or a link.
+                blob = _merged(repo, folder, [sides[stage][1] for stage in "213"])
+                was, here, there = (sides[stage][0] for stage in "123")
+                info = f"{there if here == was else here},{blob},{name}"
+                _git(repo, "update-index", "--cacheinfo", info, index=index)
+            return _git(repo, "write-tree", index=index)
+        except Refused:
+            return ""
+
+
+def _merged(repo: Path, folder: str, blobs: list[str]) -> str:
+    """The text of the first one with what changes from the second to the third. Refused if not."""
+    files = [f"{folder}/{number}" for number in range(3)]
+    for file, blob in zip(files, blobs, strict=True):
+        Path(file).write_bytes(_raw(repo, "cat-file", "blob", blob))
+    text = _raw(repo, "merge-file", "-p", *files)
+    return _git(repo, "hash-object", "-w", "--stdin", given=text)
+
+
+def _tree_of(repo: Path, commit: str) -> str:
+    return _git(repo, "rev-parse", f"{commit}^{{tree}}")
 
 
 def build_deliver_router(

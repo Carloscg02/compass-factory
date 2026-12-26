@@ -313,7 +313,7 @@ def create_chat_app(
     async def login(name: _Installed, engine: _Engine) -> list[Row]:
         # What is running has the account of before, and could write it again.
         await _release(engine, name)
-        await logins.start(name, lambda: engine.release_agent(name, even_busy=True))
+        await logins.start(name, lambda: engine.account_changed(name))
         return logins.shown()
 
     @app.post("/api/accounts/{name}/code")

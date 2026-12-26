@@ -271,6 +271,8 @@ export function parseUnifiedDiff(diffText: string): ParsedDiff {
       if (line.startsWith("new file mode")) {
         currentFile.status = "added";
         currentFile.mode = modeLabel(line.slice("new file mode ".length).trim());
+      } else if (/^index \S+ 120000$/.test(line)) {
+        currentFile.mode = modeLabel("120000");
       } else if (line.startsWith("new mode ")) {
         currentFile.mode = modeLabel(line.slice("new mode ".length).trim()) ?? "ya no ejecutable";
       } else if (line.startsWith("deleted file mode")) {

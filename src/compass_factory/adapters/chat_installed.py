@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from compass_factory.adapters import chat_home, claude_acp
+from compass_factory.adapters import chat_account, chat_home, claude_acp
 from compass_factory.adapters.chat_agents import (
     FORGET_TIMEOUT,
     HOME_IN_JAIL,
@@ -54,6 +54,8 @@ class Installed:
     asks: bool
     # The mode in which it writes and runs things, for a copy of its own.
     working_mode: str = ""
+    # Whether renewing its account changes it for good. If not, nothing has to come back.
+    renews: bool = True
 
     def installed(self, folder: Path) -> bool:
         found = (folder / self.program).is_file()
@@ -81,9 +83,9 @@ class Installed:
             home.mkdir(parents=True, exist_ok=True, mode=0o700)
             return Launch(_TALK[self.name](folder, home, repo, False), REPO_IN_JAIL, {})
 
-        def share(own: Path) -> None:
+        def share(own: Path, back: bool = True) -> None:
             for account in self.accounts:
-                chat_home.share(home, own, account)
+                chat_account.share(home, own, account, back and self.renews)
 
         def works(copy: Path, own: Path) -> Launch:
             home.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -249,6 +251,7 @@ AGY = Installed(
     program="agy",
     command=_agy,
     accounts=(f"{_AGY_HOME}/antigravity-oauth-token",),
+    renews=False,
     options={"mode": "default"},
     login=("login", "--no-browser"),
     logout=("logout",),

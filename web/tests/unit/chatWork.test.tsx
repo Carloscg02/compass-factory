@@ -225,12 +225,14 @@ describe("the names of the files", () => {
       "diff --git a/a b/a\nnew file mode 120000\n--- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+/etc/passwd\n",
       "diff --git a/b b/b\nold mode 100755\nnew mode 100644\n",
       "diff --git a/c b/c\nnew file mode 100755\nindex 0..1\n",
+      "diff --git a/e b/e\nindex 0..1 120000\n--- a/e\n+++ b/e\n@@ -1 +1 @@\n-x\n+/etc/passwd\n",
       "diff --git a/d b/d\nnew file mode 100644\n--- /dev/null\n+++ b/d\n@@ -0,0 +1 @@\n+new mode 100755\n",
     ].join("");
     expect(parseUnifiedDiff(text).files.map(({ mode }) => mode)).toEqual([
       "enlace",
       "ya no ejecutable",
       "ejecutable",
+      "enlace",
       undefined,
     ]);
   });

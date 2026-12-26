@@ -133,7 +133,8 @@ class ChatAgent:
     works: Callable[[Path, Path], Launch] | None = None
     working_mode: str = ""
     # Its account may have been renewed there: the same in both places.
-    share: Callable[[Path], None] | None = None
+    # Unless told otherwise, what is renewed there comes back.
+    share: Callable[..., None] | None = None
 
 
 Connect = Callable[[Launch, UpdateHandler, PermissionHandler], AgentProcessPort]
@@ -511,7 +512,16 @@ class ChatEngine:
         for thread_id in mine:
             await self.release(thread_id)
 
-    def share_account(self, name: str) -> None:
+    async def account_changed(self, name: str) -> None:
+        """The person has connected another one: nothing of the one of before may come back."""
+        for thread_id, session in self._sessions.items():
+            thread = self.store.thread(thread_id)
+            if thread and thread["agent"] == name:
+                session.share = None
+        await self.release_agent(name, even_busy=True)
+        self.share_account(name, back=False)
+
+    def share_account(self, name: str, back: bool = True) -> None:
         """The account of an agent, or that it has none, the same in all of its copies."""
         share = self.agents[name].share
         if not self.work or not share:
@@ -521,7 +531,7 @@ class ChatEngine:
             home = self.work.home(copy)
             if whose == name and home.is_dir():
                 try:
-                    share(home)
+                    share(home, back)
                 except OSError as exc:  # The others have to go anyway.
                     failed = exc
         if failed:

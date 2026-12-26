@@ -275,6 +275,122 @@ def test_what_others_added_to_the_pull_request_is_kept(tmp_path, github):
         propose(repo, BRANCH, base, patch_of(repo, write("b.txt", "c\n")), "x", "y")
 
 
+def test_among_equal_pieces_it_changes_the_one_that_was_seen(tmp_path, github):
+    repo = demo_repo(tmp_path)
+    piece = "- uses: x\n  with:\n    a: 1\n    b: 2\n    c: 3\n"
+    pieces = [piece] * 9
+    (repo / "x.yml").write_text("".join(pieces))
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "piezas")
+    git(repo, "push", "-q", "origin", "HEAD:master")
+    base, origin = git(repo, "rev-parse", "HEAD"), tmp_path / "origin.git"
+    propose(repo, BRANCH, base, patch_of(repo, write("a.txt", "a\n")), "Uno", "y")
+    other = tmp_path / "otra"
+    git(tmp_path, "clone", "-q", "-b", BRANCH, str(origin), str(other))
+    more = [piece.replace("x", "nueva")] * 2
+    (other / "x.yml").write_text("".join(more + pieces))
+    git(other, "commit", "-qam", "Dos más")
+    git(other, "push", "-q", "origin", BRANCH)
+
+    pieces[4] = piece.replace("b: 2", "b: 9")
+
+    def change(place: Path) -> None:
+        write("a.txt", "a\n")(place)
+        write("x.yml", "".join(pieces))(place)
+
+    propose(repo, BRANCH, base, patch_of(repo, change), "Dos", "y")
+    assert git(origin, "show", f"{BRANCH}:x.yml") == "".join(more + pieces).strip()
+
+
+def test_the_same_change_made_by_two_and_one_that_was_undone(tmp_path, github):
+    repo = demo_repo(tmp_path)
+    base, origin = git(repo, "rev-parse", "HEAD"), tmp_path / "origin.git"
+    propose(repo, BRANCH, base, patch_of(repo, write("a.txt", "a\n")), "Uno", "y")
+    other = tmp_path / "otra"
+    git(tmp_path, "clone", "-q", "-b", BRANCH, str(origin), str(other))
+
+    def there(name: str, text: str) -> None:
+        git(other, "pull", "-q", "origin", BRANCH)
+        (other / name).write_text(text)
+        git(other, "add", ".")
+        git(other, "commit", "-q", "-m", name)
+        git(other, "push", "-q", "origin", BRANCH)
+
+    there("a.txt", "b\n")
+    there("igual.txt", "igual\n")
+
+    def change(place: Path) -> None:
+        write("a.txt", "b\n")(place)
+        write("igual.txt", "igual\n")(place)
+
+    propose(repo, BRANCH, base, patch_of(repo, change), "Dos", "y")
+    assert git(origin, "show", f"{BRANCH}:a.txt") == "b"
+    # Something else that others add does not get in the way of asking for the same again.
+    there("otro.txt", "x\n")
+    propose(repo, BRANCH, base, patch_of(repo, change), "Tres", "y")
+    # But it is not said to be there when somebody has taken it away.
+    there("a.txt", "deshecho\n")
+    with pytest.raises(Refused, match="No hay nada nuevo"):
+        propose(repo, BRANCH, base, patch_of(repo, change), "Cuatro", "y")
+    assert git(origin, "show", f"{BRANCH}:a.txt") == "deshecho"
+
+
+def test_what_can_and_cannot_be_joined(tmp_path, github):
+    """Each file changed at once in the pull request and in the copy."""
+    repo = demo_repo(tmp_path)
+    names = ("lejos ñ.txt", "modo.sh", "borrado.txt", "binario", "enlace")
+    lines = "".join(f"{n}\n" for n in range(20))
+    for name in names[:-1]:
+        (repo / name).write_text(lines)
+    (repo / "enlace").symlink_to("uno")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "archivos")
+    git(repo, "push", "-q", "origin", "HEAD:master")
+    base, origin = git(repo, "rev-parse", "HEAD"), tmp_path / "origin.git"
+
+    def edit(name: str, side: str, place: Path) -> None:
+        file = place / name
+        if name == "borrado.txt" and side == "copia":
+            file.unlink()
+        elif name == "binario":
+            file.write_bytes(b"\0" + side.encode())
+        elif name == "enlace":
+            file.unlink()
+            file.symlink_to(side)
+        else:
+            old = "1\n" if side == "pr" else "18\n"
+            file.write_text(lines.replace(f"\n{old}", f"\n{side}\n", 1))
+            if name == "modo.sh" and side == "copia":
+                file.chmod(0o755)
+
+    for number, name in enumerate(names):
+        branch = f"factory/chat-{number:016d}"
+        (github / "pr.json").unlink(missing_ok=True)
+        propose(repo, branch, base, patch_of(repo, write("a.txt", "a\n")), "Uno", "y")
+        other = tmp_path / f"otra{number}"
+        git(tmp_path, "clone", "-q", "-b", branch, str(origin), str(other))
+        edit(name, "pr", other)
+        git(other, "commit", "-qam", "Otra persona")
+        git(other, "push", "-q", "origin", branch)
+        tip = git(origin, "rev-parse", branch)
+
+        def change(place: Path, name: str = name) -> None:
+            write("a.txt", "a\n")(place)
+            edit(name, "copia", place)
+
+        patch = patch_of(repo, change)
+        if number < 2:
+            propose(repo, branch, base, patch, "Dos", "y")
+            wanted = lines.replace("\n1\n", "\npr\n", 1).replace("\n18\n", "\ncopia\n", 1)
+            assert git(origin, "show", f"{branch}:{name}") == wanted.strip()
+            mode = git(origin, "ls-tree", branch, "--", name).split()[0]
+            assert mode == ("100755" if name == "modo.sh" else "100644")
+        else:
+            with pytest.raises(Refused, match="lo mismo en el PR"):
+                propose(repo, branch, base, patch, "Dos", "y")
+            assert git(origin, "rev-parse", branch) == tip
+
+
 def test_nothing_is_left_among_the_branches_of_the_factory(tmp_path, github):
     repo = demo_repo(tmp_path)
     base, origin = git(repo, "rev-parse", "HEAD"), tmp_path / "origin.git"

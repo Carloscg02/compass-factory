@@ -590,6 +590,39 @@ def test_disconnecting_takes_the_account_away_from_the_copies_too(web, tmp_path,
 
 
 @pytest.mark.parametrize("name", NAMES)
+def test_only_an_account_that_changes_when_it_is_renewed_comes_back(tmp_path, name):
+    mine, own = account(tmp_path, name), tmp_path / "suya"
+    own.mkdir()
+    mine.home.mkdir(exist_ok=True)
+    place = mine.agent.accounts[0]
+    old, new = '{"access_token": "1"}', json.dumps({"access_token": "2"}, indent=2)
+    chat_home.write(mine.home, place, old)
+    chat_home.write(own, place, new, time.time_ns() * 2)
+    mine.agent.agent(mine.folder, mine.home).share(own)
+    # That of Antigravity is worth the same after renewing it.
+    assert (mine.home / place).read_text() == (old if name == "agy" else new)
+
+
+def test_a_new_account_is_that_of_the_copies_at_once(web, tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_work, "MIN_FREE", 1024**2)
+    demo_repo(tmp_path)
+    home = web.homes["claude"]
+    claude_key(home, "sk-ant-x")
+    body = {"agent": "claude", "repo": "demo", "charge": "a" * 32, "works": True}
+    body |= {"client_id": "envio-0001", "text": "hola"}
+    tid = web.post("/api/threads", json=body).raise_for_status().json()["id"]
+    wait_idle(web, "/api", tid)
+    (copy,) = (tmp_path / "work").iterdir()
+    web.post("/api/accounts/claude/login").raise_for_status()
+    attempt(web, "claude", "waiting")
+    web.post("/api/accounts/claude/code", json={"code": "bueno#1"}).raise_for_status()
+    attempt(web, "claude", "done")
+    place = INSTALLED["claude"].accounts[0]
+    assert (copy / "home" / place).read_text() == (home / place).read_text()
+    assert not (copy / "home/.kband-key").exists()
+
+
+@pytest.mark.parametrize("name", NAMES)
 def test_only_a_copy_can_be_written_and_the_rest_stays_closed(tmp_path, name):
     mine, copy = account(tmp_path, name), tmp_path / "copia"
     copy.mkdir()

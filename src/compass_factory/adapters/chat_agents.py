@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from compass_factory.adapters import chat_home, chat_net
+from compass_factory.adapters import chat_account, chat_home, chat_net
 from compass_factory.core.chat import ChatAgent, Launch
 from compass_factory.ports.chat import AgentError
 
@@ -187,8 +187,8 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
     def launch(repo: Path) -> Launch:
         return Launch(command(["acp"], repo), REPO_IN_JAIL, {})
 
-    def share(own: Path) -> None:
-        chat_home.share(home, own, account)
+    def share(own: Path, back: bool = True) -> None:
+        chat_account.share(home, own, account, back)
 
     def works(copy: Path, own: Path) -> Launch:
         for name in settings:
