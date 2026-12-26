@@ -430,9 +430,9 @@ class ChatEngine:
         offered = await self._offered(name)
         model = new.get("model", options.get("model", ""))
         if model:
-            if "model" in new and model not in offered.get("model", ()):
-                raise NotOffered
-            if model in offered.get("model", ()):
+            if model not in offered.get("model", (model,)):
+                raise NotOffered  # Also the one of before: it is not to be changed in silence.
+            if "model" in offered:
                 offered = await self._offered(name, model)
         if any(value not in offered.get(option, ()) for option, value in new.items()):
             raise NotOffered

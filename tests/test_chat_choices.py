@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 
@@ -147,6 +148,33 @@ def test_each_model_has_its_own_efforts(world):
     assert page["items"][-1]["status"] == "done"
     refused = http.patch(f"/api/chat/threads/{made['id']}", json={"options": {"effort": "high"}})
     assert refused.status_code == 422
+
+
+def test_two_screens_at_once_lose_nothing(world, monkeypatch):
+    http, engine = world.http, world.engine
+    made = http.post("/api/chat/threads", json=new()).json()
+    wait_idle(http, "/api/chat", made["id"])
+    place, checked = f"/api/chat/threads/{made['id']}", engine.check
+
+    async def slowly(name, options, chosen):
+        result = await checked(name, options, chosen)
+        await asyncio.sleep(0.2 if "effort" in chosen else 0)
+        return result
+
+    monkeypatch.setattr(engine, "check", slowly)
+    with ThreadPoolExecutor() as both:
+        for chosen in ({"effort": "high"}, {"model": "fake/listo"}):
+            both.submit(http.patch, place, json={"options": chosen})
+    assert http.get(place).json()["thread"]["options"] == HIGH | {"model": "fake/listo"}
+
+
+@async_test
+async def test_a_model_that_is_gone_is_not_changed_in_silence(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        gone = {"model": "retirado"}
+        with pytest.raises(NotOffered):
+            await engine.check("fake", gone, {"effort": "high"})
+        assert await engine.check("fake", gone, {"model": "fake/listo"}) == {"model": "fake/listo"}
 
 
 @async_test

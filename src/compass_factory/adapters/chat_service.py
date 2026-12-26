@@ -434,11 +434,16 @@ def create_chat_app(
     @app.patch("/api/threads/{thread_id}")
     async def change(body: _Name | _Chosen, thread: _Thread, engine: _Engine) -> Row:
         if isinstance(body, _Chosen):
-            options = await check(engine, thread["agent"], thread["options"], body.options)
-            try:
-                return _public(engine.choose(thread["id"], options))
-            except KeyError as exc:
-                raise HTTPException(404, "Este hilo ya no existe.") from exc
+            options = None
+            while options is None:
+                before = thread["options"]
+                options = await check(engine, thread["agent"], before, body.options)
+                now = engine.store.thread(thread["id"])
+                if now is None:
+                    raise HTTPException(404, "Este hilo ya no existe.")
+                if now["options"] != before:  # Another screen has chosen something meanwhile.
+                    thread, options = now, None
+            return _public(engine.choose(thread["id"], options))
         title = "".join(c for c in " ".join(body.title.split()) if c >= " ")
         if not any(c.isprintable() and c != " " for c in title):
             raise HTTPException(422, "Escribe un nombre.")

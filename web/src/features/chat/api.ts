@@ -130,7 +130,9 @@ export function useChatChoices(agent: string, model = "") {
     data: first.isError || asked.isError || !asked.data ? undefined : [...models, ...asked.data.filter(({ kind }) => kind !== "model")],
     models: first.isError ? [] : models,
     isLoading: first.isLoading || asked.isLoading,
-    error: first.error ?? asked.error,
+    error: first.error,
+    // It is in the list and the agent does not take it: another one can still be chosen.
+    refused: !first.isError && asked.isError,
   };
 }
 

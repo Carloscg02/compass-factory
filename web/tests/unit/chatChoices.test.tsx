@@ -126,6 +126,23 @@ describe("choosing the model", () => {
     expect(screen.getByRole("textbox", { name: "Nombre" })).toBeValid();
   });
 
+  it("lets another be chosen when the agent refuses one of its own list", async () => {
+    const thread = { ...base, options: { model: "dos" } };
+    open(`/chat/${ID}`, all, thread);
+    server.use(
+      http.get("/api/chat/agents/:name/choices", ({ request }) =>
+        new URL(request.url).searchParams.get("model") === "dos"
+          ? HttpResponse.json({ detail: "x" }, { status: 409 })
+          : HttpResponse.json([{ ...OFFERED[0], options: [option("uno"), option("dos"), option("tres")] }])),
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Opciones del hilo" }));
+    expect(await screen.findByText(/no acepta ahora ese modelo/)).toBeInTheDocument();
+    await userEvent.selectOptions(await select("Modelo"), "tres");
+    await waitFor(() => expect(screen.queryByText(/no acepta ahora/)).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(sent).toEqual([{ options: { model: "tres" } }]));
+  });
+
   it("works with a service that does not offer any, and says when it fails", async () => {
     open("/chat/nuevo", () => HttpResponse.json({ detail: "No existe." }, { status: 404 }));
     await message();

@@ -61,9 +61,13 @@ export function Choices({
             />
           );
         })}
-      {(failed || query.isLoading) && (
+      {(failed || query.refused || query.isLoading) && (
         <p role="status" className="text-dense text-text-secondary lg:text-meta">
-          {failed ? "Ahora no se puede elegir modelo: el agente no dice cuáles tiene." : "Cargando los modelos…"}
+          {failed
+            ? "Ahora no se puede elegir modelo: el agente no dice cuáles tiene."
+            : query.refused
+              ? "El agente no acepta ahora ese modelo. Elige otro."
+              : "Cargando los modelos…"}
         </p>
       )}
     </>
