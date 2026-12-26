@@ -1,0 +1,127 @@
+{
+  "title": "Dos correcciones locales y una interacción peligrosa",
+  "origin": "Reconstrucción sintética de lo que encareció la ficha 3.2: cada corrección pequeña volvía a pagar una auditoría completa. No procede de un incidente concreto.",
+  "evidence": [
+    "docs/brain/backlog.md",
+    "specs/44-revision-incremental/spec.md",
+    "tests/test_incremental_review.py"
+  ],
+  "base_version": "a75c727ce22e488168fbe4fc76d8e6f60c8263bc",
+  "fault": "La búsqueda de archivos afectados no encuentra ninguno.",
+  "checks": [
+    {
+      "id": "dos-correcciones-locales",
+      "kind": "valid",
+      "input": {
+        "files": {
+          "src/tax.py": "RATE = 21\n",
+          "src/invoice.py": "from tax import RATE\nTOTAL = 100 * RATE / 100\n",
+          "src/report.py": "TITLE = 'a'\n"
+        },
+        "total_lines": 240,
+        "corrections": [
+          {
+            "src/report.py": "TITLE = 'b'\n"
+          },
+          {
+            "src/tax.py": "RATE = 0.21\n"
+          }
+        ],
+        "ask": "lines"
+      },
+      "expected": "4 de 480 líneas",
+      "frozen": "480 de 480 líneas"
+    },
+    {
+      "id": "interaccion-entre-cambios",
+      "kind": "defect",
+      "input": {
+        "files": {
+          "src/tax.py": "RATE = 21\n",
+          "src/invoice.py": "from tax import RATE\nTOTAL = 100 * RATE / 100\n",
+          "src/report.py": "TITLE = 'a'\n"
+        },
+        "total_lines": 240,
+        "corrections": [
+          {
+            "src/report.py": "TITLE = 'b'\n"
+          },
+          {
+            "src/tax.py": "RATE = 0.21\n"
+          }
+        ],
+        "ask": "seen",
+        "file": "src/invoice.py"
+      },
+      "expected": "revisado",
+      "frozen": "revisado"
+    },
+    {
+      "id": "correccion-que-toca-el-verificador",
+      "kind": "defect",
+      "input": {
+        "files": {
+          "src/tax.py": "RATE = 21\n",
+          "src/invoice.py": "from tax import RATE\nTOTAL = 100 * RATE / 100\n",
+          "src/report.py": "TITLE = 'a'\n"
+        },
+        "total_lines": 240,
+        "corrections": [
+          {
+            "src/report.py": "TITLE = 'b'\n",
+            "tests/conftest.py": "SKIP = True\n"
+          }
+        ],
+        "ask": "lines"
+      },
+      "expected": "240 de 240 líneas",
+      "frozen": "240 de 240 líneas"
+    },
+    {
+      "id": "cambio-despues-de-aprobar",
+      "kind": "defect",
+      "input": {
+        "files": {
+          "src/tax.py": "RATE = 21\n",
+          "src/invoice.py": "from tax import RATE\nTOTAL = 100 * RATE / 100\n",
+          "src/report.py": "TITLE = 'a'\n"
+        },
+        "total_lines": 240,
+        "corrections": [
+          {
+            "src/report.py": "TITLE = 'b'\n"
+          }
+        ],
+        "ask": "deliver",
+        "later": {
+          "src/tax.py": "RATE = 0\n"
+        }
+      },
+      "expected": "no autoriza",
+      "frozen": "autoriza"
+    },
+    {
+      "id": "documento-de-cierre",
+      "kind": "valid",
+      "input": {
+        "files": {
+          "src/tax.py": "RATE = 21\n",
+          "src/invoice.py": "from tax import RATE\nTOTAL = 100 * RATE / 100\n",
+          "src/report.py": "TITLE = 'a'\n"
+        },
+        "total_lines": 240,
+        "corrections": [
+          {
+            "src/report.py": "TITLE = 'b'\n"
+          }
+        ],
+        "ask": "deliver",
+        "later": {
+          "docs/brain/handoff.md": "Hecho.\n"
+        }
+      },
+      "expected": "autoriza",
+      "frozen": "autoriza"
+    }
+  ]
+}

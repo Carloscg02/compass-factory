@@ -48,6 +48,7 @@ def test_real_cases_pass_and_every_control_is_detected(report):
     cases = by_id(report)
     assert set(cases) == {
         "frontend-checks-omitted",
+        "incremental-review",
         "pwa-without-javascript",
         "queue-dependencies",
         "quota-hard-vs-transient",

@@ -124,6 +124,23 @@ def awaits_correction(
     return any(open_reviews.values())
 
 
+def open_check_failure(
+    steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
+) -> StepRunRecord | None:
+    """Failed check that the next build still has to correct."""
+    by_id = {stage.id: stage for stage in stages}
+    failed = None
+    for step in steps:
+        stage = by_id.get(step.stage_id)
+        if rejects_candidate(step, stage):
+            failed = step if stage.kind == StageKind.COMMAND else failed
+        elif step.role and step.status == "success" and stage and is_decision_gate_stage(stage):
+            failed = None
+        elif failed and step.stage_id == failed.stage_id and step.status in _ACCEPTED:
+            failed = None
+    return failed
+
+
 def _causes(step: StepRunRecord) -> set[str]:
     return {command or scenario for command, scenario in _FAILED_CHECK.findall(step.error or "")}
 

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from order_contract_support import TERMS, agree
 from test_backlog_discovery_integration import _setup_services
-from test_review_breaker import Lab, permissive
+from test_review_breaker import STAGES, Lab, permissive
 from test_telegram_decision_buttons import FakeTelegramClient
 
 from compass_factory.adapters.git_worktree import (
@@ -65,6 +65,8 @@ from compass_factory.core.verification import (
 )
 from compass_factory.ports.pr_delivery import PrDeliveryError
 
+# The limits act alone here. Spec 44 covers the same changes when there is an auditor.
+UNAUDITED = tuple(stage for stage in STAGES if stage.id != "code_audit")
 ORDER = f"""<!-- key: guardar-valor -->
 Hay que guardar el valor. **Entrada** `docs/leer.md`.
 
@@ -756,7 +758,7 @@ def test_what_others_merged_meanwhile_does_not_belong_to_the_task(tmp_path, monk
 def test_leaving_the_limits_when_solving_a_conflict_waits_and_says_it(
     tmp_path, monkeypatch, confirm, rule
 ):
-    lab = Lab(tmp_path)
+    lab = Lab(tmp_path, stages=UNAUDITED)
     start = lab.start
     permissive(lab, monkeypatch)
     calls = with_delivery(lab)
@@ -772,7 +774,7 @@ def test_leaving_the_limits_when_solving_a_conflict_waits_and_says_it(
 
 @pytest.mark.parametrize("merge", [True, None])
 def test_an_approval_does_not_cover_what_a_later_conflict_adds(tmp_path, monkeypatch, merge):
-    lab = Lab(tmp_path)
+    lab = Lab(tmp_path, stages=UNAUDITED)
     start = lab.start
     permissive(lab, monkeypatch)
     calls = with_delivery(lab)
@@ -817,7 +819,7 @@ def test_a_failed_delivery_while_approving_does_not_accept_the_old_request(
     tmp_path, monkeypatch, error
 ):
     """Unprotected project with the real governance. The delivery fails after synchronizing."""
-    lab = Lab(tmp_path)
+    lab = Lab(tmp_path, stages=UNAUDITED)
     remote = "github.com/a/b"
     identified(lab, monkeypatch, remote)
     calls = with_delivery(lab)
@@ -862,7 +864,7 @@ def test_a_failed_delivery_while_approving_does_not_accept_the_old_request(
 def test_an_approval_covers_the_content_of_a_file_and_not_only_its_name(
     tmp_path, monkeypatch, fails
 ):
-    lab = Lab(tmp_path)
+    lab = Lab(tmp_path, stages=UNAUDITED)
     identified(lab, monkeypatch, "github.com/a/b")
     calls = failing_delivery(lab, failures=int(fails == "delivery"))
     lab.cfg = replace(lab.cfg, delivery=replace(lab.cfg.delivery, draft_on_high_risk=False))
@@ -1025,7 +1027,7 @@ def failing_delivery(lab, failures=1):
 def test_a_failed_delivery_does_not_make_a_broken_limit_known(
     tmp_path, monkeypatch, confirm, gate
 ):
-    lab = Lab(tmp_path)
+    lab = Lab(tmp_path, stages=UNAUDITED)
     start = lab.start
     permissive(lab, monkeypatch)
     calls = failing_delivery(lab, failures=2)
@@ -1063,7 +1065,7 @@ def test_the_retry_does_not_count_what_others_merged(tmp_path, monkeypatch):
 
 
 def test_a_protected_merge_can_approve_the_new_exact_revision(tmp_path, monkeypatch):
-    lab = Lab(tmp_path)
+    lab = Lab(tmp_path, stages=UNAUDITED)
     start = lab.start
     evaluate = lab.orch._evaluate_task_merge_governance
     permissive(lab, monkeypatch)

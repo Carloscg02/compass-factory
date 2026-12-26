@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
+from compass_factory.core.incremental_review import ReviewDelta
 from compass_factory.core.models import (
     FastForwardSyncResult,
     FileDiffDetail,
@@ -111,6 +112,16 @@ class WorktreeManagerPort(Protocol):
 
     def committed_content(self, worktree_path: Path, paths: Sequence[str]) -> dict[str, str]:
         """Identity of each path in HEAD, empty when it does not exist there."""
+        ...
+
+    def snapshot_tree(self, worktree_path: Path) -> str:
+        """Store the current files as a tree that a later review can be compared with."""
+        ...
+
+    def tree_delta(
+        self, worktree_path: Path, old: str, new: str, *, upstream: str | None = None
+    ) -> ReviewDelta:
+        """Difference between two recorded trees, without files taken as is from upstream."""
         ...
 
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:

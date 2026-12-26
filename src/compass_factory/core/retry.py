@@ -52,6 +52,7 @@ _NON_EXEC_RUNNERS: frozenset[str] = frozenset(
         "budget_breaker",
         "review_breaker",
         "order_contract",
+        "final_audit",
     }
 )
 

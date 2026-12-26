@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from compass_factory.adapters.file_digest import cached_digest
 from compass_factory.adapters.runner_common import sanitize_subprocess_env
 from compass_factory.core.acceptance_gate import digest_entries
+from compass_factory.core.incremental_review import ReviewDelta
 from compass_factory.core.merge_governance import (
     PROTECTED_PACKAGE_MARKERS,
     extract_pr_repo_slug,
@@ -922,6 +923,57 @@ class GitWorktreeManager:
                 identity, _, path = entry.partition("\t")
                 found[path] = identity
         return found
+
+    def snapshot_tree(self, worktree_path: Path) -> str:
+        """Store the current files as a Git tree, without touching the index or any branch."""
+        resolved_wt = _ensure_git_repo(worktree_path)
+        located = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
+        found = _run_git(resolved_wt, located)
+        with tempfile.TemporaryDirectory(prefix="factory-tree-") as folder:
+            index = Path(folder) / "index"
+            if found.returncode == 0 and Path(found.stdout.strip()).is_file():
+                # Starting from the real index keeps files that are tracked and also ignored.
+                # Its date tells Git which files it cannot trust to be unchanged.
+                shutil.copy2(found.stdout.strip(), index)
+            for args in (["add", "-A"], ["write-tree"]):
+                done = subprocess.run(
+                    ["git", "-C", str(resolved_wt), *args],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "GIT_INDEX_FILE": str(index)},
+                )
+                if done.returncode != 0:
+                    raise WorktreeError(f"Failed to record the candidate: {done.stderr.strip()}")
+        return done.stdout.strip()
+
+    def tree_delta(
+        self, worktree_path: Path, old: str, new: str, *, upstream: str | None = None
+    ) -> ReviewDelta:
+        """Compare two recorded trees. Files identical to `upstream` are not the candidate's."""
+        resolved_wt = _ensure_git_repo(worktree_path)
+        options = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"]
+
+        def diff(*args: str) -> str:
+            command = ["-c", "core.quotePath=false", "diff", *options, *args, "--"]
+            done = _run_git(resolved_wt, command)
+            if done.returncode != 0:
+                raise WorktreeError(f"Failed to compare candidates: {done.stderr.strip()}")
+            return done.stdout
+
+        for tree in (old, new):
+            _validate_git_ref_token(tree, "tree")
+        rows = [row.split("\t", 2) for row in diff("--numstat", "-z", old, new).split("\0") if row]
+        if upstream is not None:
+            _validate_git_ref_token(upstream, "upstream")
+            if _run_git(resolved_wt, ["rev-parse", "-q", "--verify", upstream]).returncode == 0:
+                own = set(diff("--name-only", "-z", upstream, new).split("\0"))
+                rows = [row for row in rows if row[2] in own]
+        return ReviewDelta(
+            files=tuple(sorted(row[2] for row in rows)),
+            lines=sum(int(n) for row in rows for n in row[:2] if n != "-"),
+            patch=diff(old, new) if rows else "",
+        )
 
     def capture_snapshot(self, worktree_path: Path) -> WorktreeSnapshot:
         """Capture tracked and untracked file contents prior to a read-only stage."""

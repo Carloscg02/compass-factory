@@ -1016,6 +1016,7 @@ _NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
         "budget_breaker",
         "review_breaker",
         "order_contract",
+        "final_audit",
     }
 )
 _AUXILIARY_STEP_RUNNERS: frozenset[str] = _NON_EXEC_STEP_RUNNERS | frozenset(

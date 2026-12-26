@@ -78,6 +78,17 @@ from compass_factory.core.fsm import (
     validate_pipeline_stages,
     validate_status_transition,
 )
+from compass_factory.core.incremental_review import RUNNER as FINAL_AUDIT
+from compass_factory.core.incremental_review import (
+    ReviewDelta,
+    ReviewPlan,
+    format_plan,
+    plan_review,
+    review_inputs,
+    review_scope,
+    scope_summary,
+    uncovered,
+)
 from compass_factory.core.merge_governance import (
     authorize_reviewed_merge,
     build_merge_governance_receipt,
@@ -159,6 +170,7 @@ from compass_factory.core.review_breaker import (
     is_infrastructure_exit,
     is_new_rejection,
     is_review_stage,
+    open_check_failure,
     rejects_candidate,
     reviews_block_merge,
     validate_corrections,
@@ -217,6 +229,7 @@ _NON_AGENT_STEP_RUNNERS: frozenset[str] = frozenset(
         "budget_breaker",
         "review_breaker",
         "order_contract",
+        "final_audit",
     }
 )
 
@@ -632,6 +645,14 @@ def _resolve_consolidate_backlog_link_for_task(
     return None, None
 
 
+class _ReviewOutdated(Exception):
+    """An audit that the delivery needs no longer covers the candidate."""
+
+    def __init__(self, audit: PipelineStageConfig, reason: str) -> None:
+        super().__init__(reason)
+        self.audit, self.reason = audit, reason
+
+
 class SddPipelineOrchestrator:
     """Queue-first pipeline orchestrator operating strictly through ports."""
 
@@ -840,6 +861,196 @@ class SddPipelineOrchestrator:
             return self._worktree_manager.candidate_digest(worktree_path)
         except Exception:
             return None
+
+    def _snapshot_tree(self, worktree_path: Path) -> str | None:
+        """None when the candidate cannot be recorded, which never counts as reviewed."""
+        try:
+            return self._worktree_manager.snapshot_tree(worktree_path)
+        except (AttributeError, OSError, WorktreeError):
+            return None
+
+    def _review_delta(
+        self,
+        worktree_path: Path,
+        report: dict | None,
+        tree: str | None,
+        upstream: str | None = None,
+    ) -> ReviewDelta | None:
+        scope = (report or {}).get("scope")
+        if not scope or tree is None:
+            return None
+        try:
+            return self._worktree_manager.tree_delta(
+                worktree_path, scope["tree"], tree, upstream=upstream
+            )
+        except WorktreeError:
+            return None
+
+    def _review_inputs(self, task: TaskRecord, config: FactoryConfig, base_ref: str) -> str:
+        """Everything a review depends on besides the candidate itself and who reviews it."""
+        contract = self._contract(task)
+        return review_inputs(
+            contract=contract.revision if contract is not None else None,
+            brief=task.context_brief,
+            base=base_ref,
+            commands=config.commands,
+            checks=[s.commands for s in config.stages if s.enabled and s.kind == StageKind.COMMAND],
+            acceptance=config.acceptance,
+            risk=replace(config.risk_policy, auto_merge_low_risk=False),  # Not about the review.
+        )
+
+    def _amended_since(
+        self, task: TaskRecord, report: dict | None, stages: Sequence[PipelineStageConfig]
+    ) -> bool:
+        """A person added instructions or the plan was written again after that review."""
+        by_id = {stage.id: stage for stage in stages}
+        return report is not None and any(
+            step.id > report["step_id"]
+            and (
+                (step.runner == "human_governance" and step.status == "feedback")
+                or (step.runner == "human_governance" and " | note=" in (step.summary or ""))
+                or (step.role and is_decision_gate_stage(by_id.get(step.stage_id, stages[-1])))
+            )
+            for step in self._store.list_step_runs(task.task_id)
+        )
+
+    def _needs_full_audit(
+        self, task: TaskRecord, config: FactoryConfig, worktree_path: Path, base_ref: str
+    ) -> bool:
+        """Changes to the factory itself and high-risk changes need the whole candidate audited."""
+        # After synchronizing, what others merged is not part of the task.
+        base_ref = self._synced_bases.get(task.task_id, base_ref)
+        try:
+            files, added, deleted = self._worktree_manager.inspect_diff(
+                worktree_path, base_ref=base_ref
+            )
+        except Exception:
+            return True  # An unknown change is never a small one.
+        evidence = self._load_task_evidence(self._store.get_task(task.task_id))
+        level = evaluate_risk(
+            changed_files=files,
+            added_lines=added,
+            deleted_lines=deleted,
+            policy=config.risk_policy,
+            tampering=self._inspect_tampering(worktree_path, base_ref),
+            criteria=evidence.criteria if evidence else None,
+            # Assisted work waits for a person, but that alone does not make it dangerous.
+            contract_rules=contract_rules(self._contract(task), files, autonomous=False),
+        ).level
+        governance, _identity = self._evaluate_task_merge_governance(
+            task=task,
+            config=config,
+            worktree_path=worktree_path,
+            changed_files=files,
+            pr_url=task.pr_url,
+        )
+        return level == RiskLevel.HIGH_RISK or governance.protected
+
+    def _stale_review(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig,
+        worktree_path: Path,
+        base_ref: str,
+        gate_id: str | None = None,
+        *,
+        merging: bool = False,
+        approving: bool = False,
+    ) -> tuple[PipelineStageConfig, str] | None:
+        """First audit that does not cover the candidate, when its risk or a merge requires it."""
+        stages = [stage for stage in config.stages if stage.enabled]
+        ids = [stage.id for stage in stages]
+        audits = [
+            stage
+            for stage in stages[: ids.index(gate_id) if gate_id in ids else None]
+            if stage.kind == StageKind.AGENT and expects_audit_verdict(stage)
+        ]
+        if not audits or not (
+            merging or self._needs_full_audit(task, config, worktree_path, base_ref)
+        ):
+            return None
+        steps = self._store.list_step_runs(task.task_id)
+        reports = {r["stage_id"]: r for r in self._store.list_audit_reports(task.task_id)}
+        tree = self._snapshot_tree(worktree_path)
+        # The revision that was just downloaded. An agent can move the local reference to it.
+        upstream = self._synced_bases.get(task.task_id)
+        for stage in audits:
+            last = next((s for s in reversed(steps) if s.stage_id == stage.id and s.role), None)
+            if merging and last is not None and last.status == "skipped_passive":
+                continue
+            report = reports.get(stage.id)
+            reason = uncovered(
+                report,
+                self._review_delta(worktree_path, report, tree, upstream),
+                # Settings may change while a person decides. What was audited does not.
+                inputs=None if approving else self._review_inputs(task, config, base_ref),
+                final=not merging,
+                accepted=not merging and any(
+                    step.runner == "human_governance"
+                    and step.status == "approved"
+                    and step.stage_id == stage.id
+                    and step.id > report["step_id"]
+                    and before.runner != "budget_breaker"  # That approval only extends tokens.
+                    for before, step in zip(steps, steps[1:], strict=False)
+                    if report
+                ),
+            )
+            if reason is not None:
+                return stage, reason
+        return None
+
+    def _reviewing_again(self, task: TaskRecord, stages: Sequence[PipelineStageConfig]) -> bool:
+        """The candidate was sent back to its reviews and nothing has been built since."""
+        by_id = {stage.id: stage for stage in stages}
+        for step in reversed(self._store.list_step_runs(task.task_id)):
+            if step.runner == FINAL_AUDIT:
+                return step.status == "requested"
+            if step.runner == "human_governance" and step.status in {"retry", "feedback"}:
+                return False
+            if step.role and is_build_stage(by_id.get(step.stage_id)):
+                return False
+        return False
+
+    def _require_current_review(self, *args, **kwargs) -> None:
+        if (stale := self._stale_review(*args, **kwargs)) is not None:
+            raise _ReviewOutdated(*stale)
+
+    def _review_again(
+        self, task: TaskRecord, stages: Sequence[PipelineStageConfig], stale: _ReviewOutdated
+    ) -> PipelineStageConfig:
+        """Send the candidate back to the checks and audits that follow its last build."""
+        self._store.record_step_run(
+            task.task_id,
+            StepRunInput(
+                stage_id=stale.audit.id,
+                runner=FINAL_AUDIT,
+                status="requested",
+                summary=f"Se repite la auditoría del candidato final: {stale.reason}.",
+            ),
+        )
+        position = [stage.id for stage in stages].index(stale.audit.id)
+        while position and (
+            not stages[position - 1].enabled or is_review_stage(stages[position - 1])
+        ):
+            position -= 1
+        return next(stage for stage in stages[position:] if stage.enabled)
+
+    def _stop_stale_review(self, task: TaskRecord, stale: _ReviewOutdated) -> TaskRecord:
+        """Stop a delivery whose audit is obsolete. FAILED is recoverable and never merges."""
+        audit = stale.audit
+        error = (
+            "Entrega detenida. Hace falta una auditoría completa del candidato final: "
+            f"{stale.reason}. Reanuda desde {audit.id}."
+        )
+        self._store.record_step_run(
+            task.task_id,
+            StepRunInput(stage_id=audit.id, runner=FINAL_AUDIT, status="stopped", error=error),
+        )
+        stopped = self._store.transition_task(
+            task.task_id, TaskStatus.FAILED, current_stage=audit.id, error=error
+        )
+        self._emit_notification(stopped, "task_failed", error)
+        return stopped
 
     def _record_merge_governance_step(
         self,
@@ -1358,14 +1569,22 @@ class SddPipelineOrchestrator:
                 branch_name=branch_name,
                 base_ref=effective_base_ref,
             )
-            return self._execute_stage_loop(
-                task=task,
-                stages=validated_stages,
-                worktree_path=worktree_path,
-                config=effective_config,
-                base_ref=effective_base_ref,
-                auto_commit=auto_commit,
-            )
+            while True:
+                try:
+                    return self._execute_stage_loop(
+                        task=task,
+                        stages=validated_stages,
+                        worktree_path=worktree_path,
+                        config=effective_config,
+                        base_ref=effective_base_ref,
+                        auto_commit=auto_commit,
+                    )
+                except _ReviewOutdated as stale:
+                    task = self._store.get_task(task_id) or task
+                    if self._reviewing_again(task, validated_stages):
+                        return self._stop_stale_review(task, stale)
+                    first = self._review_again(task, validated_stages, stale)
+                    task = self._store.update_task_progress(task_id, current_stage=first.id)
         except Exception as exc:
             latest = self._store.get_task(task_id)
             if latest is not None and latest.status == TaskStatus.RUNNING:
@@ -1576,6 +1795,11 @@ class SddPipelineOrchestrator:
             )
             if not synced:
                 raise PrDeliveryError(sync_err or "Pre-push Git sync failed.")
+            try:
+                self._refuse_outdated_review(task, effective_config)
+            except MergeAuthorizationError as exc:
+                record_rejection(exc, gov_eval, pre_head_sha)
+                raise
             evidence = self._delivery_evidence(
                 task, effective_config, Path(task.worktree_path), pushing=True
             )
@@ -2139,6 +2363,28 @@ class SddPipelineOrchestrator:
             "Revísala y apruébala indicando cuál es.",
             reason_code="revision_mismatch",
         )
+
+    def _refuse_outdated_review(self, task: TaskRecord, config: FactoryConfig) -> None:
+        """What was approved changed when synchronizing. Audit it and ask the person again."""
+        if not any(r.get("scope") for r in self._store.list_audit_reports(task.task_id)):
+            return  # Audited before coverage was recorded. The person decides, as until then.
+        stages = validate_pipeline_stages(config.stages)
+        try:
+            self._require_current_review(
+                task, config, Path(task.worktree_path or ""), task.base_ref or "HEAD",
+                approving=True,
+            )
+        except _ReviewOutdated as stale:
+            first = self._review_again(task, stages, stale)
+            queued = self._store.transition_task(
+                task.task_id, TaskStatus.QUEUED, current_stage=first.id
+            )
+            message = (
+                f"No se ha entregado. Hay que auditar otra vez: {stale.reason}. "
+                "Se repite la auditoría y volverás a recibir la petición de aprobación."
+            )
+            self._emit_notification(queued, "task_retried", message)
+            raise MergeAuthorizationError(message, reason_code="review_outdated") from stale
 
     def _forget_shown_limits(self, task: TaskRecord) -> None:
         """A new build makes another candidate. The gate looks at its files again."""
@@ -2847,6 +3093,12 @@ class SddPipelineOrchestrator:
                 prior_steps,
                 is_audit_stage=expects_audit_verdict(current_stage),
             )
+        if is_build_stage(current_stage) and (failed := open_check_failure(prior_steps, stages)):
+            # The correction was interrupted, for example by a quota, and never got to run.
+            report_text = _extract_step_failure_report(failed)
+            if report_text and report_text not in (feedback or ""):
+                prior = f"Prior {failed.stage_id} report:\n{report_text}"
+                feedback = f"{prior}\n\n{feedback}" if feedback else prior
         handoff_context = _latest_handoff_summary(prior_steps, stage_map)
         while True:
             auto_merge_allowed = False
@@ -2863,6 +3115,10 @@ class SddPipelineOrchestrator:
                     if asked is not None:
                         return asked
                 self._forget_shown_limits(task)
+            if current_stage.kind == StageKind.GATE:
+                self._require_current_review(
+                    task, config, worktree_path, base_ref, current_stage.id
+                )
             task = self._store.update_task_progress(task.task_id, current_stage=current_stage.id)
             attempt_counts[current_stage.id] += 1
             attempt = attempt_counts[current_stage.id]
@@ -3051,6 +3307,16 @@ class SddPipelineOrchestrator:
                 continue
 
             next_stage = resolve_next_stage(stages, current_stage.id, StageOutcome.SUCCESS)
+            if (
+                is_review_stage(current_stage)
+                and not is_review_stage(next_stage)
+                and self._reviewing_again(task, stages)
+            ):
+                # Consolidating again would change the candidate that was just audited.
+                next_stage = next(
+                    s for s in stages[stages.index(current_stage) :]
+                    if s.enabled and s.kind == StageKind.GATE
+                )
             if (
                 is_decision_gate_stage(current_stage)
                 and pending_decision is not None
@@ -3504,7 +3770,23 @@ class SddPipelineOrchestrator:
 
         verification_context: str | None = None
         latest_evidence = None
+        review_plan: ReviewPlan | None = None
+        tree: str | None = None
+        inputs = auditor = ""
         if audit_mode:
+            inputs = self._review_inputs(task, config, base_ref)
+            auditor = " ".join((runner.name, model, *stage.skills))
+            tree = self._snapshot_tree(worktree_path)
+            needs_final = self._needs_full_audit(task, config, worktree_path, base_ref)
+            review_plan = plan_review(
+                previous,
+                self._review_delta(worktree_path, previous, tree),
+                {**snapshot.tracked_files, **snapshot.untracked_files} if snapshot else {},
+                inputs=inputs,
+                auditor=auditor,
+                needs_final=needs_final,
+                amended=self._amended_since(task, previous, config.stages),
+            )
             fresh_task = self._store.get_task(task.task_id) or task
             latest_evidence = self._load_task_evidence(fresh_task)
             base_verification_ctx = format_auditor_verification_context(latest_evidence, tampering)
@@ -3514,6 +3796,8 @@ class SddPipelineOrchestrator:
                 base_red=latest_evidence.base_red if latest_evidence is not None else None,
             )
             audit_ctx_parts = [base_verification_ctx, _AUDIT_SCOPE_GUIDANCE]
+            if scope_text := format_plan(review_plan, base_ref=base_ref):
+                audit_ctx_parts.append(scope_text)
             if previous and previous.get("open"):
                 audit_ctx_parts.append(verification_targets(previous))
             if test_diff_ctx:
@@ -3724,6 +4008,14 @@ class SddPipelineOrchestrator:
             report = review(
                 result.output, snapshot, previous, acceptance=receipt, interrupted=interrupted
             )
+            if review_plan is not None and tree is not None:
+                files, added, deleted = self._worktree_manager.inspect_diff(
+                    worktree_path, base_ref=base_ref
+                )
+                report["scope"] = review_scope(
+                    review_plan, tree=tree, inputs=inputs, auditor=auditor, files=files,
+                    total_lines=added + deleted,
+                )
         verdict = report["verdict"] if report else "APPROVED"
         outcome = {
             "APPROVED": StageOutcome.SUCCESS,
@@ -3744,7 +4036,7 @@ class SddPipelineOrchestrator:
             result=result,
             status=step_status,
             summary=(
-                review_summary(report)
+                f"{review_summary(report)}\n{scope_summary(report.get('scope'))}".rstrip()
                 if report and not report.get("legacy")
                 else _summarize_text(result.output, limit=summary_limit)
             ),
@@ -4311,6 +4603,9 @@ class SddPipelineOrchestrator:
                 if not synced:
                     notify_msg = f"{notify_msg} (PR delivery warning: {sync_err})"
                 else:
+                    self._require_current_review(
+                        task, config, worktree_path, base_ref, stage.id
+                    )
                     try:
                         evidence = self._delivery_evidence(
                             task, config, worktree_path, pushing=True
@@ -4845,6 +5140,11 @@ class SddPipelineOrchestrator:
             if not synced:
                 err_msg = sync_err or "Pre-push Git sync failed."
                 return self._fail_task(task_id, current_stage=stage_id, error=err_msg)
+            base_ref = current_task.base_ref or "HEAD"
+            self._require_current_review(current_task, config, worktree_path, base_ref)
+            auto_merge = auto_merge and not self._stale_review(
+                current_task, config, worktree_path, base_ref, merging=True
+            )
             try:
                 reviewed = evidence.acceptance if evidence else None
                 evidence = self._delivery_evidence(

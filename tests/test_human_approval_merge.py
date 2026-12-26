@@ -2459,6 +2459,7 @@ def test_ca3_git_sync_revision_change_invalidates_approval(
             status=MergeSyncStatus.MERGED,
             target_ref="origin/main",
             commit_sha=_git_head_sha(target_wt),
+            target_sha=_git_head_sha(target_wt),
         )
 
     monkeypatch.setattr(wt_mgr, "merge_remote_default", _fake_merge_remote_default)
