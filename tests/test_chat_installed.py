@@ -511,9 +511,10 @@ async def test_an_attempt_ends_by_itself_and_leaves_no_process(tmp_path, monkeyp
     await until(lambda: not running())
 
     # Two at once in place of another, as from two devices, are one.
+    logins = chat_login.Logins({"claude": mine})
     await logins.start("claude", nothing)
     await until(running)
-    await asyncio.gather(*(logins.start("claude", nothing) for _ in range(4)))
+    await asyncio.gather(*(logins.start("claude", nothing) for _ in range(2)))
     await until(lambda: logins.shown()[0]["attempt"]["state"] == "waiting")
     await logins.stop()
     await until(lambda: not running())
