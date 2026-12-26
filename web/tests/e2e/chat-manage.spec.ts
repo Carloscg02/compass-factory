@@ -56,7 +56,8 @@ test.describe("Managing threads, against the real servers", () => {
 
     expect(await remove(id)).toBe(204);
     await expect(page.getByText("Este hilo ya no existe")).toBeVisible();
-    await expect(asleep.getByText("Este hilo ya no existe")).toBeVisible();
+    // If it was still connecting, it finds out in its next look: one every five seconds.
+    await expect(asleep.getByText("Este hilo ya no existe")).toBeVisible({ timeout: 15_000 });
 
     const other = await newThread(asleep, stack, "otra");
     await expect(asleep.getByText(/^Listo/)).toBeVisible();
