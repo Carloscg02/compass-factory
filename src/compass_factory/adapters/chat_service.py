@@ -346,7 +346,10 @@ def create_chat_app(
                 engine.share_account(name)  # Neither in the copies.
         except OSError as exc:
             log.exception("something is left of the account of %s", name)
-            detail = f"No se ha podido borrar todo. Queda algo en {name}-home, en el servidor."
+            detail = (
+                f"No se ha podido borrar todo. Queda algo en {name}-home, en general/{name} o en"
+                " work, en el servidor."
+            )
             raise HTTPException(409, detail) from exc
         finally:
             engine.closed.discard(name)

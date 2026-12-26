@@ -305,6 +305,7 @@ class Session:
     # Whether it writes in a copy of its own, and what to do there when it ends.
     works: bool = False
     share: Callable[[], None] | None = None
+    agent: str = ""
 
 
 class ChatEngine:
@@ -447,6 +448,10 @@ class ChatEngine:
             if not self.offers(name):
                 raise AgentExited("its account is being taken away")
             agent = self.agents[name]
+            for thread_id, session in list(self._sessions.items()):
+                # One that waits in another home may have renewed the account that is used here.
+                if session.share and session.agent == name and thread_id not in self._turns:
+                    await self.release(thread_id)
             with tempfile.TemporaryDirectory() as nothing:
                 launch = agent.launch(Path(nothing))
                 process = self._connect(launch, lambda *_: None, _refuse)
@@ -1060,7 +1065,9 @@ class ChatEngine:
             lambda session_id, update: self._on_update(thread_id, session_id, update),
             lambda params: self._on_permission(thread_id, params),
         )
-        session = self._sessions[thread_id] = Session(process, launch.cwd, works=bool(copy))
+        session = self._sessions[thread_id] = Session(
+            process, launch.cwd, works=bool(copy), agent=agent.name
+        )
         if home:
             session.share = functools.partial(self._share, agent, home)
         await process.start()

@@ -10,6 +10,7 @@
   - **Prueba Observada**: suite de Python → 1.791 pasan. `ruff`, `tsc`, `eslint` y `check:tokens` limpios.
 - [x] T5 · Correcciones de la primera auditoría (`REQUEST_CHANGES`: 2 altos, 1 medio, 2 menores) (CA-4, CA-10, CA-11)
   - **Prueba Observada**: opencode real, al pedirle `http://127.0.0.1:4096/session`, recibe `401`; sin la contraseña devuelve sus conversaciones. `pytest tests/test_chat_general.py tests/test_chat_agents.py tests/test_chat_installed.py` → pasan, con casos nuevos de la carpeta aparte, su cuenta, el borrado en las dos y el aviso en cada arranque.
-- [ ] T6 · Auditoría independiente de las correcciones
+- [x] T6 · Segunda auditoría
+  - **Prueba Observada**: `VERDICT: APPROVED` en `bd57081`, con 3 menores. Corregidos después, sin otra auditoría: la cuenta renovada en un chat general vuelve antes de preguntar al agente qué modelos tiene, y el error al desconectar nombra todas las carpetas. Queda aceptado que en los hilos que cambian código el aviso se repite en cada mensaje. Con `--max-live` mayor que 1, dos hilos vivos del mismo agente pueden renovar la cuenta a la vez.
 - [ ] T7 · Entrega: `chat.sh install` y `master`. Espera a que el operador lo pida
 - [ ] T8 · Codex, Claude y Antigravity con la cuenta de la persona, y qué abre `read_url` (CA-9, `manual-only`)

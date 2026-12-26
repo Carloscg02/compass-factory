@@ -106,6 +106,28 @@ async def test_a_thread_about_nothing_has_a_home_of_its_own(tmp_path):
         assert not [*aside.glob("fake-*.json"), *tmp_path.glob("fake-*.json")]
 
 
+@async_test
+async def test_what_was_renewed_there_is_back_before_the_agent_is_asked_again(tmp_path):
+    shared = []
+    async with running_engine(tmp_path) as engine:
+        engine.agents["fake"] = replace(
+            engine.agents["fake"], share=lambda own, back=True: shared.append(own)
+        )
+        about = engine.open_thread("fake", "demo", uuid.uuid4().hex, "hola")["id"]
+        await idle(engine, about)
+        tid = engine.open_thread("fake", GENERAL, uuid.uuid4().hex, "hola")["id"]
+        await idle(engine, tid)
+        await engine.choices("fake")
+        assert len(shared) == 2 and set(engine.live) == {about}
+        # One that is answering is not cut.
+        engine.send(tid, uuid.uuid4().hex, "eco 200 10")
+        await until(lambda: tid in engine.live)
+        engine._choices.clear()
+        await engine.choices("fake")
+        assert tid in engine.live
+        await idle(engine, tid)
+
+
 def test_the_real_service_has_a_folder_with_nothing(tmp_path):
     for _ in range(2):  # The second time it is there already.
         engine = build_chat_engine(tmp_path, {}, {}, ChatLimits())
