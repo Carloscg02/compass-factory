@@ -156,12 +156,14 @@ def _codex(
         raise RuntimeError("node is required to run codex")
     # Otherwise the adapter trusts the repository, and runs the programs that it configures.
     trust = {"projects": {REPO_IN_JAIL: {"trust_level": "untrusted"}}}
+    # Of today, and not from what was kept of each page.
+    config = {**trust, "web_search": "live"}
     return jail(
         node,
         [f"{PACKAGE_IN_JAIL}/node_modules/{script}", *args],
         repo=repo,
         home=home,
-        env={"CODEX_CONFIG": json.dumps(trust)},
+        env={"CODEX_CONFIG": json.dumps(config)},
         mounts={PACKAGE_IN_JAIL: folder},
         write=write,
     )
@@ -229,7 +231,12 @@ def claude_key(home: Path, key: str) -> None:
 # -- Antigravity: its own program, which speaks ACP ---------------------------------------------
 
 _AGY_HOME = ".gemini/antigravity-cli"
-_AGY_RULES = {"permissions": {"deny": ["command(*)", "write_file(*)", "mcp(*)"]}}
+_AGY_RULES = {
+    "permissions": {
+        "allow": ["read_url(*)"],
+        "deny": ["command(*)", "write_file(*)", "mcp(*)", "execute_url(*)"],
+    }
+}
 
 
 def _agy(folder: Path, home: Path, repo: Path, *args: str, write: bool = False) -> list[str]:

@@ -27,15 +27,17 @@ _ALWAYS = (
     # The person may have connected another account since the conversation began.
     "--allow-account-switch",
 )
+# To look at the web. Without being allowed they would ask, and nobody answers.
+_WEB = "WebFetch,WebSearch"
 # There is no tool to run or to write anything.
-READ_ONLY = (*_ALWAYS, "--tools", "Read,Grep,Glob")
+READ_ONLY = (*_ALWAYS, "--tools", f"Read,Grep,Glob,{_WEB}", "--allowed-tools", _WEB)
 # For a copy of its own.
 WORKS = (
     *_ALWAYS,
     "--tools",
-    "Read,Grep,Glob,Edit,Write,Bash",
+    f"Read,Grep,Glob,Edit,Write,Bash,{_WEB}",
     "--allowed-tools",
-    "Bash,Edit,Write",
+    f"Bash,Edit,Write,{_WEB}",
 )
 # Its names for the last of each kind: they go on being valid when a new one comes out.
 _DEFAULT = "default"
@@ -60,6 +62,8 @@ _KINDS = {
     "Read": "read",
     "Grep": "search",
     "Glob": "search",
+    "WebSearch": "search",
+    "WebFetch": "fetch",
     "Edit": "edit",
     "Write": "edit",
     "Bash": "execute",
@@ -221,7 +225,9 @@ class Bridge:
             given = part.get("input") or {}
             where = given.get("file_path") or given.get("path")
             # Of a command, only what it is for: written out, it may carry a secret.
-            what = given.get("pattern") or where or given.get("description") or ""
+            page = str(given.get("url") or "").split("?")[0]
+            what = given.get("pattern") or given.get("query") or page or where
+            what = what or given.get("description") or ""
             self._update(
                 session,
                 "tool_call",

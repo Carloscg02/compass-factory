@@ -40,6 +40,8 @@ _READ_ONLY_POLICY = {
     "grep": "allow",
     "glob": "allow",
     "list": "allow",
+    "webfetch": "allow",
+    "websearch": "allow",
 }
 
 
@@ -176,6 +178,8 @@ def opencode_agent(binary: Path, home: Path, prepared: Path) -> ChatAgent:
             # The repository is what is being asked about, not a source of plugins or permissions.
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
             "OPENCODE_CONFIG_CONTENT": json.dumps(config),
+            # Its search of the web, that otherwise only its own models have. It needs no key.
+            "OPENCODE_ENABLE_EXA": "1",
         }
         # This server runs npm on this folder: the agent must not write in it.
         mounts = {}

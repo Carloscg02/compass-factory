@@ -1,8 +1,8 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`, `Spec 57`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`, `Spec 57`, `Spec 59`)
 
 > **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md), [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md), [54 · agentes y presupuesto](../../../specs/54-agentes-y-presupuesto-del-chat/spec.md), [55 · conectar agentes](../../../specs/55-conectar-agentes/spec.md), [56 · sin tope y con elección de modelo](../../../specs/56-sin-limite-y-modelos/spec.md) y [57 · cambiar código](../../../specs/57-editar-codigo/spec.md)
 
-Chat en vivo sobre un repositorio, con hilos propios de kband e independiente del agente. Solo lee, salvo en los hilos en que la persona permite cambiar código en una copia. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
+Chat en vivo sobre un repositorio o sobre cualquier otra cosa, con hilos propios de kband e independiente del agente. Solo lee, salvo en los hilos en que la persona permite cambiar código en una copia. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
 
 ```
 PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ factory chat-serve ──ACP──▶ agente en bwrap
@@ -122,6 +122,11 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **El PR no deshace lo ajeno.** Cada propuesta es un commit con lo que hay en la copia, detrás del de la propuesta anterior (se reconoce por `Kband-Chat:` en el mensaje). Si otros han añadido algo en GitHub, se une con otro commit, a tres bandas: por el texto de alrededor, el cambio podría caer en otro bloque igual. Si tocan lo mismo, se rechaza y se dice.
 - Borrar una copia la aparta al momento (`.gone-…`) y la elimina después. Lo que quede a medias se borra al arrancar, sin retrasar el inicio.
 - El disco: 2 GB libres como mínimo (`MIN_FREE`), al empezar una copia y mientras trabaja.
+
+## Internet y chats sin proyecto
+- **Todos buscan en la web, en todos los hilos**, con su propio buscador: opencode con Exa (`OPENCODE_ENABLE_EXA`), Claude con `WebFetch` y `WebSearch`, Codex con `web_search = live` y Antigravity con el suyo.
+- **Una página puede traer instrucciones.** A cada sesión nueva se le dice que son datos, pero no se puede impedir. Para lo delicado, un chat general: no ve ningún proyecto.
+- **`repo` vacío es un chat general**: carpeta vacía (`data/blank`), sin estado de los proyectos, sin fichas y sin cambiar código.
 
 ## La red de los agentes
 - **Una jaula no tiene red.** Al arrancar, `chat_net.py` abre un puerto dentro y atiende fuera: solo `CONNECT`, a los puertos 80 y 443 y a direcciones públicas que no sean de este servidor. El nombre se resuelve una sola vez, fuera.

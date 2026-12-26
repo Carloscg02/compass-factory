@@ -57,6 +57,7 @@ export interface ChatThread {
   id: string;
   title: string;
   agent: string;
+  /** Empty: about none. */
   repo: string;
   status: "idle" | "running";
   rev: number;
@@ -115,6 +116,8 @@ export interface ChatMeta {
   /** `images`: it can be shown images. `billed`: it costs money. `works`: it can change code. An older service says none. */
   agents: { name: string; label: string; images?: boolean; billed?: boolean; works?: boolean }[];
   repos: string[];
+  /** Whether there are threads about no repository. An older service has none. */
+  general?: boolean;
   /** The key its notices are signed with. An older service has none. */
   push_key?: string | null;
 }

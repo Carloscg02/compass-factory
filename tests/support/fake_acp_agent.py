@@ -34,6 +34,11 @@ def prompt(rid, sid, text, images):
     CANCEL.clear()
     path = STATE / f"fake-{sid}.json"
     memory = json.loads(path.read_text()) if path.exists() else []
+    if text.startswith(("Puedes buscar en la web", "Esta conversación no trata de ningún")):
+        # What kband says once for each session, apart: it is not of the conversation.
+        rules, _, text = text.partition("\n\n---\n")
+        with open(STATE / "rules.txt", "a") as file:
+            file.write(rules + "\n====\n")
     memory.append(text)
     path.write_text(json.dumps(memory))
     ask = text.rsplit("---\n", 1)[-1].strip()

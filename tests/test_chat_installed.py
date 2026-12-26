@@ -127,7 +127,7 @@ async def test_a_conversation_with_the_program_of_claude(tmp_path):
             for rule in (
                 "--restricted",
                 "--strict-mcp-config",
-                "--tools Read,Grep,Glob --",
+                "--tools Read,Grep,Glob,WebFetch,WebSearch --allowed-tools WebFetch,WebSearch --",
                 "--permission-prompts none",
                 "--disable-slash-commands",
             ):
@@ -163,7 +163,7 @@ def test_antigravity_writes_nothing_and_obeys_no_repository(tmp_path):
     assert "--dangerously-skip-permissions" not in seen["args"]
     assert outside.read_text() == "hilos" and not settings.is_symlink()
     denied = json.loads(settings.read_text())["permissions"]["deny"]
-    assert denied == ["command(*)", "write_file(*)", "mcp(*)"]
+    assert denied == ["command(*)", "write_file(*)", "mcp(*)", "execute_url(*)"]
     assert agent.options == {"mode": "default"}
     # It is not hidden from who has none of that.
     assert "--tmpfs /repo" not in " ".join(agent.launch(tmp_path).argv)
@@ -257,7 +257,8 @@ def test_the_jail_of_codex(tmp_path):
     assert done.stdout.splitlines()[:4] == [f"/run/package/{CODEX.program}", "no", "no", "si"]
     trusted = json.loads(launch.argv[launch.argv.index("CODEX_CONFIG") + 1])
     # Otherwise it runs what the repository configures. Tried with the real one.
-    assert trusted == {"projects": {"/repo": {"trust_level": "untrusted"}}}
+    assert trusted.pop("projects") == {"/repo": {"trust_level": "untrusted"}}
+    assert trusted == {"web_search": "live"}
     assert agent.options["model"] == "gpt-6-sol" and agent.options["mode"] == "read-only"
     assert CODEX.options == {"mode": "read-only"}
     assert home.stat().st_mode & 0o777 == 0o700
@@ -576,9 +577,11 @@ async def test_claude_writes_only_where_it_was_let(tmp_path, monkeypatch):
         own = engine.work.home(engine.store.thread(made[1])["work"]["copy"])
         first, second = (json.loads(asked(home)[0])["args"] for home in (mine.home, own))
         assert len(asked(mine.home)) == 1
-        assert first[first.index("--tools") + 1] == "Read,Grep,Glob"
-        assert second[second.index("--tools") + 1] == "Read,Grep,Glob,Edit,Write,Bash"
-        assert second[second.index("--allowed-tools") + 1] == "Bash,Edit,Write"
+        web = "WebFetch,WebSearch"
+        assert first[first.index("--tools") + 1] == f"Read,Grep,Glob,{web}"
+        assert first[first.index("--allowed-tools") + 1] == web
+        assert second[second.index("--tools") + 1] == f"Read,Grep,Glob,Edit,Write,Bash,{web}"
+        assert second[second.index("--allowed-tools") + 1] == f"Bash,Edit,Write,{web}"
         for args in (first, second):
             assert "--restricted" in args and "--strict-mcp-config" in args
 

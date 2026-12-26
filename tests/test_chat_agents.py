@@ -66,6 +66,8 @@ def test_opencode_is_launched_read_only_without_server_env(tmp_path, monkeypatch
     # A repository could otherwise bring plugins, which are code, or looser permissions.
     assert launch.argv[launch.argv.index("OPENCODE_DISABLE_PROJECT_CONFIG") + 1] == "1"
     assert "edit" not in config["permission"] and "bash" not in config["permission"]
+    assert config["permission"]["webfetch"] == config["permission"]["websearch"] == "allow"
+    assert launch.argv[launch.argv.index("OPENCODE_ENABLE_EXA") + 1] == "1"
 
 
 def test_opencode_works_in_a_copy_without_asking_and_without_server_env(tmp_path):

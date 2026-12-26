@@ -22,7 +22,7 @@ from compass_factory.adapters.chat_budget import ChatBudget
 from compass_factory.adapters.chat_proxy import ChatLink, ask_service
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.call_budget import balance
-from compass_factory.core.chat import MAX_IMAGES, clean
+from compass_factory.core.chat import GENERAL, MAX_IMAGES, clean
 from compass_factory.core.chat_draft import MAX_TITLE
 from compass_factory.core.models import FactoryConfig, TaskRecord, TaskRetryDiagnostics, TaskStatus
 from compass_factory.core.project_state import project_state, task_state
@@ -162,7 +162,9 @@ def build_state_router(
 
     @router.post("/threads", status_code=201)
     def new_thread(body: _NewThread) -> Any:
-        given = body.message() | {"state": source.read(body.time_zone)}
+        # A thread about no project knows nothing of them: it is for anything else.
+        state = source.read(body.time_zone) if body.repo != GENERAL else None
+        given = body.message() | {"state": state}
         return source.budget.pay(
             service, body.agent, lambda paid: service("POST", "threads", given | paid)
         )
@@ -170,7 +172,9 @@ def build_state_router(
     @router.post("/threads/{thread_id}/messages", status_code=202)
     def send(thread_id: ThreadId, body: Asked) -> Any:
         thread = service("GET", f"threads/{thread_id}?limit=1")["thread"]
-        state = source.read(body.time_zone, (thread["about"] or {}).get("task_id"))
+        state = None
+        if thread["repo"] != GENERAL:
+            state = source.read(body.time_zone, (thread["about"] or {}).get("task_id"))
         given = body.message() | {"state": state}
         return source.budget.pay(
             service,

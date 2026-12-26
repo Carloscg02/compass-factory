@@ -69,7 +69,7 @@ function Chat() {
       <ViewHeader
         title={title}
         displayTitle={!threadId}
-        subtitle={thread && [thread.repo, thread.agent, thread.options?.model, thread.work && "cambia código"].filter(Boolean).join(" · ")}
+        subtitle={thread && [thread.repo || "General", thread.agent, thread.options?.model, thread.work && "cambia código"].filter(Boolean).join(" · ")}
         leading={
           threadId ? (
             <IconButton label="Volver a los hilos" onClick={() => navigate("/chat")} className="lg:hidden">
@@ -111,7 +111,7 @@ function Chat() {
           ) : threadId ? (
             <ThreadView key={threadId} id={threadId} onThread={setOpened} onChanged={refreshList} />
           ) : (
-            <EmptyState title="Elige un hilo" description="O empieza uno nuevo para preguntar sobre un repositorio." />
+            <EmptyState title="Elige un hilo" description="O empieza uno nuevo, sobre un proyecto o sobre cualquier otra cosa." />
           )}
         </div>
       </div>

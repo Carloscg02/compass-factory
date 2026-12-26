@@ -38,6 +38,8 @@ export function ThreadOptions({
   const changed = Object.keys(changes).length > 0;
   const waiting = Object.keys(picked).length > 0 && choices.isLoading;
   const canWork = useChatMeta().data?.agents.find(({ name: known }) => known === thread.agent)?.works ?? false;
+  // There is no code in a thread about no repository.
+  const canChange = canWork && thread.repo !== "" && !thread.work;
   const [works, setWork] = useState(false);
   const name = title.trim();
   const running = thread.status === "running";
@@ -146,7 +148,7 @@ export function ThreadOptions({
           onChoose={(id, value) => setPicked(withChoice(picked, id, value))}
           disabled={rename.isPending}
         />
-        {canWork && !thread.work && (
+        {canChange && (
           <WorkField works={works} onChange={setWork} disabled={rename.isPending || running} />
         )}
         {rename.error && (

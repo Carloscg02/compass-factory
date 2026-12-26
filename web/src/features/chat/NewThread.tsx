@@ -78,8 +78,15 @@ const taskTopic = (task: TaskRecord, repo: string): Topic => ({
   open: (body) => chatApi.discussTask(task.task_id, body),
 });
 
+/** What a thread about no repository says that it is about. */
+const GENERAL = "";
+
 /** One tap, and the answer comes from what kband knows right now. */
 const QUICK = ["¿Cómo va todo?", "¿Qué hago ahora?", "¿Qué se ha detenido y por qué?"];
+
+const ABOUT_REPO =
+  "El agente sabe cómo van tus proyectos, lee el código y busca en la web. Solo puede cambiar el código si tú se lo permites, y en una copia.";
+const ABOUT_NOTHING = "Pregunta lo que quieras. El agente busca en la web y no ve tus proyectos.";
 
 export function NewThread() {
   const [params] = useSearchParams();
@@ -139,7 +146,7 @@ function Ready({ topic }: { topic?: Topic }) {
   return (
     <QueryState
       query={meta}
-      isEmpty={({ agents, repos }) => agents.length === 0 || repos.length === 0}
+      isEmpty={({ agents, repos, general }) => agents.length === 0 || (repos.length === 0 && !general)}
       loading={<Preparing />}
       empty={
         <>
@@ -178,8 +185,9 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   const [wanted, setAgent] = useState(
     () => (meta.agents.find(({ name }) => name === before.agent) ?? meta.agents[0]).name,
   );
+  const places = meta.general ? [...meta.repos, GENERAL] : meta.repos;
   const [repo, setRepo] = useState(
-    () => topic?.repo ?? meta.repos.find((name) => name === before.repo) ?? meta.repos[0],
+    () => topic?.repo ?? places.find((name) => name === before.repo) ?? places[0],
   );
   const [draft, setDraft] = useDraft(place, topic?.question);
   const images = useImages(place);
@@ -191,7 +199,8 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   const options = stillOffered(picked, choices.data);
   // It is asked for each time: nobody should find an agent working without having said so.
   const [wantsWork, setWork] = useState(false);
-  const works = wantsWork && (chosen.works ?? false);
+  const canWork = (chosen.works ?? false) && repo !== GENERAL;
+  const works = wantsWork && canWork;
   // What was chosen the last time cannot be sent until it is known to go on being offered.
   const waiting = choices.isLoading && Object.keys(picked).length > 0;
   const billed = chosen.billed ?? false;
@@ -239,10 +248,10 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-reading">
           <EmptyState
-            title={topic?.heading ?? "¿Qué quieres saber?"}
-            description={topic?.hint ?? "El agente sabe cómo van tus proyectos y lee el código. Solo puede cambiarlo si tú se lo permites, y en una copia."}
+            title={topic?.heading ?? (repo === GENERAL ? "¿En qué te ayudo?" : "¿Qué quieres saber?")}
+            description={topic?.hint ?? (repo === GENERAL ? ABOUT_NOTHING : ABOUT_REPO)}
           />
-          {!topic && (
+          {!topic && repo !== GENERAL && (
             <RowList label="Preguntas rápidas">
               {QUICK.map((question) => (
                 <li key={question} className="min-w-0">
@@ -252,16 +261,16 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
             </RowList>
           )}
           <div className="flex flex-col gap-4 px-4 py-4 lg:px-6">
-            {!topic && meta.repos.length > 1 ? (
+            {!topic && places.length > 1 ? (
               <SelectField
                 label="Repositorio"
                 value={repo}
                 onChange={(event) => setRepo(event.target.value)}
-                options={meta.repos.map((name) => ({ value: name, label: name }))}
+                options={places.map((name) => ({ value: name, label: name || "Ninguno · chat general" }))}
                 disabled={busy}
               />
             ) : (
-              <p className="text-dense text-text-secondary lg:text-meta">Repositorio: {repo}</p>
+              repo !== GENERAL && <p className="text-dense text-text-secondary lg:text-meta">Repositorio: {repo}</p>
             )}
             {meta.agents.length > 1 && (
               <SelectField
@@ -281,7 +290,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
               onChoose={(id, value) => setPicked(withChoice(picked, id, value))}
               disabled={busy}
             />
-            {chosen.works && <WorkField works={works} onChange={setWork} disabled={busy} />}
+            {canWork && <WorkField works={works} onChange={setWork} disabled={busy} />}
             {error && (
               <p role="alert" className="text-dense text-signal-fail lg:text-meta">
                 {error} El mensaje sigue aquí: puedes enviarlo otra vez.

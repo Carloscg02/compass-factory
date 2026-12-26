@@ -199,6 +199,9 @@ export function ThreadView({
     );
   }
 
+  // A backlog item belongs to a repository.
+  const canDraft = answered && thread?.repo !== "";
+
   return (
     <>
       {about && <AboutBar title={about.title} now={gone ? null : subject} />}
@@ -298,19 +301,19 @@ export function ThreadView({
         note={billed && <BudgetNote budget={budget} />}
         onView={setViewing}
         actions={
-          (answered || thread?.work?.copy) && (
+          (canDraft || thread?.work?.copy) && (
             <>
               {thread?.work?.copy && (
                 <Button size="sm" disabled={running} onClick={() => setChanges(true)}>
                   Ver cambios
                 </Button>
               )}
-              {answered && itemId && !gone && (
+              {canDraft && itemId && !gone && (
                 <Button size="sm" disabled={running || outgoing !== null || spent} onClick={() => propose("update")}>
                   Actualizar ficha
                 </Button>
               )}
-              {answered && (
+              {canDraft && (
                 <Button size="sm" disabled={running || outgoing !== null || spent} onClick={() => propose("create")}>
                   {itemId ? "Crear otra ficha" : "Crear ficha"}
                 </Button>

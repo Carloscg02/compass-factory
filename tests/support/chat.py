@@ -63,7 +63,9 @@ def fake_agents(state_dir: Path, start_delay: float = 0) -> dict[str, ChatAgent]
 
 def build_engine(tmp_path: Path, limits: ChatLimits = FAST) -> ChatEngine:
     repo = tmp_path / "repo"
+    blank = tmp_path / "blank"
     repo.mkdir(exist_ok=True)
+    blank.mkdir(exist_ok=True)
     return ChatEngine(
         SqliteChatStore(tmp_path / "chat.db"),
         fake_agents(tmp_path),
@@ -73,6 +75,7 @@ def build_engine(tmp_path: Path, limits: ChatLimits = FAST) -> ChatEngine:
         ),
         limits,
         Copies(tmp_path / "work"),
+        blank,
     )
 
 

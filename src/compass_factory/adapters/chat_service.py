@@ -31,6 +31,7 @@ from compass_factory.adapters.chat_work import Copies
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.adapters.web_push import WebPush, known_service
 from compass_factory.core.chat import (
+    GENERAL,
     MAX_IMAGES,
     Busy,
     CannotWork,
@@ -201,7 +202,8 @@ _Proposal = Annotated[Row, Depends(_proposal_of)]
 def build_chat_engine(
     data_dir: Path, agents: dict[str, ChatAgent], repos: dict[str, Path], limits: ChatLimits
 ) -> ChatEngine:
-    log_path = data_dir / "agent.log"
+    log_path, blank = data_dir / "agent.log", data_dir / "blank"
+    blank.mkdir(exist_ok=True)
     return ChatEngine(
         SqliteChatStore(data_dir / "chat.db"),
         agents,
@@ -211,6 +213,7 @@ def build_chat_engine(
         ),
         limits,
         Copies(data_dir / "work"),
+        blank,
     )
 
 
@@ -282,6 +285,8 @@ def create_chat_app(
                 if engine.offers(a.name)
             ],
             "repos": sorted(engine.repos),
+            # Whether there are threads about none of them.
+            "general": engine.reads(GENERAL),
             "now": time.time(),
             "push_key": app.state.push.public_key if app.state.push else None,
         }
@@ -423,13 +428,13 @@ def create_chat_app(
     async def _open(engine: ChatEngine, body: _NewThread, about: Row | None = None) -> Row:
         if not engine.offers(body.agent):
             raise HTTPException(422, "Este agente no está disponible.")
-        if body.repo not in engine.repos:
+        if not engine.reads(body.repo) or (about and body.repo == GENERAL):
             raise HTTPException(422, "Este repositorio no está disponible.")
         if engine.store.by_client_id(body.client_id) is None:
             await check(engine, body.agent, {}, body.options)
             if not engine.offers(body.agent):  # Its account may be gone by now.
                 raise HTTPException(422, "Este agente no está disponible.")
-        if body.works and not engine.can_work(body.agent):
+        if body.works and (body.repo == GENERAL or not engine.can_work(body.agent)):
             raise _only_reads()
         given = (_clean(body), about, _state(body), body.images, body.charge)
         given += (body.options, body.works)
@@ -536,6 +541,8 @@ def create_chat_app(
 
     @app.post("/api/threads/{thread_id}/drafts", status_code=202)
     async def draft(body: _Draft, thread: _Thread, engine: _Engine) -> Row:
+        if thread["repo"] == GENERAL:
+            raise HTTPException(422, "Este hilo no trata de ningún proyecto.")
         given = body.model_dump(exclude={"client_id", "mode"}) if body.mode == "update" else {}
         given["charge"] = body.charge
         try:

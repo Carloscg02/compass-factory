@@ -72,7 +72,7 @@ export function ThreadList({
           empty={
             <EmptyState
               title="Aún no hay hilos"
-              description="Pregunta algo sobre un repositorio. El agente puede leerlo, pero no modificarlo."
+              description="Pregunta sobre un proyecto o sobre cualquier otra cosa."
             />
           }
           errorTitle="No se pudieron cargar los hilos"
@@ -133,7 +133,7 @@ function Facts({ thread }: { thread: ChatThread }) {
           <MetaSep />
         </>
       )}
-      <span>{thread.repo}</span>
+      <span>{thread.repo || "General"}</span>
       <MetaSep />
       <span>{thread.agent}</span>
       {thread.status === "running" && (
