@@ -224,7 +224,10 @@ AGY = Installed(
     label="Antigravity",
     program="agy",
     command=_agy,
-    accounts=(f"{_AGY_HOME}/antigravity-oauth-token",),
+    # The name changed between versions. The last one is a mark, and it is empty.
+    accounts=tuple(
+        f"{_AGY_HOME}/antigravity-oauth-token{end}" for end in ("", "-unified", "-unified-session")
+    ),
     options={"mode": "default"},
     login=("login", "--no-browser"),
     logout=("logout",),

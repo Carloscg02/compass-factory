@@ -400,10 +400,19 @@ def test_disconnecting_never_leaves_the_account(web):
     home = web.homes["agy"]
     token = home / ".gemini/antigravity-cli/antigravity-oauth-token"
     token.parent.mkdir(parents=True)
-    token.write_text("x")
+    # Its name depends on the version of the program, and the mark alone is no account.
+    mine = [token.with_name(token.name + end) for end in ("", "-unified", "-unified-session")]
+    mine[2].touch()
+    assert "agy" not in ready(web)
+    for each in mine[:2]:
+        each.write_text("x")
+        assert "agy" in ready(web)
+        each.unlink()
+    for each in mine:
+        each.write_text("x")
     (home / "terco").touch()
     web.delete("/api/accounts/agy").raise_for_status()
-    assert not token.exists()
+    assert not any(each.exists() for each in mine)
 
     # Whatever is in the way, the rest goes too.
     web.homes["claude"].mkdir()
