@@ -8,5 +8,6 @@
   - **Prueba Observada**: `vitest run chatAccounts` → 6 pasan. `playwright test chat-accounts` → 4 pasan a 375 y 1280 px, en claro y oscuro, sin errores de consola ni de accesibilidad. Capturas revisadas.
 - [x] T4 · Instalación (CA-7)
   - **Prueba Observada**: `pytest tests/test_chat_deploy.py` → 12 pasan. El CI permite ahora espacios aislados anidados: sin eso fallaban allí las 12.
-- [ ] T5 · Suite completa, auditoría independiente y cerebro
+- [x] T5 · Suite completa, auditoría independiente y cerebro
+  - **Prueba Observada**: suite Python completa sin fallos, 241 pruebas de web y `playwright test` → 167 pasan, 1 saltada ajena. Auditoría independiente: `APPROVED` en la segunda pasada, tras corregir uno alto y cinco medios con prueba. Tres de sus menores se corrigieron después.
 - [ ] T6 · Cuentas reales en el VPS (CA-9, `manual-only`: las conecta la persona)

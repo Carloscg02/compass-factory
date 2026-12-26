@@ -289,6 +289,10 @@ def create_chat_app(
         try:
             await _release(engine, name)
             await logins.disconnect(name)
+        except OSError as exc:
+            log.exception("something is left of the account of %s", name)
+            detail = f"No se ha podido borrar todo. Queda algo en {name}-home, en el servidor."
+            raise HTTPException(409, detail) from exc
         finally:
             engine.closed.discard(name)
         return logins.shown()

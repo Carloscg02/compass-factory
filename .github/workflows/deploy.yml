@@ -30,7 +30,8 @@ jobs:
           git config --global user.email "ci@example.com"
           # The tests of the installer of the chat open a jail inside of another: Ubuntu forbids it.
           sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          profile=/etc/apparmor.d/bwrap-userns-restrict
+          if [ -e $profile ]; then sudo apparmor_parser -R $profile; fi
           python -m pytest -q
 
       - uses: actions/setup-node@v4

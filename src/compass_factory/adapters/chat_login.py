@@ -202,5 +202,11 @@ class Logins:
                 log.warning("%s ended with code %s when it was disconnected", name, code)
         except (OSError, RuntimeError, TimeoutError):
             log.warning("%s could not be told that it is disconnected", name)
+        failed = None
         for place in account.agent.accounts:
-            chat_home.remove(account.home, place)
+            try:
+                chat_home.remove(account.home, place)
+            except OSError as exc:  # The others have to go anyway.
+                failed = exc
+        if failed:
+            raise failed

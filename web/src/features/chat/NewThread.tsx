@@ -131,7 +131,7 @@ function Preparing() {
 
 function Ready({ topic }: { topic?: Topic }) {
   const meta = useChatMeta();
-  const canConnect = (useChatAccounts(false).data ?? []).length > 0;
+  const canConnect = (useChatAccounts(false).data ?? []).length > 0 && meta.data?.agents.length === 0;
   return (
     <QueryState
       query={meta}

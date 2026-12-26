@@ -417,6 +417,13 @@ def test_disconnecting_never_leaves_the_account(web):
     web.delete("/api/accounts/claude").raise_for_status()
     assert not (web.homes["claude"] / ".kband-key").exists()
 
+    claude_key(web.homes["claude"], "sk-ant-x")
+    (web.homes["claude"] / ".claude").mkdir()
+    (web.homes["claude"] / ".claude").chmod(0)
+    assert "Queda algo" in web.delete("/api/accounts/claude").json()["detail"]
+    assert not (web.homes["claude"] / ".kband-key").exists()
+    (web.homes["claude"] / ".claude").chmod(0o700)
+
     # While it is answering it waits. Its threads stay.
     claude_key(web.homes["claude"], "sk-ant-x")
     new = {"agent": "claude", "repo": "demo", "charge": "a" * 32}
