@@ -261,14 +261,21 @@ async def test_an_account_is_the_same_in_every_copy(tmp_path):
     kept.mkdir()
     async with running_engine(tmp_path) as engine:
         fake = engine.agents["fake"]
-        engine.agents["fake"] = replace(
-            fake, share=lambda own, back=True: chat_account.share(kept, own, ".c/cuenta", back)
-        )
+        begins = []
+
+        def start(copy: Path, own: Path):
+            begins.append((own / ".c/cuenta").read_text())
+            return fake.works(copy, own)
+
+        def share(own: Path, back: bool = True) -> None:
+            chat_account.share(kept, own, ".c/cuenta", back)
+
+        engine.agents["fake"] = replace(fake, works=start, share=share)
         chat_home.write(kept, ".c/cuenta", FIRST)
         tid, other = works(engine, "trabaja"), works(engine, "trabaja")
         await idle(engine, tid)
         await idle(engine, other)
-        engine.share_account("fake")
+        assert begins == [FIRST] * 2  # Before its program starts.
         homes = [
             engine.work.home(engine.store.thread(t)["work"]["copy"]) / ".c/cuenta"
             for t in (tid, other)

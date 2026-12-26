@@ -9,7 +9,7 @@
 - [x] T4 · Pantalla (CA-8)
   - **Prueba Observada**: `vitest run` → 262 pasan. `playwright test` → `chat-work`, 6 pasan a 375 y 1280 px, en claro y oscuro, sin errores de consola ni de accesibilidad. Capturas revisadas.
 - [x] T5 · Regresión
-  - **Prueba Observada**: suite de Python → 1.340 pasan. 105 cambios a propósito en el código: 102 detectados y tres sin efecto.
+  - **Prueba Observada**: suite de Python → 1.342 pasan. 110 cambios a propósito en el código: 107 detectados y tres sin efecto. Unida en una copia a `master` (`cb2428f`): 1.699 de Python y 193 de navegador pasan.
 - [x] T6 · Auditoría independiente
   - **Prueba Observada**: tres pasadas de un auditor de solo lectura. `VERDICT: APPROVED` sobre `219093c`, sin fallos altos ni medios. Los cuatro menores que dejó están corregidos con su prueba.
 - [ ] T8 · Entrega: subir la rama, copiar `deploy/kband-chat.service` al servidor, `chat.sh install` y `master`. Espera a que el operador lo pida
