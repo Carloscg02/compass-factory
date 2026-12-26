@@ -5,7 +5,7 @@
 - [x] T2 · Chats sin proyecto (CA-5, CA-6)
   - **Prueba Observada**: `pytest tests/test_chat_general.py` → 6 pasan, con el servicio y kband reales y un agente simulado.
 - [x] T3 · Pantalla (CA-7, CA-8)
-  - **Prueba Observada**: `vitest run` → 275 pasan. `playwright test chat-general` → 4 pasan a 375 y 1280 px, en claro y oscuro, sin errores de consola ni de accesibilidad.
+  - **Prueba Observada**: `vitest run` → 275 pasan. `playwright test` → 197 pasan y una se salta; de ellas, 4 nuevas a 375 y 1280 px, en claro y oscuro, sin errores de consola ni de accesibilidad.
 - [x] T4 · Regresión
   - **Prueba Observada**: suite de Python → 1.791 pasan. `ruff`, `tsc`, `eslint` y `check:tokens` limpios.
 - [ ] T5 · Auditoría independiente

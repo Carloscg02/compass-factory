@@ -16,7 +16,7 @@ test.describe("Chat against the real servers", () => {
       await expectHealthyView(page, `chat-empty-${theme}`, guard);
 
       await page.getByRole("button", { name: "Hilo nuevo" }).click();
-      await expect(page.getByText("Repositorio: demo")).toBeVisible();
+      await expect(page.getByRole("combobox", { name: "Repositorio" })).toHaveValue("demo");
       await expectHealthyView(page, `chat-new-${theme}`, guard);
       await send(page, "markdown");
       await expect(page.getByText(/^Listo/)).toBeVisible();
