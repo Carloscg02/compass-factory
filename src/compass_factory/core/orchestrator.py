@@ -645,6 +645,10 @@ def _resolve_consolidate_backlog_link_for_task(
     return None, None
 
 
+_REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_MAIN_REVISION = re.compile(rf" main=({_REVISION.pattern})$")
+
+
 class _ReviewOutdated(Exception):
     """An audit that the delivery needs no longer covers the candidate."""
 
@@ -869,24 +873,36 @@ class SddPipelineOrchestrator:
         except (AttributeError, OSError, WorktreeError):
             return None
 
+    def _main_base(self, task: TaskRecord, base_ref: str) -> str:
+        """Revision of the main branch that the candidate already contains.
+
+        It comes from the recorded synchronizations. An agent can move the local reference, and
+        what this process remembers is lost when it restarts.
+        """
+        for step in reversed(self._store.list_step_runs(task.task_id)):
+            if step.runner == "git_sync" and step.status == "success":
+                if found := _MAIN_REVISION.search(step.summary or ""):
+                    return found[1]
+        return base_ref
+
     def _review_delta(
         self,
         worktree_path: Path,
         report: dict | None,
         tree: str | None,
-        upstream: str | None = None,
+        upstream: str = "",
     ) -> ReviewDelta | None:
         scope = (report or {}).get("scope")
         if not scope or tree is None:
             return None
-        task_base = re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", scope["base"])
+        synced = (scope["base"], upstream)
         try:
             return self._worktree_manager.tree_delta(
                 worktree_path,
                 scope["tree"],
                 tree,
                 # A name such as HEAD may point somewhere else by now.
-                synced=(scope["base"], upstream) if upstream and task_base else None,
+                synced=synced if all(_REVISION.fullmatch(ref) for ref in synced) else None,
             )
         except WorktreeError:
             return None
@@ -895,7 +911,7 @@ class SddPipelineOrchestrator:
         self, task: TaskRecord, config: FactoryConfig, worktree_path: Path, base_ref: str
     ) -> str | None:
         """Why this change needs no reviewer, or None when it does."""
-        base_ref = self._synced_bases.get(task.task_id, base_ref)
+        base_ref = self._main_base(task, base_ref)
         files, added, deleted = self._worktree_manager.inspect_diff(
             worktree_path, base_ref=base_ref
         )
@@ -941,7 +957,7 @@ class SddPipelineOrchestrator:
     ) -> bool:
         """Changes to the factory itself and high-risk changes need the whole candidate audited."""
         # After synchronizing, what others merged is not part of the task.
-        base_ref = self._synced_bases.get(task.task_id, base_ref)
+        base_ref = self._main_base(task, base_ref)
         try:
             files, added, deleted = self._worktree_manager.inspect_diff(
                 worktree_path, base_ref=base_ref
@@ -998,8 +1014,7 @@ class SddPipelineOrchestrator:
         steps = self._store.list_step_runs(task.task_id)
         reports = {r["stage_id"]: r for r in self._store.list_audit_reports(task.task_id)}
         tree = self._snapshot_tree(worktree_path)
-        # The revision that was just downloaded. An agent can move the local reference to it.
-        upstream = self._synced_bases.get(task.task_id)
+        upstream = self._main_base(task, base_ref)
         for stage in audits:
             last = next((s for s in reversed(steps) if s.stage_id == stage.id and s.role), None)
             if (
@@ -2397,7 +2412,8 @@ class SddPipelineOrchestrator:
 
     def _refuse_outdated_review(self, task: TaskRecord, config: FactoryConfig) -> None:
         """What was approved changed when synchronizing. Audit it and ask the person again."""
-        if not any(r.get("scope") for r in self._store.list_audit_reports(task.task_id)):
+        reports = self._store.list_audit_reports(task.task_id)
+        if reports and not any(report.get("scope") for report in reports):
             return  # Audited before coverage was recorded. The person decides, as until then.
         stages = validate_pipeline_stages(config.stages)
         try:
@@ -4046,7 +4062,7 @@ class SddPipelineOrchestrator:
                 result.output, snapshot, previous, acceptance=receipt, interrupted=interrupted
             )
             if review_plan is not None and tree is not None:
-                base = self._synced_bases.get(task.task_id, base_ref)
+                base = self._main_base(task, base_ref)
                 files, added, deleted = self._worktree_manager.inspect_diff(
                     worktree_path, base_ref=base
                 )
@@ -4847,6 +4863,7 @@ class SddPipelineOrchestrator:
             )
             return False, None, err_msg
 
+        main_revision = f" main={merge_res.target_sha}" if merge_res.target_sha else ""
         if merge_res.target_sha:
             self._synced_bases[task.task_id] = merge_res.target_sha
         if merge_res.status in {MergeSyncStatus.SKIPPED_NO_REMOTE, MergeSyncStatus.UP_TO_DATE}:
@@ -4859,7 +4876,8 @@ class SddPipelineOrchestrator:
                     stage_id="git_sync",
                     runner="git_sync",
                     status="success",
-                    summary=f"Merged {merge_res.target_ref} ({merge_res.commit_sha or ''})",
+                    summary=f"Merged {merge_res.target_ref} ({merge_res.commit_sha or ''})"
+                    f"{main_revision}",
                 ),
             )
             return True, None, None
@@ -5072,7 +5090,8 @@ class SddPipelineOrchestrator:
                     output_tokens=result.output_tokens,
                     cached_tokens=result.cached_tokens,
                     cost_usd=result.cost_usd,
-                    summary=f"Resolved conflicts with {merge_res.target_ref} ({commit_sha})",
+                    summary=f"Resolved conflicts with {merge_res.target_ref} ({commit_sha})"
+                    f"{main_revision}",
                 ),
             )
             return True, None, None

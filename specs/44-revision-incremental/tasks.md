@@ -14,3 +14,4 @@
   - **Prueba Observada**: al reanudar tras la cuota, el Builder vuelve a recibir el fallo.
 - [ ] T7 · Auditoría independiente y consolidación.
   - Primera ronda: `REQUEST_CHANGES` con uno crítico, uno alto y dos medios. Corregidos con pruebas que fallaban antes.
+  - Segunda ronda: los cuatro confirmados como resueltos. `REQUEST_CHANGES` por uno medio (una auditoría de más cuando otros fusionan dos veces el mismo archivo ajeno). Corregido igual, junto con uno bajo (código que entra por un conflicto en un cambio de solo documentos).

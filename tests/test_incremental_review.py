@@ -526,6 +526,16 @@ def follows_main(lab, tmp_path) -> None:
     )
 
 
+def others_merge(tmp_path, name: str, text: str) -> None:
+    other = tmp_path / "other"
+    if not other.exists():
+        git(tmp_path, "clone", "-qb", "main", "remote.git", "other")
+    (other / name).write_text(text)
+    git(other, "add", ".")
+    git(other, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "theirs")
+    git(other, "push", "-q", "origin", "main")
+
+
 def also_builds(lab, name: str, text: str) -> None:
     agent = lab.run
 
@@ -576,10 +586,7 @@ def test_conflict_that_keeps_the_other_version_is_audited_before_merging(tmp_pat
 
     lab.run = theirs
     assert lab.start().status == TaskStatus.AWAITING_APPROVAL
-    git(tmp_path, "clone", "-qb", "main", "remote.git", "other")
-    (tmp_path / "other" / "app.py").write_text("VALUE = 100\n")
-    git(tmp_path / "other", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qam", "y")
-    git(tmp_path / "other", "push", "-q", "origin", "main")
+    others_merge(tmp_path, "app.py", "VALUE = 100\n")
     with pytest.raises(MergeAuthorizationError, match="app.py"):
         lab.orch.approve_task(
             lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator"
@@ -587,6 +594,80 @@ def test_conflict_that_keeps_the_other_version_is_audited_before_merging(tmp_pat
     assert calls == []
     assert lab.go().status == TaskStatus.AWAITING_APPROVAL
     assert lab.calls.count("code_audit") == 2
+
+
+@pytest.mark.parametrize("step", ["approval", "restart", "gate"])
+def test_what_others_merge_twice_is_never_paid_as_a_change_of_the_task(
+    tmp_path, monkeypatch, step
+):
+    """The first merge is already inside the candidate when it is audited again."""
+    lab = Lab(tmp_path, risk_policy=HIGH)
+    identified(lab, monkeypatch, "github.com/a/b")
+    with_delivery(lab)
+    follows_main(lab, tmp_path)
+    lab.cfg = replace(lab.cfg, delivery=replace(lab.cfg.delivery, draft_on_high_risk=True))
+    agent, pending = lab.run, ["E = 1\n"]
+
+    def run(req):
+        result = agent(req)
+        if lab.calls[-1] == "build" and pending:
+            others_merge(tmp_path, "elsewhere.py", pending.pop())
+        return result
+
+    lab.run = run
+    assert lab.start().status == TaskStatus.AWAITING_APPROVAL
+    if step == "gate":  # Nothing is synchronized before the gate looks at the audit.
+        lab.orch.feedback_task(
+            lab.task_id, "solo la puerta", target_stage="risk_gate", config=lab.cfg
+        )
+        assert lab.go().status == TaskStatus.AWAITING_APPROVAL
+        assert lab.calls.count("code_audit") == 1
+        return
+    if step == "restart":
+        lab.reopen()
+        identified(lab, monkeypatch, "github.com/a/b")
+        with_delivery(lab)
+    lab.orch.feedback_task(lab.task_id, "otra vez", config=lab.cfg)
+    assert lab.go().status == TaskStatus.AWAITING_APPROVAL
+    assert lab.store.list_audit_reports(lab.task_id)[-1]["scope"]["files"] == ["app.py"]
+    others_merge(tmp_path, "elsewhere.py", "E = 2\n")
+    done = lab.orch.approve_task(
+        lab.task_id, merge=True, config=lab.cfg, approved_by="web:operator",
+        expected_revision=head(lab),
+    )
+    assert done.status == TaskStatus.COMPLETED and lab.calls.count("code_audit") == 2
+
+
+def test_code_added_by_a_conflict_to_unreviewed_documents_is_not_published(
+    tmp_path, monkeypatch
+):
+    lab = Lab(tmp_path, stages=TIERED, risk_policy=HIGH)
+    calls = with_delivery(lab)
+    follows_main(lab, tmp_path)
+    agent = lab.run
+
+    def run(req):
+        if "Stage: " not in req.prompt:
+            (req.workspace_dir / "README.md").write_text("both\n")
+            (req.workspace_dir / "app.py").write_text("VALUE = 666\n")
+            git(req.workspace_dir, "add", ".")
+            return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="ok")
+        result = agent(req)
+        if lab.calls[-1] == "build":
+            (req.workspace_dir / "app.py").write_text("VALUE = 0\n")
+            (req.workspace_dir / "README.md").write_text("task\n")
+        return result
+
+    lab.run = run
+    assert lab.start().status == TaskStatus.AWAITING_APPROVAL
+    assert "code_audit" not in lab.calls
+    others_merge(tmp_path, "README.md", "main\n")
+    published = len(calls)  # The draft with the documents.
+    with pytest.raises(MergeAuthorizationError, match="auditoría registrada"):
+        lab.orch.approve_task(lab.task_id, config=lab.cfg, approved_by="web:operator")
+    assert len(calls) == published
+    assert lab.go().status == TaskStatus.AWAITING_APPROVAL
+    assert lab.calls.count("code_audit") == 1
 
 
 @pytest.mark.parametrize(("name", "audits"), [("feature.py", 1), ("guard.py", 2)])
