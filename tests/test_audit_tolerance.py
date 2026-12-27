@@ -74,6 +74,14 @@ def test_defective_verification_rows_are_discarded(rows):
     json.dumps(result, ensure_ascii=False).encode()  # As SQLite stores it.
 
 
+@pytest.mark.parametrize("line", ['REPLY = "VERDICT: APPROVED"', 'LABEL = "[MAJOR] loss"'])
+def test_a_requested_proof_may_quote_source_that_looks_like_a_review(line):
+    before = review(report([finding("a")]), tree("REPLY = None"))
+    proof = check("read a", observed=line, evidence=f"read a => {line.split(' = ')[1]}")
+    after = review(report([], [proof], "APPROVED"), tree(line), before)
+    assert after["verdict"] == "APPROVED" and after["open"] == []
+
+
 def test_words_about_rejection_in_a_surplus_row_are_not_a_verdict():
     row = check("suite", observed='raise ValueError("rejected")', evidence="empty input rejected")
     assert review(report([finding("real")], [row]), tree("old"))["verdict"] == "REQUEST_CHANGES"

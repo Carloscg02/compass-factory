@@ -122,9 +122,9 @@ def _check_row(row: object, fields: set[str]) -> dict:
     return row
 
 
-def _may_hide_blocker(row: object) -> bool:
+def _may_hide_blocker(row: dict) -> bool:
     """A surplus row is only expendable when nothing in it looks like a defect or a verdict."""
-    if not isinstance(row, dict) or not set(row) <= _PROOF:
+    if not set(row) <= _PROOF:
         return True
     if any(isinstance(value, dict | list) for value in row.values()):
         return True
@@ -139,7 +139,7 @@ def _split_verified(rows: list, blockers: set[str], known: set[str]) -> tuple[li
     """Usable proofs and rows that prove nothing. Raises when a row contradicts a blocker."""
     usable, discarded, seen = [], [], set()
     for row in rows:
-        if _may_hide_blocker(row):
+        if not isinstance(row, dict):
             raise ValueError("invalid observation")
         scenario = str(row.get("scenario", "")).strip()
         if scenario in blockers:
@@ -154,6 +154,9 @@ def _split_verified(rows: list, blockers: set[str], known: set[str]) -> tuple[li
         elif reason is None and row["scenario"] not in known:
             reason = "verification has no matching open scenario"
         seen.add(scenario)
+        # A proof that was asked for may quote any source. One that nobody asked for may not.
+        if reason and _may_hide_blocker(row):
+            raise ValueError("invalid observation")
         if reason:
             shown = scenario[:200].encode("utf-8", "replace").decode()  # Lone surrogates.
             discarded.append(dict(scenario=shown, reason=reason))

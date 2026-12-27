@@ -32,7 +32,11 @@ FLOWS = pytest.mark.parametrize("flow", [Lab, OddLab], ids=["sdd", "odd"])
 ROOT, BASE = Path("/w/task"), Path("/w/base/checkout")
 
 
-def result(*lines: str, command="pytest -q", code=1) -> CommandCheckResult:
+def result(*lines: str, command="pytest -q", code=1, tally=True) -> CommandCheckResult:
+    """What a command printed. Pytest ends by counting its failures."""
+    failed, errors = (sum(x.startswith(f"{word} ") for x in lines) for word in ("FAILED", "ERROR"))
+    if tally and failed + errors:
+        lines = (*lines, f"{failed} failed, 3 passed, {errors} errors in 0.12s")
     return CommandCheckResult(command, code, "\n".join(lines), "", 0.1, code == 0)
 
 
@@ -103,6 +107,8 @@ def test_origin_of_a_failure(candidate, base, again, origin):
         ("FileNotFoundError: [Errno 2] No such file or directory: 'bwrap'", True),
         ("ModuleNotFoundError: No module named 'httpx'", True),
         ("RuntimeError: bwrap is required to run a chat agent", True),  # task-a482b61388
+        ("ValueError: email is required to run the export", False),
+        ("AssertionError: assert 'title is required to run' == 'ok'", False),
         ("RuntimeError: Cannot connect to the Docker daemon", True),
         ("FileNotFoundError: [Errno 2] No such file or directory: 'out/report.json'", False),
         ("FileNotFoundError: [Errno 2] No such file or directory: 'report.json'", False),
@@ -144,6 +150,30 @@ def test_reasons_that_do_not_fit_in_the_summary_are_read_from_their_section():
     assert contrast(twice, twice)[0].origin == FailureOrigin.INCONCLUSIVE
 
 
+@pytest.mark.parametrize(
+    ("command", "lines"),
+    [
+        ("ruff check . ; pytest -q", ["new.py:1 F401"]),
+        ("make check", ["new.py:1 F401"]),
+        ("pytest -q -rE", ["2 failed, 1 error in 0.1s"]),
+        ("pytest -q", ["FAILED docs/a.md::a.md", "1 failed, 1 error in 0.1s"]),
+        ("pytest -q --cov=src", ["FAIL Required test coverage not reached", "1 error in 1s"]),
+        ("pytest -qq", []),
+    ],
+)
+def test_a_failure_that_is_not_in_the_list_never_stops_the_task(command, lines):
+    """The base shares the listed error, but the candidate has something else to fix."""
+    tool = "ERROR t.py::b - ModuleNotFoundError: No module named 'httpx'"
+    mine = result(tool, *lines, command=command, tally=False)
+    base = result(tool, command=command)
+    assert not contrast(mine, base)[0].stops
+
+
+def test_a_reason_cut_without_its_section_is_not_a_known_cause():
+    cut = result("ERROR t.py::a - ModuleNotFoundError: No module named 'app.n...")
+    assert contrast(cut, cut)[0].origin == FailureOrigin.INCONCLUSIVE
+
+
 def test_two_failures_of_the_same_test_are_both_compared():
     teardown = "ERROR t.py::a - ModuleNotFoundError: No module named 'x'"
     found, _ = contrast(result("FAILED t.py::a - assert 1 == 2", teardown), result(teardown))
@@ -167,7 +197,8 @@ def test_only_the_failing_tests_are_repeated_when_the_command_allows_it():
     for command, expected in narrowed.items():
         assert contrast_command(command, ["t.py::a"]) == expected
     # `--cov src` may be an option and its value or a flag and a target.
-    for command in ("pytest -q && ruff check", "npm test", "pytest --cov src", "pytest t/*.py"):
+    whole = ("pytest -q && ruff check", "npm test", "pytest --cov src", "pytest t/*.py")
+    for command in (*whole, 'PYTEST_ADDOPTS="-q -x" pytest tests'):
         assert contrast_command(command, ["t.py::a"]) == command
     _, ran = contrast(result("x", command="npm test"), result(command="npm test", code=0))
     assert ran == [(BASE, "npm test")]  # A whole suite is not repeated on the candidate.

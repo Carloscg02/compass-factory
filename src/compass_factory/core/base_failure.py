@@ -16,6 +16,9 @@ PREEXISTING_PREFIX = "Fallo del entorno anterior al cambio:"
 _MAX_TARGETS = 50
 _MAX_SHOWN = 5
 _SUMMARY = re.compile(r"^(?:FAILED|ERROR) (\S+\.py(?:::.*?)?)(?: - (.*))?$", re.M)
+# Something else went wrong, like the minimum coverage. A captured log line has no colon there.
+_UNLISTED = re.compile(r"^(?:FAIL |ERROR: )", re.M)
+_TALLY = re.compile(r"^.*\b\d+ (?:failed|errors?|passed)\b.* in \d.*$", re.M)
 _BARE_EXCEPTION = re.compile(r"[\w.]*")
 # What no build can repair. A missing file with a path or an extension may be the order itself.
 _ENVIRONMENT = re.compile(
@@ -24,7 +27,7 @@ _ENVIRONMENT = re.compile(
     r"|\bcommand not found\b"
     r"|\bexecutable (?:file )?not found\b"
     r"|\bis not installed\b"
-    r"|\b[\w+-]+ is required to run\b"
+    r"|\bbwrap is required\b"
     r"|\bCannot connect to the Docker daemon\b",
     re.I,
 )
@@ -69,8 +72,8 @@ def _normalize(text: str, root: Path) -> str:
     return " ".join(text.split())
 
 
-def _section_reason(test: str, output: str) -> str:
-    """What the section of a test says. Empty if there is no section or more than one."""
+def _section_reasons(test: str, output: str) -> tuple[str, ...]:
+    """What the section of a test says. Nothing if there is no section or more than one."""
     path, _, name = test.partition("::")
     titles = list(_SECTION.finditer(output))
     texts = [
@@ -78,35 +81,46 @@ def _section_reason(test: str, output: str) -> str:
         for title, following in zip(titles, [*titles[1:], None], strict=True)
         if title[1] and _OF_TEST.sub("", title[1]) == (name.replace("::", ".") or path)
     ]
-    return " | ".join(re.findall(r"^E +(.+)$", texts[0], re.M)) if len(texts) == 1 else ""
+    return tuple(re.findall(r"^E +(.+)$", texts[0], re.M)) if len(texts) == 1 else ()
 
 
-def _full_reason(test: str, reason: str, output: str) -> str:
+def _full_reasons(test: str, reason: str, output: str) -> tuple[str, ...]:
     """Pytest cuts or omits the reasons of its summary to fit the terminal."""
     if not reason:
-        return _section_reason(test, output)
+        return _section_reasons(test, output) or ("",)
     if not reason.endswith("..."):
-        return reason
+        return (reason,)
     start = re.escape(reason.removesuffix("..."))
-    found = set(re.findall(rf"^E +({start}.*)$", output, re.M))
-    return " | ".join(sorted(found)) or reason
+    return tuple(set(re.findall(rf"^E +({start}.*)$", output, re.M))) or ("",)
 
 
-def _causes(result: CommandCheckResult, root: Path) -> dict[str, str]:
-    """Reason by failing test. Without tests, the whole output is a single cause."""
-    output = f"{result.stdout}\n{result.stderr}"
+def _is_simple_pytest(command: str) -> bool:
+    return is_pytest_command(command) and not _SHELL.search(command)
+
+
+def _causes(result: CommandCheckResult, root: Path) -> dict[str, tuple[str, ...]]:
+    """Reasons by failing test. For anything but pytest, the whole output is a single cause."""
+    if not _is_simple_pytest(result.command):
+        text = _normalize(f"{result.stdout}\n{result.stderr}", root)
+        return {result.command: (text,)} if text else {}
     found: dict[str, list[str]] = {}
     for test, reason in _SUMMARY.findall(result.stdout):  # A test may also fail in its teardown.
-        reason = _normalize(_full_reason(test, reason, result.stdout), root)
-        found.setdefault(test, []).append(reason)
-    if found or is_pytest_command(result.command):
-        return {test: " | ".join(sorted(reasons)) for test, reasons in found.items()}
-    text = _normalize(output, root)
-    return {result.command: text} if text else {}
+        reasons = _full_reasons(test, reason, result.stdout)
+        found.setdefault(test, []).extend(_normalize(item, root) for item in reasons)
+    return {test: tuple(sorted(reasons)) for test, reasons in found.items()}
 
 
-def _vague(reason: str) -> bool:
-    return any(_BARE_EXCEPTION.fullmatch(part) for part in reason.split(" | "))
+def _lists_every_failure(result: CommandCheckResult) -> bool:
+    """Whether the failures that were read are all that pytest counted."""
+    tallies = _TALLY.findall(result.stdout)
+    if not tallies or _UNLISTED.search(f"{result.stdout}\n{result.stderr}"):
+        return False
+    counted = sum(int(n) for n in re.findall(r"(\d+) (?:failed|errors?)\b", tallies[-1]))
+    return counted == len(_SUMMARY.findall(result.stdout))
+
+
+def _vague(reasons: tuple[str, ...]) -> bool:
+    return any(_BARE_EXCEPTION.fullmatch(reason) for reason in reasons)
 
 
 def is_judged(result: CommandCheckResult) -> bool:
@@ -118,10 +132,12 @@ def _without_targets(command: str) -> list[str] | None:
     """The words of a pytest command without what it collects. None if they are not clear."""
     words = shlex.split(command)
     start = next(i for i, w in enumerate(words) if is_pytest_command(w)) + 1
+    if any("=" in word and shlex.quote(word) != word for word in words[:start]):
+        return None  # Quoting it again would no longer assign a variable.
     kept, rest = words[:start], iter(words[start:])
     for word in rest:
         if word in _VALUED:
-            kept += [word, *(value for value in [next(rest, None)] if value is not None)]
+            kept += [word, next(rest, "")]
         elif _FLAG.fullmatch(word):
             kept.append(word)
         elif word.startswith("-"):
@@ -131,7 +147,7 @@ def _without_targets(command: str) -> list[str] | None:
 
 def contrast_command(command: str, tests: Sequence[str]) -> str:
     """Repeat only the failing tests when the command allows it."""
-    if not is_pytest_command(command) or _SHELL.search(command):
+    if not _is_simple_pytest(command):
         return command
     if not 0 < len(tests) <= _MAX_TARGETS:
         return command
@@ -168,17 +184,17 @@ def _contrast_one(
         return inconclusive
     same = tuple(
         test
-        for test, reason in causes.items()
-        if known.get(test) == reason and not _vague(reason)
+        for test, reasons in causes.items()
+        if known.get(test) == reasons and not _vague(reasons)
     )
     if len(same) == len(causes):
-        environment = all(
-            _ENVIRONMENT.search(part) for reason in causes.values() for part in reason.split(" | ")
+        environment = _is_simple_pytest(failed.command) and _lists_every_failure(failed) and all(
+            _ENVIRONMENT.search(reason) for reasons in causes.values() for reason in reasons
         )
         return FailureContrast(FailureOrigin.PREEXISTING, same, environment)
     if any(test not in known for test in causes):
         return FailureContrast(FailureOrigin.CANDIDATE, same)
-    unclear = any(_vague(reason) for reason in causes.values())
+    unclear = any(_vague(reasons) for reasons in causes.values())
     return FailureContrast(
         FailureOrigin.INCONCLUSIVE if unclear else FailureOrigin.DIFFERENT, same
     )
