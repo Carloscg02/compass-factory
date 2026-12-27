@@ -10,5 +10,6 @@
   - **Prueba Observada**: suite de Python → 1.875 pasan; `ruff`, `tsc`, `eslint` y `check:tokens` limpios; 35 roturas a propósito, todas detectadas. opencode real en la jaula, con un modelo gratuito: 4 ensayos seguidos se lanzaron solos a su hora, buscaron en la web y contestaron en 10-16 s. Antes, en otros 2, la respuesta programada no llegó: uno terminó en `silent` y el otro se cortó sin esperar bastante. No se ha encontrado la causa.
 - [x] T5 · Correcciones de la primera auditoría (`REQUEST_CHANGES`: 1 medio, 5 menores) (CA-2, CA-7, CA-9)
   - **Prueba Observada**: `pytest tests/test_chat_schedule.py tests/test_chat_schedule_sender.py` → 45 pasan, con casos nuevos: un fallo cualquiera no frena a las demás, el reloj que retrocede, el cambio de texto con la hora ya vencida y el hilo al que un servicio anterior dejó cambiar código. 45 roturas a propósito, todas detectadas. La prueba de navegador inestable: 20 de 20. Una prueba de la spec 50 reiniciaba antes de que el agente recibiera el mensaje; ahora espera a que conteste.
-- [ ] T6 · Segunda auditoría
+- [x] T6 · Segunda auditoría
+  - **Prueba Observada**: `VERDICT: APPROVED` en `3eaaf2c`, sin hallazgos nuevos. En ese commit: 1.882 pruebas de Python, 293 de web y 205 de navegador (una se salta) pasan.
 - [ ] T7 · Entrega: primero el servicio de chat y después `master`. Solo cuando la pida el operador
