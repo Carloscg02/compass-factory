@@ -4,7 +4,8 @@
   - **Prueba Observada**: `tests/test_audit_tolerance.py`. Antes del cambio fallaban 36 de 38. El informe sintético con un MAJOR y seis filas ajenas llega al constructor en SDD y ODD con una sola auditoría.
 - [x] CA-6 a CA-8 · Pruebas ausentes.
   - **Prueba Observada**: `tests/test_absent_evidence.py`. Antes, un flujo sin comandos se fusionaba solo. `test_low_risk_delivery_respects_auto_merge_policy` lo daba por bueno sin verificación y ahora ejecuta una comprobación real.
-- [ ] Auditoría independiente del conjunto.
+- [x] Primera auditoría de Codex, sobre 6807bdd: siete hallazgos en las specs 65 y 66, comprobados y corregidos con prueba en rojo previa. En esta: reintento de entrega con la auditoría desactivada, hallazgo anterior perdido al refutar, causa mal clasificada por palabras citadas y veredicto escrito en una fila sobrante.
+- [ ] Auditoría de las correcciones.
 
 ## Decisión conservada
 

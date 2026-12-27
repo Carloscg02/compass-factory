@@ -37,6 +37,6 @@ Al fallar una comprobación, `core/base_failure.py` la repite sobre un checkout 
 | Pasa en la base y al repetirlo en el candidato | Vuelve al constructor con la nota de intermitente. Puede depender del orden de la suite |
 | Tiempo agotado, herramienta ausente, causa sin mensaje o base imposible de preparar | Como antes de este cambio |
 
-**Coste.** Sin llamadas a modelos. Un comando que no sea un pytest simple se repite entero en la base, así que un fallo de una suite larga tarda más en llegar al constructor.
+**Coste.** Sin llamadas a modelos. Un comando que no sea un pytest simple, o cuyas opciones no permitan separar los destinos, se repite entero en la base, así que un fallo de una suite larga tarda más en llegar al constructor.
 
 **Límite.** El checkout comparte `.venv` y `node_modules`. Si una instalación editable o un paquete enlazado carga el código del candidato, el contraste no sirve y se descarta. Un módulo que el encargo debía crear y no creó también se lee como entorno: la tarea se detiene y se puede volver al constructor a mano. Un candidato que agrava un fallo anterior con el mismo mensaje no se distingue, pero nunca se entrega.

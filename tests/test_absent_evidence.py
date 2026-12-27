@@ -36,6 +36,7 @@ from compass_factory.core.verification import (
     serialize_verification_evidence,
     verification_evidence_to_dict,
 )
+from compass_factory.core.workflows import expects_audit_verdict
 
 PASS = CheckEvidenceItem("pytest", True, 0, 0.1)
 FAIL = CheckEvidenceItem("ruff", False, 1, 0.1)
@@ -169,7 +170,9 @@ def test_workflow_without_verification_is_not_merged_alone(tmp_path, monkeypatch
 
 @FLOWS
 @pytest.mark.parametrize("target", ["delivery", "risk_gate"])
-@pytest.mark.parametrize("kept", ["empty", "historical", "stale", "unbound", "edited", "foreign"])
+@pytest.mark.parametrize(
+    "kept", ["empty", "historical", "stale", "unbound", "edited", "foreign", "unaudited"]
+)
 def test_no_retry_turns_missing_checks_into_an_automatic_merge(
     tmp_path, monkeypatch, flow, target, kept
 ):
@@ -194,8 +197,17 @@ def test_no_retry_turns_missing_checks_into_an_automatic_merge(
         "unbound": dict(candidate_digest=None),
         "foreign": dict(candidate_digest="0" * 64),  # Nobody audited what those checks saw.
         "edited": {},  # The receipt is right, but it belongs to another revision.
+        "unaudited": {},  # The same, and nobody audits any longer what changed since.
     }[kept]
-    if kept == "edited":
+    if kept == "unaudited":
+        stages = tuple(
+            replace(s, enabled=False)
+            if s.kind == StageKind.AGENT and expects_audit_verdict(s)
+            else s
+            for s in lab.cfg.stages
+        )
+        lab.cfg = replace(lab.cfg, stages=stages)
+    if kept in {"edited", "unaudited"}:
         worktree = Path(lab.store.get_task(lab.task_id).worktree_path)
         (worktree / "app.py").write_text("VALUE = 99\n")
     with sqlite3.connect(lab.cfg.db_path) as db:  # Exactly what an earlier version left there.

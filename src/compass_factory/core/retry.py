@@ -115,6 +115,10 @@ def classify_failure_cause(
     err_lower = err_text.lower()
     stage_map = {stage.id: stage for stage in stages}
 
+    # It quotes the reviewer, whose words must not be read as any other failure.
+    if err_text.startswith(INCONCLUSIVE_PREFIX):
+        return FailureCause.AUDIT
+
     if "blocked by failed/cancelled dependency" in err_lower:
         return FailureCause.DEPENDENCY
 
@@ -133,10 +137,6 @@ def classify_failure_cause(
         return FailureCause.DELIVERY
     if "pre-push git sync failed" in err_lower or "merge conflict with" in err_lower:
         return FailureCause.GIT_SYNC
-
-    # It quotes the reviewer, whose words must not be read as a quota or runner failure.
-    if err_text.startswith(INCONCLUSIVE_PREFIX):
-        return FailureCause.AUDIT
 
     if is_hard_quota_exhausted(err_text) or "cooldown" in err_lower or "429" in err_lower:
         return FailureCause.AGENT

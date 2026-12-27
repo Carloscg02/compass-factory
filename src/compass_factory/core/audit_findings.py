@@ -36,6 +36,7 @@ blockers. APPROVED requires none. ESCALATE_SPEC requires an explicit blocking re
 
 _VERDICT = re.compile(r"VERDICT:\s*(APPROVED|REQUEST_CHANGES|REJECTED|ESCALATE_SPEC)", re.I)
 _DECISION = re.compile(r"\b(?:verdict|requestchanges|changesrequested|rejected|escalatespec)\b")
+_EXPLICIT = re.compile(r"\bverdict\s*:\s*(?:approved|requestchanges|rejected|escalatespec)\b")
 _BLOCKING = re.compile(
     r"\b(?:critical|high|major|blocking|blocker)\s*[:\]]"
     r"|\b(?:severity|priority)\s*[:=]\s*(?:critical|high|major)\b"
@@ -63,9 +64,13 @@ def _text(value: object) -> bool:
     )
 
 
+def _plain(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold().translate(_MARKUP)
+
+
 def _review_markers(text: str) -> tuple[bool, bool]:
     """Recognize control words in untrusted prose without accepting decorated verdicts."""
-    plain = unicodedata.normalize("NFKC", text).casefold().translate(_MARKUP)
+    plain = _plain(text)
     return bool(_DECISION.search(plain)), bool(_BLOCKING.search(plain))
 
 
@@ -125,7 +130,8 @@ def _may_hide_blocker(row: object) -> bool:
         return True
     targets = (str(row.get(key, "")) for key in ("scenario", "location"))
     return any(any(_review_markers(text)) for text in targets) or any(
-        _review_markers(str(value))[1] for value in row.values()
+        _review_markers(str(value))[1] or _EXPLICIT.search(_plain(str(value)))
+        for value in row.values()
     )
 
 

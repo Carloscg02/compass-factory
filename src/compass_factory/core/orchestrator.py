@@ -1144,8 +1144,15 @@ class SddPipelineOrchestrator:
         if evidence.candidate_digest == self._safe_candidate_digest(worktree_path):
             return False  # Nothing changed, so it was invalidated for another reason.
         reports = self._store.list_audit_reports(task.task_id)
+        audits = {
+            stage.id
+            for stage in config.stages
+            if stage.enabled and stage.kind == StageKind.AGENT and expects_audit_verdict(stage)
+        }
+        # Without an audit in force, nothing compares this candidate with the checked one.
         return (
             bool(reports)
+            and reports[-1]["stage_id"] in audits
             and reports[-1]["revision"] == evidence.candidate_digest
             and self._stale_review(task, config, worktree_path, base_ref, merging=True) is None
         )
@@ -4275,6 +4282,8 @@ class SddPipelineOrchestrator:
             and not inconclusive
             and verdict == "REQUEST_CHANGES"
             and report.get("open")
+            # A defective report closes nothing, not even through a second opinion.
+            and not report.get("discarded")
             # The reviewer has not been recorded yet. If it spent the remaining
             # tokens, keep its rejection and pause before paying for a correction.
             and (
@@ -4441,7 +4450,6 @@ class SddPipelineOrchestrator:
             elif refuter_result.status == RunStatus.SUCCESS and refuter_result.exit_code == 0:
                 report, ref_stats = apply_refutation(report, refuter_result.output)
                 verdict = report["verdict"]
-                inconclusive = verdict == "INCONCLUSIVE"
                 outcome = {
                     "APPROVED": StageOutcome.SUCCESS,
                     "ESCALATE_SPEC": StageOutcome.ESCALATE,

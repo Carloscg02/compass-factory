@@ -18,7 +18,6 @@ from compass_factory.core.models import (
     TaskStatus,
     WorktreeSnapshot,
 )
-from compass_factory.core.rdd_refuter import apply_refutation
 from compass_factory.core.retry import classify_failure_cause
 
 
@@ -75,6 +74,11 @@ def test_defective_verification_rows_are_discarded(rows):
     json.dumps(result, ensure_ascii=False).encode()  # As SQLite stores it.
 
 
+def test_words_about_rejection_in_a_surplus_row_are_not_a_verdict():
+    row = check("suite", observed='raise ValueError("rejected")', evidence="empty input rejected")
+    assert review(report([finding("real")], [row]), tree("old"))["verdict"] == "REQUEST_CHANGES"
+
+
 def test_a_clean_report_discards_nothing():
     result = review(report([finding("real")]), tree("old"))
     assert result["discarded"] == [] and "descartadas" not in review_summary(result)
@@ -114,14 +118,6 @@ def test_an_approval_with_surplus_rows_authorizes_nothing(known):
     assert result["resolved"] == []
 
 
-def test_refuting_every_blocker_of_a_defective_report_is_not_an_approval():
-    result = review(INCIDENT, tree("old"))
-    answer = dict(finding_id=result["open"][0]["id"], outcome="refuted", reason="guard")
-    refuted, stats = apply_refutation(result, "REFUTE_V1: " + json.dumps({"results": [answer]}))
-    assert stats["refuted"] == 1 and refuted["open"] == []
-    assert refuted["verdict"] == "INCONCLUSIVE" and refuted["incomplete"] and refuted["reason"]
-
-
 # CA-3 -----------------------------------------------------------------------------------------
 
 REAL = finding("real")
@@ -139,6 +135,13 @@ REAL = finding("real")
         pytest.param(report([REAL], [finding("misplaced")]), 1, id="blocker-in-verified"),
         pytest.param(report([REAL], [check("x", evidence="[MAJOR] loss")]), 1, id="severity"),
         pytest.param(report([REAL], ["VERDICT: APPROVED"]), 1, id="prose-row"),
+        pytest.param(
+            report([REAL], [check("x", evidence="VERDICT: APPROVED")]), 1, id="verdict-in-evidence"
+        ),
+        pytest.param(
+            report([REAL], [check("x", observed="**Verdict**: request_changes")]), 1,
+            id="verdict-in-observed",
+        ),
         pytest.param(report([REAL], SURPLUS, "ESCALATE_SPEC"), 1, id="escalation"),
         pytest.param(INCIDENT[: len(INCIDENT) // 2], None, id="truncated"),
         pytest.param("", None, id="empty"),
@@ -211,18 +214,23 @@ def test_the_incident_reaches_the_builder_without_another_audit(tmp_path, flow):
     assert second["verdict"] == "APPROVED" and len(second["resolved"]) == 1
 
 
-def test_refuted_incident_stops_for_another_audit_instead_of_being_delivered(tmp_path):
-    lab = OddLab(tmp_path, audits=[INCIDENT])
+@pytest.mark.parametrize("repeated", [False, True], ids=["new", "persistent"])
+def test_a_report_with_discarded_rows_is_not_refuted(tmp_path, repeated):
+    """Refuting it could make an earlier finding disappear without any proof."""
+    first = [report([finding("stale-selection")])] if repeated else []
+    lab = OddLab(tmp_path, audits=[*first, INCIDENT, report([], verdict="APPROVED")])
     lab.cfg = replace(
         lab.cfg, roles={**lab.cfg.roles, "refuter": RoleRoutingConfig("fake", "refuter")}
     )
-    agent = lab.run
+    agent, examined = lab.run, []
 
     def run(req):
         if "REFUTE_V1" not in req.prompt:
             return agent(req)
+        examined.append(lab.calls.count("code_audit"))
         found = review(INCIDENT, tree("old"))["open"][0]["id"]
-        row = dict(finding_id=found, outcome="refuted", reason="guard")
+        outcome = "corroborated" if repeated else "refuted"
+        row = dict(finding_id=found, outcome=outcome, reason="guard")
         output = "REFUTE_V1: " + json.dumps({"results": [row]})
         return RunResult(status=RunStatus.SUCCESS, exit_code=0, output=output)
 
@@ -230,11 +238,12 @@ def test_refuted_incident_stops_for_another_audit_instead_of_being_delivered(tmp
     lab.task_id = lab.orch.enqueue_task(
         lab.repo, "encargo", lab.cfg, enable_refuter=True
     ).task_id
-    failed = lab.go()
-    assert failed.status == TaskStatus.FAILED
-    assert failed.error.startswith("Auditoría inconclusa:")
-    assert lab.calls.count("build") == 1
-    assert lab.diagnose().recommended_stage == "review"
+    stopped = lab.go()
+    assert stopped.status == TaskStatus.FAILED
+    assert examined == ([1] if repeated else [])
+    # The approval that came later proves nothing about the finding, so it is still open.
+    open_now = lab.store.list_audit_reports(lab.task_id)[-1]["open"]
+    assert [f["cause"] for f in open_now] == ["stale-selection"]
 
 
 @FLOWS
@@ -247,7 +256,10 @@ def test_surplus_rows_do_not_loosen_the_breaker(tmp_path, flow):
 
 
 @FLOWS
-@pytest.mark.parametrize("cause", ["real", "cooldown-429", "usage limit reached"])
+@pytest.mark.parametrize(
+    "cause",
+    ["real", "cooldown-429", "usage limit reached", "deliver_pr", "merge conflict with main"],
+)
 def test_an_inconclusive_audit_is_repeated_and_shows_the_blocker(tmp_path, flow, cause):
     lab = flow(tmp_path, audits=[report([finding(cause)], verdict="APPROVED")])
     failed = lab.start()

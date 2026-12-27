@@ -102,6 +102,7 @@ def test_origin_of_a_failure(candidate, base, again, origin):
     [
         ("FileNotFoundError: [Errno 2] No such file or directory: 'bwrap'", True),
         ("ModuleNotFoundError: No module named 'httpx'", True),
+        ("RuntimeError: bwrap is required to run a chat agent", True),  # task-a482b61388
         ("RuntimeError: Cannot connect to the Docker daemon", True),
         ("FileNotFoundError: [Errno 2] No such file or directory: 'out/report.json'", False),
         ("FileNotFoundError: [Errno 2] No such file or directory: 'report.json'", False),
@@ -127,11 +128,46 @@ def test_reasons_cut_by_the_terminal_are_read_in_full():
     assert not contrast(both, both)[0].stops
 
 
+def test_reasons_that_do_not_fit_in_the_summary_are_read_from_their_section():
+    """With a long name, pytest prints no reason at all."""
+    name = "test_" + "x" * 90
+    head, other = f"____ {name} ____", "____ test_other ____"
+    tool = "E       RuntimeError: bwrap is required to run a chat agent"
+    mine = "E       assert 1 == 2"
+    failed = f"FAILED tests/test_t.py::{name}"
+    same = result(head, tool, "=== short test summary info ===", failed)
+    assert contrast(same, same)[0].stops
+    # What another test says is not the reason of this one, and two sections are ambiguous.
+    foreign = result(head, mine, other, tool, "=== short test summary info ===", failed)
+    assert not contrast(foreign, foreign)[0].stops
+    twice = result(head, tool, head, mine, "=== short test summary info ===", failed)
+    assert contrast(twice, twice)[0].origin == FailureOrigin.INCONCLUSIVE
+
+
+def test_two_failures_of_the_same_test_are_both_compared():
+    teardown = "ERROR t.py::a - ModuleNotFoundError: No module named 'x'"
+    found, _ = contrast(result("FAILED t.py::a - assert 1 == 2", teardown), result(teardown))
+    assert found.origin == FailureOrigin.DIFFERENT and not found.stops
+    assert contrast(result(teardown), result(teardown))[0].stops
+    vague = result("FAILED t.py::a - AssertionError", teardown)
+    assert contrast(vague, vague)[0].origin == FailureOrigin.INCONCLUSIVE
+
+
 def test_only_the_failing_tests_are_repeated_when_the_command_allows_it():
     _, ran = contrast(result(TOOL), result(TOOL))
     assert ran == [(BASE, "pytest -q tests/test_t.py::test_tool")]
     assert contrast_command("pytest -q", ["t.py::test[a b]"]) == "pytest -q 't.py::test[a b]'"
-    for command in ("pytest -q && ruff check", "npm test"):
+    narrowed = {
+        "pytest -q tests": "pytest -q t.py::a",
+        "pytest tests/test_a.py -x tests/test_b.py::b": "pytest -x t.py::a",
+        "python -m pytest -k 'a and b' --tb=short tests": (
+            "python -m pytest -k 'a and b' --tb=short t.py::a"
+        ),
+    }
+    for command, expected in narrowed.items():
+        assert contrast_command(command, ["t.py::a"]) == expected
+    # `--cov src` may be an option and its value or a flag and a target.
+    for command in ("pytest -q && ruff check", "npm test", "pytest --cov src", "pytest t/*.py"):
         assert contrast_command(command, ["t.py::a"]) == command
     _, ran = contrast(result("x", command="npm test"), result(command="npm test", code=0))
     assert ran == [(BASE, "npm test")]  # A whole suite is not repeated on the candidate.
@@ -224,6 +260,14 @@ def test_skipping_the_failed_check_never_merges_alone(tmp_path, monkeypatch, flo
     lab.orch.retry_task(lab.task_id, target_stage="risk_gate", config=lab.cfg)
     lab.go()
     assert True not in delivery.sent
+
+
+def test_the_incident_stops_even_if_pytest_has_no_room_for_the_reason(tmp_path):
+    name = "test_" + "chat_agent_" * 8
+    text = f"def {name}():\n    raise RuntimeError('bwrap is required to run a chat agent')\n"
+    lab = real(Lab(tmp_path), {"test_chat.py": text}, {})
+    assert lab.start().error.startswith(PREEXISTING_PREFIX)
+    assert lab.calls == ["spec", "build"]
 
 
 VALUE = "from app import VALUE\n\n\ndef test_value():\n    assert VALUE == 0, 'wrong value'\n"

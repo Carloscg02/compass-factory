@@ -28,6 +28,6 @@ En `task-a482b61388` un MAJOR legítimo se perdió porque `verified` traía seis
 | Lo mismo con hallazgos anteriores abiertos | Además no se cierra ninguno, aunque una fila lo demuestre. El freno los cuenta como no verificados y puede pausar |
 | Aprobación o escalado con filas sobrantes | Inconcluso |
 | Contradicción, bloqueo defectuoso o repetido, defecto escrito en `verified`, corte o interrupción | Inconcluso. Los bloqueos legibles quedan en `unconfirmed`, visibles en el resumen y el error, sin pasar a pendientes |
-| El refutador retira todos los bloqueos de un informe con filas descartadas | Inconcluso |
+| Bloqueos válidos y filas descartadas con el refutador activo | No se refuta. Los bloqueos van al constructor |
 
 `unconfirmed` es nulo si no se pudo leer ningún informe. Un informe inconcluso recomienda repetir la auditoría y no se clasifica como fallo de cuota por palabras citadas del auditor. No se repara un JSON truncado ni se relee sin otra llamada. Queda para 3.5.
