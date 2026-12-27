@@ -96,7 +96,8 @@ def test_the_other_home_of_opencode_follows_what_the_person_configures(tmp_path)
     assert not (own / name).exists()
 
 
-def test_opencode_works_in_a_copy_without_asking_and_without_server_env(tmp_path):
+def test_opencode_works_in_a_copy_without_asking_and_without_server_env(tmp_path, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
     copy, home, own = tmp_path / "copy", tmp_path / "home", tmp_path / "own"
     copy.mkdir()
     own.mkdir()
@@ -107,7 +108,8 @@ def test_opencode_works_in_a_copy_without_asking_and_without_server_env(tmp_path
     assert launch.argv[launch.argv.index("OPENCODE_DISABLE_PROJECT_CONFIG") + 1] == "1"
 
 
-def test_nothing_that_is_left_in_the_home_of_opencode_stops_the_chat(tmp_path):
+def test_nothing_that_is_left_in_the_home_of_opencode_stops_the_chat(tmp_path, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
     home = tmp_path / "home"
     agent = opencode_agent(Path("/usr/bin/true"), home, tmp_path / "no")
     config = home / ".config/opencode/opencode.json"
@@ -132,6 +134,7 @@ def test_nothing_that_is_left_in_the_home_of_opencode_stops_the_chat(tmp_path):
     assert (own / ".config/opencode/opencode.json").read_text() == '{"provider": {}}'
 
 
+@needs_bwrap
 def test_whoever_works_writes_in_its_copy_and_in_nothing_else(tmp_path):
     repo, home = tmp_path / "repo", tmp_path / "home"
     repo.mkdir()

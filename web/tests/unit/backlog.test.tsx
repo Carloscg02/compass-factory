@@ -384,7 +384,7 @@ describe("BacklogView & BacklogDetail", () => {
     // Launch to factory with workflow/preset/depends_on
     await user.click(screen.getByRole("button", { name: "Lanzar a fábrica" }));
     const launchDialog = screen.getByRole("dialog");
-    await within(launchDialog).findByText("Listo para confirmar");
+    await within(launchDialog).findByText("Listo para lanzar");
     await user.click(within(launchDialog).getByRole("button", { name: "Opciones de ejecución" }));
     const dependsSelect = within(launchDialog).getByLabelText(/Depende de/i) as HTMLSelectElement;
     expect(dependsSelect.value).toBe("task-completed-004");
@@ -392,7 +392,7 @@ describe("BacklogView & BacklogDetail", () => {
     await user.selectOptions(within(launchDialog).getByLabelText("Workflow"), "odd");
     await user.selectOptions(within(launchDialog).getByLabelText("Preset de modelo"), "balanced");
     await user.click(within(launchDialog).getByRole("switch", { name: /Pausar tras la spec/i }));
-    await user.click(within(launchDialog).getByRole("button", { name: "Confirmar y lanzar" }));
+    await user.click(within(launchDialog).getByRole("button", { name: "Lanzar" }));
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/tasks/task-launched-99/thread");

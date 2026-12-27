@@ -231,7 +231,7 @@ test.describe("Discovery space", () => {
       await page.getByLabel("Workflow").selectOption("odd");
       await page.getByLabel("Preset de modelo").selectOption("balanced");
       await page.getByRole("switch", { name: /Pausar tras la spec/i }).click();
-      await page.getByRole("button", { name: "Confirmar y lanzar" }).click();
+      await page.getByRole("button", { name: "Lanzar", exact: true }).click();
 
       await expect(page).toHaveURL(/\/tasks\/task-launch-01\/thread$/);
       const confirmReq = controller.requests.find(

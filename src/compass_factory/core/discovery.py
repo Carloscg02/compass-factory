@@ -420,7 +420,7 @@ def build_task_qa_prompt(
     if step_runs:
         lines.extend(["", "Recent Stage Executions:"])
         for step in step_runs[-12:]:
-            summary = (step.summary or step.error or "").strip()
+            summary = (step.handoff_text or step.summary or step.error or "").strip()
             detail = f" — {summary}" if summary else ""
             lines.append(
                 f"- {step.stage_id} (#{step.attempt}, {step.status}, exit={step.exit_code}){detail}"

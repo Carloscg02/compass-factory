@@ -40,7 +40,7 @@ Implementado en Spec 24 (`24-contexto-operativo-bajo-demanda`, auditada `APPROVE
 <!-- key: captura-automatica-evidencias-visuales-ui -->
 Implementado en Spec 23 ([PR #4](https://github.com/Carloscg02/compass-factory/pull/4), `c4ffe93`): `smoke-real.spec.ts` sobre build limpio y servidor real, `captureMobileEvidence` acotado a etiquetas explícitas en `COMPASS_ARTIFACTS_DIR`, vinculación por SHA-256/`candidate_digest`/`build_digest` en recibo y API (`200`/`206`/`304`/`409`), e invalidación de evidencia desactualizada en `EvidenceTab`.
 
-### [P2] Revisión legible en la PWA (ThreadTab) [OPEN]
+### [P2] Revisión legible en la PWA (ThreadTab) [DONE]
 <!-- key: revision-legible-pwa-threadtab -->
 Mostrar Markdown en el Hilo y distinguir el resumen móvil, las instrucciones que recibe el Builder y el detalle consultable. Hoy el orquestador corta a 400 o 3.000 caracteres según la etapa. Probar un criterio situado al final de una salida larga, indicar los recortes históricos y evitar que abrir el detalle añada tokens al siguiente turno.
 
@@ -53,6 +53,16 @@ Sumar `duration_sec` de `stepRuns` en cabecera y limpiar el estado de consola al
 Separar limpiamente la **Capa 1** (herramientas de la fábrica: `compass-harness` instalable desde PyPI/Git, imagen base oficial con Playwright) de la **Capa 2** (dependencias propias de cada repo objetivo como `pyproject.toml` o `package-lock.json`, sin reconstruir imágenes a mano ni depender de overlays locales).
 
 Ver análisis detallado en `docs/VERIFY_DEPENDENCY_PACKAGING.md`.
+
+### [P2] Repartir las pruebas del VPS entre dos procesadores [OPEN]
+<!-- key: pruebas-vps-dos-procesadores -->
+**Requisito previo del operador**: ampliar el VPS a 2 CPU y comprobar tras el reinicio que siguen activos los servicios. No lanzar esta ficha antes: con una CPU repartir no acorta la espera. La memoria actual basta.
+
+Hoy `verify` ejecuta la suite de Python en fila dentro de un contenedor con `cpus: 1.0` y 2 GB. Subir `verify_docker.cpus` a 2, añadir `pytest-xdist` a la imagen de `verify` y usar en el VPS el reparto de GitHub Actions (`-n 2 --dist loadfile`).
+
+- Medir la suite completa antes y después en el mismo contenedor. Comparar el número de pruebas recogidas, aprobadas y omitidas.
+- Comprobar que el chat y kband responden mientras corren las pruebas. Valorar si conviene dejarles parte de una CPU.
+- Ajustar `command_timeout_sec` a la duración medida, con margen.
 
 ### [P1] Aislamiento de dependencias en verify (DockerChecker) por proyecto [DONE]
 <!-- key: spec-16-isolated-docker-verify -->

@@ -405,7 +405,7 @@ test.describe("Backlog space & Discovery integration", () => {
       await model.selectOption("gpt-6-luna");
       await expect(reasoning).toHaveValue("low");
       await expectHealthyView(page, `backlog-codex-${theme}`, guard);
-      await launchDialog.getByRole("button", { name: "Confirmar y lanzar" }).click();
+      await launchDialog.getByRole("button", { name: "Lanzar", exact: true }).click();
 
       await expect(page).toHaveURL(/\/tasks\/task-bl-901\/thread$/);
       expect(controller.requests.find((r) => r.pathname.endsWith("/launch"))?.bodyJson).toMatchObject({

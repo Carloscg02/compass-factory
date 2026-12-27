@@ -1,5 +1,5 @@
-import { useState } from "react";
-import Markdown from "react-markdown";
+import { useId, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { Link } from "react-router";
 import type { StepRunRecord } from "@/api/types";
 import type { SignalTone } from "@/domain/status";
@@ -7,14 +7,15 @@ import { AttentionBlock } from "@/features/attention/AttentionBlock";
 import { formatCostUsd, formatElapsed, useNowMs } from "@/features/attention/time";
 import { getWorkflowStages, resolveRepoAlias } from "@/hooks/useMeta";
 import { TaskConversations } from "@/features/chat/Conversations";
-import { useTaskAskHistory } from "@/hooks/useTaskDetail";
+import { Prose } from "@/features/chat/Prose";
+import { useStepRunOutput, useTaskAskHistory } from "@/hooks/useTaskDetail";
 import type { NotificationSsePayload } from "@/realtime/events";
 import { useRealtimeEvents } from "@/realtime/RealtimeProvider";
 import { useTaskStream } from "@/realtime/useTaskStream";
 import { ConsoleBlock, Disclosure } from "@/ui/Disclosure";
 import { MetaSep, Row, RowList, Section } from "@/ui/Layout";
 import { ProgressLine } from "@/ui/ProgressLine";
-import { EmptyState } from "@/ui/States";
+import { EmptyState, errorMessage, SkeletonBar } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
 import { DualComposer } from "./DualComposer";
 import { TaskRecoverySection } from "./TaskRecoverySection";
@@ -130,6 +131,109 @@ function LiveThreadSection() {
   );
 }
 
+/** Text of an agent. It keeps its line breaks and wraps long words. */
+function AgentText({ text }: { text: string }) {
+  return (
+    <div className="min-w-0 wrap-anywhere [&_p]:whitespace-pre-line">
+      <Prose text={text} />
+    </div>
+  );
+}
+
+function StepOutputDetail({
+  taskId,
+  stepId,
+  isCommand,
+}: {
+  taskId: string;
+  stepId: number;
+  /** The console prints lines, not Markdown. */
+  isCommand: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  // Markdown can hide a line or change a character. The original is one tap away.
+  const [original, setOriginal] = useState(false);
+  const regionId = useId();
+  const detail = useStepRunOutput(taskId, stepId, open);
+  const output = detail.data?.output ?? "";
+  return (
+    <div className="mt-2 min-w-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={regionId}
+        onClick={() => setOpen((value) => !value)}
+        className="inline-flex min-h-touch items-center gap-1 rounded-control text-meta text-text-muted transition-colors duration-150 ease-kb hover:text-text-primary active:opacity-70"
+      >
+        <ChevronRight
+          aria-hidden="true"
+          className={`size-3.5 transition-transform duration-200 ease-kb ${open ? "rotate-90" : ""}`}
+          strokeWidth={1.5}
+        />
+        <span>{open ? "Ocultar detalle completo" : "Ver detalle completo"}</span>
+      </button>
+      <div
+        id={regionId}
+        role="region"
+        aria-label="Detalle completo de la etapa"
+        hidden={!open}
+        className="mt-1 min-w-0"
+      >
+        {open &&
+          (detail.isPending ? (
+            <div role="status" aria-busy="true" className="min-w-0 space-y-2">
+              <p className="text-dense text-text-muted">Cargando detalle…</p>
+              <SkeletonBar className="w-3/4" />
+            </div>
+          ) : detail.isError ? (
+            <div role="alert" data-state="error" className="flex min-w-0 flex-col items-start gap-1">
+              <p className="inline-flex items-center gap-2 text-body font-medium text-text-primary lg:text-dense">
+                <SignalGlyph tone="fail" />
+                No se pudo cargar el detalle
+              </p>
+              <p className="max-w-reading break-words text-dense text-text-secondary">
+                {errorMessage(detail.error)}
+              </p>
+              <button
+                type="button"
+                onClick={() => void detail.refetch()}
+                className="mt-1 inline-flex min-h-touch items-center rounded-control border border-border-strong px-3 text-dense text-text-primary transition-colors duration-150 ease-kb hover:bg-surface-subtle active:opacity-70 lg:text-meta"
+              >
+                Reintentar
+              </button>
+            </div>
+          ) : output.trim() === "" ? (
+            <EmptyState
+              compact
+              title="Sin salida completa"
+              description="La etapa no guardó texto de detalle."
+            />
+          ) : (
+            <>
+              {!isCommand && (
+                <button
+                  type="button"
+                  aria-pressed={original}
+                  onClick={() => setOriginal((value) => !value)}
+                  className="inline-flex min-h-touch items-center text-meta text-text-muted underline transition-colors duration-150 ease-kb hover:text-text-primary active:opacity-70"
+                >
+                  Ver texto original
+                </button>
+              )}
+              {isCommand || original ? (
+                <pre className="rounded-control border border-border-strong bg-surface-subtle p-3 font-mono text-mono whitespace-pre-wrap wrap-anywhere text-text-secondary">
+                  {output}
+                </pre>
+              ) : (
+                <AgentText text={output} />
+              )}
+            </>
+          ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Task detail `Hilo` subtab: pending ADR/approval block, live execution state,
  * failure alert, chronological `step_runs`, in-memory `/ask` Q&A exchanges,
@@ -169,9 +273,9 @@ export function ThreadTab() {
                     La aceptación funcional se superó. La revisión independiente requiere una decisión.
                   </p>
                   {review && (
-                    <p className="mt-2 text-dense wrap-anywhere whitespace-pre-wrap text-text-secondary">
-                      {review}
-                    </p>
+                    <div className="mt-2">
+                      <AgentText text={review} />
+                    </div>
                   )}
                 </div>
               </div>
@@ -229,8 +333,8 @@ export function ThreadTab() {
 
         {task.context_brief && (
           <Section id="thread-context" title="Contexto">
-            <div className="border-b border-border-subtle px-4 py-3 text-dense text-text-secondary whitespace-pre-wrap lg:px-6">
-              {task.context_brief}
+            <div className="border-b border-border-subtle px-4 py-3 lg:px-6">
+              <AgentText text={task.context_brief} />
             </div>
           </Section>
         )}
@@ -269,7 +373,12 @@ export function ThreadTab() {
                     </li>
                   );
                 }
-                const hasDetail = Boolean(run.summary || run.error);
+                const hasDetail = Boolean(
+                  run.summary ||
+                    run.error ||
+                    run.has_full_output ||
+                    run.summary_truncated,
+                );
                 const modelTag = [run.runner, run.model].filter(Boolean).join(" / ");
                 return (
                   <li key={run.id} className="min-w-0 border-b border-border-subtle">
@@ -299,14 +408,32 @@ export function ThreadTab() {
                       }
                     />
                     {hasDetail && (
-                      <div className="px-4 pb-3 pl-10 lg:px-6 lg:pl-12">
+                      <div className="min-w-0 px-4 pb-3 pl-10 lg:px-6 lg:pl-12">
                         {run.summary && (
-                          <p className="wrap-anywhere text-dense text-text-secondary">{run.summary}</p>
+                          <AgentText text={run.summary} />
                         )}
                         {run.error && (
                           <p className="mt-1 break-words font-mono text-mono text-signal-fail">
                             {run.error}
                           </p>
+                        )}
+                        {run.summary_truncated && (
+                          <p className="mt-1 flex min-w-0 items-start gap-1.5 text-meta text-signal-attention">
+                            <SignalGlyph
+                              tone="attention"
+                              className="mt-0.5 shrink-0"
+                            />
+                            <span className="wrap-anywhere">
+                              Recorte histórico: la salida completa de esta etapa no se conservó.
+                            </span>
+                          </p>
+                        )}
+                        {run.has_full_output && (
+                          <StepOutputDetail
+                            taskId={task.task_id}
+                            stepId={run.id}
+                            isCommand={(run.runner ?? "").endsWith("_checker")}
+                          />
                         )}
                       </div>
                     )}
@@ -328,9 +455,7 @@ export function ThreadTab() {
                   <p className="text-body font-medium text-text-primary lg:text-dense">
                     {item.question}
                   </p>
-                  <div className="min-w-0 space-y-2 text-dense text-text-secondary [&_code]:font-mono [&_code]:text-mono [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border-strong [&_pre]:bg-surface-subtle [&_pre]:p-3 [&_ul]:list-disc [&_ul]:pl-5">
-                    <Markdown>{item.answer}</Markdown>
-                  </div>
+                  <AgentText text={item.answer} />
                   <p className="num font-mono text-meta text-text-muted">
                     {[item.runner, item.model].filter(Boolean).join(" / ")} ·{" "}
                     {formatCostUsd(item.cost_usd)}

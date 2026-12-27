@@ -7,7 +7,6 @@
 - **3.3** · [Contrato confirmado en kband](modules/order-contract.md) y [guía](../../specs/43-contrato-de-encargo/guia.md). Auditoría externa aprobada tras corregir seis hallazgos. Confirmar congela el encargo y sus topes. Factory y Harness siguen exigiendo aprobación de la revisión exacta para fusionar.
 - 3.2b ([Spec 37](../../specs/37-hallazgos-auditoria-verificables/spec.md), [informes](modules/audit-findings.md)) fusionada y desplegada en `a75c727`.
 - [Spec 36](../../specs/36-presupuesto-por-encargo/spec.md) añade [reservas de llamadas](modules/call-budget.md). Antes de lanzar tareas autónomas, comprobar la revisión servida y los límites globales del operador. Sin topes el worker se detiene antes de invocar al agente. La [guía](../../specs/36-presupuesto-por-encargo/guia.md) incluye un ejemplo sin aplicar a producción.
-- 3.2a y 3.2d desplegadas en `d333df4`. Importación automática de 45 fichas sin conflictos, PWA móvil y escritorio comprobadas.
 - [Spec 35](../../specs/35-telemetria-entrega/spec.md) añade [medición local](modules/delivery-telemetry.md). Ensayo de 3.2 sobre copia aislada. El rescate externo solo se anotó en la copia. 3.1 desplegada en `a51637d` con 45 fichas, sin conflictos y con revisión pública y PWA verificadas. No usar costes desconocidos como saldo disponible.
 - 3.2 se desplegó en `83d78d1`. No relanzar `task-b78432e682`. Su ficha `bl-bc4c65e8f2` consta como DONE y la sesión `disc-e4255c0e` conserva la relación con el intento FAILED. Usar primero `factory backlog repair-link` en seco. Reparar con `--apply` solo tras aprobación específica.
 
@@ -22,7 +21,8 @@
 ## Próxima sesión · Bloques 3 y 4
 - El [backlog](backlog.md) recoge trabajo pendiente. Toda fusión remota, push o despliegue exige aprobación expresa del operador.
 - **3.3b** · [Revisión por cambio y auditoría final](modules/incremental-review.md), [spec 44](../../specs/44-revision-incremental/spec.md). El Auditor recibe solo la corrección cuando es seguro. El alto riesgo y las automejoras exigen una auditoría completa del candidato exacto. Auditoría independiente aprobada a la cuarta ronda. Sin probar aún con agentes reales. Leer su [cobertura pendiente](../../specs/44-revision-incremental/spec.md) antes de la 3.9b.
-- Siguiente paso propuesto: primera ficha real lanzada desde kband, acotada y con tope explícito, siguiendo el [orden de estabilización](ejecucion-bloques-3-4.md).
+- **Primera ficha real desde kband** · `task-5a99005c99` ([spec 45](../../specs/45-revision-legible-pwa-threadtab/spec.md)). La fábrica construyó el cambio y falló en `check`: la suite no cabía en los 300 s del VPS y cuatro pruebas del chat exigían `bwrap`, que no está en la imagen de `verify`. Se recuperó a mano. Corregido todo, junto con los cortes por tiempo que se anotaban como `cooldown` ([lectura de límites](modules/worktree-and-agent-runners.md)). Los topes del proyecto viven en el `factory.yaml` del clon del VPS, fuera de Git. Falta que una ficha real llegue sola hasta la aprobación.
+- **Lanzar** · Basta una frase ([spec 60](../../specs/60-lanzar-sin-formulario/spec.md)). Falta comprobar con un encargo real que la spec completa bien los huecos.
 - Borradores locales apilados sobre `e5d4806` con el contrato anterior. Recuperar por separado 3.5 (`2a0a2da`) y 3.4 (`d10c253`, parcial). Adaptar cada uno sobre la base integrada y auditarlo antes de fusionar.
 - El corte de 400 líneas sigue vigente (**3.6**, **3.7**, **3.9b**). Cerrar con los ensayos reproducibles de **3.10** y **4.3–4.4**.
 

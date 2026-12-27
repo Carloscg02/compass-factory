@@ -79,7 +79,7 @@ function captureLaunch() {
   return bodies;
 }
 
-const confirmButton = () => screen.getByRole("button", { name: "Confirmar y lanzar" });
+const launchButton = () => screen.getByRole("button", { name: "Lanzar" });
 const showOptions = async (user: ReturnType<typeof userEvent.setup>) =>
   user.click(screen.getByRole("button", { name: "Opciones de ejecución" }));
 
@@ -116,26 +116,26 @@ describe("LaunchSheet", () => {
     const bodies = captureLaunch();
     const user = userEvent.setup();
     const { router } = renderLaunchSheet();
-    expect(await screen.findByText(OPEN.gaps![0])).toBeInTheDocument();
-    expect(confirmButton()).toBeDisabled();
-    // Enter closes the answer. Confirming needs the button.
+    expect(await screen.findByText(/te la preguntará antes de construir/)).toBeInTheDocument();
+    // Enter closes the answer. Launching needs the button.
     await user.type(screen.getByLabelText("¿Qué moneda se usa?"), "Euros{Enter}");
     expect(bodies).toEqual([]);
-    await user.click(confirmButton());
+    await user.click(launchButton());
     await waitFor(() => expect(router.state.location.pathname).toBe("/tasks/t-1/thread"));
     expect(sent.at(-1)?.decisiones[0].respuesta).toBe("Euros");
     expect(bodies[0].contract).toEqual({ terms: sent.at(-1), digest: "d2", source_rev, confirm: true });
   });
 
-  it("launches nothing when the edited terms still have a gap", async () => {
-    serveContract({}, { gaps: ["La ruta «../x» tiene que ser relativa al proyecto."] });
+  it("launches nothing when the edited terms cannot be used", async () => {
+    const errors = ["La ruta «../x» tiene que ser relativa al proyecto."];
+    serveContract({}, { gaps: errors, errors });
     const bodies = captureLaunch();
     const user = userEvent.setup();
     renderLaunchSheet();
-    await screen.findByText("Listo para confirmar");
+    await screen.findByText("Listo para lanzar");
     await user.click(screen.getByRole("button", { name: "Ver y editar los detalles" }));
     await user.type(screen.getByLabelText("Rutas prohibidas"), "\n../x");
-    await user.click(confirmButton());
+    await user.click(launchButton());
     expect(await screen.findByRole("alert")).toHaveTextContent("../x");
     expect(bodies).toEqual([]);
   });
@@ -146,18 +146,50 @@ describe("LaunchSheet", () => {
     const user = userEvent.setup();
     renderLaunchSheet();
     await user.type(await screen.findByLabelText("¿Qué moneda se usa?"), "!");
-    await user.click(confirmButton());
+    await user.click(launchButton());
     expect(await screen.findByRole("alert")).toHaveTextContent("ha cambiado");
     expect(bodies).toEqual([]);
   });
 
-  it("can work assisted without confirming", async () => {
-    serveContract(OPEN);
+  it("launches a plain idea without asking for paths, criteria or proofs", async () => {
+    const empty = {
+      ...terms, resultado: "", criterios: [], decisiones: [],
+      alcance: { permitir: [], prohibir: [] },
+    };
+    serveContract({
+      terms: empty, automatic_merge: true,
+      gaps: ["Falta al menos un criterio esencial.", "Falta decir qué partes del proyecto se pueden cambiar."],
+    });
     const bodies = captureLaunch();
     const user = userEvent.setup();
     renderLaunchSheet();
-    await screen.findByText("Falta por cerrar");
-    await user.click(screen.getByRole("button", { name: "Lanzar asistida" }));
+    expect(await screen.findByText(/La fábrica completa lo que falta/)).toBeInTheDocument();
+    expect(screen.queryByText(/Falta /)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /sin fusión/ })).not.toBeInTheDocument();
+    await user.click(launchButton());
+    // Nobody agreed to a complete order, so it never merges alone.
+    await waitFor(() => expect(bodies[0]?.contract).toMatchObject({ terms: empty, confirm: false }));
+  });
+
+  it("does not promise that an order just completed will wait for the person", async () => {
+    serveContract({ ...OPEN, automatic_merge: true }, { automatic_merge: true });
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await user.type(await screen.findByLabelText("¿Qué moneda se usa?"), "Euros");
+    expect(screen.queryByText(/La fábrica completa lo que falta/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Si queda algo por completar/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lanzar sin fusión automática" })).toBeEnabled();
+    await user.click(launchButton());
+    await waitFor(() => expect(bodies[0]?.contract?.confirm).toBe(true));
+  });
+
+  it("offers to launch a complete order without its automatic merge", async () => {
+    serveContract({ automatic_merge: true });
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await user.click(await screen.findByRole("button", { name: "Lanzar sin fusión automática" }));
     await waitFor(() => expect(bodies[0]?.contract?.confirm).toBe(false));
   });
 
@@ -167,7 +199,7 @@ describe("LaunchSheet", () => {
     );
     renderLaunchSheet();
     expect(await screen.findByRole("button", { name: "Reintentar" })).toBeInTheDocument();
-    expect(confirmButton()).toBeDisabled();
+    expect(launchButton()).toBeDisabled();
   });
 
   it("keeps Codex reasoning across models and clears it on a runner switch", async () => {
@@ -236,7 +268,7 @@ describe("LaunchSheet", () => {
     const user = userEvent.setup();
     const { router } = renderLaunchSheet(onClose);
 
-    await screen.findByText("Listo para confirmar");
+    await screen.findByText("Listo para lanzar");
     await showOptions(user);
     await user.selectOptions(screen.getByLabelText("Workflow"), "odd");
     await user.selectOptions(screen.getByLabelText("Preset de modelo"), "balanced");
@@ -244,7 +276,7 @@ describe("LaunchSheet", () => {
     await user.selectOptions(screen.getByLabelText("Modelo (builder)"), "sonnet");
     await user.click(screen.getByRole("switch", { name: /Pausar tras la spec/i }));
 
-    await user.click(screen.getByRole("button", { name: "Confirmar y lanzar" }));
+    await user.click(screen.getByRole("button", { name: "Lanzar" }));
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/tasks/task-created-123/thread");
@@ -307,8 +339,8 @@ describe("LaunchSheet", () => {
     const user = userEvent.setup();
     const { router } = renderLaunchSheet();
 
-    await screen.findByText("Listo para confirmar");
-    await user.click(screen.getByRole("button", { name: "Confirmar y lanzar" }));
+    await screen.findByText("Listo para lanzar");
+    await user.click(screen.getByRole("button", { name: "Lanzar" }));
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/tasks/task-default-1/thread");
@@ -334,8 +366,8 @@ describe("LaunchSheet", () => {
     const user = userEvent.setup();
     renderLaunchSheet(onClose);
 
-    await screen.findByText("Listo para confirmar");
-    await user.click(screen.getByRole("button", { name: "Confirmar y lanzar" }));
+    await screen.findByText("Listo para lanzar");
+    await user.click(screen.getByRole("button", { name: "Lanzar" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Discovery session has an operation in flight.",

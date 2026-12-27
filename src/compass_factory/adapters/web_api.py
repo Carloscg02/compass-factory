@@ -42,6 +42,7 @@ from compass_factory.core.call_budget import BudgetStop, balance
 from compass_factory.core.contract import (
     Agreement,
     dump_terms,
+    find_errors,
     find_gaps,
     load_contract,
     parse_terms,
@@ -864,6 +865,12 @@ def _receipt_files(
     return result, stale
 
 
+def _serialize_step_run(step: Any) -> dict[str, Any]:
+    payload = _to_jsonable(step)
+    payload.pop("handoff_text", None)
+    return payload
+
+
 def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str, Any]:
     step_runs = ctx.store.list_step_runs(task.task_id)
     receipt = deserialize_verification_evidence(task.verification_evidence_json)
@@ -897,7 +904,7 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         ),
         "backlog_item_id": find_item(task) if callable(find_item) else None,
         "task": serialized,
-        "step_runs": [_to_jsonable(s) for s in step_runs],
+        "step_runs": [_serialize_step_run(s) for s in step_runs],
         "verification_evidence": serialized["verification_evidence"],
         "pending_decision": serialized["pending_decision"],
         "artifacts": artifact_items,
@@ -1335,6 +1342,30 @@ def create_web_app(
                 detail=f"Task '{task_id}' not found.",
             )
         return _build_task_detail_payload(ctx, task)
+
+    @app.get(
+        "/api/tasks/{task_id}/steps/{step_id}/output",
+        dependencies=[Depends(_authenticate)],
+    )
+    def get_task_step_output(task_id: str, step_id: int) -> dict[str, Any]:
+        task = ctx.store.get_task(task_id)
+        if task is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Task '{task_id}' not found.",
+            )
+        output = ctx.store.get_step_run_output(task_id, step_id)
+        if output is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No full output available for step '{step_id}'.",
+            )
+        return {
+            "step_id": output.step_id,
+            "stage_id": output.stage_id,
+            "output": output.output,
+            "char_count": output.char_count,
+        }
 
     @app.get("/api/tasks/{task_id}/diff", dependencies=[Depends(_authenticate)])
     def get_task_diff(task_id: str) -> dict[str, Any]:
@@ -2002,6 +2033,7 @@ def create_web_app(
             "digest": draft.digest,
             "source_rev": source_rev,
             "gaps": list(find_gaps(draft.terms, invariants)),
+            "errors": list(find_errors(draft.terms, invariants)),
             "notes": list(draft.notes),
             "max_calls": draft.max_calls,
             "delivery": draft.delivery,

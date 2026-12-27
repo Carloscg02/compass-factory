@@ -14,6 +14,8 @@ export const queryKeys = {
   tasks: (filters?: TaskListFilters) => ["tasks", filters ?? {}] as const,
   task: (taskId: string) => ["task", taskId] as const,
   retryPlan: (taskId: string) => ["task", taskId, "retry-plan"] as const,
+  stepOutput: (taskId: string, stepId: number) =>
+    ["task", taskId, "step-output", stepId] as const,
   diff: (taskId: string) => ["diff", taskId] as const,
   artifacts: (taskId: string) => ["artifacts", taskId] as const,
   discoveryRoot: ["discovery"] as const,

@@ -40,11 +40,13 @@ from compass_factory.core.models import (
     DiscoveryStatus,
     DiscoveryTurn,
     StepRunInput,
+    StepRunOutput,
     StepRunRecord,
     TaskRecord,
     TaskStatus,
     WorkflowMetricsSummary,
     _UnsetType,
+    is_legacy_truncated_summary,
 )
 from compass_factory.ports.backlog_store import BacklogItemChangedError, BacklogItemNotFoundError
 
@@ -128,11 +130,18 @@ CREATE TABLE IF NOT EXISTS step_runs (
     cost_usd REAL NOT NULL DEFAULT 0.0,
     summary TEXT,
     error TEXT,
+    handoff_text TEXT,
     created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_step_runs_task_id
 ON step_runs (task_id, id);
+
+CREATE TABLE IF NOT EXISTS step_run_outputs (
+    step_id INTEGER PRIMARY KEY REFERENCES step_runs(id) ON DELETE CASCADE,
+    output_text TEXT NOT NULL,
+    char_count INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS audit_reports (
     step_id INTEGER PRIMARY KEY REFERENCES step_runs(id) ON DELETE CASCADE,
@@ -458,6 +467,16 @@ def _row_to_backlog_item(row: sqlite3.Row) -> BacklogItemRecord:
 
 def _row_to_step_run(row: sqlite3.Row) -> StepRunRecord:
     """Convert a SQLite row into a StepRunRecord."""
+    keys = set(row.keys())
+    summary = str(row["summary"]) if row["summary"] is not None else None
+    has_full_output = bool(row["has_full_output"]) if "has_full_output" in keys else False
+    output_char_count = (
+        int(row["output_char_count"])
+        if "output_char_count" in keys and row["output_char_count"] is not None
+        else None
+    )
+    if has_full_output and output_char_count is None:
+        output_char_count = 0
     return StepRunRecord(
         id=int(row["id"]),
         task_id=str(row["task_id"]),
@@ -473,9 +492,17 @@ def _row_to_step_run(row: sqlite3.Row) -> StepRunRecord:
         output_tokens=int(row["output_tokens"]),
         cached_tokens=int(row["cached_tokens"]),
         cost_usd=float(row["cost_usd"]),
-        summary=str(row["summary"]) if row["summary"] is not None else None,
+        summary=summary,
         error=str(row["error"]) if row["error"] is not None else None,
         created_at=str(row["created_at"]),
+        handoff_text=(
+            str(row["handoff_text"])
+            if "handoff_text" in keys and row["handoff_text"] is not None
+            else None
+        ),
+        has_full_output=has_full_output,
+        output_char_count=output_char_count,
+        summary_truncated=(not has_full_output) and is_legacy_truncated_summary(summary),
     )
 
 
@@ -580,6 +607,21 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 conn.execute("ALTER TABLE discovery_sessions ADD COLUMN backlog_item_id TEXT;")
             if "latest_split_json" not in disc_columns:
                 conn.execute("ALTER TABLE discovery_sessions ADD COLUMN latest_split_json TEXT;")
+            step_columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(step_runs);").fetchall()
+            }
+            if "handoff_text" not in step_columns:
+                conn.execute("ALTER TABLE step_runs ADD COLUMN handoff_text TEXT;")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS step_run_outputs (
+                    step_id INTEGER PRIMARY KEY REFERENCES step_runs(id) ON DELETE CASCADE,
+                    output_text TEXT NOT NULL,
+                    char_count INTEGER NOT NULL
+                );
+                """
+            )
             backlog_columns = {
                 str(row["name"])
                 for row in conn.execute("PRAGMA table_info(backlog_items);").fetchall()
@@ -684,8 +726,20 @@ class SqliteTaskStore(SqliteBudgetMixin):
             sessions: dict[str, list[DiscoverySessionRecord]] = {}
             events: dict[str, list[dict]] = {}
             if "step_runs" in tables:
+                output_join = (
+                    " LEFT JOIN step_run_outputs o ON o.step_id = s.id"
+                    if "step_run_outputs" in tables
+                    else ""
+                )
+                output_cols = (
+                    ", o.char_count AS output_char_count, "
+                    "(o.step_id IS NOT NULL) AS has_full_output"
+                    if "step_run_outputs" in tables
+                    else ""
+                )
                 for row in conn.execute(
-                    f"SELECT s.* FROM step_runs s JOIN tasks t ON t.task_id = s.task_id"
+                    f"SELECT s.*{output_cols} FROM step_runs s{output_join} "
+                    f"JOIN tasks t ON t.task_id = s.task_id"
                     f"{where} ORDER BY s.id",
                     params,
                 ):
@@ -1340,8 +1394,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 INSERT INTO step_runs (
                     task_id, stage_id, role, runner, model, attempt, exit_code,
                     status, duration_sec, input_tokens, output_tokens, cached_tokens,
-                    cost_usd, summary, error, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    cost_usd, summary, error, handoff_text, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     task_id,
@@ -1359,9 +1413,20 @@ class SqliteTaskStore(SqliteBudgetMixin):
                     step_input.cost_usd,
                     step_input.summary,
                     step_input.error,
+                    step_input.handoff_text,
                     now,
                 ),
             )
+            if step_input.full_output is not None:
+                conn.execute(
+                    "INSERT INTO step_run_outputs (step_id, output_text, char_count) "
+                    "VALUES (?, ?, ?);",
+                    (
+                        cursor.lastrowid,
+                        step_input.full_output,
+                        len(step_input.full_output),
+                    ),
+                )
             if step_input.audit_report is not None:
                 conn.execute(
                     "INSERT INTO audit_reports (step_id, report_json) VALUES (?, ?);",
@@ -1390,7 +1455,13 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 ),
             )
             step_row = conn.execute(
-                "SELECT * FROM step_runs WHERE id = ?;",
+                """
+                SELECT s.*, o.char_count AS output_char_count,
+                       (o.step_id IS NOT NULL) AS has_full_output
+                FROM step_runs AS s
+                LEFT JOIN step_run_outputs AS o ON o.step_id = s.id
+                WHERE s.id = ?;
+                """,
                 (cursor.lastrowid,),
             ).fetchone()
             assert step_row is not None
@@ -1415,13 +1486,38 @@ class SqliteTaskStore(SqliteBudgetMixin):
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT * FROM step_runs
-                WHERE task_id = ?
-                ORDER BY id ASC;
+                SELECT s.*, o.char_count AS output_char_count,
+                       (o.step_id IS NOT NULL) AS has_full_output
+                FROM step_runs AS s
+                LEFT JOIN step_run_outputs AS o ON o.step_id = s.id
+                WHERE s.task_id = ?
+                ORDER BY s.id ASC;
                 """,
                 (task_id,),
             ).fetchall()
             return [_row_to_step_run(row) for row in rows]
+
+    def get_step_run_output(self, task_id: str, step_id: int) -> StepRunOutput | None:
+        """Fetch the full persisted output for one step of a task."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT o.step_id, s.task_id, s.stage_id, o.output_text, o.char_count
+                FROM step_run_outputs AS o
+                JOIN step_runs AS s ON s.id = o.step_id
+                WHERE o.step_id = ? AND s.task_id = ?;
+                """,
+                (step_id, task_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return StepRunOutput(
+                step_id=int(row["step_id"]),
+                task_id=str(row["task_id"]),
+                stage_id=str(row["stage_id"]),
+                output=str(row["output_text"]),
+                char_count=int(row["char_count"]),
+            )
 
     def list_audit_reports(self, task_id: str) -> list[dict]:
         """List audit reports for a task, ordered by step ID."""

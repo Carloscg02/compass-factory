@@ -32,6 +32,7 @@
   "digest": "d1",
   "source_rev": "r1",
   "gaps": [],
+  "errors": [],
   "notes": [],
   "max_calls": 40,
   "delivery": "PR contra la rama principal",

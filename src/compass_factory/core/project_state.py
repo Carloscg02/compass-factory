@@ -76,7 +76,8 @@ class Section:
     total: int
 
 
-def _safe(text: str | None) -> str:
+def hide_secrets(text: str | None) -> str:
+    """Text without recognizable credentials or private paths."""
     # Before cutting anything: half a password no longer looks like one.
     text = _PRIVATE_KEY.sub("[REDACTED_PRIVATE_KEY]", text or "")
     text = sanitize_operational_text(text)[0]
@@ -86,13 +87,13 @@ def _safe(text: str | None) -> str:
 
 def clip(text: str | None, limit: int) -> str:
     """One line of at most ``limit`` characters."""
-    text = " ".join(_safe(text).split())
+    text = " ".join(hide_secrets(text).split())
     return text if len(text) <= limit else f"{text[: limit - 1].rstrip()}…"
 
 
 def _head_and_tail(text: str, limit: int) -> str:
     """Errors say what happened at the start and why at the end."""
-    text = _safe(text).strip()
+    text = hide_secrets(text).strip()
     if len(text) <= limit:
         return text
     half = (limit - 20) // 2
@@ -350,7 +351,7 @@ def task_state(
     if task.context_brief:
         parts.append(f"## Encargo\n{_head_and_tail(task.context_brief, 4_000)}")
     if diff and diff.strip():
-        diff = _safe(diff)
+        diff = hide_secrets(diff)
         cut = "\n[…recortado]" if len(diff) > _MAX_DIFF else ""
         parts.append(f"## Cambios de la tarea\n```diff\n{diff[:_MAX_DIFF]}{cut}\n```")
     return "\n\n".join(parts)

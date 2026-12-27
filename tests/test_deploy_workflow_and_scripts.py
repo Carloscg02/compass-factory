@@ -60,7 +60,13 @@ def test_workflow_checks_master_pushes_and_pull_requests() -> None:
     ]
     assert {
         "python -m ruff check src tests",
-        "python -m pytest -q",
+        # Without a working jail the tests of the chat would be skipped, and nobody would know.
+        "for tool in curl ss openssl git; do command -v $tool; done",
+        "bwrap --unshare-all --ro-bind / / /usr/bin/true",
+        "set -o pipefail",
+        "python -m pytest -q -rsfE -n auto --dist loadfile"
+        ' | tee "$RUNNER_TEMP/pytest.log" || {',
+        "  exit 1",
         "npm --prefix web ci",
         "npm --prefix web run typecheck",
         "npm --prefix web run lint",
