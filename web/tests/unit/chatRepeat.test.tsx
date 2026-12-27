@@ -166,6 +166,9 @@ describe("a thread that repeats", () => {
       await userEvent.type(sheet.getByRole("textbox", { name: "Qué hacer cada vez" }), "!");
       expect(sheet.queryByRole("button", { name: "Hacerla ahora" })).toBeNull();
       await userEvent.type(sheet.getByRole("textbox", { name: "Qué hacer cada vez" }), "{Backspace}");
+      await userEvent.type(sheet.getByRole("textbox", { name: "Nombre" }), "!");
+      expect(sheet.queryByRole("button", { name: "Hacerla ahora" })).toBeNull();
+      await userEvent.type(sheet.getByRole("textbox", { name: "Nombre" }), "{Backspace}");
       await userEvent.click(sheet.getByRole("button", { name: "Hacerla ahora" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(sent.map(({ method }) => method)).toEqual(["POST now"]);

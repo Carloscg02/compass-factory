@@ -44,6 +44,7 @@ test.describe("A thread that repeats, against the real servers", () => {
       await page.getByRole("button", { name: "Opciones del hilo" }).click();
       await expect(page.getByText(/Próxima vez: viernes/)).toBeVisible();
       await expectHealthyView(page, `repeat-options-${theme}`, guard);
+      await expect(page.getByRole("button", { name: "Hacerla ahora" })).toBeVisible();
       await shot("options");
       const pause = page.getByRole("switch", { name: "En pausa" });
       await pause.click();

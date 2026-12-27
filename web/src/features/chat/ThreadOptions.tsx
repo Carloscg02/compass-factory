@@ -193,8 +193,10 @@ export function ThreadOptions({
                   disabled={rename.isPending}
                 />
                 <Toggle label="En pausa" checked={paused} onChange={setPaused} disabled={rename.isPending} />
-                {/* What it does is what is saved. */}
-                {meta.waits && planned && !replanned && <DoNow id={thread.id} disabled={running || rename.isPending} onDone={onClose} />}
+                {/* It does what is saved, and closes this: nothing may be left to save. */}
+                {meta.waits && planned && !replanned && name === before && Object.keys(picked).length === 0 && (
+                  <DoNow id={thread.id} disabled={running || rename.isPending} onDone={onClose} />
+                )}
               </>
             )}
           </>
