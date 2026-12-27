@@ -5,6 +5,7 @@ import { ThemeToggle, ViewHeader } from "@/shell/AppShell";
 import { Button } from "@/ui/Button";
 import { Section } from "@/ui/Layout";
 import { errorMessage } from "@/ui/States";
+import { BotsPanel } from "./BotsPanel";
 import { MetricsTable } from "./MetricsTable";
 import { PresetPanel } from "./PresetPanel";
 
@@ -29,6 +30,10 @@ export function FactoryView() {
 
       <Section id="factory-models" title="Modelos y presets">
         <PresetPanel />
+      </Section>
+
+      <Section id="factory-bots" title="Bots conectados">
+        <BotsPanel />
       </Section>
 
       <Section id="factory-metrics" title="Métricas por workflow">

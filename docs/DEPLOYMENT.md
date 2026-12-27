@@ -64,6 +64,8 @@ Con esto, nadie en internet llega siquiera a ver la pantalla de login de `kband`
    - **Include → Selector**: `Emails` → escribe tu correo personal.
 5. Guarda la aplicación.
 
+> Si vas a conectar un bot como Muse, `/mcp` necesita una excepción. Está en [Conectar Muse](CONECTAR-MUSE.md).
+
 ---
 
 ## Paso 3 — Instalar, compilar y configurar secretos en la VPS

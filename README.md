@@ -172,6 +172,7 @@ factory telegram --repo /ruta/a/tu-repo --events-file ./events.jsonl
 - [`docs/brain/architecture.md`](docs/brain/architecture.md) — Capas hexagonales, reglas de código y comandos de verificación.
 - [`docs/PRODUCT_INTENT.md`](docs/PRODUCT_INTENT.md) — Visión de producto, límites de coste/infraestructura y decisiones de diseño.
 - [`docs/USER_FLOWS.md`](docs/USER_FLOWS.md) — Guía operativa paso a paso de flujos en Telegram y CLI.
+- [`docs/CONECTAR-MUSE.md`](docs/CONECTAR-MUSE.md) — Conectar Muse a kband por MCP, con un nivel de permiso por proyecto.
 - [`docs/RESEARCH_NOTES.md`](docs/RESEARCH_NOTES.md) — Investigación técnica y benchmarks reales en VPS ARM64.
 - [`specs/`](specs/) — Especificaciones SDD, planes técnicos y tareas verificadas (`01` a `12`).
 - *(Solo local, excluidos en `.gitignore`)*: `docs/PRIVATE_LOCAL.md` y `guides/` mantienen datos privados de infraestructura y guías de estudio fuera de GitHub.

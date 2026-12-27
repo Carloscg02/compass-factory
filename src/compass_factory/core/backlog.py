@@ -107,6 +107,16 @@ class BacklogService:
         except Exception:
             pass
 
+    def announce_proposal(self, repo_alias: str, repo_path: Path, proposal_id: str) -> None:
+        """Something waits outside the backlog for a person to accept it."""
+        self._emit_backlog_event(
+            item_id=proposal_id,
+            repo_path=str(repo_path),
+            title=f"Propuesta en {repo_alias}",
+            action="proposed",
+            message="Un bot ha dejado una propuesta.",
+        )
+
     def _get_linked_task(self, task_id: str) -> TaskRecord | None:
         get_task_fn = getattr(self._store, "get_task", None)
         if not callable(get_task_fn) and self._orchestrator is not None:

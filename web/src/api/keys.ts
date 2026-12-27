@@ -23,5 +23,8 @@ export const queryKeys = {
   discovery: (sessionId: string) => ["discovery", sessionId] as const,
   backlogRoot: ["backlog"] as const,
   backlogList: (filters?: BacklogListFilters) => ["backlog", "list", filters ?? {}] as const,
+  // Under the backlog: whatever refreshes one refreshes the other.
+  botProposals: ["backlog", "bot-proposals"] as const,
+  bots: ["bots"] as const,
   backlogItem: (itemId: string) => ["backlog", itemId] as const,
 } as const;

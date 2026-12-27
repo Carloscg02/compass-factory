@@ -4,6 +4,11 @@ import type {
   ApplyDiscoverySplitResponse,
   AuthMeResponse,
   BacklogDetailResponse,
+  Bot,
+  BotGrant,
+  BotListResponse,
+  BotProposal,
+  CreatedBot,
   BacklogListFilters,
   BacklogListResponse,
   CreateBacklogItemBody,
@@ -333,4 +338,31 @@ export function launchBacklogItem(
 
 export function importBacklogMarkdown(body: ImportBacklogBody): Promise<ImportBacklogResponse> {
   return request<ImportBacklogResponse>("/backlog/import", jsonInit("POST", body));
+}
+
+export function listBots(): Promise<BotListResponse> {
+  return request<BotListResponse>("/bots");
+}
+
+export function createBot(body: { name: string; grants: BotGrant[] }): Promise<CreatedBot> {
+  return request<CreatedBot>("/bots", jsonInit("POST", body));
+}
+
+export function updateBot(
+  botId: string,
+  body: { name?: string; grants?: BotGrant[] },
+): Promise<{ bot: Bot }> {
+  return request<{ bot: Bot }>(`/bots/${encodeURIComponent(botId)}`, jsonInit("PATCH", body));
+}
+
+export function revokeBot(botId: string): Promise<{ revoked: boolean }> {
+  return request<{ revoked: boolean }>(`/bots/${encodeURIComponent(botId)}`, { method: "DELETE" });
+}
+
+export function listBotProposals(): Promise<{ proposals: BotProposal[] }> {
+  return request<{ proposals: BotProposal[] }>("/bot-proposals");
+}
+
+export function settleBotProposal(proposalId: string, how: "accept" | "discard"): Promise<unknown> {
+  return request<unknown>(`/bot-proposals/${encodeURIComponent(proposalId)}/${how}`, { method: "POST" });
 }

@@ -63,6 +63,12 @@ function parseBodyJson(req: Request): unknown {
 }
 
 function defaultResponse(method: string, pathname: string, search: string): MockResponseSpec {
+  if (method === "GET" && pathname === "/api/bots") {
+    return { status: 200, body: { bots: [], mcp_path: "/mcp" } };
+  }
+  if (method === "GET" && pathname === "/api/bot-proposals") {
+    return { status: 200, body: { proposals: [] } };
+  }
   if (method === "GET" && pathname === "/api/auth/me") {
     return { status: 200, body: DEFAULT_FIXTURES.me() };
   }

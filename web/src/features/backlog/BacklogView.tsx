@@ -12,6 +12,7 @@ import { SignalLabel } from "@/ui/Status";
 import { cn } from "@/ui/cn";
 import { BacklogDetail } from "./BacklogDetail";
 import { BacklogItemSheet } from "./BacklogItemSheet";
+import { BotProposals } from "./BotProposals";
 import { BacklogList, type BacklogStatusFilter, matchesStatusFilter } from "./BacklogList";
 
 const STATUS_OPTIONS: readonly SegmentedOption<BacklogStatusFilter>[] = [
@@ -176,6 +177,10 @@ export function BacklogView() {
           )}
         </div>
       )}
+
+      <div className={cn(itemId && "hidden lg:block")}>
+        <BotProposals repo={repoFilter || undefined} />
+      </div>
 
       <div className="min-w-0 lg:grid lg:min-h-[calc(100dvh-3.5rem)] lg:grid-cols-[18rem_minmax(0,1fr)]">
         <div

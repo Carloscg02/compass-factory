@@ -790,3 +790,51 @@ export interface ApplyDiscoverySplitResponse {
   items: BacklogItem[];
   session: DiscoverySessionRecord | null;
 }
+
+/** What a connected agent may do in a project. Each one includes the previous ones. */
+export type BotLevel = "read" | "propose" | "launch";
+
+export interface BotGrant {
+  repo_alias: string;
+  level: BotLevel;
+  daily_proposals: number;
+  daily_launches: number;
+}
+
+export interface BotCall {
+  at: string;
+  tool: string;
+  repo_alias: string | null;
+  outcome: "ok" | "refused" | "error";
+}
+
+export interface Bot {
+  bot_id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  grants: BotGrant[];
+  recent_calls: BotCall[];
+}
+
+export interface BotListResponse {
+  bots: Bot[];
+  mcp_path: string;
+}
+
+export interface CreatedBot {
+  bot: Bot;
+  /** Only this once. */
+  key: string;
+  mcp_path: string;
+}
+
+export interface BotProposal {
+  proposal_id: string;
+  bot_name: string;
+  repo_alias: string;
+  title: string;
+  reason: string;
+  details: string;
+  created_at: string;
+}

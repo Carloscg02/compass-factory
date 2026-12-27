@@ -26,5 +26,9 @@
 - Borradores locales apilados sobre `e5d4806` con el contrato anterior. Recuperar por separado 3.5 (`2a0a2da`) y 3.4 (`d10c253`, parcial). Adaptar cada uno sobre la base integrada y auditarlo antes de fusionar.
 - El corte de 400 líneas sigue vigente (**3.6**, **3.7**, **3.9b**). Cerrar con los ensayos reproducibles de **3.10** y **4.3–4.4**.
 
+## Conector de bots · Spec 63
+- [Módulo](modules/bot-connector.md) auditado, en `master`. La revisión servida está en `/revision.txt`. Falta la prueba con Muse en un proyecto personal pequeño, siguiendo la [guía](../CONECTAR-MUSE.md). Después, decidir el nivel «Dirigir».
+- El [backlog](backlog.md) de esta entrega es el de `codex/64-recuperar-filtro` (`e880e8b`), sin cambios. Cada entrega lo importa en la VPS, y el anterior habría reactivado siete fichas archivadas. El resto de esa rama sigue sin integrar.
+
 ## Monetización · Próxima sesión de investigación
 - Retomar por `docs/brain/comercio-ia.private.md` (local) y `investigar-comercio-asistentes` en el [backlog](backlog.md). Sin compra, contactos ni proyecto aprobados.

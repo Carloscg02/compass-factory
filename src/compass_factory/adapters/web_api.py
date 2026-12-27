@@ -26,7 +26,9 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictInt, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Route
 
+from compass_factory.adapters.bots_api import build_bots_router
 from compass_factory.adapters.chat_cards import build_cards_router
 from compass_factory.adapters.chat_deliver import build_deliver_router
 from compass_factory.adapters.chat_proxy import ChatLink, build_chat_router
@@ -35,10 +37,13 @@ from compass_factory.adapters.chat_state import StateSource, build_state_router
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.file_digest import cached_digest
 from compass_factory.adapters.local_live_log import validate_task_id as validate_live_log_task_id
+from compass_factory.adapters.mcp_door import MCP_PATH, McpDoor
 from compass_factory.adapters.notifiers import JsonlFileNotifier
+from compass_factory.adapters.sqlite_bots import SqliteBotStore
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.backlog_link import content_rev
+from compass_factory.core.bots import BotDesk
 from compass_factory.core.call_budget import BudgetStop, balance
 from compass_factory.core.contract import (
     Agreement,
@@ -1060,7 +1065,8 @@ def create_web_app(
         schedules = Schedules(ctx.chat, chat_state) if ctx.chat else None
         if schedules:
             schedules.start()
-        yield
+        async with mcp_door.running():
+            yield
         if schedules:
             await asyncio.to_thread(schedules.stop)
 
@@ -1155,6 +1161,30 @@ def create_web_app(
             state=chat_state,
         )
     )
+    bot_store = SqliteBotStore(ctx.config.db_path)
+    bot_store.initialize()
+    bot_desk = BotDesk(
+        store=bot_store,
+        tasks=ctx.store,
+        backlog=backlog_service,
+        repos=lambda: _authorized_repos(ctx),
+        config_for=lambda path: _resolve_repo_config(ctx, path),
+        diagnose=chat_state.diagnose,
+    )
+    app.include_router(
+        build_bots_router(
+            bot_desk,
+            _authenticate,
+            serialize_item=lambda item: _serialize_backlog_item(
+                item, backlog_service=backlog_service
+            ),
+            http_error=_map_domain_error,
+        )
+    )
+    # Outside /api: it has its own keys, and the one of kband does not open it.
+    mcp_door = McpDoor(bot_desk)
+    for path in (MCP_PATH, f"{MCP_PATH}/"):
+        app.router.routes.append(Route(path, mcp_door, include_in_schema=False))
     # After the routes above: it relays any other known one as it is.
     app.include_router(build_chat_router(ctx.chat, _authenticate))
 
