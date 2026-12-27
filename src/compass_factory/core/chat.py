@@ -41,6 +41,7 @@ MAX_IMAGES = 4  # In one message.
 REQUEST_TIMEOUT = 30.0
 _CHOICES_LAST = 3600.0
 _COMPLETED = ("end_turn", "max_tokens", "refusal")
+_LOOK = "Mira la imagen y di qué ves y qué harías."
 # Of what repeats: failures that may well not happen again in a minute.
 _WORTH_A_RETRY = ("silent", "agent_exited", "agent_error", "failed")
 _DRAFT_LABEL = {"create": "Crear ficha", "update": "Actualizar ficha"}
@@ -290,6 +291,8 @@ class Turn:
     anew: bool = False
     # It is the second try of what repeats: there is no third.
     retry: bool = False
+    # It would fail again in a minute: without an account, or with a model that is gone.
+    hopeless: bool = False
     # The thread has images and no model can see them now.
     blind: bool = False
     # The reservation of kband that pays for it.
@@ -376,6 +379,11 @@ class ChatEngine:
         if self.work:
             for left in self.work.others(self.store.copies()):
                 self._spawn(self._drop(left))
+        for thread in self.store.untold():
+            rule = {k: v for k, v in thread["schedule"].items() if k != "untold"}
+            thread = self.store.plan(thread["id"], rule)
+            # Who tells it may not be there until after this.
+            self._spawn(self._tell(thread, False))
         self._janitor = asyncio.create_task(self._tidy())
 
     async def stop(self) -> None:
@@ -664,7 +672,7 @@ class ChatEngine:
     ) -> Row:
         """Accept a message once per client_id and start its turn. KeyError if an image is gone."""
         rule = (self.store.thread(thread_id) or {}).get("schedule")
-        prompt = aside(rule, text) if rule else text
+        prompt = aside(rule, text or _LOOK) if rule else text
         return self._accept(
             thread_id, client_id, text, prompt, state=state, images=images, charge=charge
         )
@@ -862,6 +870,8 @@ class ChatEngine:
         before, new = (thread or {}).get("schedule"), planned(rule, now)
         if before and new and still_due(before, new, now):
             new["next_at"] = before["next_at"]
+            if before.get("retry"):
+                new["retry"] = True  # Not a first one again: nobody has been told that it failed.
         thread = self.store.plan(thread_id, new)
         self._publish_thread(thread)
         return thread
@@ -888,6 +898,7 @@ class ChatEngine:
                 self._publish_thread(planned_again)
             return previous
         rule, now = self._due(thread_id, due), time.time()
+        retry = rule.get("retry", False)
         if self.store.thread(thread_id)["work"] is not None:
             raise CannotRepeat  # An older version of this service did let it.
         return self._accept(
@@ -897,8 +908,9 @@ class ChatEngine:
             errand(rule, now),
             state=state,
             charge=charge,
-            schedule=planned(rule, max(due, now)),
-            retry=rule.get("retry", False),
+            # Of the first failure nobody was told: if this is cut by a restart, `start` does it.
+            schedule=planned(rule, max(due, now)) | ({"untold": True} if retry else {}),
+            retry=retry,
         )
 
     def missed(self, thread_id: str, due: float, reason: str) -> None:
@@ -1029,7 +1041,7 @@ class ChatEngine:
                 self._update_thread(thread_id, session_id=None)
                 self._sweep = True
                 return
-            parts = [text or "Mira la imagen y di qué ves y qué harías."]
+            parts = [text or _LOOK]
             if turn.state:
                 turn.state_mark = _mark(session.session_id, turn.state["text"])
             if turn.state and not self._knows(thread_id, turn.state_mark):
@@ -1066,13 +1078,14 @@ class ChatEngine:
         except AgentExited:
             reason = "agent_exited"
         except (_NotAsked, WorkError) as exc:
-            reason, detail = "agent_error", str(exc)
+            reason, detail, turn.hopeless = "agent_error", str(exc), True
             # As when it is stopped before being asked: a new session will get the whole history.
             self._update_thread(thread_id, session_id=None)
             self._sweep = True
         except AgentError as exc:
             reason, detail = "agent_error", clean(str(exc))[:500]
             if "authentication required" in detail.lower():
+                turn.hopeless = True
                 detail = (
                     "El agente no tiene una cuenta válida. Conéctala en Hilo nuevo, Tus agentes."
                 )
@@ -1368,13 +1381,13 @@ class ChatEngine:
         if turn.charge:
             data["charge"] = turn.charge
         status = "done" if ok or reason == "cancelled" else "failed"
-        retry = None
-        if turn.anew and reason in _WORTH_A_RETRY:
+        rule, retry = (self.store.thread(thread_id) or {}).get("schedule"), None
+        if turn.anew and not turn.retry and not turn.hopeless and reason in _WORTH_A_RETRY:
             # kband sends it, as each time: so it has a reservation of its own.
-            retry = again((self.store.thread(thread_id) or {}).get("schedule"), time.time())
-            if turn.retry:
-                retry = None
+            retry = again(rule, time.time())
         with self.store.transaction():
+            if rule and rule.get("untold") and reason != "server_restart":
+                self.store.plan(thread_id, {k: v for k, v in rule.items() if k != "untold"})
             if retry:
                 self.store.plan(thread_id, retry)
                 data["retry"] = True

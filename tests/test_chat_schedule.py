@@ -32,6 +32,7 @@ from compass_factory.adapters.chat_service import create_chat_app
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.core.chat import GENERAL, CannotRepeat, ChatLimits, NotDue
 from compass_factory.core.chat_schedule import again, errand, in_words, next_time, planned
+from compass_factory.ports.chat import AgentError
 
 MADRID = "Europe/Madrid"
 DAILY = {"every": "day", "at": "07:00", "day": 0, "zone": MADRID, "paused": False}
@@ -291,6 +292,107 @@ async def test_there_is_no_second_try_when_it_is_stopped_or_no_longer_wanted(tmp
         await idle(engine, tid)
         assert engine.store.page(tid)[-1]["data"]["reason"] == "silent"
         assert "retry" not in engine.store.page(tid)[-1]["data"]
+
+
+def listen(engine) -> list[bool]:
+    told = []
+
+    async def notice(thread, ok):
+        told.append(ok)
+
+    engine.on_unseen = notice
+    return told
+
+
+@async_test
+async def test_a_change_while_it_waits_keeps_the_second_try_and_there_is_no_third(tmp_path):
+    limits = replace(FAST, silence_timeout=0.3, seen_grace=0.01)
+    async with running_engine(tmp_path, limits) as engine:
+        tid = open_daily(engine)
+        await idle(engine, tid)
+        told = listen(engine)
+        rule = engine.store.thread(tid)["schedule"] | {"text": "cuelga"}
+        engine.repeat(tid, rule)
+        engine.run(tid, make_due(engine, tid))
+        await idle(engine, tid)
+        waiting = engine.store.thread(tid)["schedule"]
+        # As it comes from the screen: with what the person chooses and nothing else.
+        chosen = {key: rule[key] for key in DAILY}
+        kept = engine.repeat(tid, chosen | {"text": "cuelga ya"})["schedule"]
+        assert kept == waiting | {"text": "cuelga ya"}
+        # Also when its time has come and there is no room.
+        due = make_due(engine, tid, 2)
+        kept = engine.repeat(tid, chosen | {"text": "cuelga"})["schedule"]
+        assert (kept["next_at"], kept["retry"]) == (due, True)
+        assert told == []
+        engine.run(tid, due)
+        await idle(engine, tid)
+        assert "retry" not in engine.store.page(tid)[-1]["data"]
+        await until(lambda: told == [False])
+        left = engine.store.thread(tid)["schedule"]
+        assert not {"retry", "untold"} & set(left)
+
+        # Another time is another thing: it is that one that counts.
+        engine.store.plan(tid, waiting)
+        assert "retry" not in engine.repeat(tid, rule | {"at": "23:59"})["schedule"]
+
+
+@async_test
+@pytest.mark.parametrize("clean", [True, False])
+async def test_a_second_try_cut_by_a_restart_is_told_on_coming_back(tmp_path, clean):
+    limits = replace(FAST, seen_grace=0.01)
+    engine = build_engine(tmp_path, limits)
+    await engine.start()
+    tid = open_daily(engine)
+    await idle(engine, tid)
+    rule = engine.store.thread(tid)["schedule"] | {"text": "cuelga", "retry": True}
+    engine.store.plan(tid, rule)
+    engine.run(tid, make_due(engine, tid))
+    await until(lambda: engine.live)
+    if clean:
+        await asyncio.sleep(0.2)
+    await engine.stop()
+    engine.store.close()
+    for expected in ([False], []):  # Once.
+        engine = build_engine(tmp_path, limits)
+        await engine.start()
+        told = listen(engine)  # In this order, as the service does.
+        await asyncio.sleep(0.2)
+        assert told == expected
+        assert engine.store.page(tid)[-1]["data"]["reason"] == "server_restart"
+        assert engine.store.thread(tid)["schedule"]["next_at"] > time.time()
+        await engine.stop()
+        engine.store.close()
+
+
+@async_test
+async def test_what_would_fail_again_is_told_at_once(tmp_path, monkeypatch):
+    async with running_engine(tmp_path, replace(FAST, seen_grace=0.01)) as engine:
+        tid = open_daily(engine)
+        await idle(engine, tid)
+        told = listen(engine)
+
+        async def refuse(*_):
+            raise AgentError("Authentication required")
+
+        monkeypatch.setattr(engine, "_start_agent", refuse)
+        engine.run(tid, make_due(engine, tid))
+        await idle(engine, tid)
+        data = engine.store.page(tid)[-1]["data"]
+        assert "no tiene una cuenta" in data["detail"] and "retry" not in data
+        await until(lambda: told == [False])
+
+
+@async_test
+async def test_an_image_alone_is_still_a_question_in_a_thread_that_repeats(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        tid = open_daily(engine)
+        await idle(engine, tid)
+        engine.send(tid, uuid.uuid4().hex, "")
+        await idle(engine, tid)
+        assert told_to(engine, tid, tmp_path)[-1].endswith(
+            "Mira la imagen y di qué ves y qué harías."
+        )
 
 
 def test_a_second_try_does_not_go_past_the_next_time():

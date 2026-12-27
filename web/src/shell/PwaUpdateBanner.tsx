@@ -5,70 +5,65 @@ import { Button } from "@/ui/Button";
 /** What is sticky or fixed at the top of the screen starts below the strip: see `app.css`. */
 const HEIGHT = "--update-bar";
 
-/**
- * Whether the server has another version than the one that is open. An iPhone may install the same
- * one again each time it is opened, so that the browser has one waiting proves nothing. Without
- * network, null.
- */
-async function isAnother(): Promise<boolean | null> {
+/** Whether the version of the server has other files than the page that is open. */
+async function isAnother(): Promise<boolean> {
   const open = [...document.querySelectorAll("script[src], link[rel=stylesheet][href]")]
     .map((tag) => tag.getAttribute("src") ?? tag.getAttribute("href") ?? "")
     .filter((path) => path.startsWith("/assets/"));
-  try {
-    const response = await fetch("/sw.js", { cache: "no-store" });
-    if (!response.ok) return null;
-    const listed = await response.text();
-    return open.some((path) => !listed.includes(path.slice(1)));
-  } catch {
-    return null;
-  }
+  const response = await fetch("/sw.js", { cache: "no-store" });
+  if (!response.ok) return false;
+  const listed = await response.text();
+  return open.some((path) => !listed.includes(path.slice(1)));
 }
 
+/** Get what the server has now, until it is ready to be used. */
+async function bring(registration: ServiceWorkerRegistration): Promise<boolean> {
+  await registration.update();
+  const worker = registration.installing;
+  if (!worker) return true;
+  return new Promise((resolve) => {
+    const look = () => {
+      if (worker.state !== "installing") resolve(worker.state !== "redundant");
+    };
+    worker.addEventListener("statechange", look);
+    look();
+  });
+}
+
+/**
+ * That the browser has a version waiting proves nothing: an iPhone may install the same one again
+ * each time it is opened, and the one that waits may be older than that of the server. So what
+ * counts is whether the page that is open is the one of the server.
+ */
 export function PwaUpdateBanner() {
   const [registration, setRegistration] = useState<ServiceWorkerRegistration>();
   const [found, setFound] = useState(false);
   const strip = useRef<HTMLDivElement>(null);
-  const accepted = useRef(false);
-  // Each time that there may be one waiting.
-  const [looks, setLooks] = useState(0);
-  const { updateServiceWorker } = useRegisterSW({
-    onNeedRefresh: () => setLooks((before) => before + 1),
+  useRegisterSW({
     onRegisteredSW: (_url, known) => setRegistration(known),
     // Without this the page is loaded again also when nobody has asked for it.
-    onNeedReload: () => {
-      if (accepted.current) window.location.reload();
-    },
+    onNeedReload: () => undefined,
   });
 
   // The browser should look each time the app is loaded, but an iPhone may not do it even when it
   // is opened anew, and going back to it loads nothing. So it is always asked for.
   useEffect(() => {
     if (!registration) return;
-    const look = () => {
-      if (document.visibilityState !== "visible") return;
-      // Without network it fails: it is looked at again the next time.
-      registration.update().catch(() => undefined);
-      setLooks((before) => before + 1);
-    };
-    look();
-    document.addEventListener("visibilitychange", look);
-    return () => document.removeEventListener("visibilitychange", look);
-  }, [registration]);
-
-  // Apart from the above: asking again here could install it again, and so for ever.
-  useEffect(() => {
-    if (!registration?.waiting) return;
     let gone = false;
-    void isAnother().then((another) => {
-      if (gone) return;
-      if (another) setFound(true);
-      // The same one again: it takes the place of the other without a word.
-      else if (another === false) void updateServiceWorker(false);
-    });
+    const look = async () => {
+      if (document.visibilityState !== "visible") return;
+      // Not before it is ready: the button would open again the same page.
+      if ((await bring(registration)) && (await isAnother()) && !gone) setFound(true);
+    };
+    // Without network it fails: it is looked at again the next time.
+    const back = () => void look().catch(() => undefined);
+    back();
+    document.addEventListener("visibilitychange", back);
     return () => {
       gone = true;
+      document.removeEventListener("visibilitychange", back);
     };
-  }, [registration, looks, updateServiceWorker]);
+  }, [registration]);
 
   useLayoutEffect(() => {
     if (!found) return;
@@ -83,9 +78,13 @@ export function PwaUpdateBanner() {
   }, [found]);
 
   function reload() {
-    accepted.current = true;
-    if (registration?.waiting) void updateServiceWorker(true);
-    else window.location.reload(); // Another page of kband has already accepted it.
+    const waiting = registration?.waiting;
+    // Another page of kband may have already accepted it.
+    if (!waiting) return window.location.reload();
+    navigator.serviceWorker.addEventListener("controllerchange", () => window.location.reload(), {
+      once: true,
+    });
+    waiting.postMessage({ type: "SKIP_WAITING" });
   }
 
   if (!found) {

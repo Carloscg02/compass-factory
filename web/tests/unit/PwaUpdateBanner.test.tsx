@@ -5,22 +5,25 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { server } from "./msw/server";
 
-interface Options {
-  onRegisteredSW: (url: string, found: unknown) => void;
-  onNeedRefresh: () => void;
-  onNeedReload: () => void;
+class Worker extends EventTarget {
+  state = "installing";
+  postMessage = vi.fn();
+  becomes(state: string) {
+    this.state = state;
+    act(() => void this.dispatchEvent(new Event("statechange")));
+  }
 }
-const updateServiceWorker = vi.fn<(reload?: boolean) => Promise<void>>();
 const update = vi.fn<() => Promise<void>>();
-const registration: { update: typeof update; waiting: object | null } = { update, waiting: null };
-let options: Options;
+const registration: { update: typeof update; installing: Worker | null; waiting: Worker | null } = {
+  update,
+  installing: null,
+  waiting: null,
+};
 
 vi.mock("virtual:pwa-register/react", () => ({
-  useRegisterSW: (given: Options) => {
-    options = given;
+  useRegisterSW: (given: { onRegisteredSW: (url: string, found: unknown) => void }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(() => given.onRegisteredSW("/sw.js", registration), []);
-    return { updateServiceWorker };
   },
 }));
 
@@ -28,37 +31,27 @@ import { PwaUpdateBanner } from "@/shell/PwaUpdateBanner";
 
 const button = () => screen.queryByRole("button", { name: "Recargar" });
 const comeBack = () => act(() => document.dispatchEvent(new Event("visibilitychange")));
-let asked: number;
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
 
 function serves(...files: string[]) {
-  server.use(
-    http.get("/sw.js", () => {
-      asked += 1;
-      return HttpResponse.text(files.map((url) => `{url:"${url}"}`).join());
-    }),
-  );
-}
-/** The browser has installed one, that waits for the other to go. */
-function install() {
-  registration.waiting = {};
-  act(() => options.onNeedRefresh());
+  server.use(http.get("/sw.js", () => HttpResponse.text(files.map((url) => `{url:"${url}"}`).join())));
 }
 
 describe("PwaUpdateBanner", () => {
   beforeEach(() => {
-    asked = 0;
-    registration.waiting = null;
-    updateServiceWorker.mockReset().mockResolvedValue();
-    update.mockReset().mockRejectedValue(new Error("sin red"));
+    registration.installing = registration.waiting = null;
+    update.mockReset().mockResolvedValue();
+    serves("assets/index-uno.js", "assets/index-uno.css");
     document.head.innerHTML =
       '<script type="module" src="/assets/index-uno.js"></script><link rel="stylesheet" href="/assets/index-uno.css">';
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     document.head.innerHTML = "";
   });
 
-  it("says nothing when there is no other, and asks on opening and each time the person comes back", () => {
+  it("asks on opening and each time the person comes back, and says nothing without another", async () => {
     const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const { unmount } = render(<PwaUpdateBanner />);
     comeBack();
@@ -72,50 +65,85 @@ describe("PwaUpdateBanner", () => {
     expect(update).toHaveBeenCalledTimes(2);
     render(<PwaUpdateBanner />);
     expect(update).toHaveBeenCalledTimes(3);
+    await settle();
     expect(button()).toBeNull();
   });
 
+  it("says nothing when the same version is installed again, each time", async () => {
+    render(<PwaUpdateBanner />);
+    for (let times = 0; times < 3; times += 1) {
+      registration.installing = new Worker();
+      comeBack();
+      await settle();
+      registration.waiting = registration.installing;
+      registration.installing.becomes("installed");
+      registration.installing = null;
+      await settle();
+      expect(button()).toBeNull();
+    }
+  });
+
   it.each([["index-dos.js", "index-uno.css"], ["index-uno.js", "index-dos.css"]])(
-    "offers another version, with %s and %s, and loads it when asked",
+    "offers another version, with %s and %s, once it is ready, and loads it when asked",
     async (script, style) => {
-      serves(`assets/${script}`, `assets/${style}`);
-      const { unmount } = render(<PwaUpdateBanner />);
+      const reload = vi.fn();
+      const container = new EventTarget();
+      vi.stubGlobal("location", { ...window.location, reload });
+      vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { serviceWorker: container }));
       vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(61);
-      install();
+      serves(`assets/${script}`, `assets/${style}`);
+      // A copy of the version that is open waits since before.
+      registration.waiting = new Worker();
+      const next = new Worker();
+      registration.installing = next;
+      const { unmount } = render(<PwaUpdateBanner />);
+      await settle();
+      expect(button()).toBeNull();
+      registration.waiting = next;
+      next.becomes("installed");
       await waitFor(() => expect(button()).toBeVisible());
       const room = () => document.documentElement.style.getPropertyValue("--update-bar");
       expect(room()).toBe("61px");
-      expect(updateServiceWorker).not.toHaveBeenCalled();
       await userEvent.click(button()!);
-      expect(updateServiceWorker).toHaveBeenCalledWith(true);
+      expect(next.postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+      expect(reload).not.toHaveBeenCalled();
+      container.dispatchEvent(new Event("controllerchange"));
+      expect(reload).toHaveBeenCalledTimes(1);
       unmount();
       expect(room()).toBe("");
     },
   );
 
-  it("says nothing when the same version is installed again, each time", async () => {
-    serves("assets/index-uno.js", "assets/index-uno.css");
+  it("loads the page at once when another one has already accepted the version", async () => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    serves("assets/index-dos.js");
     render(<PwaUpdateBanner />);
-    for (const times of [1, 2]) {
-      install();
-      await waitFor(() => expect(updateServiceWorker).toHaveBeenCalledTimes(times));
-    }
-    expect(updateServiceWorker).toHaveBeenCalledWith(false);
-    expect(button()).toBeNull();
-    // To ask here again could install it again, and so for ever.
-    expect(update).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(button()).toBeVisible());
+    await userEvent.click(button()!);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("waits to know it, without network", async () => {
-    server.use(http.get("/sw.js", () => HttpResponse.error()));
+  it("says nothing while it cannot be brought, and looks again on coming back", async () => {
+    serves("assets/index-dos.js");
+    update.mockRejectedValueOnce(new Error("sin red"));
     render(<PwaUpdateBanner />);
-    install();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await settle();
     expect(button()).toBeNull();
-    expect(updateServiceWorker).not.toHaveBeenCalled();
+    const broken = new Worker();
+    registration.installing = broken;
+    comeBack();
+    await settle();
+    broken.becomes("redundant");
+    await settle();
+    expect(button()).toBeNull();
+    registration.installing = null;
+    server.use(http.get("/sw.js", () => HttpResponse.error()));
+    comeBack();
+    await settle();
+    expect(button()).toBeNull();
     serves("assets/index-dos.js");
     comeBack();
     await waitFor(() => expect(button()).toBeVisible());
-    expect(asked).toBe(1);
   });
 });

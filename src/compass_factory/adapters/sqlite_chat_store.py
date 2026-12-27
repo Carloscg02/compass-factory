@@ -280,6 +280,11 @@ class SqliteChatStore:
         )
         return [self._with_about(row) for row in rows]
 
+    def untold(self) -> list[Row]:
+        """Those whose second try was cut, with nobody told of the first failure."""
+        rows = self._db.execute(f"{_THREADS} WHERE json_extract(t.schedule,'$.untold')")
+        return [self._with_about(row) for row in rows]
+
     def rename(self, thread_id: str, title: str) -> Row:
         """It is not activity: the thread keeps its place in the list."""
         self._write("UPDATE threads SET title=?,rev=? WHERE id=?", (title, self._next(), thread_id))

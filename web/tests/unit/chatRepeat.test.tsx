@@ -117,6 +117,7 @@ describe("a thread that repeats", () => {
     items.push(failed as never, second as never);
     open(`/chat/${ID}`, { ...thread, schedule: daily });
     expect(await screen.findByText("kband lo intentará otra vez en un minuto.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reintentar" })).toBeNull();
     expect(screen.getByText(/^Tarea periódica · Segundo intento · /)).toBeInTheDocument();
     items.splice(2);
   });

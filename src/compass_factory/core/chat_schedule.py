@@ -54,13 +54,16 @@ def planned(rule: Row | None, now: float) -> Row | None:
     """The same rule with its next time, or without any while it is paused."""
     if rule is None:
         return None
-    kept = {key: value for key, value in rule.items() if key != "retry"}
+    kept = {key: value for key, value in rule.items() if key not in ("retry", "untold")}
     return {**kept, "next_at": None if rule.get("paused") else next_time(rule, now)}
 
 
 def still_due(before: Row, new: Row, now: float) -> bool:
-    """Whether a time that had come is still to be done after a change that is not of the time."""
-    if new["next_at"] is None or before["next_at"] is None or before["next_at"] > now:
+    """Whether a time that had come, or its second try, is still to be done after a change that is
+    not of the time."""
+    if new["next_at"] is None or before["next_at"] is None:
+        return False
+    if before["next_at"] > now and not before.get("retry"):
         return False
     return all(before[key] == new[key] for key in ("every", "at", "day", "zone"))
 

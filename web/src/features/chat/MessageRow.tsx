@@ -110,7 +110,7 @@ function End({ item, onRetry }: { item: ChatItem; onRetry?: () => void }) {
         {detail && <p className="text-dense text-text-secondary lg:text-meta">{detail}</p>}
         {item.data.retry && <p className="text-dense text-text-secondary lg:text-meta">kband lo intentará otra vez en un minuto.</p>}
         <p className="text-dense text-text-secondary lg:text-meta">Lo escrito hasta aquí está guardado.</p>
-        {onRetry && (
+        {onRetry && !item.data.retry && (
           <Button size="sm" className="mt-2" onClick={onRetry}>
             Reintentar
           </Button>

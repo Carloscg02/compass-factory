@@ -61,14 +61,15 @@ test("a new version is found on coming back to the app, and its button is over a
     // The browser looks by itself a moment after a page is loaded, and then no more.
     await page.waitForTimeout(4000);
     // The same version, installed again: as an iPhone does each time it is opened.
-    kband.again();
     let loads = 0;
     page.on("load", () => (loads += 1));
-    await back();
-    await page.waitForTimeout(3000);
-    await expect(button).toHaveCount(0);
+    for (let times = 0; times < 3; times += 1) {
+      kband.again();
+      await back();
+      await page.waitForTimeout(1500);
+      await expect(button).toHaveCount(0);
+    }
     expect(loads).toBe(0);
-    expect(await page.evaluate(async () => (await navigator.serviceWorker.ready).waiting)).toBeNull();
 
     kband.deliver();
     await page.waitForTimeout(3000);
@@ -87,9 +88,9 @@ test("a new version is found on coming back to the app, and its button is over a
     await Promise.all([page.waitForEvent("load"), button.click()]);
     await expect(page.getByRole("combobox", { name: "Repetir" })).toBeVisible();
     expect(await page.locator('script[src*="-v2.js"]').count()).toBe(1);
-    await page.waitForTimeout(3000);
+    kband.again();
     await back();
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(3000);
     await expect(button).toHaveCount(0);
   } finally {
     kband.close();
