@@ -106,6 +106,7 @@ def watch(lab: Lab) -> Exit:
     spy(lab, "notify", lambda args, _kw: ("notify", args[0].event_type, args[0].message))
     spy(lab, "run", lambda args, _kw: ("agent", args[0].prompt.split("Stage: ")[-1].split()[0]))
     spy(lab, "run_commands", lambda _args, kwargs: ("commands", tuple(kwargs["commands"])))
+    spy(lab.orch, "_finalize_completed", lambda _args, kw: ("deliver", kw.get("auto_merge")))
     lab.orch._live_log_sink = SimpleNamespace(
         append_line=lambda _task, **line: seen.trace.append(("live", *line.values()))
     )
@@ -343,6 +344,8 @@ def effects(seen: Exit) -> list[str]:
             short.append(f"notify {rest[0]}")
         elif kind == "agent" or kind == "commands":
             short.append(f"run {rest[0] if kind == 'agent' else ' '.join(rest[0])}")
+        elif kind == "deliver":
+            short.append(f"deliver{' and merge' if rest[0] else ''}")
         elif kind == "result":
             short.append("return")
         elif kind == "commit_changes":

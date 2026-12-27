@@ -1,10 +1,10 @@
 no-brain: COMPLETED at risk_gate, 1 builds, 1 audits
   explore success > implement success > verify success > review success > consolidate success > risk_gate
-  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, commit, to COMPLETED, notify task_completed
+  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver, commit, to COMPLETED, notify task_completed
 
 passive-review: COMPLETED at risk_gate, 1 builds, 0 audits
   explore success > implement success > verify success > review success > risk_gate
-  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, commit, to COMPLETED, notify task_completed
+  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver, commit, to COMPLETED, notify task_completed
 
 no-calls-left: FAILED at build, 0 builds, 0 audits
   spec success > build failure feedback FAILED
@@ -44,7 +44,7 @@ refuter-cooldown: PAUSED_COOLDOWN at review, 1 builds, 1 audits
 
 refuted: COMPLETED at risk_gate, 1 builds, 1 audits
   explore success > implement success > verify success > review success > risk_gate
-  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, commit, to COMPLETED, notify task_completed
+  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver, commit, to COMPLETED, notify task_completed
 
 refuter-breaks: FAILED at review, 1 builds, 1 audits
   explore success > implement success > verify success
@@ -108,11 +108,11 @@ acceptance-cannot-run: FAILED at check, 1 builds, 0 audits
 
 completed: COMPLETED at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate
-  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, commit, to COMPLETED, notify task_completed
+  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver, commit, to COMPLETED, notify task_completed
 
 completed-and-merged: COMPLETED at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate auto_merge
-  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, commit, to COMPLETED, notify task_completed
+  notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver and merge, commit, to COMPLETED, notify task_completed
 
 approval: AWAITING_APPROVAL at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate AWAITING_APPROVAL
