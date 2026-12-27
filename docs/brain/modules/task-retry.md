@@ -24,3 +24,19 @@ Si falta el worktree y hay indicios de trabajo previo, revisa el diagnóstico an
 - `--stage delivery` solo se admite tras fallos de entrega o sincronización Git. Reanuda la finalización sin repetir el pipeline previo. El adaptador de GitHub reconoce una PR ya fusionada.
 
 Las pruebas de referencia están en [test_task_retry.py](../../../tests/test_task_retry.py), [test_web_api.py](../../../tests/test_web_api.py), [TaskRetry.test.tsx](../../../web/tests/unit/TaskRetry.test.tsx) y [smoke-real.spec.ts](../../../web/tests/e2e/smoke-real.spec.ts).
+
+## Fallo anterior al cambio ([spec 66](../../../specs/66-fallo-anterior/spec.md))
+
+Al fallar una comprobación, `core/base_failure.py` la repite sobre un checkout intacto de la base, sin copiar pruebas del candidato. Con pytest repite solo las pruebas fallidas.
+
+| Contraste | Qué ocurre |
+|---|---|
+| Todo falla igual en la base y falta una herramienta, un módulo o un servicio | La tarea se detiene sin otro turno de constructor ni auditoría y recomienda repetir la comprobación. El recibo sigue fallido |
+| Todo falla igual en la base por otra causa | Vuelve al constructor. Puede ser lo que pide el encargo. Se le avisa de que ya fallaba |
+| Algún fallo es solo del candidato o tiene otra causa | Vuelve al constructor. Se le avisa de los fallos que no son suyos |
+| Pasa en la base y al repetirlo en el candidato | Vuelve al constructor con la nota de intermitente. Puede depender del orden de la suite |
+| Tiempo agotado, herramienta ausente, causa sin mensaje o base imposible de preparar | Como antes de este cambio |
+
+**Coste.** Sin llamadas a modelos. Un comando que no sea un pytest simple se repite entero en la base, así que un fallo de una suite larga tarda más en llegar al constructor.
+
+**Límite.** El checkout comparte `.venv` y `node_modules`. Si una instalación editable o un paquete enlazado carga el código del candidato, el contraste no sirve y se descarta. Un módulo que el encargo debía crear y no creó también se lee como entorno: la tarea se detiene y se puede volver al constructor a mano. Un candidato que agrava un fallo anterior con el mismo mensaje no se distingue, pero nunca se entrega.
