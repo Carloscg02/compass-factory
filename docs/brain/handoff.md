@@ -1,14 +1,15 @@
 # Relevo de kband · 27 de diciembre de 2026
 
 ## Siguiente cambio
-- Base inspeccionada `51deb6c`. [Plan de seis objetivos](ejecucion-bloques-3-4.md) y [backlog canónico](backlog.md). Esta reorganización es documental. Los objetivos abiertos siguen sin implementar.
-- Empezar por **3.4** (`evidencia-ejecutada-por-criterio`). Aislar el significado de una comprobación vacía antes de ampliar informes. Ver [diagnóstico y límites](architecture.md#primer-cambio-en-34). Reproducir con datos saneados de ODD y verificar también SDD. No hace falta una reescritura previa.
-- Al retomar, consultar el estado de `task-a482b61388` (filtro del chat, ODD) y de Muse en su rama. No repetir la tarea ni asumir que el fallo de verify procede del cambio. Comparar la base, el candidato y el entorno. Proteger los cambios concurrentes al integrar el cerebro.
+- Base 51deb6c → seis objetivos 63d7b73 → pruebas OpenCode 3c0d180 → filtro bd08af0 ([spec 64](../../specs/64-filtro-proyecto/tasks.md)). Recuperación local en `codex/64-recuperar-filtro`, sin entrega. La auditoría independiente del código dio APPROVED. Los objetivos del [plan](ejecucion-bloques-3-4.md) siguen abiertos.
+- `task-a482b61388` quedó FAILED en review. No relanzar, editar ni limpiar el worktree de la VPS. Tras autorización e integración comprobada registrar la [resolución manual](modules/task-retry.md) con el SHA integrado y conservar el worktree. Contabilizar el rescate. Conciliar las ediciones del cerebro de Muse (spec 63) antes de integrar.
+- Próximo incremento de **3.4** (`evidencia-ejecutada-por-criterio`). Un responsable en rama corta desde esta base, otro en revisión de solo lectura. Empezar por un test aislado del [informe inconcluso](modules/audit-findings.md) con bloqueo válido. A continuación abordar la [evidencia vacía](architecture.md#primer-cambio-en-34). Probar ODD y SDD con datos sintéticos, sin invocar proveedores.
 - Borradores locales con contrato anterior. Revisar únicamente `git diff 2a0a2da..d10c253` para 3.4 (parcial) y `git diff 755658f..2a0a2da` para 3.5. Adaptar y auditar cada incremento. La 3.3b ya está integrada. La copia local está en `guides/respaldo-bloques-451a35e/borradores.bundle`.
 
 ## Evidencia para el primer incremento
 - En `task-a482b61388` el registro provisional de explore indicaba `all_checks_passed=true` con cero comprobaciones, cero criterios y tres huecos. No demuestra una aprobación incorrecta. Usar como caso negativo en 3.4.
-- El primer verify registró dos fallos de OpenCode. En la base sin el filtro, `.venv/bin/python -m pytest -q tests/test_chat_agents.py -k 'opencode_closes_its_own or the_other_home_of_opencode'` pasa con bwrap. Anteponer `PATH="$PWD/.venv/bin"` reproduce ambos fallos por falta de bwrap. Confirmar el motivo en el contenedor antes de atribuirlo. Usar como caso de 3.5 y 4.2 sin rebajar el aislamiento del chat.
+- Primer verify fallido por falta de bwrap confirmada en el paso 317. En 51deb6c reproducir con `PATH="$PWD/.venv/bin" .venv/bin/python -m pytest -q tests/test_chat_agents.py -k 'opencode_closes_its_own or the_other_home_of_opencode'`. El worker modificó pruebas ajenas y repitió la suite. 3c0d180 limita la simulación a localizar bwrap en dos pruebas de argumentos.
+- Segundo verify correcto. En review el auditor pidió cambios por selección obsoleta. El parser descartó un MAJOR por seis escenarios extra en `verified`. El resumen inconcluso ocultó el defecto. Separar causas en 3.5 y reproducir ambas en 4.2.
 - El 27 de diciembre la API del VPS mostró seis objetivos tras archivar siete fichas. Hasta que este Markdown esté en el clon remoto, un despliegue con el anterior puede reabrirlas. Contrastar las claves después de integrar.
 
 ## Qué ya funciona

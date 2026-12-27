@@ -17,3 +17,9 @@ El Hilo usa el resumen del paso. El informe se consulta desde la CLI local. El J
 - El cierre necesita un árbol distinto y una observación específica. Si el escenario tenía recibo de aceptación, se exige la transición de fallo a éxito con el mismo contrato y los dos candidatos correspondientes. La fábrica nunca ejecuta órdenes extraídas de los informes.
 - Sin recibo, se contrasta una observación estática en la misma ubicación. Esta comprobación conservadora puede dejar abierta una corrección que movió líneas. La revisión de código por sí sola no certifica el comportamiento en ejecución.
 - Una respuesta estructurada inválida, un timeout o una aprobación sin evidencias suficientes deja la revisión inconclusa y recuperable en su propia etapa. Se conserva el tratamiento existente de fallos de infraestructura sin salida, pausas de proveedor y disputas antiguas con aceptación obligatoria. Los límites de llamadas y las reglas de reintento de rechazos válidos siguen vigentes.
+
+## Incidente ODD de la [spec 64](../../../specs/64-filtro-proyecto/spec.md)
+
+En la primera revisión de `task-a482b61388`, el auditor pidió cambios por un filtro obsoleto y rellenó `verified` con seis comprobaciones generales. El campo se reserva para escenarios abiertos en una revisión anterior. El lector actual rechaza el informe completo antes de incorporar los bloqueos nuevos. Un resumen inconcluso con cero pendientes puede ocultar un bloqueo en el original. Consultar el informe en lectura antes de gastar otra llamada.
+
+Para 3.4, conservar por separado bloqueos válidos y errores de protocolo. No promover evidencia parcial a aprobación. Para 3.5, distinguir relectura de la misma revisión, cambio del candidato y repetición necesaria de la auditoría. Para 4.2, congelar una reproducción mínima y su control negativo. Estas mejoras siguen pendientes.
