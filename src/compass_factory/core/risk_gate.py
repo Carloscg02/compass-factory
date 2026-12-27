@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 
@@ -18,6 +19,22 @@ from compass_factory.core.models import (
 
 CANONICAL_4R_LENSES: tuple[str, ...] = ("risk", "resilience", "readability", "reliability")
 _PASSIVE_DOC_EXTENSIONS: frozenset[str] = frozenset({".md", ".txt", ".rst", ".adoc"})
+_ODD_RISK_ITEM_RE = re.compile(
+    r"(?im)^\s*(?:[-*]\s*)?Risk:\s*item\s*([1-6])\s*(?:\(([^)\r\n]+)\)|:\s*([^\r\n]+))"
+)
+
+
+def parse_odd_risk_signal(text: str | None) -> tuple[int, str] | None:
+    """Extract an ODD `Risk: item <1-6> (reason)` declaration, ignoring `Risk: none`."""
+    if not text or not text.strip():
+        return None
+    matches = list(_ODD_RISK_ITEM_RE.finditer(text))
+    if not matches:
+        return None
+    last = matches[-1]
+    item_num = int(last.group(1))
+    reason = (last.group(2) or last.group(3) or "").strip()
+    return (item_num, reason or f"item {item_num}")
 
 
 def _normalize_rel_path(path: str) -> str:
@@ -52,6 +69,7 @@ def evaluate_risk(
     tampering: TamperingReport | None = None,
     criteria: CriteriaContract | None = None,
     contract_rules: Sequence[str] = (),
+    declared_high_risk: tuple[int, str] | None = None,
 ) -> RiskEvaluation:
     """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""
     normalized_files = tuple(
@@ -62,6 +80,9 @@ def evaluate_risk(
     total_diff_lines = safe_added + safe_deleted
 
     risk_triggered: list[str] = []
+    if declared_high_risk is not None:
+        item, reason = declared_high_risk
+        risk_triggered.append(f"odd_high_risk:item_{item}:{reason.strip() or f'item {item}'}")
     for file_path in normalized_files:
         for pattern in policy.protected_paths:
             if _matches_protected_path(file_path, pattern):
@@ -130,6 +151,7 @@ def evaluate_rdd_review_plan(
     deleted_lines: int,
     policy: RiskPolicyConfig,
     tampering: TamperingReport | None = None,
+    declared_high_risk: tuple[int, str] | None = None,
 ) -> RddReviewPlan:
     """Derive proportional 4R RDD review tier and lenses from a candidate diff."""
     evaluation = evaluate_risk(
@@ -138,6 +160,7 @@ def evaluate_rdd_review_plan(
         deleted_lines,
         policy,
         tampering=tampering,
+        declared_high_risk=declared_high_risk,
     )
 
     # Evaluate HIGH_RISK before doc-extension passive bypass so protected docs (e.g. AGENTS.md)

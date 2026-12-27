@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     parked_at TEXT,
     parked_reason TEXT,
     retry_state_json TEXT,
-    contract_json TEXT
+    contract_json TEXT,
+    enable_refuter INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status_created
@@ -319,6 +320,11 @@ def _row_to_task(row: sqlite3.Row) -> TaskRecord:
             str(row["contract_json"])
             if "contract_json" in row.keys() and row["contract_json"] is not None
             else None
+        ),
+        enable_refuter=(
+            bool(row["enable_refuter"])
+            if "enable_refuter" in row.keys() and row["enable_refuter"] is not None
+            else False
         ),
     )
 
@@ -547,6 +553,10 @@ class SqliteTaskStore(SqliteBudgetMixin):
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(_SCHEMA_SQL)
             conn.executescript(BUDGET_SCHEMA)
+
+        # Web and Telegram can start together. Serialize schema inspection and ALTERs
+        # after executescript, which commits any transaction that preceded it.
+        with self._connect(write=True) as conn:
             columns = {
                 str(row["name"])
                 for row in conn.execute("PRAGMA table_info(tasks);").fetchall()
@@ -587,6 +597,10 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 conn.execute("ALTER TABLE tasks ADD COLUMN retry_state_json TEXT;")
             if "contract_json" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN contract_json TEXT;")
+            if "enable_refuter" not in columns:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN enable_refuter INTEGER NOT NULL DEFAULT 0;"
+                )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_depends_on ON tasks (depends_on_task_id);"
             )
@@ -799,6 +813,7 @@ class SqliteTaskStore(SqliteBudgetMixin):
         origin_session: DiscoverySessionRecord | None = None,
         allow_confirmed_reuse: bool = True,
         contract_json: str | None = None,
+        enable_refuter: bool = False,
     ) -> TaskRecord:
         """Insert a new task in QUEUED status."""
         if source_issue_number is not None and (
@@ -992,8 +1007,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         context_brief, pause_after_spec, depends_on_task_id,
                         workflow_name, model_preset, role_overrides_json,
                         source_issue_number, source_issue_url,
-                        created_at, updated_at, contract_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        created_at, updated_at, contract_json, enable_refuter
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         task_id,
@@ -1012,6 +1027,7 @@ class SqliteTaskStore(SqliteBudgetMixin):
                         now,
                         now,
                         contract_json,
+                        1 if enable_refuter else 0,
                     ),
                 )
             except sqlite3.IntegrityError as exc:

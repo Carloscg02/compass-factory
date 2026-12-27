@@ -107,3 +107,26 @@ def test_git_sync_counts_only_the_conflict_resolver():
     assert usage["calls"] == 1
     assert usage["attempts"][0]["model"] == "resolver"
     assert usage["known_cost_usd"] == 0.25
+
+
+def test_odd_counts_refutation_and_review_without_charging_brain_gate():
+    usage = summarize_usage(
+        [
+            run(stage_id="implement", role="worker"),
+            run(stage_id="review", role="refuter", status="refuter_error", exit_code=1),
+            run(stage_id="review", role="reviewer", status="failure"),
+            run(stage_id="implement", role="worker", attempt=2),
+            run(stage_id="review", role="reviewer", attempt=2),
+            run(
+                stage_id="consolidate",
+                role="consolidator",
+                runner="brain_gate",
+                status="skipped_no_brain",
+            ),
+        ]
+    )
+    assert usage["calls"] == 5
+    assert usage["known_cost_usd"] == 1.25
+    assert usage["attempts"][1]["failure_reason"] == "infrastructure"
+    assert usage["attempts"][2]["failure_reason"] == "audit"
+    assert usage["attempts"][3]["repeat_reason"] == "audit"

@@ -169,6 +169,7 @@ class _CreateTaskBody(BaseModel):
     model_preset: str | None = None
     role_overrides: dict[str, _RoleOverrideBody] | None = None
     pause_after_spec: bool = False
+    enable_refuter: bool = False
     depends_on_task_id: str | None = None
     context_brief: str | None = None
 
@@ -256,6 +257,7 @@ class _ContractBody(BaseModel):
 class _DiscoveryConfirmBody(BaseModel):
     contract: _ContractBody | None = None
     pause_after_spec: bool = False
+    enable_refuter: bool = False
     workflow_name: str | None = None
     model_preset: str | None = None
     role_overrides: dict[str, _RoleOverrideBody] | None = None
@@ -293,6 +295,7 @@ class _LaunchBacklogBody(BaseModel):
     model_preset: str | None = None
     role_overrides: dict[str, _RoleOverrideBody] | None = None
     pause_after_spec: bool = False
+    enable_refuter: bool = False
     depends_on_task_id: str | None = None
 
 
@@ -538,6 +541,48 @@ def _resolve_repo_config(ctx: WebAppContext, repo_path: Path | None) -> FactoryC
         presets=loaded.presets or ctx.config.presets,
         model_catalog=loaded.model_catalog or ctx.config.model_catalog,
     )
+
+
+def _workflow_metadata(ctx: WebAppContext, repo: Path | None) -> dict[str, Any]:
+    """Describe the same repository profiles and overrides used at enqueue time."""
+    config = _resolve_repo_config(ctx, repo)
+    global_wf_dir = (
+        ctx.global_config_path.parent / "workflows" if ctx.global_config_path else None
+    )
+    workflows_list: list[dict[str, Any]] = []
+    legacy_workflows = {}
+    try:
+        profiles = ctx.workflow_loader.list_workflows(
+            repo_path=repo if repo and repo.is_dir() else None,
+            workflows_dir=config.workflows_dir,
+            global_workflows_dir=global_wf_dir,
+        )
+        for profile in profiles:
+            if profile.name == config.workflow and config.stages:
+                profile = replace(profile, stages=config.stages)
+            workflows_list.append(_to_jsonable(profile))
+    except (WorkflowLoadError, OSError):
+        workflows_list = [{
+            "name": config.workflow, "description": "", "source": "config",
+            "stages": _to_jsonable(config.stages),
+        }]
+
+    # Hidden aliases can differ from a custom odd.yaml or from the active stage overrides.
+    for alias in ("compass-odd", "odd-no-rdd"):
+        if any(w["name"] == alias for w in workflows_list):
+            continue
+        try:
+            legacy = ctx.workflow_loader.load(alias)
+        except (WorkflowLoadError, OSError):
+            continue
+        if config.workflow == alias:
+            legacy = replace(legacy, stages=config.stages)
+        legacy_workflows[alias] = _to_jsonable(legacy)
+    return {
+        "workflows": workflows_list,
+        "legacy_workflows": legacy_workflows,
+        "default_workflow": config.workflow,
+    }
 
 
 def _convert_role_overrides(
@@ -969,6 +1014,10 @@ def _build_backlog_detail_payload(
             diag = backlog_service.get_linked_task_diagnostics(item.item_id, config=repo_cfg)
             if diag is not None:
                 linked_task_diagnostics = _to_jsonable(diag)
+                linked_task = ctx.store.get_task(item.task_id) if ctx is not None else None
+                if linked_task is not None and isinstance(linked_task_diagnostics, dict):
+                    linked_task_diagnostics["workflow_name"] = linked_task.workflow_name
+                    linked_task_diagnostics["enable_refuter"] = linked_task.enable_refuter
         except Exception:
             linked_task_diagnostics = None
     return {
@@ -1154,20 +1203,13 @@ def create_web_app(
     @app.get("/api/meta", dependencies=[Depends(_authenticate)])
     def get_meta() -> dict[str, Any]:
         repos = _authorized_repos(ctx)
-        global_wf_dir = (
-            ctx.global_config_path.parent / "workflows" if ctx.global_config_path else None
-        )
         first_repo = next(iter(repos.values()), None)
-        workflows_list: list[dict[str, Any]] = []
-        try:
-            profiles = ctx.workflow_loader.list_workflows(
-                repo_path=first_repo if first_repo and first_repo.is_dir() else None,
-                workflows_dir=ctx.config.workflows_dir,
-                global_workflows_dir=global_wf_dir,
-            )
-            workflows_list = [_to_jsonable(p) for p in profiles]
-        except (WorkflowLoadError, OSError):
-            workflows_list = [{"name": ctx.config.workflow, "description": "", "source": "config"}]
+        defaults = _workflow_metadata(ctx, first_repo)
+        # Reuse the default response for repositories with identical profiles.
+        repo_workflows = {}
+        for alias, repo in repos.items():
+            if repo != first_repo and (local := _workflow_metadata(ctx, repo)) != defaults:
+                repo_workflows[alias] = local
 
         eff_preset, eff_roles, sources = describe_effective_roles(
             ctx.config,
@@ -1178,8 +1220,8 @@ def create_web_app(
             "repos": [
                 {"alias": alias, "path": str(path)} for alias, path in sorted(repos.items())
             ],
-            "workflows": workflows_list,
-            "default_workflow": ctx.config.workflow,
+            **defaults,
+            "repo_workflows": repo_workflows,
             "presets": _to_jsonable(ctx.config.presets),
             "model_catalog": _to_jsonable(ctx.config.model_catalog),
             "registered_runners": list(ctx.orchestrator.list_registered_runners()),
@@ -1340,6 +1382,7 @@ def create_web_app(
                 workflow_name=body.workflow_name,
                 model_preset=body.model_preset,
                 role_overrides=overrides,
+                enable_refuter=body.enable_refuter,
             )
         except Exception as exc:
             raise _map_domain_error(exc) from exc
@@ -1760,6 +1803,7 @@ def create_web_app(
                     workflow_name=body.workflow_name,
                     model_preset=body.model_preset,
                     role_overrides=overrides,
+                    enable_refuter=body.enable_refuter,
                     agreement=body.contract.agreement() if body.contract else None,
                 )
             except Exception as exc:
@@ -2075,6 +2119,7 @@ def create_web_app(
                     role_overrides=overrides,
                     pause_after_spec=payload.pause_after_spec,
                     depends_on_task_id=payload.depends_on_task_id,
+                    enable_refuter=payload.enable_refuter,
                     agreement=payload.contract.agreement() if payload.contract else None,
                 )
             except Exception as exc:

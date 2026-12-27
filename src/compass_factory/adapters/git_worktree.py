@@ -912,13 +912,16 @@ class GitWorktreeManager:
             entries.append((name, digest, link))
         return digest_entries(entries)
 
-    def committed_content(self, worktree_path: Path, paths: Sequence[str]) -> dict[str, str]:
+    def committed_content(
+        self, worktree_path: Path, paths: Sequence[str], *, base_ref: str = "HEAD"
+    ) -> dict[str, str]:
+        _validate_git_ref_token(base_ref, "base_ref")
         found = dict.fromkeys(paths, "")
         names = [*found]
         for start in range(0, len(names), 500):  # A command line has a maximum length.
             some = names[start : start + 500]
             for entry in _list_git_paths(
-                worktree_path, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", *some]
+                worktree_path, ["--literal-pathspecs", "ls-tree", "-z", base_ref, "--", *some]
             ):
                 identity, _, path = entry.partition("\t")
                 found[path] = identity

@@ -3,6 +3,7 @@ import Markdown from "react-markdown";
 import { ApiError } from "@/api/client";
 import type { BacklogItem, BacklogSplitProposal, MetaResponse } from "@/api/types";
 import { formatCostUsd, formatRelativeTime, useNowMs } from "@/features/attention/time";
+import { withRepoWorkflows } from "@/features/factory/workflowRoles";
 import { useBacklogItems } from "@/hooks/useBacklog";
 import {
   useApplyDiscoverySplit,
@@ -458,7 +459,7 @@ export function SessionChat({
                   open={launchOpen}
                   onClose={() => setLaunchOpen(false)}
                   sessionId={session.session_id}
-                  meta={meta}
+                  meta={withRepoWorkflows(meta, session.repo_alias)}
                 />
               )}
 

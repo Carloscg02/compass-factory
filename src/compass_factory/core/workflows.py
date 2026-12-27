@@ -23,6 +23,27 @@ RUNTIME_SCOPE_GLOBAL = "global"
 RUNTIME_KEY_ACTIVE_PRESET = "active_preset"
 RUNTIME_KEY_ROLE_OVERRIDES = "role_overrides"
 
+AUDIT_ROLES: frozenset[str] = frozenset({"auditor", "reviewer"})
+BUILD_ROLES: frozenset[str] = frozenset({"builder", "worker"})
+ROLE_LEGACY_FALLBACKS: Mapping[str, str] = {
+    "explorer": "spec_writer",
+    "worker": "builder",
+    "reviewer": "auditor",
+    "consolidator": "spec_writer",
+    "refuter": "auditor",
+}
+
+
+def apply_role_legacy_fallbacks(
+    roles: Mapping[str, RoleRoutingConfig],
+) -> dict[str, RoleRoutingConfig]:
+    """Fill missing ODD role mappings from legacy SDD role names when available."""
+    resolved = dict(roles)
+    for odd_role, legacy_role in ROLE_LEGACY_FALLBACKS.items():
+        if odd_role not in resolved and legacy_role in resolved:
+            resolved[odd_role] = resolved[legacy_role]
+    return resolved
+
 
 def is_decision_gate_stage(stage: PipelineStageConfig) -> bool:
     """Return True if a stage acts as a semantic/ADR human decision gate."""
@@ -189,9 +210,17 @@ def _merge_roles_and_sources(
     settings = runtime_settings or {}
     repo_scope = str(repo_path.resolve()) if repo_path is not None else None
 
-    effective_roles: dict[str, RoleRoutingConfig] = dict(base_config.roles)
-    sources: dict[str, str] = {role: "base" for role in effective_roles}
+    effective_roles: dict[str, RoleRoutingConfig] = {}
+    sources: dict[str, str] = {}
 
+    def _apply_layer(roles: Mapping[str, RoleRoutingConfig], label: str) -> None:
+        # Legacy overrides can still be persisted in runtime settings and queued tasks.
+        # An explicit ODD route wins over its legacy equivalent in the same layer.
+        for role, routing in apply_role_legacy_fallbacks(roles).items():
+            effective_roles[role] = routing
+            sources[role] = label
+
+    _apply_layer(base_config.roles, "base")
     runtime_preset = base_config.active_preset
     if (RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ACTIVE_PRESET) in settings:
         global_preset = _decode_runtime_preset(
@@ -211,9 +240,7 @@ def _merge_roles_and_sources(
         _validate_runners_available(
             preset_roles, registered_runners, context=f"preset '{runtime_preset}'"
         )
-        for role_name, routing in preset_roles.items():
-            effective_roles[role_name] = routing
-            sources[role_name] = f"preset:{runtime_preset}"
+        _apply_layer(preset_roles, f"preset:{runtime_preset}")
 
     global_rt_overrides = deserialize_role_overrides(
         settings.get((RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_ROLE_OVERRIDES))
@@ -221,9 +248,7 @@ def _merge_roles_and_sources(
     _validate_runners_available(
         global_rt_overrides, registered_runners, context="runtime_settings:global"
     )
-    for role_name, routing in global_rt_overrides.items():
-        effective_roles[role_name] = routing
-        sources[role_name] = "runtime:global"
+    _apply_layer(global_rt_overrides, "runtime:global")
 
     if repo_scope is not None:
         repo_rt_overrides = deserialize_role_overrides(
@@ -232,9 +257,7 @@ def _merge_roles_and_sources(
         _validate_runners_available(
             repo_rt_overrides, registered_runners, context=f"runtime_settings:{repo_scope}"
         )
-        for role_name, routing in repo_rt_overrides.items():
-            effective_roles[role_name] = routing
-            sources[role_name] = "runtime:repo"
+        _apply_layer(repo_rt_overrides, "runtime:repo")
 
     effective_preset = runtime_preset
     if model_preset is not None:
@@ -247,9 +270,7 @@ def _merge_roles_and_sources(
         _validate_runners_available(
             preset_roles, registered_runners, context=f"task preset '{normalized_preset}'"
         )
-        for role_name, routing in preset_roles.items():
-            effective_roles[role_name] = routing
-            sources[role_name] = f"task_preset:{normalized_preset}"
+        _apply_layer(preset_roles, f"task_preset:{normalized_preset}")
         effective_preset = normalized_preset
 
     if isinstance(role_overrides, str):
@@ -262,9 +283,7 @@ def _merge_roles_and_sources(
     _validate_runners_available(
         parsed_task_overrides, registered_runners, context="task role_overrides"
     )
-    for role_name, routing in parsed_task_overrides.items():
-        effective_roles[role_name] = routing
-        sources[role_name] = "task_override"
+    _apply_layer(parsed_task_overrides, "task_override")
 
     return effective_preset, effective_roles, sources
 

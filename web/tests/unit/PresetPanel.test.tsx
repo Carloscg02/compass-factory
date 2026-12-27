@@ -183,4 +183,69 @@ describe("PresetPanel", () => {
       expect(patches[1]).toEqual({ reset_role_overrides: true });
     });
   });
+
+  it("selects the ODD segment when the default is a historical alias", async () => {
+    const meta = cloneMeta();
+    meta.default_workflow = "compass-odd";
+    server.use(http.get("/api/meta", () => HttpResponse.json(meta)));
+    renderPresetPanel();
+    expect(await screen.findByRole("radio", { name: "odd" })).toBeChecked();
+    expect(screen.getByLabelText("Runner para worker")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner para builder")).not.toBeInTheDocument();
+  });
+
+  it("switches roles by methodology via Segmented control", async () => {
+    const currentMeta = cloneMeta();
+    const patches: PatchModelSettingsBody[] = [];
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(currentMeta)),
+      http.patch("/api/settings/models", async ({ request }) => {
+        const body = (await request.json()) as PatchModelSettingsBody;
+        patches.push(body);
+        if (body.role_overrides?.worker) {
+          currentMeta.effective_settings.roles.worker = {
+            ...body.role_overrides.worker,
+            source: "runtime:global",
+          };
+        }
+        return HttpResponse.json(currentMeta.effective_settings);
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderPresetPanel();
+
+    // Default workflow is sdd: only SDD roles appear
+    expect(await screen.findByLabelText("Runner para spec_writer")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner para builder")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner para auditor")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner para worker")).not.toBeInTheDocument();
+
+    // Switch to odd: only ODD roles (including optional refuter) appear
+    await user.click(screen.getByRole("radio", { name: "odd" }));
+    expect(screen.queryByLabelText("Runner para builder")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Runner para explorer")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner para worker")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner para reviewer")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner para consolidator")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner para refuter")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Runner para worker"), "opencode");
+    await waitFor(() => {
+      expect(patches[0]).toEqual({
+        role_overrides: {
+          worker: { runner: "opencode", model: "fast" },
+        },
+      });
+    });
+
+    // Orphan global roles live under "otros"
+    await user.click(screen.getByRole("radio", { name: "otros" }));
+    expect(screen.getByLabelText("Runner para discovery")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner para worker")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Restablecer overrides" })).toBeEnabled(),
+    );
+  });
 });

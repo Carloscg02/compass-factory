@@ -862,3 +862,47 @@ def test_receipt_binds_exact_bytes_version_attempt_and_live_candidate(tmp_path: 
     assert api.get(detail).json()["verification_evidence"]["candidate_digest"] == (
         receipt.candidate_digest
     )
+
+
+def test_meta_uses_configured_stages_and_keeps_builtin_aliases_separate(tmp_path: Path) -> None:
+    ctx, _, _, _, repo = _build_test_context(tmp_path)
+    (repo / "factory.yaml").write_text(
+        "workflow: odd\nstage_overrides:\n  review: {refuter_role: null}\n"
+    )
+    client = TestClient(create_web_app(ctx))
+    meta = client.get("/api/meta", headers={"Authorization": f"Bearer {TEST_TOKEN}"}).json()
+    assert [w["name"] for w in meta["workflows"]] == ["sdd", "odd"]
+    active = meta["workflows"][1]["stages"]
+    assert next(s for s in active if s["id"] == "review")["refuter_role"] is None
+    legacy = meta["legacy_workflows"]["compass-odd"]["stages"]
+    assert next(s for s in legacy if s["id"] == "review")["refuter_role"] == "refuter"
+
+
+def test_meta_uses_same_repo_workflow_as_launch(tmp_path: Path) -> None:
+    ctx, _, _, _, repo = _build_test_context(tmp_path)
+    other = tmp_path / "other"
+    (other / "workflows").mkdir(parents=True)
+    (other / "workflows" / "odd.yaml").write_text(
+        "name: odd\nstages:\n  - {id: repo_stage, kind: agent, role: builder}\n"
+    )
+    (other / "factory.yaml").write_text("workflow: odd\n")
+    (repo / "factory.yaml").write_text(
+        "workflow: odd\nstage_overrides:\n  review: {refuter_role: null}\n"
+    )
+    web = replace(ctx.config.web, repos={"alpha": repo, "beta": other})
+    config = replace(
+        ctx.config, workflow="odd", stages=ctx.workflow_loader.load("odd").stages, web=web
+    )
+    client = TestClient(create_web_app(replace(ctx, config=config)))
+    headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+    meta = client.get("/api/meta", headers=headers).json()
+    for alias, expected in (("alpha", "explore"), ("beta", "repo_stage")):
+        local = meta["repo_workflows"].get(alias, meta)
+        odd = next(w for w in local["workflows"] if w["name"] == "odd")
+        assert not any(stage["refuter_role"] for stage in odd["stages"])
+        assert local["default_workflow"] == "odd"
+        assert odd["stages"][0]["id"] == expected
+        task = client.post(
+            "/api/tasks", headers=headers, json={"repo_alias": alias, "title": "test"}
+        ).json()["task"]
+        assert task["current_stage"] == expected

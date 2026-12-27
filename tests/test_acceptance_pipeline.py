@@ -44,12 +44,12 @@ class Team:
     def run(self, request: RunRequest) -> RunResult:
         prompt = request.prompt
         output = "SPEC_DECISION: PROCEED"
-        if "Role: builder" in prompt:
+        if "Role: builder" in prompt or "Role: worker" in prompt:
             self.builds.append(prompt)
             value = self.initial if len(self.builds) == 1 else "good"
             (request.workspace_dir / "release.py").write_text(value)
             output = "OK"
-        if "Role: auditor" in prompt:
+        if "Role: auditor" in prompt or "Role: reviewer" in prompt:
             self.audits.append(prompt)
             output = self.verdict
         return RunResult(status=RunStatus.SUCCESS, exit_code=0, output=output)

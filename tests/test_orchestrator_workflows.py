@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -291,8 +292,17 @@ stages:
     assert fb.current_stage == "patch"
 
 
+@pytest.mark.parametrize(
+    ("workflow", "planner", "builder"),
+    [
+        ("odd", "explorer", "worker"),
+        ("odd", "spec_writer", "builder"),
+        ("compass-odd", "spec_writer", "builder"),
+        ("odd-no-rdd", "spec_writer", "builder"),
+    ],
+)
 def test_orchestrator_validates_overrides_and_applies_runtime_and_task_precedence(
-    tmp_path: Path,
+    tmp_path: Path, workflow: str, planner: str, builder: str,
 ) -> None:
     repo = tmp_path / "repo"
     _init_git_repo(repo)
@@ -340,16 +350,16 @@ def test_orchestrator_validates_overrides_and_applies_runtime_and_task_precedenc
     store.set_runtime_setting(
         str(repo.resolve()),
         "role_overrides",
-        '{"spec_writer": {"runner": "alt", "model": "repo-spec"}}',
+        json.dumps({planner: {"runner": "alt", "model": "repo-spec"}}),
     )
 
     task = orch.enqueue_task(
         repo,
         "Run with overrides",
         cfg,
-        workflow_name="odd",
+        workflow_name=workflow,
         model_preset="frontier",
-        role_overrides={"builder": RoleRoutingConfig("alt", "task-builder")},
+        role_overrides={builder: RoleRoutingConfig("alt", "task-builder")},
     )
     done = orch.run_task(task.task_id, repo, cfg)
     assert done.status == TaskStatus.COMPLETED
@@ -358,13 +368,10 @@ def test_orchestrator_validates_overrides_and_applies_runtime_and_task_precedenc
     by_stage = {s.stage_id: s for s in steps}
     assert by_stage["explore"].runner == "alt"
     assert by_stage["explore"].model == "repo-spec"
-    # Wait: task.model_preset='frontier' overrides runtime role_overrides per CA-3?
-    # Let's check: frontier only sets builder and auditor; spec_writer came from runtime:repo.
-    # Actually CA-3 says: runtime role_overrides < task.model_preset < task.role_overrides_json.
-    # Since frontier doesn't override spec_writer, spec_writer remains repo-spec;
-    # auditor comes from frontier ('alt', 'frontier-audit');
-    # builder comes from task role_overrides ('alt', 'task-builder').
     assert by_stage["implement"].runner == "alt"
     assert by_stage["implement"].model == "task-builder"
+    if workflow == "odd-no-rdd":
+        assert "review" not in by_stage
+        return
     assert by_stage["review"].runner == "alt"
     assert by_stage["review"].model == "frontier-audit"

@@ -85,7 +85,10 @@ def _init_git_repo(repo_path: Path) -> None:
     _git(repo_path, "config", "user.name", "Test User")
     _git(repo_path, "config", "user.email", "test@example.com")
     (repo_path / "docs" / "brain" / "decisions").mkdir(parents=True, exist_ok=True)
-    (repo_path / "docs" / "brain" / "index.md").write_text("# Index\n", encoding="utf-8")
+    (repo_path / "AGENTS.md").write_text("# Project\n", encoding="utf-8")
+    (repo_path / "docs" / "brain" / "index.md").write_text(
+        "[Decisions](decisions/index.md)\n", encoding="utf-8"
+    )
     (repo_path / "docs" / "brain" / "handoff.md").write_text("# Handoff\n", encoding="utf-8")
     (repo_path / "docs" / "brain" / "architecture.md").write_text(
         "# Architecture\n", encoding="utf-8"

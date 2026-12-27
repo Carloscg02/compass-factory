@@ -1,9 +1,12 @@
 import { useId, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
+import type { RoleRouting } from "@/api/types";
+import { LaunchConfigFields } from "@/features/discovery/LaunchConfigFields";
+import { withRepoWorkflows } from "@/features/factory/workflowRoles";
 import { useMeta } from "@/hooks/useMeta";
 import { useCreateTask } from "@/hooks/useTaskDetail";
 import { Button } from "@/ui/Button";
-import { SelectField, TextArea, TextField, Toggle } from "@/ui/Field";
+import { SelectField, TextArea, TextField } from "@/ui/Field";
 import { Sheet } from "@/ui/Sheet";
 import { errorMessage } from "@/ui/States";
 
@@ -23,17 +26,16 @@ export function NewTaskSheet({
   const metaQuery = useMeta();
   const createMutation = useCreateTask();
 
-  const meta = metaQuery.data;
-  const repos = meta?.repos ?? [];
-  const workflows = meta?.workflows ?? [];
-  const presetKeys = meta ? Object.keys(meta.presets) : [];
+  const repos = metaQuery.data?.repos ?? [];
 
   const [repoAlias, setRepoAlias] = useState("");
   const [title, setTitle] = useState("");
   const [contextBrief, setContextBrief] = useState("");
   const [workflowName, setWorkflowName] = useState("");
   const [modelPreset, setModelPreset] = useState("");
+  const [roleOverrides, setRoleOverrides] = useState<Record<string, RoleRouting>>({});
   const [pauseAfterSpec, setPauseAfterSpec] = useState(false);
+  const [enableRefuter, setEnableRefuter] = useState(false);
   const [dependsOnTaskId, setDependsOnTaskId] = useState("");
   const [titleError, setTitleError] = useState<string | null>(null);
   const [repoError, setRepoError] = useState<string | null>(null);
@@ -42,7 +44,9 @@ export function NewTaskSheet({
     setTitle("");
     setContextBrief("");
     setModelPreset("");
+    setRoleOverrides({});
     setPauseAfterSpec(false);
+    setEnableRefuter(false);
     setDependsOnTaskId("");
     setTitleError(null);
     setRepoError(null);
@@ -55,7 +59,8 @@ export function NewTaskSheet({
   };
 
   const effectiveRepo = repoAlias || repos[0]?.alias || "";
-  const effectiveWorkflow = workflowName || meta?.default_workflow || workflows[0]?.name || "";
+  const meta = withRepoWorkflows(metaQuery.data, effectiveRepo);
+  const effectiveWorkflow = workflowName || meta?.default_workflow || meta?.workflows[0]?.name || "";
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -78,6 +83,7 @@ export function NewTaskSheet({
 
     if (invalid) return;
 
+    const hasOverrides = Object.keys(roleOverrides).length > 0;
     createMutation.mutate(
       {
         repo_alias: effectiveRepo,
@@ -85,7 +91,9 @@ export function NewTaskSheet({
         context_brief: contextBrief.trim() || null,
         workflow_name: effectiveWorkflow || null,
         model_preset: modelPreset || null,
+        role_overrides: hasOverrides ? roleOverrides : null,
         pause_after_spec: pauseAfterSpec,
+        ...(enableRefuter ? { enable_refuter: true } : {}),
         depends_on_task_id: dependsOnTaskId.trim() || null,
       },
       {
@@ -125,7 +133,12 @@ export function NewTaskSheet({
         </>
       }
     >
-      <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4 px-4 py-4 lg:px-6" noValidate>
+      <form
+        id={formId}
+        onSubmit={handleSubmit}
+        className="flex flex-col gap-4 px-4 py-4 lg:px-6"
+        noValidate
+      >
         {createMutation.isError && (
           <p role="alert" className="text-dense text-signal-fail lg:text-meta">
             {errorMessage(createMutation.error)}
@@ -141,6 +154,11 @@ export function NewTaskSheet({
           options={repos.map((repo) => ({ value: repo.alias, label: repo.alias }))}
           onChange={(event) => {
             setRepoAlias(event.target.value);
+            setWorkflowName("");
+            setModelPreset("");
+            setRoleOverrides({});
+            setEnableRefuter(false);
+            setPauseAfterSpec(false);
             setRepoError(null);
           }}
         />
@@ -167,31 +185,19 @@ export function NewTaskSheet({
           onChange={(event) => setContextBrief(event.target.value)}
         />
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <SelectField
-            label="Workflow"
-            value={effectiveWorkflow}
-            disabled={createMutation.isPending || workflows.length === 0}
-            options={workflows.map((wf) => ({ value: wf.name, label: wf.name }))}
-            onChange={(event) => setWorkflowName(event.target.value)}
-          />
-
-          <SelectField
-            label="Preset de modelo"
-            value={modelPreset}
-            disabled={createMutation.isPending}
-            placeholder="Por defecto"
-            options={presetKeys.map((name) => ({ value: name, label: name }))}
-            onChange={(event) => setModelPreset(event.target.value)}
-          />
-        </div>
-
-        <Toggle
-          label="Pausar tras la spec"
-          description="Detiene la ejecución tras la especificación para revisar antes de construir."
-          checked={pauseAfterSpec}
+        <LaunchConfigFields
+          meta={meta}
+          workflowName={workflowName}
+          onWorkflowChange={setWorkflowName}
+          modelPreset={modelPreset}
+          onModelPresetChange={setModelPreset}
+          roleOverrides={roleOverrides}
+          onRoleOverridesChange={setRoleOverrides}
+          pauseAfterSpec={pauseAfterSpec}
+          onPauseAfterSpecChange={setPauseAfterSpec}
+          enableRefuter={enableRefuter}
+          onEnableRefuterChange={setEnableRefuter}
           disabled={createMutation.isPending}
-          onChange={setPauseAfterSpec}
         />
 
         <TextField

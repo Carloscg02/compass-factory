@@ -9,7 +9,7 @@ brain_path: "./factory-brain"
 # ---------------------------------------------------------------------------
 # 1. Workflow Methodology & Profiles
 # ---------------------------------------------------------------------------
-# Built-in workflows: "sdd", "odd", "compass-odd", "odd-no-rdd".
+# Built-in workflows: "sdd", "odd". (Legacy "compass-odd" / "odd-no-rdd" remain loadable as hidden aliases.)
 # Custom profiles can be placed in <repo>/workflows/<name>.yaml or <workflows_dir>/<name>.yaml.
 workflow: "sdd"
 # workflows_dir: "./workflows"
@@ -58,6 +58,22 @@ roles:
   auditor:
     runner: "opencode"
     model: "default"
+  # Optional ODD-specific roles (inherit from spec_writer/builder/auditor if omitted):
+  # explorer:
+  #   runner: "agy"
+  #   model: "default"
+  # worker:
+  #   runner: "agy"
+  #   model: "default"
+  # reviewer:
+  #   runner: "opencode"
+  #   model: "default"
+  # consolidator:
+  #   runner: "agy"
+  #   model: "default"
+  # refuter:
+  #   runner: "opencode"
+  #   model: "default"
 
 # Catalog exposed via `factory models` and Telegram `/models`
 model_catalog:

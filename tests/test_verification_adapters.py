@@ -64,7 +64,14 @@ def test_builtin_workflows_include_e2e_cmd_and_checker_handles_na_and_active(
         "e2e_cmd",
         "compass check",
     )
-    assert odd["verify"].commands == ("test_cmd", "lint_cmd", "extra_checks", "e2e_cmd")
+    assert odd["verify"].commands == (
+        "test_cmd",
+        "lint_cmd",
+        "extra_checks",
+        "e2e_cmd",
+        "compass check",
+    )
+    assert odd["verify"].require_compass_brain is True
     assert compass_odd["verify"].commands == (
         "test_cmd",
         "lint_cmd",
@@ -72,7 +79,13 @@ def test_builtin_workflows_include_e2e_cmd_and_checker_handles_na_and_active(
         "e2e_cmd",
         "compass check",
     )
-    assert odd_no_rdd["verify"].commands == ("test_cmd", "lint_cmd", "extra_checks", "e2e_cmd")
+    assert odd_no_rdd["verify"].commands == (
+        "test_cmd",
+        "lint_cmd",
+        "extra_checks",
+        "e2e_cmd",
+        "compass check",
+    )
 
     checker = SubprocessChecker()
     marker = tmp_path / "e2e_ran.txt"
@@ -84,7 +97,12 @@ def test_builtin_workflows_include_e2e_cmd_and_checker_handles_na_and_active(
             f'"from pathlib import Path; Path(\'{marker.as_posix()}\').write_text(\'ok\')"'
         ),
     )
-    report = checker.run_commands(tmp_path, odd["verify"].commands, active_cmds, timeout_sec=10)
+    report = checker.run_commands(
+        tmp_path,
+        tuple(c for c in odd["verify"].commands if c != "compass check"),
+        active_cmds,
+        timeout_sec=10,
+    )
     assert report.passed is True
     assert len(report.results) == 2
     assert marker.read_text(encoding="utf-8") == "ok"
@@ -94,7 +112,12 @@ def test_builtin_workflows_include_e2e_cmd_and_checker_handles_na_and_active(
         lint_cmd="N/A",
         e2e_cmd="N/A",
     )
-    na_report = checker.run_commands(tmp_path, odd["verify"].commands, na_cmds, timeout_sec=10)
+    na_report = checker.run_commands(
+        tmp_path,
+        tuple(c for c in odd["verify"].commands if c != "compass check"),
+        na_cmds,
+        timeout_sec=10,
+    )
     assert na_report.passed is True
     assert len(na_report.results) == 1
 

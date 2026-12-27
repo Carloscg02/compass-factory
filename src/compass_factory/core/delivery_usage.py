@@ -15,6 +15,7 @@ _NON_CALL_RUNNERS = frozenset(
         "order_contract",
         "final_audit",
         "rdd_gate",
+        "brain_gate",
         "risk_gate",
         "semantic_decision_gate",
         "merge_governance",
@@ -49,10 +50,16 @@ def summarize_usage(runs: list[StepRunRecord], billing: str | None = None) -> di
         failure = None
         if quota != "none":
             failure = "quota"
+        elif step.status in {"refuter_error", "refuter_violation"}:
+            failure = "infrastructure"
         elif step.status in {"failure", "escalate", "request_changes", "rejected"}:
             if checker:
                 failure = "checks"
-            elif (step.role or "").lower() == "auditor" and step.exit_code == 0 and not step.error:
+            elif (
+                (step.role or "").lower() in {"auditor", "reviewer"}
+                and step.exit_code == 0
+                and not step.error
+            ):
                 failure = "audit"
             elif step.exit_code != 0 or step.error:
                 failure = "infrastructure"

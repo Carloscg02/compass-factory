@@ -33,6 +33,8 @@ from compass_factory.core.verification import (
     format_evidence_compact_summary,
 )
 from compass_factory.core.workflows import (
+    ROLE_LEGACY_FALLBACKS,
+    apply_role_legacy_fallbacks,
     deserialize_role_overrides,
     expects_audit_verdict,
     is_decision_gate_stage,
@@ -53,6 +55,7 @@ _NON_EXEC_RUNNERS: frozenset[str] = frozenset(
         "review_breaker",
         "order_contract",
         "final_audit",
+        "brain_gate",
     }
 )
 
@@ -406,9 +409,24 @@ def validate_retry_target(
     return cleaned, False
 
 
+def _active_roles(stages: Sequence[PipelineStageConfig], enable_refuter: bool) -> set[str]:
+    roles: set[str] = set()
+    for stage in stages:
+        if not stage.enabled or stage.kind != StageKind.AGENT:
+            continue
+        if stage.role:
+            roles.add(stage.role)
+        if enable_refuter and stage.refuter_role:
+            roles.add(stage.refuter_role)
+    return roles
+
+
 def merge_role_overrides(
     existing_json: str | None,
     updates: Mapping[str, RoleRoutingConfig] | None,
+    *,
+    stages: Sequence[PipelineStageConfig] = (),
+    enable_refuter: bool = False,
 ) -> dict[str, RoleRoutingConfig]:
     """Merge existing task role_overrides_json with new per-role overrides."""
     merged = deserialize_role_overrides(existing_json)
@@ -418,6 +436,16 @@ def merge_role_overrides(
             if not cleaned_role:
                 raise ValueError("Role name in overrides must not be empty.")
             merged[cleaned_role] = routing
+
+        # A retired legacy runner must not block recovery after its last user switches.
+        # Keep it when another active role (e.g. refuter) still inherits the route.
+        active = _active_roles(stages, enable_refuter)
+        inherited_by = {
+            role: legacy for role, legacy in ROLE_LEGACY_FALLBACKS.items() if role in active
+        }
+        for legacy in set(inherited_by.values()) - active:
+            if all(role in merged for role, source in inherited_by.items() if source == legacy):
+                merged.pop(legacy, None)
     return merged
 
 
@@ -505,6 +533,20 @@ def detect_spec_files(paths: Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(set(matched)))
 
 
+def stage_attempt_counts(
+    step_runs: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
+) -> Counter[str]:
+    """A refutation belongs to the review attempt, even if it is interrupted."""
+    refuters = {s.id: s.refuter_role for s in stages if s.refuter_role}
+    return Counter(
+        step.stage_id
+        for step in step_runs
+        if step.runner not in _NON_EXEC_RUNNERS
+        and step.status != "cooldown"
+        and not (step.role and refuters.get(step.stage_id) == step.role)
+    )
+
+
 def build_retry_diagnostics(
     *,
     task: TaskRecord,
@@ -524,11 +566,7 @@ def build_retry_diagnostics(
 ) -> TaskRetryDiagnostics:
     """Assemble deterministic TaskRetryDiagnostics from store, config, and Git inspection."""
     cause = classify_failure_cause(task, step_runs, stages)
-    attempts_counter: Counter[str] = Counter(
-        step.stage_id
-        for step in step_runs
-        if step.runner not in _NON_EXEC_RUNNERS and step.status != "cooldown"
-    )
+    attempts_counter = stage_attempt_counts(step_runs, stages)
     previous_attempts = dict(sorted(attempts_counter.items()))
     total_attempts = sum(previous_attempts.values())
     total_tokens = task.total_input_tokens + task.total_output_tokens
@@ -600,6 +638,8 @@ def build_retry_diagnostics(
     retry_state = deserialize_retry_state(task.retry_state_json) or {}
     raw_history = retry_state.get("history", [])
     retry_history = tuple(item for item in raw_history if isinstance(item, dict))
+    roles = _active_roles(stages, task.enable_refuter)
+    overrides = apply_role_legacy_fallbacks(deserialize_role_overrides(task.role_overrides_json))
 
     return TaskRetryDiagnostics(
         task_id=task.task_id,
@@ -627,7 +667,7 @@ def build_retry_diagnostics(
         parked=bool(task.parked_at),
         parked_at=task.parked_at,
         parked_reason=task.parked_reason,
-        current_role_overrides=deserialize_role_overrides(task.role_overrides_json),
+        current_role_overrides={role: cfg for role, cfg in overrides.items() if role in roles},
         retry_history=retry_history,
         pause=pause,
         order_change=order_change,

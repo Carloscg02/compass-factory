@@ -1154,6 +1154,7 @@ class DiscoveryService:
         model_preset: str | None = None,
         role_overrides: Mapping[str, RoleRoutingConfig] | str | None = None,
         agreement: Agreement | None = None,
+        enable_refuter: bool = False,
     ) -> tuple[DiscoverySessionRecord, TaskRecord]:
         """Synthesize brief and enqueue a pipeline task from an ACTIVE Discovery session.
 
@@ -1246,6 +1247,7 @@ class DiscoveryService:
             origin_item=item,
             origin_session=session,
             agreement=agreement,
+            enable_refuter=enable_refuter,
         )
         self._require_same_agreement(task, agreement)
         self._session_ops_bundles.pop(session_id, None)

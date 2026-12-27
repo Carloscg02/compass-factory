@@ -49,6 +49,7 @@ function BacklogLaunchForm({
   const [modelPreset, setModelPreset] = useState("");
   const [roleOverrides, setRoleOverrides] = useState<Record<string, RoleRouting>>({});
   const [pauseAfterSpec, setPauseAfterSpec] = useState(false);
+  const [enableRefuter, setEnableRefuter] = useState(false);
   const [dependsOnTaskId, setDependsOnTaskId] = useState(initialDepTaskId);
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState<"confirm" | "assisted" | null>(null);
@@ -98,6 +99,7 @@ function BacklogLaunchForm({
           model_preset: modelPreset || null,
           role_overrides: hasOverrides ? roleOverrides : null,
           pause_after_spec: pauseAfterSpec,
+          ...(enableRefuter ? { enable_refuter: true } : {}),
           depends_on_task_id: dependsOnTaskId || null,
           contract: agreed,
         },
@@ -131,6 +133,8 @@ function BacklogLaunchForm({
               onRoleOverridesChange={setRoleOverrides}
               pauseAfterSpec={pauseAfterSpec}
               onPauseAfterSpecChange={setPauseAfterSpec}
+              enableRefuter={enableRefuter}
+              onEnableRefuterChange={setEnableRefuter}
               disabled={busy}
             />
 

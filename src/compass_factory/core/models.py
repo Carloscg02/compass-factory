@@ -93,6 +93,8 @@ class PipelineStageConfig:
     audit_verdict: bool | None = None
     risk_tiered_review: bool = False
     handoff_output: bool = False
+    require_compass_brain: bool = False
+    refuter_role: str | None = None
 
 
 class RddReviewTier(StrEnum):
@@ -917,6 +919,7 @@ class TaskRecord:
     parked_reason: str | None = None
     retry_state_json: str | None = None
     contract_json: str | None = None
+    enable_refuter: bool = False
 
 
 class FailureCause(StrEnum):

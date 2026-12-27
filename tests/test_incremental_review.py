@@ -22,6 +22,7 @@ from test_order_contract import (
 from test_review_breaker import STAGES, Lab, finding, permissive, rejected
 
 from compass_factory.adapters.git_worktree import GitWorktreeManager
+from compass_factory.adapters.workflow_loader import FileWorkflowLoader
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES
 from compass_factory.core.incremental_review import (
     MAX_AFFECTED,
@@ -297,6 +298,28 @@ def test_high_risk_correction_pays_for_one_complete_audit_and_no_more(tmp_path):
     assert lab.calls.count("code_audit") == 2
     assert [scope["mode"] for scope in lab.scopes()] == ["full", "full"]
     assert "Review mode: FULL" in lab.prompts["code_audit"][1]
+
+
+def test_odd_declared_risk_survives_correction_and_requires_full_audit(tmp_path):
+    profile = FileWorkflowLoader().load("odd")
+    lab = FullLab(tmp_path, stages=profile.stages, workflow="odd")
+
+    def run(req):
+        stage = req.prompt.split("Stage: ", 1)[1].split()[0]
+        lab.calls.append(stage)
+        output = "SPEC_DECISION: PROCEED"
+        if stage == "implement":
+            attempt = lab.calls.count("implement")
+            (req.workspace_dir / "app.py").write_text(f"VALUE = {attempt}\n")
+            output = "Risk: item 3 (shared parser)" if attempt == 1 else "Risk: none"
+        elif stage == "review":
+            output = rejected(finding("a")) if lab.calls.count("review") == 1 else approved(2)
+        return RunResult(RunStatus.SUCCESS, 0, output)
+
+    lab.run = run
+    result = lab.start()
+    assert (result.status, result.current_stage) == (TaskStatus.AWAITING_APPROVAL, "risk_gate")
+    assert [scope["mode"] for scope in lab.scopes()] == ["full", "full"]
 
 
 def test_documents_of_the_consolidation_keep_the_audit_valid(tmp_path):

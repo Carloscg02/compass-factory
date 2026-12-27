@@ -1,11 +1,18 @@
-import { reasoningOptions, splitModel, withEffort } from "./modelRouting";
 import { useState } from "react";
 import type { MetaResponse } from "@/api/types";
 import { useMeta } from "@/hooks/useMeta";
 import { usePatchModelSettings } from "@/hooks/useMetrics";
 import { Button } from "@/ui/Button";
 import { SelectField, TextField } from "@/ui/Field";
+import { Segmented } from "@/ui/Segmented";
 import { EmptyState, QueryState, SkeletonRows, errorMessage } from "@/ui/States";
+import {
+  getOrphanEffectiveRoles,
+  getWorkflowRoleSpecs,
+  resolveWorkflow,
+  type WorkflowRoleSpec,
+} from "./workflowRoles";
+import { reasoningOptions, splitModel, withEffort } from "./modelRouting";
 
 function CustomModelField({
   role,
@@ -52,16 +59,36 @@ function CustomModelField({
   );
 }
 
+const OTHER_SEGMENT = "__other__";
+
 function PresetPanelContent({ meta }: { meta: MetaResponse }) {
   const patchMutation = usePatchModelSettings();
+  const [selectedSegment, setSelectedSegment] = useState<string>("");
 
   const presetOptions = Object.entries(meta.presets).map(([name, preset]) => ({
     value: name,
     label: preset.description ? `${name} — ${preset.description}` : name,
   }));
 
-  const roleEntries = Object.entries(meta.effective_settings.roles);
-  const hasOverrides = roleEntries.some(([, setting]) => setting.source === "override");
+  const orphanRoles = getOrphanEffectiveRoles(meta);
+  const segmentOptions = [
+    ...meta.workflows.map((wf) => ({ value: wf.name, label: wf.name })),
+    ...(orphanRoles.length > 0 ? [{ value: OTHER_SEGMENT, label: "otros" }] : []),
+  ];
+  const validValues = segmentOptions.map((opt) => opt.value);
+  const defaultSegment =
+    resolveWorkflow(meta.default_workflow, meta)?.name ?? segmentOptions[0]?.value ?? OTHER_SEGMENT;
+  const activeSegment =
+    selectedSegment && validValues.includes(selectedSegment) ? selectedSegment : defaultSegment;
+
+  const roleSpecs: WorkflowRoleSpec[] =
+    activeSegment === OTHER_SEGMENT
+      ? orphanRoles.map((role) => ({ role, stages: [] }))
+      : getWorkflowRoleSpecs(activeSegment, meta, { includeRefuter: true });
+
+  const hasOverrides = Object.values(meta.effective_settings.roles).some(
+    (setting) => setting.source === "override" || setting.source === "runtime:global",
+  );
 
   function handlePresetChange(nextPreset: string) {
     if (!nextPreset) {
@@ -112,6 +139,21 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
           </Button>
         </div>
 
+        {segmentOptions.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="font-mono text-meta uppercase tracking-wide text-text-muted">
+              Metodología
+            </span>
+            <Segmented
+              label="Metodología para roles"
+              size="sm"
+              options={segmentOptions}
+              value={activeSegment}
+              onChange={setSelectedSegment}
+            />
+          </div>
+        )}
+
         {patchMutation.isError && (
           <p role="alert" className="text-meta text-signal-fail">
             {errorMessage(patchMutation.error)}
@@ -119,15 +161,21 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
         )}
       </div>
 
-      {roleEntries.length === 0 ? (
+      {roleSpecs.length === 0 ? (
         <EmptyState
           compact
           title="Sin roles configurados"
-          description="No se han definido roles en la configuración de modelos."
+          description="No se han definido roles para esta metodología."
         />
       ) : (
         <div className="divide-y divide-border-subtle border-b border-border-subtle">
-          {roleEntries.map(([role, setting]) => {
+          {roleSpecs.map((spec) => {
+            const role = spec.role;
+            const setting = meta.effective_settings.roles[role] ?? {
+              runner: meta.registered_runners[0] ?? "agy",
+              model: "default",
+              source: "base",
+            };
             const runnerList = meta.registered_runners.includes(setting.runner)
               ? meta.registered_runners
               : [setting.runner, ...meta.registered_runners];
@@ -139,16 +187,24 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
                   ? catalog
                   : [base, ...catalog]
                 : [];
+            const stageMeta = spec.stages.length > 0 ? spec.stages.join(", ") : null;
 
             return (
               <div
                 key={role}
                 className="flex flex-col gap-3 px-4 py-3 lg:flex-row lg:items-end lg:gap-4 lg:px-6"
               >
-                <div className="flex min-w-0 items-center justify-between gap-2 lg:w-44 lg:shrink-0 lg:flex-col lg:items-start lg:justify-center lg:self-center">
-                  <span className="font-mono text-dense font-medium text-text-primary">
-                    {role}
-                  </span>
+                <div className="flex min-w-0 items-center justify-between gap-2 lg:w-48 lg:shrink-0 lg:flex-col lg:items-start lg:justify-center lg:self-center">
+                  <div className="flex flex-col">
+                    <span className="font-mono text-dense font-medium text-text-primary">
+                      {role}
+                    </span>
+                    {stageMeta && (
+                      <span className="font-mono text-meta text-text-muted">
+                        {stageMeta}
+                      </span>
+                    )}
+                  </div>
                   <span className="font-mono text-meta uppercase tracking-wide text-text-muted">
                     {setting.source}
                   </span>
@@ -171,7 +227,11 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
                       value={base}
                       disabled={patchMutation.isPending}
                       onChange={(event) =>
-                        handleModelChange(role, setting.runner, withEffort(event.target.value, effort))
+                        handleModelChange(
+                          role,
+                          setting.runner,
+                          withEffort(event.target.value, effort),
+                        )
                       }
                       options={modelOptions.map((model) => ({ value: model, label: model }))}
                     />
@@ -181,7 +241,9 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
                       runner={setting.runner}
                       model={base}
                       disabled={patchMutation.isPending}
-                      onCommit={(nextModel) => handleModelChange(role, setting.runner, withEffort(nextModel, effort))}
+                      onCommit={(nextModel) =>
+                        handleModelChange(role, setting.runner, withEffort(nextModel, effort))
+                      }
                     />
                   )}
                   {setting.runner === "codex" && (
@@ -191,7 +253,11 @@ function PresetPanelContent({ meta }: { meta: MetaResponse }) {
                       options={reasoningOptions}
                       disabled={patchMutation.isPending}
                       onChange={(event) =>
-                        handleModelChange(role, setting.runner, withEffort(base, event.target.value))
+                        handleModelChange(
+                          role,
+                          setting.runner,
+                          withEffort(base, event.target.value),
+                        )
                       }
                     />
                   )}

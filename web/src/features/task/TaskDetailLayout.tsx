@@ -3,7 +3,8 @@ import { ArrowLeft } from "lucide-react";
 import { NavLink, Outlet, useLocation, useOutletContext, useParams } from "react-router";
 import type { MetaResponse, TaskDetailResponse } from "@/api/types";
 import { TERMINAL_STATUSES } from "@/domain/status";
-import { useMeta } from "@/hooks/useMeta";
+import { withRepoWorkflows } from "@/features/factory/workflowRoles";
+import { resolveRepoAlias, useMeta } from "@/hooks/useMeta";
 import { useCancelTask, useTask } from "@/hooks/useTaskDetail";
 import { ViewHeader } from "@/shell/AppShell";
 import { Button, ButtonLink } from "@/ui/Button";
@@ -119,6 +120,10 @@ export function TaskDetailLayout() {
 
   const detail = taskQuery.data;
   const task = detail?.task;
+  const meta = withRepoWorkflows(
+    metaQuery.data,
+    resolveRepoAlias(task?.repo_path ?? "", metaQuery.data?.repos),
+  );
   const canCancel = Boolean(task && !TERMINAL_STATUSES.has(task.status));
   const encodedId = encodeURIComponent(taskId);
 
@@ -157,7 +162,7 @@ export function TaskDetailLayout() {
           </main>
         ) : (
           <main className="flex min-w-0 flex-1 flex-col">
-            <TaskHeader task={detail.task} stepRuns={detail.step_runs} meta={metaQuery.data} />
+            <TaskHeader task={detail.task} stepRuns={detail.step_runs} meta={meta} />
 
             <div
               role="tablist"
@@ -188,7 +193,7 @@ export function TaskDetailLayout() {
 
             <div className="flex min-w-0 flex-1 flex-col">
               <Outlet
-                context={{ detail, meta: metaQuery.data } satisfies TaskDetailOutletContext}
+                context={{ detail, meta } satisfies TaskDetailOutletContext}
               />
             </div>
           </main>

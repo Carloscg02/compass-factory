@@ -6,6 +6,7 @@ import { labelForStatus, toneForStatus } from "@/domain/status";
 import { formatCostUsd, formatRelativeTime, useNowMs } from "@/features/attention/time";
 import { useCardThreads, useChatEnabled } from "@/features/chat/api";
 import { Conversations } from "@/features/chat/Conversations";
+import { withRepoWorkflows } from "@/features/factory/workflowRoles";
 import { RetryTaskSheet } from "@/features/task/RetryTaskSheet";
 import {
   useBacklogItem,
@@ -90,6 +91,7 @@ export function BacklogDetail({
     >
       {(data) => {
         const { item, children, linked_task_diagnostics: linkedDiagnostics } = data;
+        const taskMeta = withRepoWorkflows(meta, item.repo_alias);
         const canLaunch =
           item.kind === "feature" &&
           !item.task_id &&
@@ -427,7 +429,7 @@ export function BacklogDetail({
               onClose={() => setLaunchOpen(false)}
               item={item}
               siblings={siblings}
-              meta={meta}
+              meta={taskMeta}
             />
 
             {item.task_id && linkedDiagnostics && (
@@ -436,7 +438,9 @@ export function BacklogDetail({
                 onClose={() => setRetryOpen(false)}
                 taskId={item.task_id}
                 diagnostics={linkedDiagnostics}
-                meta={meta}
+                meta={taskMeta}
+                workflowName={linkedDiagnostics.workflow_name ?? undefined}
+                enableRefuter={linkedDiagnostics.enable_refuter}
               />
             )}
 

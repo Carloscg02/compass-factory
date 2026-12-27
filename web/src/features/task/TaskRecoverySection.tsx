@@ -235,6 +235,8 @@ export function TaskRecoverySection({
         taskId={task.task_id}
         diagnostics={diagnostics}
         meta={meta}
+        workflowName={task.workflow_name}
+        enableRefuter={task.enable_refuter}
       />
       <ResolveTaskSheet
         open={resolveOpen}

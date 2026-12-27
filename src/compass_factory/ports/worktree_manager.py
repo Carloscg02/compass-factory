@@ -110,8 +110,10 @@ class WorktreeManagerPort(Protocol):
         """Fingerprint the current source files, including untracked additions."""
         ...
 
-    def committed_content(self, worktree_path: Path, paths: Sequence[str]) -> dict[str, str]:
-        """Identity of each path in HEAD, empty when it does not exist there."""
+    def committed_content(
+        self, worktree_path: Path, paths: Sequence[str], *, base_ref: str = "HEAD"
+    ) -> dict[str, str]:
+        """Identity of each path in a revision, empty when it does not exist there."""
         ...
 
     def snapshot_tree(self, worktree_path: Path) -> str:

@@ -110,9 +110,7 @@ def test_evaluate_rdd_review_plan_tiers_and_protected_docs() -> None:
 def test_builtin_odd_and_odd_no_rdd_profiles_and_stage_overrides(tmp_path: Path) -> None:
     loader = FileWorkflowLoader()
     listed = [p.name for p in loader.list_workflows()]
-    assert "sdd" in listed
-    assert "odd" in listed
-    assert "odd-no-rdd" in listed
+    assert listed == ["sdd", "odd"]
 
     odd = loader.load("odd")
     by_id = {s.id: s for s in odd.stages}
@@ -135,9 +133,17 @@ def test_builtin_odd_and_odd_no_rdd_profiles_and_stage_overrides(tmp_path: Path)
     assert by_id["review"].audit_verdict is True
     assert by_id["review"].risk_tiered_review is True
     assert by_id["review"].max_retries == 1
+    assert by_id["review"].refuter_role == "refuter"
 
     odd_no_rdd = loader.load("odd-no-rdd")
-    assert [s.id for s in odd_no_rdd.stages] == ["explore", "implement", "verify", "risk_gate"]
+    assert odd_no_rdd.source == "builtin:alias"
+    assert [s.id for s in odd_no_rdd.stages if s.enabled] == [
+        "explore",
+        "implement",
+        "verify",
+        "consolidate",
+        "risk_gate",
+    ]
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -350,16 +356,20 @@ def test_orchestrator_rdd_strict_single_correction_cap_and_odd_no_rdd(tmp_path: 
     assert done_no_rdd.status == TaskStatus.COMPLETED
     assert review_calls["count"] == 0
     stages_run = [s.stage_id for s in store.list_step_runs(t_no_rdd.task_id)]
-    assert stages_run == ["explore", "implement", "verify", "risk_gate"]
+    assert stages_run == ["explore", "implement", "verify", "consolidate", "risk_gate"]
+    consolidate_step = next(
+        s for s in store.list_step_runs(t_no_rdd.task_id) if s.stage_id == "consolidate"
+    )
+    assert consolidate_step.status == "skipped_no_brain"
 
 
 def test_builtin_compass_odd_profile_and_brain_alignment_prompts() -> None:
     loader = FileWorkflowLoader()
     listed = [p.name for p in loader.list_workflows()]
-    assert listed[:4] == ["sdd", "odd", "compass-odd", "odd-no-rdd"]
+    assert listed == ["sdd", "odd"]
 
     compass_odd = loader.load("compass-odd")
-    assert compass_odd.source == "builtin"
+    assert compass_odd.source == "builtin:alias"
     assert [s.id for s in compass_odd.stages] == [
         "explore",
         "implement",
@@ -377,17 +387,14 @@ def test_builtin_compass_odd_profile_and_brain_alignment_prompts() -> None:
         "e2e_cmd",
         "compass check",
     )
+    assert by_id["verify"].require_compass_brain is True
     assert by_id["review"].risk_tiered_review is True
     assert by_id["review"].max_retries == 1
     assert by_id["consolidate"].read_only is False
+    assert by_id["consolidate"].require_compass_brain is True
     consolidate_prompt = by_id["consolidate"].prompt_instructions or ""
     assert "docs/brain/handoff.md" in consolidate_prompt
     assert "<= 30 lines" in consolidate_prompt
-
-    for name in ("odd", "odd-no-rdd"):
-        wf = loader.load(name)
-        impl_prompt = {s.id: s for s in wf.stages}["implement"].prompt_instructions or ""
-        assert "docs/brain/handoff.md" in impl_prompt
 
 
 def test_orchestrator_runs_compass_odd_end_to_end_with_compass_check_and_consolidate(
@@ -395,6 +402,15 @@ def test_orchestrator_runs_compass_odd_end_to_end_with_compass_check_and_consoli
 ) -> None:
     repo = tmp_path / "repo"
     _init_git_repo(repo)
+    brain = repo / "docs" / "brain"
+    (brain / "decisions").mkdir(parents=True, exist_ok=True)
+    (repo / "AGENTS.md").write_text("# Project\n", encoding="utf-8")
+    (brain / "decisions" / "index.md").write_text("# Decisions\n", encoding="utf-8")
+    (brain / "index.md").write_text("[ADRs](decisions/index.md)\n", encoding="utf-8")
+    (brain / "architecture.md").write_text("# Architecture\n", encoding="utf-8")
+    (brain / "handoff.md").write_text("# Handoff\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add brain"], cwd=repo, check=True, capture_output=True)
     store = SqliteTaskStore(tmp_path / "factory.db")
     store.initialize()
 
@@ -427,6 +443,13 @@ def test_orchestrator_runs_compass_odd_end_to_end_with_compass_check_and_consoli
             )
         if "Stage: implement" in req.prompt:
             (req.workspace_dir / "app.py").write_text("VALUE = 99\n", encoding="utf-8")
+            # A committed deletion must not turn off validation of a previously complete brain.
+            subprocess.run(
+                ["git", "rm", "docs/brain/handoff.md"], cwd=req.workspace_dir, check=True
+            )
+            subprocess.run(
+                ["git", "commit", "-m", "drop handoff"], cwd=req.workspace_dir, check=True
+            )
             return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Implemented")
         if "Stage: review" in req.prompt:
             review_prompts.append(req.prompt)

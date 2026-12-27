@@ -14,6 +14,7 @@ import type {
 } from "@/api/types";
 import { BacklogView } from "@/features/backlog/BacklogView";
 import { TaskDetailLayout } from "@/features/task/TaskDetailLayout";
+import { getWorkflowStages } from "@/hooks/useMeta";
 import { ThreadTab } from "@/features/task/ThreadTab";
 import metaFixture from "../fixtures/api/meta.json";
 import { makeDiagnostics, makePause } from "../fixtures/retryDiagnostics";
@@ -144,6 +145,8 @@ describe("Task retry & backlog decoupling UI", () => {
 
     await user.click(screen.getByRole("button", { name: "Reintentar tarea" }));
     const dialog = screen.getByRole("dialog", { name: /Recuperar y reintentar tarea/i });
+    expect(within(dialog).getByLabelText("Runner (builder)")).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Runner (worker)")).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole("radio", { name: /Nueva auditoría independiente/i }));
     await user.type(within(dialog).getByLabelText(/Nota para el reintento/i), "Segunda opinión");
     await user.click(within(dialog).getByRole("button", { name: "Confirmar reintento" }));
@@ -155,6 +158,37 @@ describe("Task retry & backlog decoupling UI", () => {
         requested_by: "kband",
       });
     });
+  });
+
+  it("uses the task repository stages instead of another repository's reviewer", async () => {
+    const odd = META.workflows.find((profile) => profile.name === "odd")!;
+    const task = makeFailedTask({
+      repo_path: META.repos[1].path, workflow_name: "odd", enable_refuter: true,
+    });
+    const retry = makeDiagnostics();
+    const meta: MetaResponse = {
+      ...META,
+      repo_workflows: {
+        beta: {
+          default_workflow: "odd",
+          workflows: [{ ...odd, stages: odd.stages?.filter((stage) => stage.id !== "review") }],
+        },
+      },
+    };
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(meta)),
+      http.get("/api/tasks/task-retry-ui-1", () => HttpResponse.json({
+        task, step_runs: [], verification_evidence: null, pending_decision: null,
+        artifacts: [], retry_diagnostics: retry,
+      })),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(retry)),
+    );
+    const user = userEvent.setup();
+    renderTaskThread();
+    await user.click(await screen.findByRole("button", { name: "Reintentar tarea" }));
+    expect(await screen.findByLabelText("Runner (worker)")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner (reviewer)")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner (refuter)")).not.toBeInTheDocument();
   });
 
   it("explains a review pause, offers its five ways out and sends one numbered decision", async () => {
@@ -648,4 +682,106 @@ describe("Task retry & backlog decoupling UI", () => {
     const diagHeading = within(detail).getByText(/Diagnóstico recuperable de la tarea/i);
     expect(diagHeading.className).toContain("text-signal-attention");
   });
+
+  it.each([
+    { workflow_name: "odd", enable_refuter: true, review: true },
+    { workflow_name: "compass-odd", enable_refuter: false, review: true },
+    { workflow_name: "odd-no-rdd", enable_refuter: true, review: false },
+  ])("filters retry roles for $workflow_name", async ({ workflow_name, enable_refuter, review }) => {
+    const oddItem = {
+      item_id: "bl-odd-retry-1",
+      repo_alias: "alpha",
+      repo_path: "/tmp/repo-alpha",
+      parent_id: null,
+      kind: "feature" as const,
+      title: "Spec ODD recuperable",
+      summary: "Reintento con roles ODD",
+      details_md: "",
+      priority: "P1" as const,
+      status: "IN_PROGRESS" as const,
+      position: 0,
+      source_key: null,
+      discovery_session_id: null,
+      discovery_status: null,
+      task_id: "task-odd-retry-1",
+      task_status: "FAILED" as const,
+      created_at: "2026-12-20T10:00:00Z",
+      updated_at: "2026-12-20T10:05:00Z",
+    };
+    const worker = { runner: "codex", model: "default" };
+    const retries: RetryTaskBody[] = [];
+    const diag = makeDiagnostics({
+      task_id: "task-odd-retry-1",
+      failed_stage: "review",
+      workflow_name,
+      enable_refuter,
+      current_role_overrides: {
+        worker,
+        builder: { runner: "agy", model: "fast" },
+        refuter: { runner: "opencode", model: "sonnet" },
+      },
+    });
+
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.post("/api/tasks/task-odd-retry-1/retry", async ({ request }) => {
+        retries.push((await request.json()) as RetryTaskBody);
+        return HttpResponse.json({ detail: "Task already queued." }, { status: 409 });
+      }),
+      http.get("/api/backlog", () => HttpResponse.json({ items: [oddItem] })),
+      http.get("/api/backlog/bl-odd-retry-1", () =>
+        HttpResponse.json({
+          item: oddItem,
+          children: [],
+          linked_task_diagnostics: diag,
+        }),
+      ),
+    );
+
+    const queryClient = createAppQueryClient({ onUnauthorized: vi.fn() });
+    queryClient.setDefaultOptions({ queries: { retry: false }, mutations: { retry: false } });
+    const router = createMemoryRouter(
+      [
+        { path: "/backlog", element: <BacklogView /> },
+        { path: "/backlog/:itemId", element: <BacklogView /> },
+      ],
+      { initialEntries: ["/backlog/bl-odd-retry-1"] },
+    );
+    const user = userEvent.setup();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    const detail = await screen.findByRole("article", { name: "Spec ODD recuperable" });
+    await user.click(within(detail).getByRole("button", { name: "Reintentar tarea" }));
+    const dialog = screen.getByRole("dialog", { name: /Recuperar y reintentar tarea/i });
+    const roles = [
+      "explorer", "worker", ...(review ? ["reviewer"] : []), "consolidator",
+      ...(review && enable_refuter ? ["refuter"] : []),
+    ];
+    expect(within(dialog).getAllByLabelText(/^Runner \(/)).toHaveLength(roles.length);
+    for (const role of roles) {
+      expect(within(dialog).getByLabelText(`Runner (${role})`)).toBeInTheDocument();
+    }
+    await user.click(within(dialog).getByRole("button", { name: "Confirmar reintento" }));
+    await waitFor(() => expect(retries[0]?.role_overrides).toEqual({
+      worker,
+      ...(review && enable_refuter ? { refuter: { runner: "opencode", model: "sonnet" } } : {}),
+    }));
+  });
+});
+
+it("uses the historical stages when a repository replaces odd.yaml", () => {
+  const historical = META.workflows.find((wf) => wf.name === "odd")!;
+  const meta = {
+    ...META,
+    workflows: META.workflows.map((wf) => wf.name === "odd" ? { ...wf, stages: [] } : wf),
+    legacy_workflows: { "compass-odd": historical },
+  };
+  expect(getWorkflowStages("compass-odd", meta).map((stage) => stage.id)).toEqual([
+    "explore", "implement", "verify", "review", "consolidate", "risk_gate",
+  ]);
 });

@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppQueryClient } from "@/api/queryClient";
 import type { ContractPreview, ContractTerms, DiscoveryConfirmBody, MetaResponse } from "@/api/types";
+import { NewTaskSheet } from "@/features/task/NewTaskSheet";
 import { LaunchSheet } from "@/features/discovery/LaunchSheet";
 import contractFixture from "../fixtures/api/contract-preview.json";
 import metaFixture from "../fixtures/api/meta.json";
@@ -14,7 +15,7 @@ import { server } from "./msw/server";
 
 const META = metaFixture as unknown as MetaResponse;
 
-function renderLaunchSheet(onClose = vi.fn()) {
+function renderLaunchSheet(onClose = vi.fn(), meta = META) {
   const queryClient = createAppQueryClient({ onUnauthorized: vi.fn() });
   queryClient.setDefaultOptions({
     queries: { retry: false },
@@ -30,7 +31,7 @@ function renderLaunchSheet(onClose = vi.fn()) {
             open
             onClose={onClose}
             sessionId="disc-b38c6153"
-            meta={META}
+            meta={meta}
           />
         ),
       },
@@ -270,11 +271,32 @@ describe("LaunchSheet", () => {
 
     await screen.findByText("Listo para lanzar");
     await showOptions(user);
-    await user.selectOptions(screen.getByLabelText("Workflow"), "odd");
-    await user.selectOptions(screen.getByLabelText("Preset de modelo"), "balanced");
+    // SDD starts with only SDD roles and no refuter toggle
+    expect(screen.getByLabelText("Runner (spec_writer)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner (builder)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner (auditor)")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner (worker)")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("switch", { name: /Refutación adversarial/i }),
+    ).not.toBeInTheDocument();
+
+    // Pick an SDD override before switching to verify pruning
     await user.selectOptions(screen.getByLabelText("Runner (builder)"), "opencode");
-    await user.selectOptions(screen.getByLabelText("Modelo (builder)"), "sonnet");
-    await user.click(screen.getByRole("switch", { name: /Pausar tras la spec/i }));
+
+    await user.selectOptions(screen.getByLabelText("Workflow"), "odd");
+    expect(screen.queryByLabelText("Runner (spec_writer)")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner (builder)")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner (auditor)")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Runner (explorer)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner (worker)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner (reviewer)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Runner (consolidator)")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Runner (refuter)")).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Preset de modelo"), "balanced");
+    await user.selectOptions(screen.getByLabelText("Runner (worker)"), "opencode");
+    await user.selectOptions(screen.getByLabelText("Modelo (worker)"), "sonnet");
+    await user.click(screen.getByRole("switch", { name: /Pausar tras explore/i }));
 
     await user.click(screen.getByRole("button", { name: "Lanzar" }));
 
@@ -287,11 +309,86 @@ describe("LaunchSheet", () => {
       workflow_name: "odd",
       model_preset: "balanced",
       role_overrides: {
-        builder: { runner: "opencode", model: "sonnet" },
+        worker: { runner: "opencode", model: "sonnet" },
       },
       pause_after_spec: true,
       contract: { terms, digest, source_rev, confirm: true },
     });
+  });
+
+  it("reveals refuter overrides and sends enable_refuter when toggled on in odd, and prunes on toggle off", async () => {
+    let capturedBody: DiscoveryConfirmBody | null = null;
+    server.use(
+      http.post("/api/discovery/sessions/disc-b38c6153/confirm", async ({ request }) => {
+        capturedBody = (await request.json()) as DiscoveryConfirmBody;
+        return HttpResponse.json({
+          session: { ...sessionFixture.session, status: "CONFIRMED", created_task_id: "t-ref-1" },
+          task: { task_id: "t-ref-1" },
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await screen.findByText("Listo para lanzar");
+    await showOptions(user);
+    await user.selectOptions(screen.getByLabelText("Workflow"), "odd");
+
+    const refuterSwitch = screen.getByRole("switch", { name: /Refutación adversarial/i });
+    await user.click(refuterSwitch);
+    expect(screen.getByLabelText("Runner (refuter)")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Runner (refuter)"), "codex");
+    await user.selectOptions(screen.getByLabelText("Modelo (refuter)"), "gpt-6-luna");
+
+    // Toggle off -> hides & prunes, then toggle back on -> clean default
+    await user.click(refuterSwitch);
+    expect(screen.queryByLabelText("Runner (refuter)")).not.toBeInTheDocument();
+    await user.click(refuterSwitch);
+    expect(screen.getByLabelText("Runner (refuter)")).toHaveValue("");
+
+    await user.selectOptions(screen.getByLabelText("Runner (refuter)"), "opencode");
+    await user.click(launchButton());
+
+    await waitFor(() => expect(capturedBody).not.toBeNull());
+    expect(capturedBody).toEqual({
+      workflow_name: "odd",
+      model_preset: null,
+      role_overrides: {
+        refuter: { runner: "opencode", model: "fast" },
+      },
+      pause_after_spec: false,
+      enable_refuter: true,
+      contract: { terms, digest, source_rev, confirm: true },
+    });
+  });
+
+  it("lets a repository switch from the historical default to its own odd profile", async () => {
+    const user = userEvent.setup();
+    const odd = META.workflows.find((profile) => profile.name === "odd")!;
+    renderLaunchSheet(vi.fn(), {
+      ...META, default_workflow: "compass-odd",
+      legacy_workflows: { "compass-odd": odd },
+      workflows: [{ ...odd, stages: odd.stages?.filter((stage) => stage.id !== "review") }],
+    });
+    await showOptions(user);
+    const select = screen.getByLabelText("Workflow");
+    expect(select).toHaveDisplayValue(/odd.*por defecto/i);
+    expect(screen.getByLabelText("Runner (reviewer)")).toBeInTheDocument();
+    await user.selectOptions(select, "odd");
+    expect(screen.queryByLabelText("Runner (reviewer)")).not.toBeInTheDocument();
+  });
+
+  it("identifies an unlisted no-review default and submits the actual workflow", async () => {
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet(vi.fn(), { ...META, default_workflow: "odd-no-rdd" });
+    await screen.findByText("Listo para lanzar");
+    await showOptions(user);
+    expect(screen.getByLabelText("Workflow")).toHaveDisplayValue(/odd.*sin revisión/i);
+    expect(screen.queryByLabelText("Runner (reviewer)")).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: /Refutación adversarial/i })).not.toBeInTheDocument();
+    await user.click(launchButton());
+    await waitFor(() => expect(bodies[0]?.workflow_name).toBe("odd-no-rdd"));
   });
 
   it("submits default payload with null preset and role_overrides when unchanged", async () => {
@@ -375,4 +472,47 @@ describe("LaunchSheet", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Ver la versión actual" })).toBeEnabled();
   });
+});
+
+it("uses the selected repository's workflow and drops stale refuter options on a new task", async () => {
+  const requestBodies: unknown[] = [];
+  const odd = META.workflows.find((profile) => profile.name === "odd")!;
+  const beta = {
+    default_workflow: "local",
+    workflows: [{
+      ...odd, name: "local",
+      stages: [{ ...odd.stages![0], role: "navigator" }],
+    }],
+  };
+  server.use(
+    http.get("/api/meta", () => HttpResponse.json({ ...META, repo_workflows: { beta } })),
+    http.post("/api/tasks", async ({ request }) => {
+      requestBodies.push(await request.json());
+      return HttpResponse.json({ task: { task_id: "new" } }, { status: 201 });
+    }),
+  );
+  const router = createMemoryRouter([
+    { path: "/", element: <NewTaskSheet open onClose={vi.fn()} /> },
+    { path: "/tasks/new/thread", element: <h1>Task</h1> },
+  ]);
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={createAppQueryClient({ onUnauthorized: vi.fn() })}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("option", { name: "odd" });
+  await user.type(screen.getByLabelText(/Título/), "Check workflow");
+  await user.selectOptions(screen.getByLabelText("Workflow"), "odd");
+  await user.click(screen.getByRole("switch", { name: /Refutación adversarial/ }));
+  await user.selectOptions(screen.getByLabelText("Runner (refuter)"), "codex");
+  await user.selectOptions(screen.getByLabelText("Repositorio"), "beta");
+  expect(screen.getByLabelText("Workflow")).toHaveValue("local");
+  expect(screen.getByLabelText("Runner (navigator)")).toBeInTheDocument();
+  expect(screen.queryByRole("switch", { name: /Refutación adversarial/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Crear tarea" }));
+  await waitFor(() => expect(requestBodies[0]).toMatchObject({
+    repo_alias: "beta", workflow_name: "local", role_overrides: null,
+  }));
+  expect(requestBodies[0]).not.toHaveProperty("enable_refuter", true);
 });

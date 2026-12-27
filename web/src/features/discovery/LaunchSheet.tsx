@@ -22,6 +22,7 @@ function LaunchForm({ onClose, sessionId, meta }: LaunchFormProps) {
   const [modelPreset, setModelPreset] = useState("");
   const [roleOverrides, setRoleOverrides] = useState<Record<string, RoleRouting>>({});
   const [pauseAfterSpec, setPauseAfterSpec] = useState(false);
+  const [enableRefuter, setEnableRefuter] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState<"confirm" | "assisted" | null>(null);
@@ -38,6 +39,7 @@ function LaunchForm({ onClose, sessionId, meta }: LaunchFormProps) {
         model_preset: modelPreset || null,
         role_overrides: hasOverrides ? roleOverrides : null,
         pause_after_spec: pauseAfterSpec,
+        ...(enableRefuter ? { enable_refuter: true } : {}),
         contract: agreed,
       });
       onClose();
@@ -69,6 +71,8 @@ function LaunchForm({ onClose, sessionId, meta }: LaunchFormProps) {
               onRoleOverridesChange={setRoleOverrides}
               pauseAfterSpec={pauseAfterSpec}
               onPauseAfterSpecChange={setPauseAfterSpec}
+              enableRefuter={enableRefuter}
+              onEnableRefuterChange={setEnableRefuter}
               disabled={busy}
             />
           </div>

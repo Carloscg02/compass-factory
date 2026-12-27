@@ -1,7 +1,7 @@
 # Handoff — `compass-factory`
 
 ## Entrega 1 · Base común del 26 de diciembre de 2026
-- Integrados los bloques hasta `451a35e` sobre el chat publicado en `6283e6b`. La consulta `factory budget` conserva la cuenta mensual del chat y el máximo confirmado de cada encargo. Para comprobar qué versión sirve kband, contrastar `/revision.txt` con GitHub y las fichas con el [backlog](backlog.md).
+- Integrados los bloques hasta `451a35e` sobre el chat publicado en `6283e6b`. `factory budget` conserva la cuenta mensual del chat y el máximo confirmado de cada encargo. [ODD unificado](modules/pluggable-workflows-and-remote-models.md) con modelos por metodología en kband, alias históricos, cerebro condicional y refutación opcional. Contrastar `/revision.txt` con GitHub y las fichas con el [backlog](backlog.md).
 - **3.2c** · El [freno de revisión](modules/review-breaker.md) pausa al segundo rechazo y ofrece [salidas acotadas](../../specs/38-freno-bucles-revision/guia.md).
 - **4.1** · El [banco de regresiones](modules/factory-bench.md) compara seis incidentes con `factory bench` sin llamadas a modelos. El riesgo por tamaño sigue pendiente de calibración.
 - **3.3** · [Contrato confirmado en kband](modules/order-contract.md) y [guía](../../specs/43-contrato-de-encargo/guia.md). Auditoría externa aprobada tras corregir seis hallazgos. Confirmar congela el encargo y sus topes. Factory y Harness siguen exigiendo aprobación de la revisión exacta para fusionar.

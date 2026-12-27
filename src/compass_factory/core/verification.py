@@ -1006,6 +1006,8 @@ _CHANGE_SUMMARY_LIMIT = 240
 _AUDIT_STAGE_IDS: frozenset[str] = frozenset({"code_audit", "review"})
 _VERIFY_STAGE_IDS: frozenset[str] = frozenset({"verify", "check"})
 _BUILD_STAGE_IDS: frozenset[str] = frozenset({"build", "implement", "fix"})
+_AUDIT_ROLES: frozenset[str] = frozenset({"auditor", "reviewer"})
+_BUILD_ROLES: frozenset[str] = frozenset({"builder", "worker"})
 _NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
     {
         "human_governance",
@@ -1017,6 +1019,7 @@ _NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
         "review_breaker",
         "order_contract",
         "final_audit",
+        "brain_gate",
     }
 )
 _AUXILIARY_STEP_RUNNERS: frozenset[str] = _NON_EXEC_STEP_RUNNERS | frozenset(
@@ -1374,7 +1377,7 @@ def resolve_tampering_audit_verdict(
             continue
         if step.stage_id.strip().lower() not in _AUDIT_STAGE_IDS:
             continue
-        if (step.role or "").strip().lower() != "auditor":
+        if (step.role or "").strip().lower() not in _AUDIT_ROLES:
             continue
         audit_steps.append(step)
     if not audit_steps:
@@ -1525,7 +1528,7 @@ def extract_change_summary(
             continue
         stage = step.stage_id.strip().lower()
         role = (step.role or "").strip().lower()
-        if stage not in _BUILD_STAGE_IDS and role != "builder":
+        if stage not in _BUILD_STAGE_IDS and role not in _BUILD_ROLES:
             continue
         if step.status.strip().lower() != "success":
             continue

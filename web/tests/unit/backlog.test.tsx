@@ -325,7 +325,18 @@ describe("BacklogView & BacklogDetail", () => {
 
     let launchBody: LaunchBacklogBody | null = null;
     server.use(
-      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/meta", () => HttpResponse.json({
+        ...META,
+        repo_workflows: {
+          alpha: {
+            default_workflow: "sdd",
+            workflows: META.workflows.map((profile) => ({
+              ...profile,
+              stages: profile.stages?.map((stage) => ({ ...stage, refuter_role: null })),
+            })),
+          },
+        },
+      })),
       http.get("/api/tasks", () => HttpResponse.json({ tasks: TASKS })),
       http.get("/api/backlog", () => HttpResponse.json({ items: [phase, siblingPrev, childTarget] })),
       http.get("/api/backlog/bl-child-2", () =>
@@ -390,8 +401,10 @@ describe("BacklogView & BacklogDetail", () => {
     expect(dependsSelect.value).toBe("task-completed-004");
 
     await user.selectOptions(within(launchDialog).getByLabelText("Workflow"), "odd");
+    expect(within(launchDialog).queryByRole("switch", { name: /Refutación adversarial/ }))
+      .not.toBeInTheDocument();
     await user.selectOptions(within(launchDialog).getByLabelText("Preset de modelo"), "balanced");
-    await user.click(within(launchDialog).getByRole("switch", { name: /Pausar tras la spec/i }));
+    await user.click(within(launchDialog).getByRole("switch", { name: /Pausar tras explore/i }));
     await user.click(within(launchDialog).getByRole("button", { name: "Lanzar" }));
 
     await waitFor(() => {

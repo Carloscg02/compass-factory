@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { resolveWorkflow } from "@/features/factory/workflowRoles";
 import { getMeta } from "@/api/endpoints";
 import { queryKeys } from "@/api/keys";
 import type { MetaResponse, RepoEntry, WorkflowStageConfig } from "@/api/types";
@@ -30,7 +31,7 @@ export function getWorkflowStages(
   workflowName: string,
   meta?: MetaResponse,
 ): readonly WorkflowStageConfig[] {
-  const wf = meta?.workflows.find((item) => item.name === workflowName);
+  const wf = resolveWorkflow(workflowName, meta);
   if (!wf?.stages) return [];
   return wf.stages.filter((stage) => stage.enabled);
 }

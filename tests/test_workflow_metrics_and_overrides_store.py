@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.models import StepRunInput, TaskStatus
@@ -211,3 +213,31 @@ def test_get_workflow_metrics_compares_sdd_and_odd_accurately(tmp_path: Path) ->
     assert round(odd.total_cost_usd, 6) == 0.4
     assert round(odd.avg_duration_sec, 6) == 4.0
     assert round(odd.avg_step_runs, 6) == 0.5
+
+
+def test_concurrent_startup_migrates_existing_odd_tasks_once(tmp_path: Path) -> None:
+    db = tmp_path / "factory.db"
+    store = SqliteTaskStore(db)
+    store.initialize()
+    old = store.create_task("old", "/repo", "Legacy", "explore", workflow_name="compass-odd")
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE tasks DROP COLUMN enable_refuter")
+
+    ready = Barrier(4)
+
+    def start_service() -> None:
+        ready.wait(timeout=10)
+        SqliteTaskStore(db).initialize()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(start_service) for _ in range(4)]
+        for job in jobs:
+            job.result()
+    assert store.get_task("old") == old
+    assert old.enable_refuter is False
+    enabled = store.create_task(
+        "new", "/repo", "New", "explore", workflow_name="odd", enable_refuter=True
+    )
+    store.initialize()
+    assert store.get_task("new") == enabled
+    assert enabled.enable_refuter is True

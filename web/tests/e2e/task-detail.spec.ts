@@ -257,10 +257,24 @@ test.describe("Task Detail, NewTaskSheet & DualComposer", () => {
       await page.getByRole("button", { name: "Nueva" }).click();
       await page.getByLabel("Título").fill("Implementar visor multimedia");
       await page.getByLabel("Contexto").fill("Contexto inicial");
+      await page.getByLabel("Workflow").selectOption("odd");
+      await page.getByRole("switch", { name: /Refutación adversarial/ }).click();
+      await page.getByLabel("Runner (refuter)").selectOption("codex");
+      await page.getByLabel("Runner (worker)").selectOption("opencode");
+      await expect(page.getByLabel(/^Runner \(/)).toHaveCount(5);
+      await page.getByLabel("Workflow").selectOption("sdd");
+      await expect(page.getByLabel(/^Runner \(/)).toHaveCount(3);
+      await expect(page.getByRole("switch", { name: /Refutación adversarial/ })).toHaveCount(0);
       await page.getByRole("switch", { name: /Pausar tras la spec/ }).click();
       await page.getByRole("button", { name: "Crear tarea" }).click();
 
       await expect(page).toHaveURL(new RegExp(`/tasks/${CREATED_TASK_ID}/thread$`));
+
+      const created = controller.requests.find(
+        (request) => request.method === "POST" && request.pathname === "/api/tasks",
+      )?.bodyJson;
+      expect(created).toMatchObject({ workflow_name: "sdd", role_overrides: null });
+      expect(created).not.toHaveProperty("enable_refuter", true);
 
       // Main shell TabBar/Rail is hidden on task detail
       await expect(page.getByRole("navigation", { name: "Espacios" })).toHaveCount(0);

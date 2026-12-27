@@ -150,7 +150,8 @@ from compass_factory.core.operational_context import (
 )
 from compass_factory.core.project_state import hide_secrets
 from compass_factory.core.quota import is_hard_quota_exhausted
-from compass_factory.core.registry import RunnerRegistry
+from compass_factory.core.rdd_refuter import apply_refutation, build_refuter_prompt
+from compass_factory.core.registry import RunnerRegistry, UnknownRoleError
 from compass_factory.core.retry import (
     RECOVERABLE_TASK_STATUSES,
     RetryIntegrityError,
@@ -158,6 +159,7 @@ from compass_factory.core.retry import (
     deserialize_retry_state,
     merge_role_overrides,
     serialize_retry_state,
+    stage_attempt_counts,
     validate_retry_target,
 )
 from compass_factory.core.review_breaker import (
@@ -178,7 +180,11 @@ from compass_factory.core.review_breaker import (
     validate_corrections,
 )
 from compass_factory.core.review_breaker import RUNNER as REVIEW_BREAKER
-from compass_factory.core.risk_gate import evaluate_rdd_review_plan, evaluate_risk
+from compass_factory.core.risk_gate import (
+    evaluate_rdd_review_plan,
+    evaluate_risk,
+    parse_odd_risk_signal,
+)
 from compass_factory.core.verification import (
     analyze_test_tampering,
     build_verification_evidence,
@@ -195,6 +201,7 @@ from compass_factory.core.verification import (
     serialize_verification_evidence,
 )
 from compass_factory.core.workflows import (
+    BUILD_ROLES,
     deserialize_role_overrides,
     expects_audit_verdict,
     is_decision_gate_stage,
@@ -232,8 +239,23 @@ _NON_AGENT_STEP_RUNNERS: frozenset[str] = frozenset(
         "review_breaker",
         "order_contract",
         "final_audit",
+        "brain_gate",
     }
 )
+
+
+_COMPASS_REQUIRED_FILES = (
+    "AGENTS.md",
+    "docs/brain/index.md",
+    "docs/brain/architecture.md",
+    "docs/brain/handoff.md",
+    "docs/brain/decisions/index.md",
+)
+
+
+def _has_compass_brain(worktree_path: Path) -> bool:
+    """Return True when Compass Harness brain directory exists in the worktree."""
+    return (worktree_path / "docs" / "brain").is_dir()
 
 
 def _read_optional_text(path: Path) -> str | None:
@@ -251,7 +273,7 @@ def _approved_limits(steps: Sequence[StepRunRecord]) -> set[tuple[str, str]]:
     approved: set[tuple[str, str]] = set()
     for step in reversed(steps):
         if (
-            step.role == "builder"
+            step.role in BUILD_ROLES
             and step.stage_id != "git_sync"
             and step.runner not in _NON_AGENT_STEP_RUNNERS
         ):
@@ -936,6 +958,20 @@ class SddPipelineOrchestrator:
         except WorktreeError:
             return None
 
+    def _declared_high_risk(
+        self, task: TaskRecord, config: FactoryConfig
+    ) -> tuple[int, str] | None:
+        """A declared ODD risk still applies after a correction or a resumed review."""
+        if not any(stage.risk_tiered_review for stage in config.stages):
+            return None
+        for step in reversed(self._store.list_step_runs(task.task_id)):
+            if step.runner in _NON_AGENT_STEP_RUNNERS or step.status != "success":
+                continue
+            if step.stage_id in {"implement", "explore"} or step.role in BUILD_ROLES:
+                if signal := parse_odd_risk_signal(step.summary):
+                    return signal
+        return None
+
     def _passive_reason(
         self, task: TaskRecord, config: FactoryConfig, worktree_path: Path, base_ref: str
     ) -> str | None:
@@ -948,6 +984,7 @@ class SddPipelineOrchestrator:
             changed_files=files,
             added_lines=added,
             deleted_lines=deleted,
+            declared_high_risk=self._declared_high_risk(task, config),
             policy=config.risk_policy,
             tampering=self._inspect_tampering(worktree_path, base_ref),
         )
@@ -1002,6 +1039,7 @@ class SddPipelineOrchestrator:
             changed_files=files,
             added_lines=added,
             deleted_lines=deleted,
+            declared_high_risk=self._declared_high_risk(task, config),
             policy=config.risk_policy,
             tampering=self._inspect_tampering(worktree_path, base_ref),
             criteria=evidence.criteria if evidence else None,
@@ -1368,6 +1406,7 @@ class SddPipelineOrchestrator:
         origin_session: DiscoverySessionRecord | None = None,
         allow_confirmed_reuse: bool = True,
         agreement: Agreement | None = None,
+        enable_refuter: bool = False,
     ) -> TaskRecord:
         """Create a new task in QUEUED status starting at the first enabled stage.
 
@@ -1423,6 +1462,7 @@ class SddPipelineOrchestrator:
             source_issue_number=source_issue_number,
             source_issue_url=source_issue_url,
             contract_json=serialize_contract(contract),
+            enable_refuter=enable_refuter,
             **(
                 {
                     "origin_item": origin_item,
@@ -2616,7 +2656,12 @@ class SddPipelineOrchestrator:
         if pause and resolved_target not in {option.stage_id for option in diag.target_options}:
             raise ValueError("Una pausa no permite saltarse la revisión que rechazó el trabajo.")
 
-        merged_overrides = merge_role_overrides(task.role_overrides_json, role_overrides)
+        merged_overrides = merge_role_overrides(
+            task.role_overrides_json,
+            role_overrides,
+            stages=stages,
+            enable_refuter=task.enable_refuter,
+        )
         registered = self.list_registered_runners()
         if registered and role_overrides:
             for role_name, routing in role_overrides.items():
@@ -3049,11 +3094,7 @@ class SddPipelineOrchestrator:
             )
 
         prior_steps = self._store.list_step_runs(task.task_id)
-        attempt_counts: Counter[str] = Counter(
-            step.stage_id
-            for step in prior_steps
-            if step.runner not in _NON_AGENT_STEP_RUNNERS and step.status != "cooldown"
-        )
+        attempt_counts = stage_attempt_counts(prior_steps, stages)
         last_reset_idx = max(
             (
                 idx
@@ -3199,7 +3240,13 @@ class SddPipelineOrchestrator:
             attempt_counts[current_stage.id] += 1
             attempt = attempt_counts[current_stage.id]
 
-            if current_stage.kind == StageKind.AGENT and config.budget.max_task_tokens > 0:
+            if (
+                current_stage.kind == StageKind.AGENT
+                and config.budget.max_task_tokens > 0
+                and (
+                    not current_stage.require_compass_brain or _has_compass_brain(worktree_path)
+                )
+            ):
                 fresh_budget = self._store.get_task(task.task_id) or task
                 consumed = fresh_budget.total_input_tokens + fresh_budget.total_output_tokens
                 budget_steps = self._store.list_step_runs(task.task_id)
@@ -3741,7 +3788,10 @@ class SddPipelineOrchestrator:
                 and prev_step.status in {"feedback", "retry"}
             ):
                 break
-            if prev_step.runner in _NON_AGENT_STEP_RUNNERS:
+            if (
+                prev_step.runner in _NON_AGENT_STEP_RUNNERS
+                or prev_step.status == "pending_refutation"
+            ):
                 continue
             if prev_step.status == "cooldown":
                 consecutive_cooldowns += 1
@@ -3772,6 +3822,22 @@ class SddPipelineOrchestrator:
         base_ref: str = "HEAD",
         handoff_context: str | None = None,
     ) -> tuple[StageOutcome, str | None, TaskRecord | None, HumanDecisionPrompt | None]:
+        if stage.require_compass_brain and not _has_compass_brain(worktree_path):
+            self._store.record_step_run(
+                task.task_id,
+                StepRunInput(
+                    stage_id=stage.id,
+                    role=stage.role,
+                    runner="brain_gate",
+                    model=None,
+                    attempt=attempt,
+                    exit_code=0,
+                    status="skipped_no_brain",
+                    summary="Compass brain (docs/brain/) not found; skipping stage.",
+                ),
+            )
+            return StageOutcome.SUCCESS, None, None, None
+
         rdd_plan: RddReviewPlan | None = None
         audit_mode = expects_audit_verdict(stage)
         ops_role = _resolve_stage_operational_role(stage)
@@ -3796,6 +3862,7 @@ class SddPipelineOrchestrator:
                 deleted_lines=deleted_lines,
                 policy=config.risk_policy,
                 tampering=tampering,
+                declared_high_risk=self._declared_high_risk(task, config),
             )
             if (
                 rdd_plan.skip_reviewer
@@ -3971,7 +4038,7 @@ class SddPipelineOrchestrator:
                     "\n\nCorrect only the failures and findings reported above and follow any "
                     "operator instruction. Do not widen the scope."
                 )
-        if stage.role == "builder" and not stage.read_only:
+        if ops_role == "builder" and not stage.read_only:
             self._invalidate_evidence(task)
             if (worktree_path / "web/tests/e2e/helpers/agentEyes.ts").is_file():
                 prompt += (
@@ -4115,10 +4182,240 @@ class SddPipelineOrchestrator:
             "ESCALATE_SPEC": StageOutcome.ESCALATE,
         }.get(verdict, StageOutcome.FAILURE)
         inconclusive = verdict == "INCONCLUSIVE"
+        if (
+            audit_mode
+            and stage.refuter_role
+            and task.enable_refuter
+            and report is not None
+            and not inconclusive
+            and verdict == "REQUEST_CHANGES"
+            and report.get("open")
+            # The reviewer has not been recorded yet. If it spent the remaining
+            # tokens, keep its rejection and pause before paying for a correction.
+            and (
+                not config.budget.max_task_tokens
+                or (
+                    task.total_input_tokens + task.total_output_tokens
+                    + result.input_tokens + result.output_tokens
+                ) < _compute_budget_effective_limit(
+                    self._store.list_step_runs(task.task_id), config.budget.max_task_tokens
+                )
+            )
+        ):
+            def record_pending_review() -> None:
+                # The review has already been paid for. Preserve its open findings if
+                # refutation is interrupted, without counting a candidate rejection.
+                self._record_agent_step(
+                    task_id=task.task_id,
+                    stage=stage,
+                    runner_name=runner.name,
+                    model=model,
+                    attempt=attempt,
+                    result=result,
+                    status="pending_refutation",
+                    summary=review_summary(report),
+                    audit_report=report,
+                )
+
+            refuter_result: RunResult | None = None
+            try:
+                try:
+                    refuter_runner, refuter_model = self._runner_registry.resolve_for_role(
+                        stage.refuter_role, config.roles
+                    )
+                except UnknownRoleError:
+                    refuter_runner, refuter_model = runner, model
+                refuter_stage = replace(stage, role=stage.refuter_role)
+                refuter_snapshot = snapshot or self._worktree_manager.capture_snapshot(
+                    worktree_path
+                )
+                diff_excerpt: str | None = None
+                capture_diff_fn = getattr(self._worktree_manager, "capture_unified_diff", None)
+                if callable(capture_diff_fn):
+                    try:
+                        diff_excerpt = capture_diff_fn(
+                            worktree_path, base_ref=base_ref, max_bytes=16_384
+                        )
+                    except Exception:
+                        diff_excerpt = None
+                refuter_prompt = build_refuter_prompt(
+                    task, stage, report["open"], diff_excerpt=diff_excerpt
+                )
+                try:
+                    refuter_result = run_budgeted(
+                        self._store,
+                        task.task_id,
+                        config.budget,
+                        refuter_runner,
+                        RunRequest(
+                            workspace_dir=worktree_path,
+                            prompt=refuter_prompt,
+                            model=refuter_model,
+                            timeout_sec=config.timeouts.agent_timeout_sec,
+                            read_only=True,
+                            on_output_line=(
+                                _on_agent_line if self._live_log_sink is not None else None
+                            ),
+                        ),
+                    )
+                finally:
+                    ref_violations = self._worktree_manager.restore_snapshot(
+                        worktree_path, refuter_snapshot
+                    )
+                # File restoration does not undo a commit or a changed executable bit.
+                # Do not let a subsequent build or delivery use a different candidate.
+                changed_candidate = (
+                    self._worktree_manager.capture_snapshot(worktree_path) != refuter_snapshot
+                    or (tree is not None and self._snapshot_tree(worktree_path) != tree)
+                )
+            except BudgetStop as exc:
+                record_pending_review()
+                failed = self._stop_for_call_budget(
+                    task, stage_id=stage.id, current_stage=stage.id, error=str(exc)
+                )
+                return StageOutcome.FAILURE, str(exc), failed, None
+            except Exception as exc:
+                if refuter_result is not None:
+                    self._record_agent_step(
+                        task_id=task.task_id,
+                        stage=refuter_stage,
+                        runner_name=refuter_runner.name,
+                        model=refuter_model,
+                        attempt=attempt,
+                        result=refuter_result,
+                        status="refuter_error",
+                        error=f"Could not verify read-only refutation: {exc}",
+                    )
+                record_pending_review()
+                raise
+            if changed_candidate:
+                ref_violations = (*ref_violations, "Git candidate changed")
+            if changed_candidate or (
+                ref_violations and refuter_result.status != RunStatus.COOLDOWN
+            ):
+                self._record_agent_step(
+                    task_id=task.task_id,
+                    stage=refuter_stage,
+                    runner_name=refuter_runner.name,
+                    model=refuter_model,
+                    attempt=attempt,
+                    result=refuter_result,
+                    status="refuter_violation",
+                    summary=f"Refuter read-only violation: {', '.join(ref_violations)}",
+                    error=f"Read-only refuter violation: {', '.join(ref_violations)}",
+                )
+                if changed_candidate:
+                    record_pending_review()
+                    raise WorktreeError("Refuter changed the Git candidate. Check the worktree.")
+            elif refuter_result.status == RunStatus.COOLDOWN:
+                reason = refuter_result.error or "Rate limit / cooldown"
+                if ref_violations:
+                    reason += f". Reverted read-only refuter violation: {', '.join(ref_violations)}"
+                fail_fast, cd_msg = self._should_fail_fast_on_cooldown(
+                    task.task_id, refuter_result, reason, config.budget.max_cooldown_retries
+                )
+                if fail_fast:
+                    self._record_agent_step(
+                        task_id=task.task_id,
+                        stage=refuter_stage,
+                        runner_name=refuter_runner.name,
+                        model=refuter_model,
+                        attempt=attempt,
+                        result=refuter_result,
+                        status="failure",
+                        error=cd_msg,
+                    )
+                    record_pending_review()
+                    failed_task = self._store.transition_task(
+                        task.task_id,
+                        TaskStatus.FAILED,
+                        current_stage=stage.id,
+                        error=cd_msg,
+                    )
+                    self._emit_notification(failed_task, "task_failed", cd_msg)
+                    self._cascade_dependency_failure(task.task_id, cd_msg)
+                    return StageOutcome.FAILURE, cd_msg, failed_task, None
+                self._record_agent_step(
+                    task_id=task.task_id,
+                    stage=refuter_stage,
+                    runner_name=refuter_runner.name,
+                    model=refuter_model,
+                    attempt=attempt,
+                    result=refuter_result,
+                    status="cooldown",
+                    error=reason,
+                )
+                record_pending_review()
+                paused = self._store.pause_for_cooldown(
+                    task_id=task.task_id,
+                    retry_after=_compute_retry_after_iso(refuter_result.retry_after_sec),
+                    reason=reason,
+                )
+                self._emit_notification(paused, "task_paused_cooldown", reason)
+                return StageOutcome.FAILURE, refuter_result.error, paused, None
+            elif refuter_result.status == RunStatus.SUCCESS and refuter_result.exit_code == 0:
+                report, ref_stats = apply_refutation(report, refuter_result.output)
+                verdict = report["verdict"]
+                outcome = {
+                    "APPROVED": StageOutcome.SUCCESS,
+                    "ESCALATE_SPEC": StageOutcome.ESCALATE,
+                }.get(verdict, StageOutcome.FAILURE)
+                if ref_stats["refuted"]:
+                    ref_status = "refuted"
+                elif ref_stats["inconclusive"]:
+                    ref_status = "inconclusive"
+                else:
+                    ref_status = "corroborated"
+                ref_summary = (
+                    f"Refuter: refuted {ref_stats['refuted']}/{ref_stats['total']} blockers "
+                    f"(corroborated={ref_stats['corroborated']}, "
+                    f"inconclusive={ref_stats['inconclusive']}) -> {verdict}"
+                )
+                self._record_agent_step(
+                    task_id=task.task_id,
+                    stage=refuter_stage,
+                    runner_name=refuter_runner.name,
+                    model=refuter_model,
+                    attempt=attempt,
+                    result=refuter_result,
+                    status=ref_status,
+                    summary=ref_summary,
+                    error=ref_stats["error"],
+                )
+            else:
+                self._record_agent_step(
+                    task_id=task.task_id,
+                    stage=refuter_stage,
+                    runner_name=refuter_runner.name,
+                    model=refuter_model,
+                    attempt=attempt,
+                    result=refuter_result,
+                    status="refuter_error",
+                    summary=_summarize_text(refuter_result.output),
+                    error=refuter_result.error or f"Refuter exited with {refuter_result.exit_code}",
+                )
+
         audit_error = None
         if inconclusive:
             audit_error = f"Auditoría inconclusa: {report['reason']}. Reintente {stage.id}."
         step_status = "success" if outcome == StageOutcome.SUCCESS else outcome.value
+        step_summary = (
+            f"{review_summary(report)}\n{scope_summary(report.get('scope'))}".rstrip()
+            if report and not report.get("legacy")
+            else _summarize_text(result.output, limit=400)
+        )
+        if (
+            not report
+            and (stage.role in BUILD_ROLES or stage.handoff_output)
+            and any(s.risk_tiered_review for s in config.stages)
+            and (signal := parse_odd_risk_signal(result.output))
+            and parse_odd_risk_signal(step_summary) != signal
+        ):
+            # Keep the terminal risk declaration even beyond the compact thread summary.
+            reason = _summarize_text(hide_secrets(signal[1]), limit=180)
+            line = f"Risk: item {signal[0]} ({reason})"
+            prefix = _summarize_text(result.output, limit=400 - len(line) - 1)
+            step_summary = f"{prefix}\n{line}"
         self._record_agent_step(
             task_id=task.task_id,
             stage=stage,
@@ -4127,11 +4424,7 @@ class SddPipelineOrchestrator:
             attempt=attempt,
             result=result,
             status=step_status,
-            summary=(
-                f"{review_summary(report)}\n{scope_summary(report.get('scope'))}".rstrip()
-                if report and not report.get("legacy")
-                else _summarize_text(result.output, limit=400)
-            ),
+            summary=step_summary,
             error=audit_error,
             audit_report=report,
         )
@@ -4347,7 +4640,7 @@ class SddPipelineOrchestrator:
             (
                 s
                 for s in steps
-                if s.role == "builder"
+                if s.role in BUILD_ROLES
                 and s.status == "success"
                 and s.runner not in _NON_AGENT_STEP_RUNNERS
             ),
@@ -4356,6 +4649,22 @@ class SddPipelineOrchestrator:
         selection = task.title + " " + ((builder.summary or "") if builder else "")
         labels = re.findall(r"\[capture:([a-z0-9][a-z0-9-]{0,63})\]", selection)
         return tuple(dict.fromkeys(labels))[:2]
+
+    def _stage_commands(
+        self, stage: PipelineStageConfig, worktree_path: Path, base_ref: str
+    ) -> tuple[str, ...]:
+        """A partial brain can hold operational notes without installing Compass Harness."""
+        if not stage.require_compass_brain or all(
+            (worktree_path / path).is_file() for path in _COMPASS_REQUIRED_FILES
+        ):
+            return stage.commands
+        # A candidate deleting harness files, even in a commit, cannot opt out of validation.
+        original = self._worktree_manager.committed_content(
+            worktree_path, _COMPASS_REQUIRED_FILES, base_ref=base_ref
+        )
+        if all(original.get(path) for path in _COMPASS_REQUIRED_FILES):
+            return stage.commands
+        return tuple(cmd for cmd in stage.commands if cmd.strip().lower() != "compass check")
 
     def _run_command_stage(
         self,
@@ -4385,7 +4694,7 @@ class SddPipelineOrchestrator:
         try:
             report = self._run_checker_commands(
                 worktree_path=worktree_path,
-                commands=stage.commands,
+                commands=self._stage_commands(stage, worktree_path, base_ref),
                 config=config,
                 extra_env=extra_env,
             )
@@ -4542,6 +4851,7 @@ class SddPipelineOrchestrator:
             changed_files=changed_files,
             added_lines=added_lines,
             deleted_lines=deleted_lines,
+            declared_high_risk=self._declared_high_risk(task, config),
             policy=config.risk_policy,
             tampering=tampering,
             criteria=active_criteria,
@@ -4846,13 +5156,14 @@ class SddPipelineOrchestrator:
         self,
         worktree_path: Path,
         config: FactoryConfig,
+        base_ref: str = "HEAD",
     ) -> tuple[bool, str | None]:
         """Run all enabled StageKind.COMMAND stages before completing a conflict merge."""
         for stage in config.stages:
             if stage.enabled and stage.kind == StageKind.COMMAND:
                 report = self._run_checker_commands(
                     worktree_path=worktree_path,
-                    commands=stage.commands,
+                    commands=self._stage_commands(stage, worktree_path, base_ref),
                     config=config,
                 )
                 if not report.passed:
@@ -5076,7 +5387,9 @@ class SddPipelineOrchestrator:
                 )
                 continue
 
-            checks_passed, check_err = self._run_enabled_command_checks(worktree_path, config)
+            checks_passed, check_err = self._run_enabled_command_checks(
+                worktree_path, config, task.base_ref or "HEAD"
+            )
             if not checks_passed:
                 last_feedback = check_err or "Deterministic checks failed after conflict resolve."
                 self._store.record_step_run(

@@ -278,6 +278,10 @@ def test_conflict_resolved_by_role_and_verified_by_command_stage_before_push(
         delivery_enabled=True,
         git_sync=GitSyncConfig(max_conflict_resolve_attempts=2, conflict_resolver_role="builder"),
     )
+    conditional_verify = replace(
+        cfg.stages[1], commands=("test_cmd", "compass check"), require_compass_brain=True
+    )
+    cfg = replace(cfg, stages=(cfg.stages[0], conditional_verify))
     store = SqliteTaskStore(cfg.db_path)
     store.initialize()
     wt_mgr = _NormalizedRemoteWorktreeManager(cfg.worktree_base_dir)
@@ -310,6 +314,7 @@ def test_conflict_resolved_by_role_and_verified_by_command_stage_before_push(
     assert done.status == TaskStatus.COMPLETED
     assert len(runner.calls) == 2
     assert len(checker.calls) == 2  # once in verify stage, once after conflict resolution!
+    assert [commands for _, commands in checker.calls] == [("test_cmd",), ("test_cmd",)]
     assert len(pr_delivery.calls) == 1
     assert any(
         s.stage_id == "git_sync" and s.status == "success"

@@ -36,6 +36,8 @@ export interface WorkflowStageConfig {
   audit_verdict: boolean | null;
   risk_tiered_review: boolean;
   handoff_output: boolean;
+  require_compass_brain?: boolean;
+  refuter_role?: string | null;
 }
 
 export interface WorkflowProfile {
@@ -67,10 +69,15 @@ export interface EffectiveModelSettings {
   roles: Record<string, EffectiveRoleSetting>;
 }
 
-export interface MetaResponse {
-  repos: RepoEntry[];
+export interface RepositoryWorkflows {
   workflows: WorkflowProfile[];
+  legacy_workflows?: Record<string, WorkflowProfile>;
   default_workflow: string;
+}
+
+export interface MetaResponse extends RepositoryWorkflows {
+  repos: RepoEntry[];
+  repo_workflows?: Record<string, RepositoryWorkflows>;
   presets: Record<string, ModelPreset>;
   model_catalog: Record<string, string[]>;
   registered_runners: string[];
@@ -231,6 +238,7 @@ export interface TaskRecord {
   pr_url: string | null;
   context_brief: string | null;
   pause_after_spec: boolean;
+  enable_refuter?: boolean;
   pending_decision_json: string | null;
   depends_on_task_id: string | null;
   workflow_name: string;
@@ -344,6 +352,8 @@ export interface TaskRetryDiagnostics {
   current_role_overrides: Record<string, RoleRouting>;
   retry_history: Record<string, unknown>[];
   pause?: ReviewPause | null;
+  workflow_name?: string | null;
+  enable_refuter?: boolean;
 }
 
 export interface RetryTaskBody {
@@ -483,6 +493,7 @@ export interface CreateTaskBody {
   model_preset?: string | null;
   role_overrides?: Record<string, RoleRouting> | null;
   pause_after_spec?: boolean;
+  enable_refuter?: boolean;
   depends_on_task_id?: string | null;
   context_brief?: string | null;
 }
@@ -586,6 +597,7 @@ export interface DiscoveryReplyResponse {
 export interface DiscoveryConfirmBody {
   contract?: ContractSubmission;
   pause_after_spec?: boolean;
+  enable_refuter?: boolean;
   workflow_name?: string | null;
   model_preset?: string | null;
   role_overrides?: Record<string, RoleRouting> | null;
@@ -722,6 +734,7 @@ export interface LaunchBacklogBody {
   model_preset?: string | null;
   role_overrides?: Record<string, RoleRouting> | null;
   pause_after_spec?: boolean;
+  enable_refuter?: boolean;
   depends_on_task_id?: string | null;
 }
 

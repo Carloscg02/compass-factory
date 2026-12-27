@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { MetaResponse, TaskRecord } from "@/api/types";
+import { withRepoWorkflows } from "@/features/factory/workflowRoles";
 import { getWorkflowStages, resolveRepoAlias } from "@/hooks/useMeta";
 import type { NotificationSsePayload } from "@/realtime/events";
 import { useRealtimeEvents } from "@/realtime/RealtimeProvider";
@@ -40,7 +41,8 @@ export function LiveRunRow({ task, meta }: { task: TaskRecord; meta?: MetaRespon
   // Open the per-task SSE stream ONLY while the console disclosure is expanded.
   const { lines } = useTaskStream(task.task_id, consoleOpen);
 
-  const stages = getWorkflowStages(task.workflow_name, meta);
+  const repoLabel = resolveRepoAlias(task.repo_path, meta?.repos);
+  const stages = getWorkflowStages(task.workflow_name, withRepoWorkflows(meta, repoLabel));
   const effectiveOverride =
     sseOverride && sseOverride.baseStage === task.current_stage ? sseOverride : null;
 
@@ -57,7 +59,6 @@ export function LiveRunRow({ task, meta }: { task: TaskRecord; meta?: MetaRespon
     }
   }
 
-  const repoLabel = resolveRepoAlias(task.repo_path, meta?.repos);
   const progressValue = totalSteps > 0 && currentStep > 0 ? currentStep / totalSteps : undefined;
   const progressLabel =
     totalSteps > 0 && currentStep > 0

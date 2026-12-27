@@ -315,6 +315,8 @@ def _render_task_detail(task: TaskRecord, steps: list[StepRunRecord]) -> None:
         detail.add_row("pr_url", task.pr_url)
     if task.pause_after_spec:
         detail.add_row("pause_after_spec", "True")
+    if task.enable_refuter:
+        detail.add_row("enable_refuter", "True")
     if task.context_brief:
         brief = task.context_brief.strip()
         rendered_brief = f"{brief[:400]}..." if len(brief) > 400 else brief
@@ -694,7 +696,7 @@ def audit_report_command(
     _, runs = _require_task_with_steps(db, task_id)
     reports = {r["step_id"]: r for r in SqliteTaskStore(db).list_audit_reports(task_id)}
     for run in runs:
-        if run.role == "auditor" and run.id not in reports:
+        if (run.role or "").lower() in {"auditor", "reviewer"} and run.id not in reports:
             reports[run.id] = dict(
                 step_id=run.id, stage_id=run.stage_id, attempt=run.attempt,
                 created_at=run.created_at, legacy=True, incomplete=True,
@@ -1036,6 +1038,13 @@ def run_command(
             help="Pause for human approval after the spec stage completes.",
         ),
     ] = False,
+    refuter: Annotated[
+        bool,
+        typer.Option(
+            "--refuter/--no-refuter",
+            help="Enable optional read-only adversarial refuter on blocker findings.",
+        ),
+    ] = False,
     events_file: Annotated[
         Path | None,
         typer.Option("--events-file", help="Optional JSONL file to append lifecycle events."),
@@ -1090,6 +1099,7 @@ def run_command(
             workflow_name=workflow,
             model_preset=preset,
             role_overrides=parsed_overrides or None,
+            enable_refuter=refuter,
         )
         if enqueue_only:
             _emit_task_output(queued, [], json_output=json_output)

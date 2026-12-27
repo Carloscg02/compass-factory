@@ -1,10 +1,10 @@
 name: odd
-description: Organic-Driven Development + Risk-Tiered RDD (explore handoff, proportional TDD implement, verify, 4R RDD review, risk gate)
+description: Organic-Driven Development + Risk-Tiered RDD (explore handoff, proportional TDD worker, verify, 4R RDD review + optional refuter, conditional Compass brain consolidate, risk gate)
 stages:
   - id: explore
     kind: agent
     enabled: true
-    role: spec_writer
+    role: explorer
     read_only: true
     decision_gate: true
     audit_verdict: false
@@ -12,20 +12,25 @@ stages:
     handoff_output: true
     max_retries: 2
     prompt_instructions: >-
-      Instructions: Explore the repository in READ-ONLY mode to map affected files, existing patterns,
-      and potential ADR/architecture risks before any edits.
-      Apply the resume test: classify the work as Small (clear scope, bounded risk, resumable from
-      the request plus git diff alone) or Large (fails the resume test, multi-file/stateful/high risk).
-      Include your concise exploration map and an explicit `## Allowed edit surfaces` section listing
-      the exact files/directories the implementer may edit. Do NOT impose formal SDD ceremony unless
-      real business/ADR uncertainty requires a human decision.
-      Bind each observable criterion to one closed verification vehicle (existing-test,
+      Instructions: Explore the repository in READ-ONLY mode to map affected files, existing
+      patterns, docs/brain/index.md and docs/brain/handoff.md (if present), and potential
+      ADR/architecture risks before any edits. Return a compact handoff (<= ~2k tokens) with
+      path:line evidence. Apply Task Size and the resume test: classify the work as Small
+      (understood, contained risk, resumable from request plus git diff alone) or Large (fails
+      the resume test). Evaluate the 6 gentle-ai High Risk items: (1) persisted data/migrations/
+      format changes, (2) security/auth/credentials/secrets/guards/sandbox, (3) public contracts,
+      CLI/config formats, exports, or unrequested changes in shared helpers/parsers,
+      (4) concurrency/locks/races/async ordering, (5) CI/deploy/release/installers/dependencies,
+      (6) no test catches regressions in what changes. Include an explicit `## Allowed edit
+      surfaces` section listing exact repository-relative paths or narrow globs (never `.`).
+      Do NOT impose formal SDD ceremony unless genuine business/ADR uncertainty requires a human
+      decision. Bind each observable criterion to one closed verification vehicle (existing-test,
       new-seam-test, invariant:<id>, visual-check, or manual-only) and record gaps under
       `Registro de Cobertura Pendiente`.
   - id: implement
     kind: agent
     enabled: true
-    role: builder
+    role: worker
     skills:
       - tdd
     read_only: false
@@ -33,13 +38,15 @@ stages:
     max_retries: 3
     prompt_instructions: >-
       Instructions: Implement strictly within the `## Allowed edit surfaces` from the Explore Stage
-      Handoff. For Small tasks, proceed directly with TDD; for Large tasks, first create a single
-      lightweight tracker at `odd/tasks/<task_id>.md` containing `## Specs` (literal `S#` bullets),
-      `## Tasks`, and `## Log` (append `L1` summary at the end) before writing code.
-      Follow TDD strictly: at least 1 RED test per requested rule plus 1 regression test per touched
-      existing surface, then minimal GREEN implementation. Run repository test and lint commands.
-      If docs/brain/handoff.md exists in the repository, update it concisely (strictly <= 30 lines)
-      to reflect the completed change so the project brain stays aligned.
+      Handoff; never widen the surface on your own. For Small tasks, proceed directly with TDD; for
+      Large tasks, first create a single lightweight tracker at `odd/tasks/<task_id>.md` containing
+      `## Specs` (numbered `S1..Sn` quoting exact requirements verbatim without inventing scope),
+      `## Tasks`, and `## Log` last (starting with `L1` holding the original request verbatim, then
+      appending evidence and progress) before writing source code. Follow strict TDD: at least 1 RED
+      test per requested rule plus 1 regression test per touched shared surface, then minimal GREEN
+      implementation, and verify existing behaviors sharing modified code remain intact. Run
+      repository test and lint commands. Close your summary with `Risk: item <1-6> (<reason>)`
+      (explicitly check item 3 if you touched shared helpers/parsers/options) or `Risk: none`.
   - id: verify
     kind: command
     enabled: true
@@ -48,23 +55,44 @@ stages:
       - lint_cmd
       - extra_checks
       - e2e_cmd
+      - compass check
+    require_compass_brain: true
     on_failure_goto: implement
     max_retries: 2
   - id: review
     kind: agent
     enabled: true
-    role: auditor
+    role: reviewer
     read_only: true
     audit_verdict: true
     risk_tiered_review: true
+    refuter_role: refuter
     on_failure_goto: implement
     on_escalate_goto: explore
     max_retries: 1
     prompt_instructions: >-
       Instructions: Perform an independent READ-ONLY Receipt-Driven Development (RDD) review of the
-      frozen candidate diff against the selected 4R lenses. Only block (`VERDICT: REQUEST_CHANGES`)
-      for severe candidate-caused issues; treat non-severe observations as `WARNING` or `SUGGESTION`
-      without blocking. You have at most 1 bounded correction cycle; do not claim commit/push/PR authority.
+      frozen candidate diff against the selected 4R lenses using verify-method rigor. Check each
+      observable requirement/S# independently with boundary, negative, and invariant probes rather
+      than trusting worker tests alone. Only block (`VERDICT: REQUEST_CHANGES`) for reproducible,
+      candidate-caused CRITICAL/HIGH/MAJOR defects; treat pre-existing issues and minor observations
+      as non-blocking `suggestions`. You have at most 1 bounded correction cycle; do not claim
+      commit/push/PR authority.
+  - id: consolidate
+    kind: agent
+    enabled: true
+    role: consolidator
+    read_only: false
+    require_compass_brain: true
+    max_retries: 2
+    prompt_instructions: >-
+      Instructions: Update docs/brain/handoff.md (keeping it strictly <= 30 lines) and any affected
+      docs/brain/index.md or module doc to keep the Compass project brain aligned after this ODD task.
+      Use the Consolidation Verification Context as ground truth: write docs/brain/handoff.md as
+      already delivered (never claim "pendiente de mergear PR" / "pending PR merge" or contradict
+      passing verify/docker_checker checks). If a linked backlog source_key is provided, mark that
+      item [DONE] in docs/brain/backlog.md while preserving its key comment. Ensure the checks
+      that ran during verify still pass. Preserve partial brains without installing missing files.
   - id: risk_gate
     kind: gate
     enabled: true

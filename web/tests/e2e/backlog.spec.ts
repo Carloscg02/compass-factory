@@ -394,10 +394,10 @@ test.describe("Backlog space & Discovery integration", () => {
       await launchDialog.getByRole("button", { name: "Opciones de ejecución" }).click();
       await launchDialog.getByLabel("Workflow").selectOption("odd");
       await launchDialog.getByLabel("Preset de modelo").selectOption("balanced");
-      await launchDialog.getByLabel("Runner (builder)").selectOption("codex");
-      const model = launchDialog.getByLabel("Modelo (builder)");
+      await launchDialog.getByLabel("Runner (worker)").selectOption("codex");
+      const model = launchDialog.getByLabel("Modelo (worker)");
       await expect(model.locator("option")).toHaveText(["Por defecto", "default", "gpt-6-luna"]);
-      const reasoning = launchDialog.getByLabel("Razonamiento (builder)");
+      const reasoning = launchDialog.getByLabel("Razonamiento (worker)");
       await expect(reasoning.locator("option")).toHaveText([
         "Automático", "Ligero", "Medio", "Alto", "Muy alto",
       ]);
@@ -409,7 +409,7 @@ test.describe("Backlog space & Discovery integration", () => {
 
       await expect(page).toHaveURL(/\/tasks\/task-bl-901\/thread$/);
       expect(controller.requests.find((r) => r.pathname.endsWith("/launch"))?.bodyJson).toMatchObject({
-        role_overrides: { builder: { runner: "codex", model: "gpt-6-luna@low" } },
+        role_overrides: { worker: { runner: "codex", model: "gpt-6-luna@low" } },
       });
       await expectHealthyView(page, `backlog-launched-task-${theme}`, guard);
     });

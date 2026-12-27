@@ -473,6 +473,7 @@ class BacklogService:
         pause_after_spec: bool = False,
         depends_on_task_id: str | None = None,
         agreement: Agreement | None = None,
+        enable_refuter: bool = False,
     ) -> tuple[BacklogItemRecord, TaskRecord]:
         """Compose context and enqueue a pipeline task from a launchable feature item.
 
@@ -485,6 +486,7 @@ class BacklogService:
             "role_overrides": role_overrides,
             "pause_after_spec": pause_after_spec,
             "depends_on_task_id": depends_on_task_id,
+            "enable_refuter": enable_refuter,
         }
         if queued := self._already_launched(item_id, agreement):
             return queued
@@ -516,6 +518,7 @@ class BacklogService:
         pause_after_spec: bool,
         depends_on_task_id: str | None,
         agreement: Agreement | None,
+        enable_refuter: bool = False,
     ) -> tuple[BacklogItemRecord, TaskRecord]:
         if self._orchestrator is None:
             raise RuntimeError("SddPipelineOrchestrator is not configured for BacklogService.")
@@ -592,6 +595,7 @@ class BacklogService:
             origin_session=session,
             allow_confirmed_reuse=False,
             agreement=agreement,
+            enable_refuter=enable_refuter,
         )
         updated = self._store.get_backlog_item(item.item_id)
         self._emit_backlog_event(

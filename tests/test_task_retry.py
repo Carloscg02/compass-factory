@@ -244,6 +244,101 @@ def test_diagnostics_reports_integrity_and_role_override_merge() -> None:
     assert isinstance(RetryIntegrityError("x"), ValueError)
 
 
+@pytest.mark.parametrize(
+    ("workflow", "enable_refuter", "audit_roles"),
+    [
+        ("odd", False, ("reviewer",)),
+        ("compass-odd", True, ("reviewer", "refuter")),
+        ("odd-no-rdd", True, ()),
+    ],
+)
+def test_retry_projects_historical_overrides_on_active_odd_roles(
+    tmp_path, workflow, enable_refuter, audit_roles
+):
+    from test_review_breaker import Lab
+
+    from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+    from compass_factory.core.workflows import serialize_role_overrides
+
+    lab = Lab(tmp_path, workflow=workflow, stages=FileWorkflowLoader().load(workflow).stages)
+    inherited = RoleRoutingConfig("fake", "historical")
+    explicit = RoleRoutingConfig("fake", "explicit")
+    task = lab.store.create_task(
+        "old", str(lab.repo), "Historical ODD", "implement",
+        workflow_name=workflow,
+        enable_refuter=enable_refuter,
+        role_overrides_json=serialize_role_overrides({
+            "builder": inherited,
+            "auditor": inherited,
+            "spec_writer": inherited,
+            "explorer": explicit,
+        }),
+    )
+    diag = lab.orch.diagnose_retry(task.task_id, config=lab.cfg)
+    assert diag.current_role_overrides == {
+        "worker": inherited,
+        "explorer": explicit,
+        "consolidator": inherited,
+        **dict.fromkeys(audit_roles, inherited),
+    }
+
+
+def test_retry_with_new_worker_can_replace_a_retired_legacy_runner(tmp_path):
+    from test_review_breaker import Lab
+
+    from compass_factory.adapters.git_worktree import GitWorktreeManager
+    from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+    from compass_factory.core.models import RunResult, RunStatus
+
+    profile = FileWorkflowLoader().load("compass-odd")
+    lab = Lab(tmp_path, workflow=profile.name, stages=profile.stages)
+    task = lab.store.create_task(
+        "old", str(lab.repo), "Historical ODD", "implement",
+        workflow_name=profile.name,
+        role_overrides_json='{"builder": {"runner":"retired", "model":"X"}}',
+    )
+    wt = GitWorktreeManager(lab.cfg.worktree_base_dir).create_worktree(lab.repo, task.task_id)
+    lab.store.transition_task(task.task_id, TaskStatus.RUNNING)
+    lab.store.update_task_progress(
+        task.task_id, worktree_path=str(wt.worktree_path), branch_name=wt.branch_name
+    )
+    lab.store.transition_task(task.task_id, TaskStatus.FAILED)
+    models = []
+
+    def run(req):
+        models.append(req.model)
+        return RunResult(RunStatus.SUCCESS, 0, "done")
+
+    lab.run = run
+    lab.orch.retry_task(
+        task.task_id, target_stage="implement", config=lab.cfg,
+        role_overrides={"worker": RoleRoutingConfig("fake", "replacement")},
+    )
+    result = lab.orch.run_task(task.task_id, lab.repo, lab.cfg)
+    assert result.status == TaskStatus.COMPLETED, result.error
+    assert models == ["replacement"]
+
+
+def test_retry_preserves_other_consumers_of_a_shared_legacy_route():
+    stages = (
+        PipelineStageConfig(id="build", kind=StageKind.AGENT, role="builder"),
+        PipelineStageConfig(id="fix", kind=StageKind.AGENT, role="worker"),
+        PipelineStageConfig(
+            id="review", kind=StageKind.AGENT, role="reviewer", refuter_role="refuter",
+            read_only=True,
+        ),
+    )
+    existing = (
+        '{"builder":{"runner":"agy","model":"X"}, "auditor":{"runner":"codex","model":"Y"}}'
+    )
+    update = RoleRoutingConfig("new", "Z")
+    merged = merge_role_overrides(
+        existing, {"worker": update, "reviewer": update}, stages=stages, enable_refuter=True
+    )
+    assert merged["builder"] == RoleRoutingConfig("agy", "X")
+    assert merged["auditor"] == RoleRoutingConfig("codex", "Y")
+
+
 def test_sqlite_retry_task_is_atomic_validates_deps_and_keeps_legacy_db_compat(tmp_path) -> None:
     import sqlite3
     import subprocess

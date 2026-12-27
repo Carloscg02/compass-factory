@@ -134,7 +134,8 @@ class TelegramBotService:
             "/logs <task_id> - Show task details and step runs",
             (
                 "/run <alias> [--workflow <name>] [--preset <name>] "
-                "[--model <role=runner:model>] [--depends-on <task_id>] <title> - Enqueue a task"
+                "[--model <role=runner:model>] [--depends-on <task_id>] [--refuter] <title>"
+                " - Enqueue a task"
             ),
             "/workflows [alias] - List available workflow profiles",
             "/metrics [workflow] - Compare workflow execution metrics",
@@ -288,17 +289,18 @@ class TelegramBotService:
     @staticmethod
     def _extract_run_flags(
         raw_arg: str,
-    ) -> tuple[str | None, str | None, str | None, dict[str, RoleRoutingConfig], str]:
-        """Extract --workflow, --preset, --model, and --depends-on flags from /run."""
+    ) -> tuple[str | None, str | None, str | None, dict[str, RoleRoutingConfig], bool, str]:
+        """Extract --workflow, --preset, --model, --depends-on, and --refuter flags from /run."""
         tokens = raw_arg.split()
         depends_on: str | None = None
         workflow_name: str | None = None
         model_preset: str | None = None
         role_overrides: dict[str, RoleRoutingConfig] = {}
+        enable_refuter = False
         remaining: list[str] = []
         usage = (
             "Usage: /run <alias> [--workflow <name>] [--preset <name>] "
-            "[--model <role=runner:model>] [--depends-on <task_id>] <title>"
+            "[--model <role=runner:model>] [--depends-on <task_id>] [--refuter] <title>"
         )
 
         def _read_value(flag: str, idx: int) -> tuple[str, int]:
@@ -315,6 +317,10 @@ class TelegramBotService:
         idx = 0
         while idx < len(tokens):
             token = tokens[idx]
+            if token == "--refuter":
+                enable_refuter = True
+                idx += 1
+                continue
             if token == "--depends-on" or token.startswith("--depends-on="):
                 depends_on, idx = _read_value("--depends-on", idx)
                 continue
@@ -331,12 +337,24 @@ class TelegramBotService:
                 continue
             remaining.append(token)
             idx += 1
-        return depends_on, workflow_name, model_preset, role_overrides, " ".join(remaining)
+        return (
+            depends_on,
+            workflow_name,
+            model_preset,
+            role_overrides,
+            enable_refuter,
+            " ".join(remaining),
+        )
 
     def _cmd_run(self, arg: str) -> str:
-        depends_on_task_id, workflow_name, model_preset, role_overrides, cleaned_arg = (
-            self._extract_run_flags(arg)
-        )
+        (
+            depends_on_task_id,
+            workflow_name,
+            model_preset,
+            role_overrides,
+            enable_refuter,
+            cleaned_arg,
+        ) = self._extract_run_flags(arg)
         _alias, target_repo, title = self._resolve_repo_target(
             cleaned_arg,
             cmd_name="/run",
@@ -351,8 +369,11 @@ class TelegramBotService:
             workflow_name=workflow_name,
             model_preset=model_preset,
             role_overrides=role_overrides or None,
+            enable_refuter=enable_refuter,
         )
         extras: list[str] = [f"workflow={created.workflow_name}"]
+        if created.enable_refuter:
+            extras.append("refuter=on")
         if created.model_preset:
             extras.append(f"preset={created.model_preset}")
         if created.depends_on_task_id:

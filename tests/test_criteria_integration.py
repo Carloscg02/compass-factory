@@ -807,6 +807,11 @@ def test_clean_auditor_receives_criteria_and_test_diff_without_extra_llm_or_cons
 ) -> None:
     repo = tmp_path / "repo_audit_diff"
     _init_git_repo(repo)
+    brain_dir = repo / "docs" / "brain"
+    brain_dir.mkdir(parents=True, exist_ok=True)
+    (brain_dir / "handoff.md").write_text("# Handoff\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add brain"], cwd=repo, check=True, capture_output=True)
     config = _make_config(
         tmp_path / "audit_diff_cfg",
         repo,

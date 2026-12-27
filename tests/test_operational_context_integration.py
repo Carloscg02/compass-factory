@@ -517,6 +517,8 @@ operational_context:
         if "Stage: review" in req.prompt:
             assert "http://10.20.30.40:8787/api/health" in req.prompt
             return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED")
+        if "Stage: consolidate" in req.prompt:
+            assert "compass check" not in req.prompt
         return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="ok")
 
     runner = _ScriptedRunner("fake", odd_handler)

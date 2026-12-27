@@ -19,6 +19,7 @@ from compass_factory.adapters.docker_runner import (
 from compass_factory.adapters.operational_probe import is_shell_wrapper_command
 from compass_factory.adapters.workflow_loader import (
     FileWorkflowLoader,
+    parse_odd_stage_options,
     parse_stage_mapping,
     validate_workflow_name,
 )
@@ -53,6 +54,7 @@ from compass_factory.core.models import (
     WebConfig,
 )
 from compass_factory.core.operational_context import parse_ttl_duration
+from compass_factory.core.workflows import ROLE_LEGACY_FALLBACKS
 from compass_factory.ports.workflow_loader import WorkflowLoadError
 
 _VALID_MERGE_METHODS = frozenset({"squash", "merge", "rebase"})
@@ -87,6 +89,11 @@ _DEFAULT_ROLES: dict[str, RoleRoutingConfig] = {
     "spec_writer": RoleRoutingConfig(runner="agy", model="default"),
     "builder": RoleRoutingConfig(runner="agy", model="default"),
     "auditor": RoleRoutingConfig(runner="opencode", model="default"),
+    "explorer": RoleRoutingConfig(runner="agy", model="default"),
+    "worker": RoleRoutingConfig(runner="agy", model="default"),
+    "reviewer": RoleRoutingConfig(runner="opencode", model="default"),
+    "consolidator": RoleRoutingConfig(runner="agy", model="default"),
+    "refuter": RoleRoutingConfig(runner="opencode", model="default"),
 }
 
 
@@ -265,7 +272,7 @@ def _apply_stage_overrides(
             continue
         if not isinstance(patch, dict):
             raise ConfigLoadError(f"stage_overrides['{stage.id}'] must be a mapping.")
-        kwargs: dict[str, Any] = {}
+        kwargs = parse_odd_stage_options(stage.id, patch, ConfigLoadError)
         for field_name in (
             "enabled",
             "role",
@@ -1891,11 +1898,15 @@ def load_factory_config(
 
     explicit_stages: tuple[PipelineStageConfig, ...] | None = None
     pending_overrides: list[dict[str, Any]] = []
+    explicit_roles: set[str] = set()
 
     if global_config_path is not None and global_config_path.is_file():
+        global_data = _load_yaml_mapping(global_config_path)
+        if isinstance(global_data.get("roles"), dict):
+            explicit_roles.update(str(role_name) for role_name in global_data["roles"])
         layer_result = _apply_yaml_layer(
             config,
-            _load_yaml_mapping(global_config_path),
+            global_data,
             yaml_dir=global_config_path.parent,
             global_layer=True,
             defer_stages=True,
@@ -1926,9 +1937,12 @@ def load_factory_config(
 
     repo_yaml = repo_path / "factory.yaml"
     if repo_yaml.is_file():
+        repo_data = _load_yaml_mapping(repo_yaml)
+        if isinstance(repo_data.get("roles"), dict):
+            explicit_roles.update(str(role_name) for role_name in repo_data["roles"])
         layer_result = _apply_yaml_layer(
             config,
-            _load_yaml_mapping(repo_yaml),
+            repo_data,
             yaml_dir=repo_yaml.parent,
             defer_stages=True,
         )
@@ -1938,6 +1952,13 @@ def load_factory_config(
             explicit_stages = layer_stages
             pending_overrides.clear()
         pending_overrides.extend(layer_overrides)
+
+    if explicit_roles:
+        merged_roles = dict(config.roles)
+        for odd_role, legacy_role in ROLE_LEGACY_FALLBACKS.items():
+            if odd_role not in explicit_roles and legacy_role in merged_roles:
+                merged_roles[odd_role] = merged_roles[legacy_role]
+        config = replace(config, roles=merged_roles)
 
     if config.active_preset is not None and config.active_preset not in config.presets:
         raise ConfigLoadError(

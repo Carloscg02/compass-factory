@@ -1,6 +1,10 @@
 import { useId, useState, type FormEvent } from "react";
 import type { MetaResponse, RoleRouting, TaskRetryDiagnostics } from "@/api/types";
 import { reasoningOptions, splitModel, withEffort } from "@/features/factory/modelRouting";
+import {
+  getWorkflowRoleSpecs,
+  pruneRoleOverridesForWorkflow,
+} from "@/features/factory/workflowRoles";
 import { useRetryTask } from "@/hooks/useTaskDetail";
 import { Button } from "@/ui/Button";
 import { SelectField, TextField } from "@/ui/Field";
@@ -12,11 +16,15 @@ function RetryTaskForm({
   taskId,
   diagnostics,
   meta,
+  workflowName,
+  enableRefuter,
   onClose,
 }: {
   taskId: string;
   diagnostics: TaskRetryDiagnostics;
   meta?: MetaResponse;
+  workflowName?: string;
+  enableRefuter?: boolean;
   onClose: () => void;
 }) {
   const formId = useId();
@@ -59,7 +67,11 @@ function RetryTaskForm({
         },
   );
 
-  const roleEntries = Object.entries(meta?.effective_settings.roles ?? {});
+  const resolvedWorkflow = workflowName ?? diagnostics.workflow_name ?? undefined;
+  const resolvedRefuter = enableRefuter ?? diagnostics.enable_refuter ?? false;
+  const roleSpecs = getWorkflowRoleSpecs(resolvedWorkflow, meta, {
+    includeRefuter: resolvedRefuter,
+  });
   const registeredRunners = meta?.registered_runners ?? [];
 
   function handleRunnerChange(role: string, nextRunner: string) {
@@ -107,12 +119,15 @@ function RetryTaskForm({
     event.preventDefault();
     if (blocked || retryMutation.isPending) return;
     setSubmitError(null);
-    const hasOverrides = Object.keys(roleOverrides).length > 0;
+    const visibleOverrides = pruneRoleOverridesForWorkflow(
+      roleOverrides,
+      roleSpecs.map((spec) => spec.role),
+    );
     try {
       await retryMutation.mutateAsync({
         target_stage: targetStage,
         note: note.trim() || null,
-        role_overrides: hasOverrides ? roleOverrides : null,
+        role_overrides: Object.keys(visibleOverrides).length > 0 ? visibleOverrides : null,
         requested_by: "kband",
         worktree_recovery: worktreeRecovery || null,
         ...(pause ? { pause_id: pause.id, max_corrections: Number(corrections) } : {}),
@@ -193,24 +208,38 @@ function RetryTaskForm({
           </div>
         )}
 
-        {roleEntries.length > 0 && (
+        {roleSpecs.length > 0 && (
           <div className="flex flex-col border-b border-border-subtle px-4 py-3 lg:px-6">
             <p className="mb-2 font-mono text-meta font-medium uppercase tracking-wide text-text-muted">
               Overrides por rol para esta tarea (opcional)
             </p>
             <div className="flex flex-col divide-y divide-border-subtle">
-              {roleEntries.map(([role, effective]) => {
+              {roleSpecs.map((spec) => {
+                const role = spec.role;
+                const effective = meta?.effective_settings.roles[role] ?? {
+                  runner: registeredRunners[0] ?? "agy",
+                  model: "default",
+                  source: "default",
+                };
                 const override = roleOverrides[role];
                 const activeRunner = override?.runner || effective.runner;
                 const { base, effort } = splitModel(override ?? effective);
                 const catalog = meta?.model_catalog[activeRunner] ?? [];
                 const modelChoices = catalog.includes(base) ? catalog : [base, ...catalog];
+                const stageMeta = spec.stages.length > 0 ? spec.stages.join(", ") : null;
                 return (
                   <div key={role} className="flex flex-col gap-2 py-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-meta font-medium text-text-primary">
-                        {role}
-                      </span>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <span className="font-mono text-meta font-medium text-text-primary">
+                          {role}
+                        </span>
+                        {stageMeta && (
+                          <span className="font-mono text-meta text-text-muted">
+                            {stageMeta}
+                          </span>
+                        )}
+                      </div>
                       <span className="font-mono text-meta text-text-muted">
                         base: {effective.runner}/{effective.model}
                       </span>
@@ -299,12 +328,16 @@ export function RetryTaskSheet({
   taskId,
   diagnostics,
   meta,
+  workflowName,
+  enableRefuter,
 }: {
   open: boolean;
   onClose: () => void;
   taskId: string;
   diagnostics: TaskRetryDiagnostics;
   meta?: MetaResponse;
+  workflowName?: string;
+  enableRefuter?: boolean;
 }) {
   return (
     <Sheet
@@ -319,6 +352,8 @@ export function RetryTaskSheet({
           taskId={taskId}
           diagnostics={diagnostics}
           meta={meta}
+          workflowName={workflowName}
+          enableRefuter={enableRefuter}
           onClose={onClose}
         />
       )}

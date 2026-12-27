@@ -63,6 +63,7 @@ def test_builtin_sdd_and_odd_profiles_load_cleanly() -> None:
         "implement",
         "verify",
         "review",
+        "consolidate",
         "risk_gate",
     ]
     odd_by_id = {s.id: s for s in odd.stages}
@@ -73,7 +74,13 @@ def test_builtin_sdd_and_odd_profiles_load_cleanly() -> None:
     assert odd_by_id["implement"].read_only is False
     assert should_inject_context_brief(odd_by_id["implement"]) is True
     assert odd_by_id["verify"].kind == StageKind.COMMAND
-    assert odd_by_id["verify"].commands == ("test_cmd", "lint_cmd", "extra_checks", "e2e_cmd")
+    assert odd_by_id["verify"].commands == (
+        "test_cmd",
+        "lint_cmd",
+        "extra_checks",
+        "e2e_cmd",
+        "compass check",
+    )
     assert odd_by_id["verify"].on_failure_goto == "implement"
     assert odd_by_id["review"].read_only is True
     assert expects_audit_verdict(odd_by_id["review"]) is True
@@ -152,6 +159,14 @@ stages:
     )
     assert repo_won.source == "repo"
     assert [s.id for s in repo_won.stages] == ["repo_stage"]
+
+    # A custom odd.yaml did not replace either historical built-in profile.
+    for alias in ("compass-odd", "odd-no-rdd"):
+        legacy = load_workflow_profile(alias, repo_path=repo)
+        assert legacy.source == "builtin:alias"
+        assert legacy.stages[0].id == "explore"
+        review = next(s for s in legacy.stages if s.id == "review")
+        assert review.enabled == (alias == "compass-odd")
 
     dir_won = load_workflow_profile(
         "odd",
@@ -237,7 +252,14 @@ stage_overrides:
     assert cfg.active_preset == "frontier"
     assert set(cfg.presets.keys()) == {"cheap", "frontier"}
     assert cfg.model_catalog["opencode"] == ("opencode/deepseek:free", "opencode/qwen:free")
-    assert [s.id for s in cfg.stages] == ["explore", "implement", "verify", "review", "risk_gate"]
+    assert [s.id for s in cfg.stages] == [
+        "explore",
+        "implement",
+        "verify",
+        "review",
+        "consolidate",
+        "risk_gate",
+    ]
     by_id = {s.id: s for s in cfg.stages}
     assert by_id["implement"].max_retries == 5
     assert by_id["verify"].enabled is False
@@ -374,7 +396,25 @@ def test_core_workflows_helpers_predicates_and_precedence(tmp_path: Path) -> Non
         "implement",
         "verify",
         "review",
+        "consolidate",
         "risk_gate",
     ]
     assert resolved_task.roles["auditor"] == RoleRoutingConfig("agy", "frontier-audit")
     assert resolved_task.roles["builder"] == RoleRoutingConfig("opencode", "task-override")
+
+
+def test_odd_stage_overrides_can_disable_optional_features(tmp_path: Path) -> None:
+    config = tmp_path / "factory.yaml"
+    config.write_text(
+        "workflow: odd\nstage_overrides:\n"
+        "  review: {refuter_role: null}\n"
+        "  verify: {require_compass_brain: false}\n"
+    )
+    stages = {s.id: s for s in load_factory_config(tmp_path).stages}
+    assert stages["review"].refuter_role is None
+    assert stages["verify"].require_compass_brain is False
+
+    for patch in ("refuter_role: 1", "require_compass_brain: 'false'"):
+        config.write_text(f"workflow: odd\nstage_overrides:\n  review: {{{patch}}}\n")
+        with pytest.raises(ConfigLoadError):
+            load_factory_config(tmp_path)

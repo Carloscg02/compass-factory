@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from compass_factory.core.models import PipelineStageConfig, StageKind, Workflow
 from compass_factory.ports.workflow_loader import WorkflowLoadError
 
 _SAFE_WORKFLOW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_LEGACY_WORKFLOW_ALIASES: frozenset[str] = frozenset({"compass-odd", "odd-no-rdd"})
 
 
 def validate_workflow_name(name: str) -> str:
@@ -30,6 +32,23 @@ def validate_workflow_name(name: str) -> str:
             f"Invalid workflow name '{name}'. Use alphanumeric, '.', '_', or '-' characters."
         )
     return stripped
+
+
+def parse_odd_stage_options(
+    stage_id: str, item: dict[str, Any], error_cls: type[Exception]
+) -> dict[str, Any]:
+    """Parse only fields supplied, so a partial override preserves the other options."""
+    options = {}
+    if "require_compass_brain" in item:
+        if not isinstance(item["require_compass_brain"], bool):
+            raise error_cls(f"Stage '{stage_id}' require_compass_brain must be a boolean.")
+        options["require_compass_brain"] = item["require_compass_brain"]
+    if "refuter_role" in item:
+        role = item["refuter_role"]
+        if role is not None and (not isinstance(role, str) or not role.strip()):
+            raise error_cls(f"Stage '{stage_id}' refuter_role must be a non-empty string or null.")
+        options["refuter_role"] = role.strip() if role is not None else None
+    return options
 
 
 def parse_stage_mapping(
@@ -87,6 +106,7 @@ def parse_stage_mapping(
         audit_verdict=audit_verdict,
         risk_tiered_review=bool(item.get("risk_tiered_review", False)),
         handoff_output=bool(item.get("handoff_output", False)),
+        **parse_odd_stage_options(stage_id, item, error_cls),
     )
 
 
@@ -183,6 +203,21 @@ class FileWorkflowLoader:
             candidate = directory / f"{normalized}.yaml"
             if candidate.is_file():
                 return _parse_workflow_yaml(candidate, expected_name=normalized, source=source)
+        if normalized in _LEGACY_WORKFLOW_ALIASES:
+            # An unrelated repo override of odd.yaml must not replace a historical pipeline.
+            odd_profile = self.load("odd")
+            if normalized == "odd-no-rdd":
+                stages = tuple(
+                    replace(stage, enabled=False) if stage.id == "review" else stage
+                    for stage in odd_profile.stages
+                )
+                return replace(
+                    odd_profile,
+                    name="odd-no-rdd",
+                    source="builtin:alias",
+                    stages=stages,
+                )
+            return replace(odd_profile, name="compass-odd", source="builtin:alias")
         raise WorkflowLoadError(f"Workflow profile '{normalized}' not found.")
 
     def list_workflows(
@@ -208,8 +243,8 @@ class FileWorkflowLoader:
                 profile = _parse_workflow_yaml(yaml_file, expected_name=stem_name, source=source)
                 by_name[profile.name] = profile
 
-        priority = {"sdd": 0, "odd": 1, "compass-odd": 2, "odd-no-rdd": 3}
-        ordered = sorted(by_name.values(), key=lambda p: (priority.get(p.name, 4), p.name))
+        priority = {"sdd": 0, "odd": 1}
+        ordered = sorted(by_name.values(), key=lambda p: (priority.get(p.name, 2), p.name))
         return tuple(ordered)
 
 
