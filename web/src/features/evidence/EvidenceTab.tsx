@@ -76,15 +76,17 @@ export function EvidenceTab() {
             <SignalLabel tone={checkTone}>
               {stale
                 ? "Histórico"
-                : historicalNoDigest
-                  ? "Histórico sin huella"
-                  : unknownValidity
-                    ? "Vigencia no confirmada"
-                    : checksCount === 0
-                      ? "Sin pruebas técnicas"
-                      : verification.all_checks_passed
-                        ? "Superadas"
-                        : "Fallidas"}
+                : verification.check_outcome === "pending"
+                  ? "Pendiente de verificar"
+                  : historicalNoDigest
+                    ? "Histórico sin huella"
+                    : unknownValidity
+                      ? "Vigencia no confirmada"
+                      : checksCount === 0
+                        ? "Sin pruebas técnicas"
+                        : verification.all_checks_passed
+                          ? "Superadas"
+                          : "Fallidas"}
             </SignalLabel>
           }
         >

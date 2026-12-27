@@ -1424,7 +1424,7 @@ class VerificationEvidence:
 
     stage_id: str
     checks: tuple[CheckEvidenceItem, ...] = ()
-    all_checks_passed: bool = True
+    all_checks_passed: bool = False
     tampering: TamperingReport = field(default_factory=lambda: TamperingReport(flagged=False))
     risk_level: RiskLevel | None = None
     triggered_risk_rules: tuple[str, ...] = ()

@@ -18,7 +18,7 @@ La inspección estática de imports Python en core y ports no encontró dependen
 
 ### Primer cambio en 3.4
 
-1. Caracterizar el contrato público de `build_verification_evidence`, su deserialización y los consumidores. Hoy `all([])` devuelve verdadero incluso al guardar criterios provisionales en explore. Un resultado sin pruebas no acredita un requisito. Comprobar si algún consumidor necesita la semántica histórica antes de modificar el booleano.
+1. Caracterizar el contrato público de `build_verification_evidence`. Hecho en la [spec 65](../../specs/65-auditoria-y-vacio/spec.md): sin comprobaciones `all_checks_passed` es falso, `check_outcome` distingue pendiente, ausente, fallo y éxito, y `evidence_gap` impide fusionar sin intervención.
 2. Probar en memoria pendiente → éxito, fallo, omisión, ausencia y revisión obsoleta. Distinguir “pasaron los comandos ejecutados” de “quedó demostrado el requisito”. Cubrir SDD y ODD, recibos anteriores y ausencia de autorizaciones nuevas.
 3. Separar la decisión pura en el módulo de verificación. Dejar lectura de informes al adaptador y pasar resultados al caso de uso. Extraer acceso a disco solo en el recorrido que se toque. Crear un puerto si hay que sustituir una dependencia externa. Mantener el orquestador como coordinador.
 4. Si se repite una infracción, añadir una prueba de arquitectura o una regla de lint con un ejemplo válido y otro prohibido. Antes de endurecer una regla inventariar excepciones y arreglar el patrón que se copia. Revisar por separado refactor y cambio de comportamiento.

@@ -86,6 +86,23 @@ it("identifies historical media without a digest in the preview and viewer", () 
   expect(within(screen.getByRole("dialog")).getByText("Histórico sin huella")).toBeVisible();
 });
 
+it.each([
+  ["pending", null, "Pendiente de verificar"],
+  ["absent", digest, "Sin pruebas técnicas"],
+] as const)("never shows a receipt with %s checks as passed or failed", (outcome, bound, label) => {
+  render(tab({
+    ...receipt,
+    checks: [],
+    artifacts: [],
+    all_checks_passed: false,
+    check_outcome: outcome,
+    candidate_digest: bound,
+  }));
+  expect(screen.getByText(label)).toBeVisible();
+  expect(screen.queryByText("Superadas")).toBeNull();
+  expect(screen.queryByText("Fallidas")).toBeNull();
+});
+
 it.each(["failed checks", "diagnostic artifact"])("marks %s as diagnostic", (reason) => {
   render(tab({
     ...receipt,

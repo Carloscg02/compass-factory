@@ -70,6 +70,7 @@ def evaluate_risk(
     criteria: CriteriaContract | None = None,
     contract_rules: Sequence[str] = (),
     declared_high_risk: tuple[int, str] | None = None,
+    evidence_gap: str | None = None,
 ) -> RiskEvaluation:
     """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""
     normalized_files = tuple(
@@ -104,6 +105,9 @@ def evaluate_risk(
             criteria_rules.append("criteria:essential-manual-only")
         if criteria.validation_issues:
             criteria_rules.append("criteria:validation-issues")
+    if evidence_gap is not None:
+        # Missing proof does not make the change dangerous, but a person has to accept it.
+        criteria_rules.append(evidence_gap)
     for rule in contract_rules:
         # Assisted work only loses the automatic merge. Leaving the agreed scope stops the task.
         (criteria_rules if rule == ASSISTED else risk_triggered).append(rule)

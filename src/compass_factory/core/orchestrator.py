@@ -187,10 +187,13 @@ from compass_factory.core.risk_gate import (
     parse_odd_risk_signal,
 )
 from compass_factory.core.verification import (
+    CheckOutcome,
     analyze_test_tampering,
     build_verification_evidence,
+    check_outcome,
     deserialize_verification_evidence,
     diff_snapshot_changed_paths,
+    evidence_gap,
     explain_risk_rule,
     format_auditor_verification_context,
     format_consolidate_verification_context,
@@ -1112,6 +1115,31 @@ class SddPipelineOrchestrator:
             if reason is not None:
                 return stage, reason
         return None
+
+    def _checks_cover_delivery(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig,
+        worktree_path: Path,
+        base_ref: str,
+        evidence: VerificationEvidence | None,
+    ) -> bool:
+        """Whether an unattended merge rests on checks that ran on what the task delivers.
+
+        What others merged does not belong to the task. It is only told apart when the audit
+        saw the same candidate that was checked and still covers this one.
+        """
+        gap = evidence_gap(evidence)
+        if gap != "evidence:stale" or evidence is None or not evidence.candidate_digest:
+            return gap is None
+        if evidence.candidate_digest == self._safe_candidate_digest(worktree_path):
+            return False  # Nothing changed, so it was invalidated for another reason.
+        reports = self._store.list_audit_reports(task.task_id)
+        return (
+            bool(reports)
+            and reports[-1]["revision"] == evidence.candidate_digest
+            and self._stale_review(task, config, worktree_path, base_ref, merging=True) is None
+        )
 
     def _reviewing_again(self, task: TaskRecord, stages: Sequence[PipelineStageConfig]) -> bool:
         """The candidate was sent back to its reviews and nothing has been built since."""
@@ -4617,7 +4645,12 @@ class SddPipelineOrchestrator:
         evidence = self._invalidate_evidence(task, workspace)
         if config is None or config.acceptance.mode != "enforce":
             return evidence
-        if workspace is None or not evidence or not evidence.all_checks_passed:
+        # A repository without commands still has to pass its acceptance below.
+        if (
+            workspace is None
+            or not evidence
+            or check_outcome(evidence) in {CheckOutcome.PENDING, CheckOutcome.FAILED}
+        ):
             raise PrDeliveryError("Missing or failed verification before acceptance.")
         if (
             not evidence.acceptance
@@ -4857,6 +4890,7 @@ class SddPipelineOrchestrator:
             policy=config.risk_policy,
             tampering=tampering,
             criteria=active_criteria,
+            evidence_gap=evidence_gap(prior_evidence),
             contract_rules=contract_rules(
                 self._contract(task),
                 changed_files,
@@ -5573,6 +5607,9 @@ class SddPipelineOrchestrator:
                 reviewed = evidence.acceptance if evidence else None
                 evidence = self._delivery_evidence(
                     current_task, config, worktree_path, pushing=True
+                )
+                auto_merge = auto_merge and self._checks_cover_delivery(
+                    current_task, config, worktree_path, base_ref, evidence
                 )
                 # Functional success on new content cannot confer auto-merge rights
                 # from a different reviewed candidate (e.g. after conflict resolution).
