@@ -28,6 +28,7 @@ const DEFAULT_SUMMARY_BY_CAUSE: Record<string, string> = {
   unknown: "Puedes revisar el detalle técnico y reintentar desde la etapa recomendada.",
 };
 
+const INCONCLUSIVE_AUDIT_PREFIX = "Auditoría inconclusa:";
 const NUMBERED_FINDING_RE = /^\s*\d+\.\s+(.+)$/;
 const COMMAND_FAILED_RE = /Command\s+`([^`]+)`\s+failed(?:\s*\(exit_code=(-?\d+)\))?/g;
 const VERDICT_LINE_RE = /^\s*(?:FINAL\s+)?VERDICT\s*:/i;
@@ -140,21 +141,27 @@ export function explainTaskFailure(
   const cause = diagnostics.failure_cause.trim().toLowerCase();
   const rawReason = (diagnostics.failure_reason ?? "").trim();
   const isCancelled = diagnostics.task_status === "CANCELLED";
-  const hasQuotaSignal = QUOTA_EXHAUSTED_RE.test(rawReason);
+  // Its text quotes the reviewer, so it can neither prove a rejection nor signal a quota.
+  const isInconclusiveAudit = cause === "audit" && rawReason.startsWith(INCONCLUSIVE_AUDIT_PREFIX);
+  const hasQuotaSignal = !isInconclusiveAudit && QUOTA_EXHAUSTED_RE.test(rawReason);
   const isQuotaExhausted = !isCancelled && hasQuotaSignal;
 
   const headline = isCancelled
     ? `La tarea se canceló en ${diagnostics.failed_stage}`
     : isQuotaExhausted
       ? "Se agotó la cuota del modelo"
-      : cause === "check"
-        ? `${HEADLINE_BY_CAUSE.check} en ${diagnostics.failed_stage}`
-        : (HEADLINE_BY_CAUSE[cause] ?? HEADLINE_BY_CAUSE.unknown);
+      : isInconclusiveAudit
+        ? "La auditoría no fue concluyente"
+        : cause === "check"
+          ? `${HEADLINE_BY_CAUSE.check} en ${diagnostics.failed_stage}`
+          : (HEADLINE_BY_CAUSE[cause] ?? HEADLINE_BY_CAUSE.unknown);
 
   const highlights = extractHighlights(cause, rawReason);
   const summary = isCancelled
     ? "La ejecución se canceló pero conserva el trabajo, la rama y los consumos previos."
-    : extractPlainSummary(cause, rawReason, highlights);
+    : isInconclusiveAudit && highlights.length > 0
+      ? "El informe del Auditor no se pudo validar. Señala bloqueos sin confirmar:"
+      : extractPlainSummary(cause, rawReason, highlights);
   const nextStep = hasQuotaSignal
     ? "Reintenta la tarea cuando vuelva la cuota o cambia de modelo en el panel de reintento sin perder el trabajo hecho."
     : diagnostics.recommended_reason?.trim() ||

@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from compass_factory.core.audit_findings import INCONCLUSIVE_PREFIX
 from compass_factory.core.models import (
     DeliveryEffectsSummary,
     FailureCause,
@@ -133,6 +134,10 @@ def classify_failure_cause(
     if "pre-push git sync failed" in err_lower or "merge conflict with" in err_lower:
         return FailureCause.GIT_SYNC
 
+    # It quotes the reviewer, whose words must not be read as a quota or runner failure.
+    if err_text.startswith(INCONCLUSIVE_PREFIX):
+        return FailureCause.AUDIT
+
     if is_hard_quota_exhausted(err_text) or "cooldown" in err_lower or "429" in err_lower:
         return FailureCause.AGENT
 
@@ -252,7 +257,7 @@ def propose_retry_targets(
             else planner_stage
         ) or planner_stage
         target_audit = current_stage or audit_stage
-        if repeat_review or (task.error or "").startswith("Auditoría inconclusa:"):
+        if repeat_review or (task.error or "").startswith(INCONCLUSIVE_PREFIX):
             target_builder = None
 
         if target_builder is not None:

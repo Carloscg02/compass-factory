@@ -19,6 +19,7 @@ from compass_factory.core.acceptance_gate import AcceptanceGate, needs_operator,
 from compass_factory.core.audit_findings import (
     AUDIT_CONTRACT,
     builder_context,
+    inconclusive_error,
     review,
     review_summary,
     verification_targets,
@@ -4356,6 +4357,7 @@ class SddPipelineOrchestrator:
             elif refuter_result.status == RunStatus.SUCCESS and refuter_result.exit_code == 0:
                 report, ref_stats = apply_refutation(report, refuter_result.output)
                 verdict = report["verdict"]
+                inconclusive = verdict == "INCONCLUSIVE"
                 outcome = {
                     "APPROVED": StageOutcome.SUCCESS,
                     "ESCALATE_SPEC": StageOutcome.ESCALATE,
@@ -4397,7 +4399,7 @@ class SddPipelineOrchestrator:
 
         audit_error = None
         if inconclusive:
-            audit_error = f"Auditoría inconclusa: {report['reason']}. Reintente {stage.id}."
+            audit_error = hide_secrets(inconclusive_error(report, stage.id))
         step_status = "success" if outcome == StageOutcome.SUCCESS else outcome.value
         step_summary = (
             f"{review_summary(report)}\n{scope_summary(report.get('scope'))}".rstrip()

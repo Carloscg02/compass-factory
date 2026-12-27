@@ -18,8 +18,16 @@ El Hilo usa el resumen del paso. El informe se consulta desde la CLI local. El J
 - Sin recibo, se contrasta una observación estática en la misma ubicación. Esta comprobación conservadora puede dejar abierta una corrección que movió líneas. La revisión de código por sí sola no certifica el comportamiento en ejecución.
 - Una respuesta estructurada inválida, un timeout o una aprobación sin evidencias suficientes deja la revisión inconclusa y recuperable en su propia etapa. Se conserva el tratamiento existente de fallos de infraestructura sin salida, pausas de proveedor y disputas antiguas con aceptación obligatoria. Los límites de llamadas y las reglas de reintento de rechazos válidos siguen vigentes.
 
-## Incidente ODD de la [spec 64](../../../specs/64-filtro-proyecto/spec.md)
+## Informes defectuosos ([spec 65](../../../specs/65-auditoria-y-vacio/spec.md))
 
-En la primera revisión de `task-a482b61388`, el auditor pidió cambios por un filtro obsoleto y rellenó `verified` con seis comprobaciones generales. El campo se reserva para escenarios abiertos en una revisión anterior. El lector actual rechaza el informe completo antes de incorporar los bloqueos nuevos. Un resumen inconcluso con cero pendientes puede ocultar un bloqueo en el original. Consultar el informe en lectura antes de gastar otra llamada.
+En `task-a482b61388` un MAJOR legítimo se perdió porque `verified` traía seis comprobaciones generales. El campo se reserva para escenarios abiertos en una revisión anterior.
 
-Para 3.4, conservar por separado bloqueos válidos y errores de protocolo. No promover evidencia parcial a aprobación. Para 3.5, distinguir relectura de la misma revisión, cambio del candidato y repetición necesaria de la auditoría. Para 4.2, congelar una reproducción mínima y su control negativo. Estas mejoras siguen pendientes.
+| Informe | Resultado |
+|---|---|
+| Petición de cambios con bloqueos válidos y filas sobrantes, repetidas o incompletas en `verified` | `REQUEST_CHANGES`. Los bloqueos llegan al constructor. Las filas quedan en `discarded` con su motivo |
+| Lo mismo con hallazgos anteriores abiertos | Además no se cierra ninguno, aunque una fila lo demuestre. El freno los cuenta como no verificados y puede pausar |
+| Aprobación o escalado con filas sobrantes | Inconcluso |
+| Contradicción, bloqueo defectuoso o repetido, defecto escrito en `verified`, corte o interrupción | Inconcluso. Los bloqueos legibles quedan en `unconfirmed`, visibles en el resumen y el error, sin pasar a pendientes |
+| El refutador retira todos los bloqueos de un informe con filas descartadas | Inconcluso |
+
+`unconfirmed` es nulo si no se pudo leer ningún informe. Un informe inconcluso recomienda repetir la auditoría y no se clasifica como fallo de cuota por palabras citadas del auditor. No se repara un JSON truncado ni se relee sin otra llamada. Queda para 3.5.

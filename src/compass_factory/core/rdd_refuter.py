@@ -188,6 +188,13 @@ def apply_refutation(
     updated["refuted"] = refuted_entries
     updated["verdict"] = "APPROVED" if not survivors else "REQUEST_CHANGES"
     updated["incomplete"] = False
+    if not survivors and report.get("discarded"):
+        # What is left is an approval with unusable rows, which never authorizes anything.
+        updated.update(
+            verdict="INCONCLUSIVE",
+            incomplete=True,
+            reason="refuted blockers in a report with discarded rows",
+        )
 
     stats = {
         "parsed": True,
