@@ -276,6 +276,40 @@ def test_a_base_that_cannot_be_prepared_changes_nothing(tmp_path, monkeypatch):
     assert lab.calls.count("build") == 2
 
 
+def test_a_moving_reference_is_never_taken_for_the_base(tmp_path, monkeypatch):
+    """Once the builder commits, HEAD already contains its own mistake."""
+    own = "def test_own():\n    import kband_missing_module\n"
+    lab = real(Lab(tmp_path), {"test_own.py": "def test_own():\n    pass\n"}, {})
+    agent = lab.run
+
+    def commits(req):
+        done = agent(req)
+        if lab.calls[-1] == "build":
+            (req.workspace_dir / "test_own.py").write_text(own)
+            subprocess.run(["git", "commit", "-qam", "own"], cwd=req.workspace_dir, check=True)
+        return done
+
+    lab.run = commits
+    monkeypatch.setattr(lab.orch, "_main_base", lambda *_args: "HEAD")
+    assert not (lab.start().error or "").startswith(PREEXISTING_PREFIX)
+    assert lab.calls.count("build") == 2
+
+
+def test_an_editable_installation_leaves_the_failure_to_the_builder(tmp_path):
+    lab = real(Lab(tmp_path), {"test_tool.py": MISSING_TOOL}, {})
+    agent = lab.run
+
+    def installs(req):
+        site = req.workspace_dir / ".venv/lib/python3/site-packages"
+        site.mkdir(parents=True, exist_ok=True)
+        (site / "_app.pth").write_text(f"{req.workspace_dir.resolve()}\n")
+        return agent(req)
+
+    lab.run = installs
+    lab.start()
+    assert lab.calls.count("build") == 2
+
+
 def test_dependencies_that_load_the_candidate_make_the_contrast_unusable(tmp_path):
     """With an editable installation, the base would import the code under test."""
     manager = GitWorktreeManager(tmp_path / "wt")

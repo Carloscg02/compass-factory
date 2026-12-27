@@ -169,7 +169,7 @@ def test_workflow_without_verification_is_not_merged_alone(tmp_path, monkeypatch
 
 @FLOWS
 @pytest.mark.parametrize("target", ["delivery", "risk_gate"])
-@pytest.mark.parametrize("kept", ["empty", "historical", "stale", "unbound", "edited"])
+@pytest.mark.parametrize("kept", ["empty", "historical", "stale", "unbound", "edited", "foreign"])
 def test_no_retry_turns_missing_checks_into_an_automatic_merge(
     tmp_path, monkeypatch, flow, target, kept
 ):
@@ -192,6 +192,7 @@ def test_no_retry_turns_missing_checks_into_an_automatic_merge(
         "historical": dict(checks=[], all_checks_passed=True),
         "stale": dict(evidence_stale=True),
         "unbound": dict(candidate_digest=None),
+        "foreign": dict(candidate_digest="0" * 64),  # Nobody audited what those checks saw.
         "edited": {},  # The receipt is right, but it belongs to another revision.
     }[kept]
     if kept == "edited":

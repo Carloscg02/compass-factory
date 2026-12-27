@@ -211,6 +211,32 @@ def test_the_incident_reaches_the_builder_without_another_audit(tmp_path, flow):
     assert second["verdict"] == "APPROVED" and len(second["resolved"]) == 1
 
 
+def test_refuted_incident_stops_for_another_audit_instead_of_being_delivered(tmp_path):
+    lab = OddLab(tmp_path, audits=[INCIDENT])
+    lab.cfg = replace(
+        lab.cfg, roles={**lab.cfg.roles, "refuter": RoleRoutingConfig("fake", "refuter")}
+    )
+    agent = lab.run
+
+    def run(req):
+        if "REFUTE_V1" not in req.prompt:
+            return agent(req)
+        found = review(INCIDENT, tree("old"))["open"][0]["id"]
+        row = dict(finding_id=found, outcome="refuted", reason="guard")
+        output = "REFUTE_V1: " + json.dumps({"results": [row]})
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output=output)
+
+    lab.run = run
+    lab.task_id = lab.orch.enqueue_task(
+        lab.repo, "encargo", lab.cfg, enable_refuter=True
+    ).task_id
+    failed = lab.go()
+    assert failed.status == TaskStatus.FAILED
+    assert failed.error.startswith("Auditoría inconclusa:")
+    assert lab.calls.count("build") == 1
+    assert lab.diagnose().recommended_stage == "review"
+
+
 @FLOWS
 def test_surplus_rows_do_not_loosen_the_breaker(tmp_path, flow):
     second = rejected(finding("b"), fixed={"a": 2, "never reported": 2})
