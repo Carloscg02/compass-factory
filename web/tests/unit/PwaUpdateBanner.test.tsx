@@ -33,15 +33,20 @@ const button = () => screen.queryByRole("button", { name: "Recargar" });
 const comeBack = () => act(() => document.dispatchEvent(new Event("visibilitychange")));
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
 
-function serves(...files: string[]) {
-  server.use(http.get("/sw.js", () => HttpResponse.text(files.map((url) => `{url:"${url}"}`).join())));
+/** The files of the page that the server has, and those that its worker lists. */
+function serves(files: string[], listed = files) {
+  const tags = files.map((url) => (url.endsWith("css") ? `<link href="/${url}">` : `<script src="/${url}">`));
+  server.use(
+    http.get("/", () => HttpResponse.text(tags.join(""))),
+    http.get("/sw.js", () => HttpResponse.text(listed.map((url) => `{url:"${url}"}`).join())),
+  );
 }
 
 describe("PwaUpdateBanner", () => {
   beforeEach(() => {
     registration.installing = registration.waiting = null;
     update.mockReset().mockResolvedValue();
-    serves("assets/index-uno.js", "assets/index-uno.css");
+    serves(["assets/index-uno.js", "assets/index-uno.css"]);
     document.head.innerHTML =
       '<script type="module" src="/assets/index-uno.js"></script><link rel="stylesheet" href="/assets/index-uno.css">';
   });
@@ -89,7 +94,7 @@ describe("PwaUpdateBanner", () => {
       const reload = vi.fn();
       vi.stubGlobal("location", { ...window.location, reload });
       vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(61);
-      serves(`assets/${script}`, `assets/${style}`);
+      serves([`assets/${script}`, `assets/${style}`]);
       // A copy of the version that is open waits since before.
       registration.waiting = new Worker();
       const next = new Worker();
@@ -114,10 +119,20 @@ describe("PwaUpdateBanner", () => {
     },
   );
 
+  it.each([["index-uno.js"], ["index-dos.js"]])(
+    "says nothing with an old worker kept on the way, when the server has %s",
+    async (script) => {
+      serves([`assets/${script}`], ["assets/index-cero.js"]);
+      render(<PwaUpdateBanner />);
+      await settle();
+      expect(button()).toBeNull();
+    },
+  );
+
   it("loads the page at once when another one has already accepted the version", async () => {
     const reload = vi.fn();
     vi.stubGlobal("location", { ...window.location, reload });
-    serves("assets/index-dos.js");
+    serves(["assets/index-dos.js"]);
     render(<PwaUpdateBanner />);
     await waitFor(() => expect(button()).toBeVisible());
     await userEvent.click(button()!);
@@ -125,7 +140,7 @@ describe("PwaUpdateBanner", () => {
   });
 
   it("says nothing while it cannot be brought, and looks again on coming back", async () => {
-    serves("assets/index-dos.js");
+    serves(["assets/index-dos.js"]);
     update.mockRejectedValueOnce(new Error("sin red"));
     render(<PwaUpdateBanner />);
     await settle();
@@ -142,7 +157,7 @@ describe("PwaUpdateBanner", () => {
     comeBack();
     await settle();
     expect(button()).toBeNull();
-    serves("assets/index-dos.js");
+    serves(["assets/index-dos.js"]);
     comeBack();
     await waitFor(() => expect(button()).toBeVisible());
   });

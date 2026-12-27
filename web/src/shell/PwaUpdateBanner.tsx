@@ -5,15 +5,25 @@ import { Button } from "@/ui/Button";
 /** What is sticky or fixed at the top of the screen starts below the strip: see `app.css`. */
 const HEIGHT = "--update-bar";
 
-/** Whether the version of the server has other files than the page that is open. */
+/** What the server says now, without what this device keeps. */
+async function ask(path: string): Promise<string> {
+  const response = await fetch(path, { cache: "no-store" });
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.text();
+}
+
+/** Whether the server has another page than the one that is open, and the worker that brings it. */
 async function isAnother(): Promise<boolean> {
   const open = [...document.querySelectorAll("script[src], link[rel=stylesheet][href]")]
     .map((tag) => tag.getAttribute("src") ?? tag.getAttribute("href") ?? "")
     .filter((path) => path.startsWith("/assets/"));
-  const response = await fetch("/sw.js", { cache: "no-store" });
-  if (!response.ok) return false;
-  const listed = await response.text();
-  return open.some((path) => !listed.includes(path.slice(1)));
+  // With something after it the worker does not answer with the page that it keeps.
+  const [page, worker] = await Promise.all([ask("/?now"), ask("/sw.js")]);
+  const theirs = [...page.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((found) => found[1]);
+  // A cache on the way, as that of Cloudflare, may give an old worker for hours. To load again
+  // would change nothing, and it would be offered for ever.
+  if (!theirs.every((path) => worker.includes(path.slice(1)))) return false;
+  return open.some((path) => !theirs.includes(path));
 }
 
 /** Get what the server has now, until it is ready to be used. */

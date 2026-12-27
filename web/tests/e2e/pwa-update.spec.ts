@@ -7,6 +7,7 @@ import { expect, test } from "./helpers/chatStack";
 async function deliveries(url: string) {
   let version = 1;
   let installs = 0;
+  let kept = false;
   const server = http.createServer((request, response) => {
     const old = (text: string) => text.replaceAll(`-v${version}.js`, ".js");
     const headers: http.OutgoingHttpHeaders = { ...request.headers, host: new URL(url).host };
@@ -23,12 +24,12 @@ async function deliveries(url: string) {
       found.on("data", (part: Buffer) => parts.push(part));
       found.on("end", () => {
         let text = Buffer.concat(parts).toString();
-        if (version > 1) text = text.replace(/(assets\/index-[\w-]+)\.js/g, `$1-v${version}.js`);
+        if (version > 1 && (page || !kept)) text = text.replace(/(assets\/index-[\w-]+)\.js/g, `$1-v${version}.js`);
         // The page is kept by its revision.
         text = text.replace(/(index\.html",revision:")/, `$1${version}`);
-        const kept = { ...found.headers };
-        delete kept["content-length"];
-        response.writeHead(found.statusCode ?? 502, kept);
+        const sent = { ...found.headers };
+        delete sent["content-length"];
+        response.writeHead(found.statusCode ?? 502, sent);
         response.end(page ? text : `${text}\n// ${installs}`);
       });
     });
@@ -41,6 +42,8 @@ async function deliveries(url: string) {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     again: () => (installs += 1),
     deliver: () => (version += 1),
+    /** Something in between, as Cloudflare, goes on giving the `sw.js` of the first version. */
+    keep: (on: boolean) => (kept = on),
     close: () => (server.closeAllConnections(), server.close()),
   };
 }
@@ -91,6 +94,37 @@ test("a new version is found on coming back to the app, and its button is over a
     kband.again();
     await back();
     await page.waitForTimeout(3000);
+    await expect(button).toHaveCount(0);
+  } finally {
+    kband.close();
+  }
+});
+
+test("an old sw.js kept on the way does not ask to load again for ever", async ({ page, stack }) => {
+  const kband = await deliveries(stack.url);
+  try {
+    kband.keep(true);
+    kband.deliver();
+    await page.goto(`${kband.url}/chat/nuevo`);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const back = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const button = page.getByRole("button", { name: "Recargar" });
+    for (let times = 0; times < 2; times += 1) {
+      await page.reload();
+      await expect(page.getByRole("combobox", { name: "Repetir" })).toBeVisible();
+      await back();
+      await page.waitForTimeout(2000);
+      await expect(button).toHaveCount(0);
+    }
+    // Once it is gone, the next version is offered as always.
+    kband.keep(false);
+    kband.deliver();
+    await back();
+    await expect(button).toBeVisible();
+    await Promise.all([page.waitForEvent("load"), button.click()]);
+    await expect(page.locator('script[src*="-v3.js"]')).toHaveCount(1);
+    await back();
+    await page.waitForTimeout(2000);
     await expect(button).toHaveCount(0);
   } finally {
     kband.close();
