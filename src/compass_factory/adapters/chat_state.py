@@ -49,6 +49,11 @@ class Asked(BaseModel):
         return self.model_dump(exclude={"time_zone"})
 
 
+class _Now(BaseModel):
+    client_id: ClientId
+    time_zone: str = Field("UTC", max_length=64)
+
+
 class Opening(Asked):
     agent: str
     options: dict[str, str] = Field(default={}, max_length=8)
@@ -182,6 +187,20 @@ def build_state_router(
             service,
             thread["agent"],
             lambda paid: service("POST", f"threads/{thread_id}/messages", given | paid),
+        )
+
+    @router.post("/threads/{thread_id}/now", status_code=202)
+    def do_now(thread_id: ThreadId, body: _Now) -> Any:
+        """What a thread repeats, without waiting for its time."""
+        thread = service("GET", f"threads/{thread_id}?limit=1")["thread"]
+        state = None
+        if thread["repo"] != GENERAL:
+            state = source.read(body.time_zone, (thread["about"] or {}).get("task_id"))
+        given = {"client_id": body.client_id, "state": state}
+        return source.budget.pay(
+            service,
+            thread["agent"],
+            lambda paid: service("POST", f"threads/{thread_id}/now", given | paid),
         )
 
     @router.get("/tasks/{task_id}/threads")

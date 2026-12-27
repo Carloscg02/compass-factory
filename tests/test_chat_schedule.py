@@ -22,6 +22,7 @@ from support.chat import (
     build_engine,
     chat_world,
     idle,
+    open_thread,
     running_engine,
     until,
     wait_idle,
@@ -30,7 +31,7 @@ from support.chat import (
 from compass_factory.adapters.chat_schedule import Schedules
 from compass_factory.adapters.chat_service import create_chat_app
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
-from compass_factory.core.chat import GENERAL, CannotRepeat, ChatLimits, NotDue
+from compass_factory.core.chat import GENERAL, Busy, CannotRepeat, ChatLimits, NotDue
 from compass_factory.core.chat_schedule import again, errand, in_words, next_time, planned
 from compass_factory.ports.chat import AgentError
 
@@ -101,34 +102,95 @@ def open_daily(engine, text: str = "recuerda", repo: str = "demo") -> str:
     return engine.open_thread(*given, repeat=dict(DAILY))["id"]
 
 
+def users(engine, tid: str) -> list:
+    return [item for item in engine.store.page(tid) if item["kind"] == "user"]
+
+
 @async_test
-async def test_it_is_done_at_once_and_then_once_each_time(tmp_path):
+async def test_it_waits_for_its_time_and_is_done_once_each_time(tmp_path):
     async with running_engine(tmp_path) as engine:
         tid = open_daily(engine)
-        await idle(engine, tid)
-        assert engine.due() == []
-        rule = engine.store.thread(tid)["schedule"]
-        assert rule["text"] == "recuerda" and rule["next_at"] > time.time()
-        first = engine.store.thread(tid)["session_id"]
+        # Nobody has been asked: it only says what was arranged.
+        thread = engine.store.thread(tid)
+        assert (thread["status"], thread["session_id"], engine.live) == ("idle", None, {})
+        asked, note = engine.store.page(tid)
+        rule = thread["schedule"]
+        assert asked["body"] == rule["text"] == "recuerda" and asked["data"] == {"arranged": True}
+        assert note["data"] == {
+            "reason": "arranged",
+            "schedule": {key: rule[key] for key in ("every", "at", "day", "zone", "next_at")},
+        }
+        assert rule["next_at"] > time.time() and engine.due() == []
         due = make_due(engine, tid)
         assert [thread["id"] for thread in engine.due()] == [tid]
         item = engine.run(tid, due)
         assert item["body"] == "recuerda" and item["data"]["scheduled"]
         assert engine.due() == []  # The next time was written down with the message.
         await idle(engine, tid)
+        first = engine.store.thread(tid)["session_id"]
         assert engine.run(tid, due)["id"] == item["id"]
         with pytest.raises(NotDue):
             engine.run(tid, due - 1)
+        due = make_due(engine, tid, 2)
+        engine.run(tid, due)
+        await idle(engine, tid)
         # A new session, with what was said before and without a word about having forgotten it.
-        items = engine.store.page(tid)
         assert engine.store.thread(tid)["session_id"] != first
         told = told_to(engine, tid, tmp_path)
         assert len(told) == 1 and "historial" in told[0] and "tarea periódica" in told[0]
-        assert not [i for i in items if i["kind"] == "note"]
-        assert len([i for i in items if i["kind"] == "user"]) == 2
+        # And the first message does not look like a question that nobody answered.
+        assert "[usuario]\n(Al programar la tarea periódica.)\nrecuerda" in told[0]
+        assert len([i for i in engine.store.page(tid) if i["kind"] == "note"]) == 1
+        assert len(users(engine, tid)) == 3
         # And what the person writes later goes on with that one.
         assert "tarea periódica" in bodies(await ask(engine, tid, "recuerda"))[-1]
-        assert len([i for i in engine.store.page(tid) if i["kind"] == "note"]) == 0
+        assert len([i for i in engine.store.page(tid) if i["kind"] == "note"]) == 1
+
+
+@async_test
+async def test_it_is_arranged_once_and_with_no_room_for_another_answer(tmp_path):
+    async with running_engine(tmp_path, replace(FAST, max_live=1)) as engine:
+        busy = open_thread(engine, "cuelga")
+        given = ("fake", "demo", uuid.uuid4().hex, "recuerda")
+        made = [engine.open_thread(*given, repeat=dict(DAILY))["id"] for _ in range(2)]
+        assert made[0] == made[1] and len(engine.store.page(made[0])) == 2
+        engine.cancel(busy)
+        await idle(engine, busy)
+
+
+@async_test
+async def test_it_is_done_before_its_time_when_the_person_asks(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        tid = open_daily(engine)
+        planned_for = engine.store.thread(tid)["schedule"]["next_at"]
+        key = uuid.uuid4().hex
+        item = engine.do_now(tid, key)
+        with pytest.raises(Busy):
+            engine.do_now(tid, uuid.uuid4().hex)
+        await idle(engine, tid)
+        assert engine.do_now(tid, key)["id"] == item["id"]
+        assert item["data"]["scheduled"] and len(users(engine, tid)) == 2
+        assert told_to(engine, tid, tmp_path)[-1].endswith("recuerda")
+        assert engine.store.thread(tid)["schedule"]["next_at"] == planned_for
+        # It takes the place of the one that had come, and of a second try.
+        rule = engine.store.thread(tid)["schedule"]
+        engine.store.plan(tid, rule | {"next_at": time.time() - 5, "retry": True})
+        engine.do_now(tid, uuid.uuid4().hex)
+        await idle(engine, tid)
+        assert engine.store.thread(tid)["schedule"] == rule and engine.due() == []
+        # In pause it is done, and it goes on in pause.
+        engine.repeat(tid, rule | {"paused": True})
+        engine.do_now(tid, uuid.uuid4().hex)
+        await idle(engine, tid)
+        assert engine.store.thread(tid)["schedule"]["next_at"] is None
+        engine.repeat(tid, None)
+        assert engine.do_now(tid, key)["id"] == item["id"]  # It had arrived.
+        with pytest.raises(CannotRepeat):
+            engine.do_now(tid, uuid.uuid4().hex)
+        engine.repeat(tid, rule)
+        engine._update_thread(tid, work={"copy": "", "pr": ""})
+        with pytest.raises(CannotRepeat):
+            engine.do_now(tid, uuid.uuid4().hex)
 
 
 @async_test
@@ -172,7 +234,9 @@ def test_the_service_says_that_it_cannot_be_now(tmp_path):
         }
         rule = {key: DAILY[key] for key in ("every", "at", "day", "zone")}
         made = http.post("/api/threads", json=body | {"schedule": rule}).json()
-        due = made["schedule"]["next_at"]
+        due, now = made["schedule"]["next_at"], f"/api/threads/{made['id']}/now"
+        assert http.post(now, json={"client_id": uuid.uuid4().hex}).status_code == 202
+        assert http.post(now, json={"client_id": uuid.uuid4().hex}).status_code == 409
         path = f"/api/threads/{made['id']}/run"
         assert http.post(path, json={"due": due}).status_code == 423
         assert http.post(path, json={"due": due + 1}).status_code == 404
@@ -204,18 +268,24 @@ async def test_the_agent_always_knows_that_it_is_repeated_by_kband(tmp_path):
     """It said that it could not do it: nobody had told it that it was already arranged."""
     async with running_engine(tmp_path) as engine:
         tid = open_daily(engine, "Dame una noticia cada día a esta hora")
+        engine.do_now(tid, uuid.uuid4().hex)
         await idle(engine, tid)
         engine.send(tid, uuid.uuid4().hex, "Más corta")
         await idle(engine, tid)
         first, later = told_to(engine, tid, tmp_path)
         when = f"cada día a las {DAILY['at']}"
-        assert "kband ya tiene programada" in first and when in first and "Son las" in first
+        assert (
+            "no los repitas" in first
+            and "kband ya tiene programada" in first
+            and when in first
+            and "Son las" in first
+        )
         assert first.endswith("Dame una noticia cada día a esta hora")
         assert "tarea periódica programada" in later and when in later
         assert later.endswith("Más corta") and "opciones del hilo" in later
         # What the person sees is what was written.
-        users = [i["body"] for i in engine.store.page(tid) if i["kind"] == "user"]
-        assert users == ["Dame una noticia cada día a esta hora", "Más corta"]
+        said = ["Dame una noticia cada día a esta hora"] * 2 + ["Más corta"]
+        assert [i["body"] for i in users(engine, tid)] == said
         engine.repeat(tid, None)
         engine.send(tid, uuid.uuid4().hex, "Y ahora")
         await idle(engine, tid)
@@ -559,7 +629,7 @@ def test_an_agent_that_is_not_there_is_told_in_the_thread(world):
     tid = new(world)
     world.engine.closed.add("fake")
     let_it_come(world, tid)
-    items = wait_items(world, tid, lambda items: items[-1]["kind"] == "note")
+    items = wait_items(world, tid, lambda items: items[-1]["data"].get("reason") == "missed")
     assert items[-1]["data"]["reason"] == "missed" and "ya no está" in items[-1]["data"]["detail"]
     assert len([i for i in items if i["kind"] == "user"]) == 1
 
@@ -594,6 +664,26 @@ def test_what_makes_no_sense_is_refused(world, wrong):
     given = DAILY | {"text": "Algo"} | wrong
     assert world.http.post(f"/api/chat/threads/{tid}/schedule", json=given).status_code == 422
     assert world.http.get("/api/chat/threads").json()[0]["schedule"] is None
+
+
+def test_the_person_does_it_without_waiting(world, tmp_path):
+    assert world.http.get("/api/chat/meta").json()["waits"] is True
+    tid, body = new(world), {"client_id": uuid.uuid4().hex, "time_zone": MADRID}
+    path = f"/api/chat/threads/{tid}/now"
+    done = world.http.post(path, json=body)
+    assert done.status_code == 202 and done.json()["data"]["scheduled"]
+    items = wait_items(world, tid, lambda items: items[-1]["kind"] == "end")
+    assert world.http.post(path, json=body).json()["id"] == done.json()["id"]
+    assert [i["kind"] for i in items if i["kind"] in ("user", "end")] == ["user", "user", "end"]
+    with sqlite3.connect(world.engine.store._path) as db:
+        (session,) = db.execute("SELECT session_id FROM threads WHERE id=?", (tid,)).fetchone()
+    told = json.loads((tmp_path / f"fake-{session}.json").read_text())[-1]
+    assert "Estado de kband" in told and "tarea periódica" in told
+    world.http.delete(f"/api/chat/threads/{tid}/schedule")
+    again = {"client_id": uuid.uuid4().hex}
+    assert world.http.post(path, json=again).status_code == 409
+    world.http.delete(f"/api/chat/threads/{tid}")
+    assert world.http.post(path, json=again).status_code == 404
 
 
 def test_the_browser_cannot_run_it_nor_open_one_that_works(world):

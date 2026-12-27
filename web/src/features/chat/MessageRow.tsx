@@ -6,6 +6,7 @@ import { SignalGlyph, SignalLabel } from "@/ui/Status";
 import { SentImages } from "./Images";
 import { DraftRow } from "./DraftRow";
 import { Prose } from "./Prose";
+import { arrangedLabel } from "./schedule";
 import type { ChatItem } from "./types";
 
 function Answer({ item }: { item: ChatItem }) {
@@ -182,6 +183,8 @@ export const MessageRow = memo(function MessageRow({
             ? item.data.model
               ? `Este hilo sigue con ${item.data.model.split("/").at(-1)}, un modelo que ve imágenes.`
               : "Ahora mismo no hay un modelo que vea las imágenes de este hilo. El agente contesta sin ellas."
+            : item.data.reason === "arranged" && item.data.schedule
+              ? arrangedLabel(item.data.schedule)
             : item.data.reason === "missed"
               ? `La tarea periódica del ${when(item)} no se pudo hacer. ${item.data.detail ?? ""}`
               : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}

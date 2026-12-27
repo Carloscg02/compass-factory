@@ -96,7 +96,10 @@ def errand(rule: Row, now: float) -> str:
         " manda a su hora, así que no tienes que programar nada ni decir que no puedes. Haz ahora"
         f" lo que toca esta vez. Son las {at:%H:%M} del {_DAYS[at.weekday()]} {at:%d-%m-%Y}"
         f" ({rule['zone']}). No hay nadie delante: no preguntes, haz lo que puedas y di lo que te"
-        f" haya faltado.\n\n{rule['text']}"
+        " haya faltado. Entrega el resultado directamente, sin hablar de la programación. Si el"
+        " historial tiene resultados de otras veces, no los repitas como si fueran nuevos, y ten"
+        " en cuenta lo que la persona haya comentado de ellos. Las instrucciones de la tarea"
+        f" son:\n\n{rule['text']}"
     )
 
 

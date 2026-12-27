@@ -128,6 +128,27 @@ def test_each_message_uses_a_call_before_the_agent_is_asked(world):
     assert len(calls(world)) == 3
 
 
+def test_what_repeats_uses_a_call_when_it_is_done_and_not_when_it_is_arranged(world):
+    http = world.http
+    rule = {"every": "day", "at": "07:00", "day": 0, "zone": "Europe/Madrid"}
+    given = new(schedule=rule)
+    made = http.post("/api/chat/threads", json=given)
+    assert made.status_code == 201 and made.json()["charge"] is None and calls(world) == []
+    path = f"/api/chat/threads/{made.json()['id']}/now"
+    for left in (1, 0):
+        key = {"client_id": uuid.uuid4().hex}
+        done = http.post(path, json=key)
+        assert done.status_code == 202 and done.json()["charge"]
+        wait_idle(http, "/api/chat", made.json()["id"])
+        assert http.post(path, json=key).json()["id"] == done.json()["id"]
+        assert http.get("/api/chat/budget").json()["remaining"] == left
+    refused = http.post(path, json={"client_id": uuid.uuid4().hex})
+    assert (refused.status_code, "ya ha usado" in refused.json()["detail"]) == (409, True)
+    # To arrange it costs nothing, so it can be done with none left.
+    assert http.post("/api/chat/threads", json=new(schedule=rule)).status_code == 201
+    assert len(calls(world)) == 2
+
+
 def test_busy_refusals_give_the_call_back(world):
     world.calls = 3
     tid = world.http.post("/api/chat/threads", json=new("eco 60 10")).json()["id"]

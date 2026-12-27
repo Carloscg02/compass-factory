@@ -635,13 +635,15 @@ class ChatEngine:
 
         ``about`` is what it discusses: a backlog item (item_id, title and context for the agent)
         or a task (task_id and title). ``state`` is what kband knows about the projects right now.
-        KeyError if one of the ``images`` is gone. ``repeat`` is when to ask the same again.
+        KeyError if one of the ``images`` is gone. With ``repeat`` nobody is asked now, but when
+        it is its time.
         """
         if repeat and works:
             raise CannotRepeat
         previous = self.store.by_client_id(client_id)
         if previous is None:
-            self._check_capacity()
+            if not repeat:
+                self._check_capacity()
             with self.store.transaction():
                 title = " ".join(text.split())[:80] or "Captura"
                 thread_id = self.store.create_thread(agent, repo, title)["id"]
@@ -649,14 +651,15 @@ class ChatEngine:
                     self.store.update_thread(thread_id, work=dict(_NO_COPY))
                 if options:
                     self.store.choose(thread_id, options)
-                if repeat:
-                    self.store.plan(thread_id, planned({**repeat, "text": text}, time.time()))
                 if about:
                     self.store.link(thread_id, "about", about)
-                previous = self._save(thread_id, client_id, text, images=images, charge=charge)
-            now = time.time()
-            prompt = errand({**repeat, "text": text}, now) if repeat else text
-            self._begin(previous, prompt, "", state=state)
+                if repeat:
+                    rule = planned({**repeat, "text": text}, time.time())
+                    previous = self._arrange(thread_id, client_id, rule, images)
+                else:
+                    previous = self._save(thread_id, client_id, text, images=images, charge=charge)
+            if not repeat:
+                self._begin(previous, text, "", state=state)
         thread = self.store.thread(previous["thread_id"])
         assert thread is not None
         return thread
@@ -877,6 +880,42 @@ class ChatEngine:
         thread = self.store.plan(thread_id, new)
         self._publish_thread(thread)
         return thread
+
+    def _arrange(self, thread_id: str, client_id: str, rule: Row, images: Sequence[str]) -> Row:
+        """Write down what is to be done, and when. No agent takes part, so nothing is spent."""
+        self.store.plan(thread_id, rule)
+        data: Row = {"arranged": True}
+        if images:
+            self.store.attach(thread_id, images)
+            data["images"] = list(images)
+        item = self.store.add_item(
+            thread_id, "user", body=rule["text"], data=data, client_id=client_id
+        )
+        when = {key: rule[key] for key in ("every", "at", "day", "zone", "next_at")}
+        self.store.add_item(thread_id, "note", data={"reason": "arranged", "schedule": when})
+        return item
+
+    def do_now(
+        self, thread_id: str, client_id: str, state: Row | None = None, charge: str | None = None
+    ) -> Row:
+        """Do what repeats without waiting for its time, because the person asks for it."""
+        previous = self.store.by_client_id(client_id)
+        if previous:
+            return previous
+        thread, now = self.store.thread(thread_id), time.time()
+        if not thread or not thread["schedule"] or thread["work"] is not None:
+            raise CannotRepeat
+        rule = thread["schedule"]
+        # If its time had already come, or a second try was waiting, this one takes their place.
+        return self._accept(
+            thread_id,
+            client_id,
+            rule["text"],
+            errand(rule, now),
+            state=state,
+            charge=charge,
+            schedule=planned(rule, now),
+        )
 
     def due(self) -> list[Row]:
         """The threads to be asked now, if there is room for any. All of them, so that one that

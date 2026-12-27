@@ -515,13 +515,16 @@ class SqliteChatStore:
     def transcript(self, thread_id: str, max_chars: int) -> str:
         """The conversation as kband knows it. When it does not fit, the newest part is kept."""
         rows = self._db.execute(
-            "SELECT kind,body,coalesce(json_array_length(data,'$.images'),0) FROM items"
+            "SELECT kind,body,coalesce(json_array_length(data,'$.images'),0),"
+            "json_extract(data,'$.arranged') FROM items"
             " WHERE thread_id=? AND kind IN ('user','text','draft') ORDER BY pos DESC",
             (thread_id,),
         )
         parts: list[str] = []
         used = 0
-        for kind, body, images in rows:
+        for kind, body, images, arranged in rows:
+            if arranged:  # Otherwise it would look like a question that nobody answered.
+                body = f"(Al programar la tarea periódica.)\n{body}"
             if images:
                 body = f"(Con {images} {'imagen' if images == 1 else 'imágenes'}.)\n{body}"
             if not body:

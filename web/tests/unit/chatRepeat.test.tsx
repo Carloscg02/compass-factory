@@ -25,7 +25,7 @@ const items = [
 ];
 let sent: { method: string; body: unknown }[];
 
-function open(path: string, shown = thread, meta: object = { schedules: true }) {
+function open(path: string, shown = thread, meta: object = { schedules: true, waits: true }, page: unknown[] = items) {
   const note = async ({ request }: { request: Request }) => {
     const text = await request.text();
     sent.push({ method: `${request.method} ${new URL(request.url).pathname.split("/").at(-1)}`, body: text && JSON.parse(text) });
@@ -38,10 +38,11 @@ function open(path: string, shown = thread, meta: object = { schedules: true }) 
     http.get("/api/chat/accounts", () => HttpResponse.json([])),
     http.get("/api/chat/agents/:name/choices", () => HttpResponse.json([])),
     http.get("/api/chat/threads", () => HttpResponse.json([shown])),
-    http.get(`/api/chat/threads/${ID}`, () => HttpResponse.json({ thread: shown, items, more: false, rev: 4 })),
+    http.get(`/api/chat/threads/${ID}`, () => HttpResponse.json({ thread: shown, items: page, more: false, rev: 4 })),
     http.post("/api/chat/threads", note),
     http.post(`/api/chat/threads/${ID}/schedule`, note),
     http.delete(`/api/chat/threads/${ID}/schedule`, note),
+    http.post(`/api/chat/threads/${ID}/now`, note),
     http.patch(`/api/chat/threads/${ID}`, note),
   );
   const router = createMemoryRouter(
@@ -81,7 +82,7 @@ describe("a thread that repeats", () => {
     await user.type(screen.getByRole("textbox", { name: "Mensaje" }), "Resume las noticias.");
     expect(screen.getByRole("button", { name: "Enviar" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Hora"), { target: { value: "08:30" } });
-    expect(screen.getByText(/Cada viernes, 08:30\. La primera vez, en cuanto lo envíes/)).toBeInTheDocument();
+    expect(screen.getByText(/Cada viernes, 08:30\. Se hará a esa hora, y al enviarlo podrás hacerla ya\./)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Enviar" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -120,6 +121,54 @@ describe("a thread that repeats", () => {
     expect(screen.queryByRole("button", { name: "Reintentar" })).toBeNull();
     expect(screen.getByText(/^Tarea periódica · Segundo intento · /)).toBeInTheDocument();
     items.splice(2);
+  });
+
+  describe("just arranged", () => {
+    const { every, at, day, zone, next_at } = daily;
+    const arranged = [
+      { ...items[0], data: { arranged: true } },
+      { ...items[1], data: { reason: "arranged", schedule: { every, at, day, zone, next_at } } },
+    ];
+    const show = (shown: ChatThread, page: unknown[] = arranged) => open(`/chat/${ID}`, shown, undefined, page);
+    const button = () => screen.queryByRole("button", { name: "Hacerla ahora" });
+
+    it("says when it will be done, and does it before if asked, once", async () => {
+      show({ ...thread, schedule: daily });
+      expect(await screen.findByText(/^Programada: cada día, 07:00\. La primera vez, el .*\d\d:\d\d.*\.$/)).toBeInTheDocument();
+      expect(screen.queryByText(/^Tarea periódica · /)).toBeNull();
+      let failed = false;
+      const keys: string[] = [];
+      server.use(
+        http.post(`/api/chat/threads/${ID}/now`, async ({ request }) => {
+          keys.push(((await request.json()) as { client_id: string }).client_id);
+          if (failed) return HttpResponse.json(items[0], { status: 202 });
+          failed = true;
+          return HttpResponse.json({ detail: "Hay otra respuesta en marcha." }, { status: 503 });
+        }),
+      );
+      await userEvent.click(button()!);
+      expect(await screen.findByText("Hay otra respuesta en marcha.")).toBeInTheDocument();
+      await userEvent.click(button()!);
+      await waitFor(() => expect(keys).toHaveLength(2));
+      expect(keys[0]).toBe(keys[1]);
+      await waitFor(() => expect(button()).toBeDisabled());
+    });
+
+    it.each([
+      ["it is working", { ...thread, schedule: daily, status: "running" as const }, arranged],
+      ["it no longer repeats", thread, arranged],
+      ["it has been done", { ...thread, schedule: daily }, [...arranged, { ...items[0], id: "z", pos: 3 }]],
+    ])("does not offer it when %s", async (_why, shown, page) => {
+      show(shown, page);
+      expect(await screen.findByText(/^Programada: /)).toBeInTheDocument();
+      expect(button()).toBeNull();
+    });
+  });
+
+  it("says the truth with a service that also does it at once", async () => {
+    open("/chat/nuevo", thread, { schedules: true });
+    await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Repetir" }), "day");
+    expect(screen.getByText(/La primera vez, en cuanto lo envíes/)).toBeInTheDocument();
   });
 
   it("is paused and changed from its options", async () => {

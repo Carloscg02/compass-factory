@@ -16,7 +16,16 @@ export function repeatLabel({ every, at, day }: Pick<ChatRepeat, "every" | "at" 
 
 /** The next time, by the clock of the task: it may have been made somewhere else. */
 export function nextLabel({ next_at, zone }: Pick<ChatSchedule, "next_at" | "zone">): string {
-  if (next_at === null) return "En pausa";
+  return next_at === null ? "En pausa" : `Próxima vez: ${clock(next_at, zone)}`;
+}
+
+/** What a new one does. With its date: it is read again days after. */
+export function arrangedLabel(rule: Omit<ChatSchedule, "text" | "paused">): string {
+  const label = repeatLabel(rule);
+  return `Programada: ${label[0].toLowerCase()}${label.slice(1)}. La primera vez, el ${clock(rule.next_at ?? 0, rule.zone)}.`;
+}
+
+function clock(seconds: number, zone: string): string {
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const when = new Intl.DateTimeFormat("es", {
     weekday: "long",
@@ -25,8 +34,8 @@ export function nextLabel({ next_at, zone }: Pick<ChatSchedule, "next_at" | "zon
     hour: "2-digit",
     minute: "2-digit",
     timeZone: zone,
-  }).format(next_at * 1000);
-  return `Próxima vez: ${when}${zone === local ? "" : ` (${zone})`}`;
+  }).format(seconds * 1000);
+  return `${when}${zone === local ? "" : ` (${zone})`}`;
 }
 
 /** What a new one starts with: this hour, or this minute, where the person is. */

@@ -10,7 +10,7 @@ Un hilo puede repetir su encargo cada hora, cada día, de lunes a viernes o cada
 
 ## Criterios (binarios, observables)
 
-- **CA-1** · Al empezar un hilo se elige si se repite y cuándo. La primera vez se hace en el momento. Vehículo: `new-seam-test`.
+- **CA-1** · Al empezar un hilo se elige si se repite y cuándo. El agente no arranca: queda escrito cuándo será la primera vez. (Hasta el 27-12-2026 se hacía en el momento.) Vehículo: `new-seam-test`.
 - **CA-2** · A su hora se manda una vez, aunque kband o el servicio se reinicien o la petición se repita. Vehículo: `new-seam-test`.
 - **CA-3** · La hora es la de la zona de la persona, también en los cambios de hora. Vehículo: `new-seam-test`.
 - **CA-4** · Si estaba apagado, al volver se hace una sola vez, no tantas como faltaron. Si hay otra respuesta en marcha, espera. Vehículo: `new-seam-test`.
@@ -19,6 +19,7 @@ Un hilo puede repetir su encargo cada hora, cada día, de lunes a viernes o cada
 - **CA-7** · Si no se puede hacer (sin cuenta, sin presupuesto), queda dicho en el hilo, llega un aviso y se intenta la vez siguiente. Vehículo: `new-seam-test`.
 - **CA-13** · El agente sabe siempre que la tarea ya está programada en kband, también la primera vez. Vehículo: `new-seam-test`.
 - **CA-14** · Si el agente falla a su hora, se intenta una vez más al minuto y el aviso de fallo llega solo si vuelve a fallar. Vehículo: `new-seam-test`.
+- **CA-15** · «Hacerla ahora» la hace una vez sin esperar, con su estado y su reserva, y no cambia la hora siguiente. Vehículo: `new-seam-test`.
 - **CA-8** · Se pausa, se cambia y se quita desde el hilo. Al borrar el hilo desaparece. Vehículo: `new-seam-test`.
 - **CA-9** · Un hilo que se repite no puede cambiar código, y uno que lo cambia no se puede repetir. Vehículo: `new-seam-test`.
 - **CA-10** · Se ve y se usa bien a 375 y 1280 px, en claro y oscuro. Vehículo: `visual-check`.

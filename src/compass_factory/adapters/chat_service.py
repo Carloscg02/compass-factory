@@ -105,6 +105,12 @@ class _Run(BaseModel):
     charge: ImageId | None = None
 
 
+class _Now(BaseModel):
+    client_id: str = Field(min_length=8, max_length=64)
+    state: _State | None = None
+    charge: ImageId | None = None
+
+
 class _Missed(BaseModel):
     due: float
     reason: str = Field(max_length=500)
@@ -323,6 +329,8 @@ def create_chat_app(
             # Whether there are threads about none of them.
             "general": engine.reads(GENERAL),
             "schedules": True,
+            # What repeats waits for its time, and can be done before.
+            "waits": True,
             "now": time.time(),
             "push_key": app.state.push.public_key if app.state.push else None,
         }
@@ -573,6 +581,22 @@ def create_chat_app(
             raise HTTPException(409, "Este hilo puede cambiar código y no se repite.") from exc
         except (Busy, NoCapacity) as exc:
             raise HTTPException(423, "Ahora no puede ser: hay otra respuesta en marcha.") from exc
+        except Unpaid as exc:
+            raise _unpaid() from exc
+
+    @app.post("/api/threads/{thread_id}/now", status_code=202)
+    async def do_now(body: _Now, thread: _Thread, engine: _Engine) -> Row:
+        state = body.state.model_dump() if body.state else None
+        try:
+            if not engine.available(thread):
+                raise HTTPException(409, "El agente o el repositorio de este hilo ya no está.")
+            return _with_charge(engine.do_now(thread["id"], body.client_id, state, body.charge))
+        except CannotRepeat as exc:
+            raise HTTPException(409, "Este hilo ya no se repite.") from exc
+        except Busy as exc:
+            raise _answering() from exc
+        except NoCapacity as exc:
+            raise _full() from exc
         except Unpaid as exc:
             raise _unpaid() from exc
 

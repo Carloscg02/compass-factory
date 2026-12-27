@@ -3,7 +3,7 @@ import { expect, send, test } from "./helpers/chatStack";
 
 test.describe("A thread that repeats, against the real servers", () => {
   for (const theme of ["light", "dark"] as const) {
-    test(`does it at once, again when it is its time, and stops, in ${theme}`, async ({ page, stack }, info) => {
+    test(`waits, is done when asked and when it is its time, and stops, in ${theme}`, async ({ page, stack }, info) => {
       const guard = attachConsoleGuard(page);
       const shot = (name: string) => page.screenshot({ path: `test-results/repeat-${name}-${theme}-${info.project.name}.png` });
       await page.addInitScript((value) => {
@@ -20,14 +20,23 @@ test.describe("A thread that repeats, against the real servers", () => {
       await send(page, "Resume las noticias.");
       await page.waitForURL(/\/chat\/[0-9a-f]{32}$/);
       const id = new URL(page.url()).pathname.split("/")[2];
-      await expect(page.getByText("Recibido: Resume las noticias.")).toBeVisible();
-      await expect(page.getByText(/^Tarea periódica/)).toHaveCount(0);
+      await expect(page.getByText(/^Programada: cada viernes, 08:30\. La primera vez, el viernes/)).toBeVisible();
+      const now = page.getByRole("button", { name: "Hacerla ahora" });
+      await expect(now).toBeEnabled();
+      await page.waitForTimeout(1000);
+      await expect(page.getByText(/^Listo/)).toHaveCount(0);
+      await expectHealthyView(page, `repeat-arranged-${theme}`, guard);
+      await shot("arranged");
+      await now.click();
+      await expect(page.getByText(/^Listo/)).toHaveCount(1);
+      await expect(page.getByText(/^Tarea periódica · /)).toHaveCount(1);
+      await expect(now).toHaveCount(0);
 
       // With the page closed: nobody is in front when its time comes.
       await page.goto("about:blank");
       await stack.sleepUntilDue(id);
       await page.goto(`${stack.url}/chat/${id}`);
-      await expect(page.getByText(/^Tarea periódica · /)).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(/^Tarea periódica · /)).toHaveCount(2, { timeout: 15_000 });
       await expect(page.getByText(/^Listo/)).toHaveCount(2);
       await expectHealthyView(page, `repeat-thread-${theme}`, guard);
       await shot("thread");
@@ -44,7 +53,7 @@ test.describe("A thread that repeats, against the real servers", () => {
       await page.goto(`${stack.url}/chat`);
       await expect(page.getByRole("list", { name: "Hilos" }).getByText("En pausa")).toBeVisible();
       await shot("list");
-      expect((await stack.items(id)).items.filter(({ kind }) => kind === "user")).toHaveLength(2);
+      expect((await stack.items(id)).items.filter(({ kind }) => kind === "user")).toHaveLength(3);
     });
   }
 });

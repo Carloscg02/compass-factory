@@ -43,6 +43,10 @@ export interface ChatItem {
     draft?: DraftMode | "missing";
     /** A message that kband sent when it was its time. */
     scheduled?: boolean;
+    /** It says what a thread will repeat: nobody has been asked yet. */
+    arranged?: boolean;
+    /** What was arranged then. */
+    schedule?: Omit<ChatSchedule, "text" | "paused">;
     /** In that message, that it is the second try. At the end of an answer, that there will be one. */
     retry?: boolean;
     /** The images sent with a message. */
@@ -143,6 +147,8 @@ export interface ChatMeta {
   general?: boolean;
   /** Whether a thread can repeat. An older service cannot. */
   schedules?: boolean;
+  /** What repeats waits for its time. In an older service it is also done at once. */
+  waits?: boolean;
   /** The key its notices are signed with. An older service has none. */
   push_key?: string | null;
 }

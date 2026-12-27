@@ -57,6 +57,7 @@ export const chatApi = {
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ works: true }) }),
   repeat: (id: string, schedule: Omit<ChatSchedule, "next_at">) =>
     post<ChatThread>(`${thread(id)}/schedule`, schedule),
+  doNow: (id: string, clientId: string) => ask<ChatItem>(`${thread(id)}/now`, { client_id: clientId }),
   repeatNoMore: (id: string) => request<ChatThread>(`${thread(id)}/schedule`, { method: "DELETE" }),
   deliver: (id: string, mark: string, title: string) =>
     post<{ url: string }>(`${thread(id)}/deliver`, { mark, title }),

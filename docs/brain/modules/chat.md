@@ -132,9 +132,10 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 ## Tareas periódicas
 - **El servicio guarda la tarea y kband la lanza.** El servicio sabe qué toca (`threads.schedule`); un hilo de fondo de `factory serve` ([`adapters/chat_schedule.py`](../../../src/compass_factory/adapters/chat_schedule.py)) lo pregunta cada 30 s y manda el mensaje con el estado y la reserva. Sin kband en marcha no se lanza nada. Entre una vez y otra no vive ningún agente.
 - **Una vez por hora prevista**: `client_id` es `run-<hilo>-<hora>` y la siguiente se guarda con el mensaje. Se calcula desde ahora: tras un apagón se hace una vez, no todas las que faltaron.
+- **Al crearla no arranca ningún agente**: se guardan el encargo (`arranged`) y una nota con la primera hora, sin reserva y aunque no haya sitio. «Hacerla ahora» (`POST threads/{id}/now`) la hace sin esperar; ocupa el lugar de una vez vencida o de un segundo intento pendiente. Con `meta.waits` la pantalla sabe que el servicio es así.
 - **Sesión nueva cada vez**, con el historial recortado: el gasto no crece con el hilo.
 - **`423` es «ahora no»** y se reintenta; otro rechazo deja la nota `missed`, avisa y pasa a la siguiente. Cualquier fallo se intenta tres veces, porque cada intento puede reservar una llamada, y no frena a las demás tareas.
-- **El agente sabe que es una tarea de kband**: se le dice también la primera vez y cuando la persona escribe en ese hilo. Sin eso contestó que no podía programar nada.
+- **El agente sabe que es una tarea de kband**: se le dice cada vez, junto con que entregue el resultado sin repetir los anteriores, y también cuando la persona escribe en ese hilo. Sin eso contestó que no podía programar nada.
 - **Si falla el agente, hay un segundo intento al minuto** (`retry` en la tarea), con su propia reserva, y el aviso llega solo si falla también. No lo hay si la persona lo paró, si la hora siguiente está más cerca o si volvería a fallar igual (sin cuenta, sin ese modelo). Cambiar el texto mientras espera lo conserva; cambiar la hora, pausar o quitar la tarea lo anula. Si un reinicio corta el segundo intento, el aviso sale al volver (`untold`).
 - **Un hilo que se repite solo lee**, y uno que cambia código no se puede repetir: nadie miraría lo que cambia.
 - **Si el servicio se reinicia a mitad de una respuesta, esa vez no se repite sola.**

@@ -300,7 +300,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
                 repeat={schedule}
                 onChange={setRepeat}
                 disabled={busy}
-                hint={`La primera vez, en cuanto lo envíes. Solo lee y te avisa al terminar.${billed ? " Cada vez gasta de tu cuenta." : ""}`}
+                hint={`${meta.waits ? "Se hará a esa hora, y al enviarlo podrás hacerla ya." : "La primera vez, en cuanto lo envíes."} Solo lee y te avisa al terminar.${billed ? " Cada vez gasta de tu cuenta." : ""}`}
               />
             )}
             {error && (

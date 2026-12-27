@@ -23,6 +23,7 @@ import { DraftSheet } from "./DraftSheet";
 import { ChangesSheet } from "./ChangesSheet";
 import { ImageSheet } from "./Images";
 import { attachUploaded, useImages } from "./images";
+import { DoNow } from "./DoNow";
 import { MessageRow, UserMessage, Waiting } from "./MessageRow";
 import { lastRequest } from "./model";
 import { forgetThread, readLocal, writeLocal } from "./localText";
@@ -253,6 +254,11 @@ export function ThreadView({
                         </span>
                       </div>
                     )}
+                  </li>
+                )}
+                {thread?.schedule && last?.data.reason === "arranged" && !running && !outgoing && (
+                  <li>
+                    <DoNow id={id} disabled={spent} />
                   </li>
                 )}
                 {waiting && <Waiting />}
