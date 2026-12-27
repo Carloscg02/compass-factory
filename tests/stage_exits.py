@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -59,6 +60,7 @@ class Exit:
     lab: Lab
     results: list[tuple[str, dict]]
     trace: list[tuple]
+    route: list[str]
     error: str | None = None
 
     @property
@@ -87,7 +89,7 @@ def named(method: str, value) -> dict:
 
 def watch(lab: Lab) -> Exit:
     """Write down in order every durable effect, notification, live line and named result."""
-    seen = Exit(lab, [], [])
+    seen = Exit(lab, [], [], [])
 
     def spy(target, name: str, note: Callable) -> None:
         original = getattr(target, name)
@@ -114,7 +116,9 @@ def watch(lab: Lab) -> Exit:
         original = getattr(lab.orch, method)
 
         def wrapper(*, stage, _original=original, _method=method, **kwargs):
+            given = " (given feedback)" if kwargs.get("feedback") else ""
             result = _original(stage=stage, **kwargs)
+            seen.route.append(stage.id + given)
             seen.results.append((stage.id, named(_method, result)))
             seen.trace.append(("result", *seen.results[-1]))
             return result
@@ -243,7 +247,7 @@ def unacceptable(tmp_path, code: int) -> Lab:
 
 def preexisting(tmp_path) -> Lab:
     lab = Lab(tmp_path)
-    line = "FAILED t.py::a - ModuleNotFoundError: No module named 'httpx'"
+    line = "FAILED t.py::a - ModuleNotFoundError: No module named 'httpx'\n1 failed in 0.1s"
 
     def run_commands(workspace_dir, commands, command_config, timeout_sec, extra_env=None):
         item = CommandCheckResult("pytest -q", 1, line, "", 0.1, False)
@@ -358,7 +362,7 @@ def effects(seen: Exit) -> list[str]:
 def route(seen: Exit) -> str:
     """Every stage that returned, with the fields of its result that say something."""
     shown = []
-    for stage, fields in seen.results:
+    for stage, (_, fields) in zip(seen.route, seen.results, strict=True):
         marks = [fields["outcome"]] if "outcome" in fields else []
         marks += [name for name in ("feedback", "decision", "auto_merge") if fields.get(name)]
         marks += [fields["stopped"]] if fields.get("stopped") else []
@@ -366,11 +370,29 @@ def route(seen: Exit) -> str:
     return " > ".join(shown)
 
 
+def wording(seen: Exit) -> list[str]:
+    """The different texts that stages returned, the last live lines and what escaped."""
+    said = [f"{stage} feedback: {fields.get('feedback')}" for stage, fields in seen.results]
+    said = [text for text in dict.fromkeys(said) if not text.endswith("feedback: None")]
+    live = [" ".join(map(str, rest)) for kind, *rest in seen.trace if kind == "live"]
+    said += [f"live: {line}" for line in live[-2:]]
+    said += [f"raised: {seen.error}"] if seen.error else []
+    varying = (
+        (re.escape(str(seen.lab.repo.parent)), "TMP"), (re.escape(seen.lab.task_id), "TASK"),
+        (r"\b[0-9a-f]{40,64}\b", "HASH"), (r"\d+\.\d+s\b", "Ns"),
+        (r"\d{4}-\d\d-\d\dT[\d:.]+(\+00:00|Z)?", "TIME"), (r"\s*\n\s*", " / "),
+    )
+    for pattern, name in varying:
+        said = [re.sub(pattern, name, text.strip()) for text in said]
+    return said
+
+
 def summary(name: str, seen: Exit) -> str:
     task, calls = seen.task, seen.lab.calls
     end = f"{task.status.value} at {task.current_stage}"
     counts = f"{calls.count('build')} builds, {calls.count('code_audit')} audits"
-    return f"{name}: {end}, {counts}\n  {route(seen)}\n  {', '.join(effects(seen))}\n\n"
+    lines = [f"{name}: {end}, {counts}", route(seen), ", ".join(effects(seen)), *wording(seen)]
+    return "\n  ".join(lines) + "\n\n"
 
 
 def play(name: str, tmp_path, monkeypatch) -> Exit:

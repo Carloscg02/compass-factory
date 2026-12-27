@@ -19,3 +19,6 @@ Primer incremento de 3.4 sobre e880e8b. Reproduce sin modelos ni red el informe 
 ## Fuera
 
 Vincular cada criterio con su aserción, reparar un informe truncado y contrastar el fallo de verify con la base. Siguen en 3.4, 3.5 y 4.2.
+
+## Registro de Cobertura Pendiente
+Todos los criterios tienen prueba automatizada, sin modelos reales. Falta medir con qué frecuencia llegan informes con filas sobrantes.

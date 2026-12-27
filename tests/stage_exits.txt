@@ -1,131 +1,213 @@
 no-brain: COMPLETED at risk_gate, 1 builds, 1 audits
   explore success > implement success > verify success > review success > consolidate success > risk_gate
   notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver, commit, to COMPLETED, notify task_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
 
 passive-review: COMPLETED at risk_gate, 1 builds, 0 audits
   explore success > implement success > verify success > review success > risk_gate
   notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver, commit, to COMPLETED, notify task_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
 
 no-calls-left: FAILED at build, 0 builds, 0 audits
   spec success > build failure feedback FAILED
   notify stage_started, step budget_breaker failure, to FAILED, notify task_failed, return, notify stage_completed
+  build feedback: Presupuesto del encargo agotado. Registre la ampliación con factory budget-grant y reintente.
+  live: build stage Stage 'build' started (attempt 1)
+  live: build stage Stage 'build' finished (failure)
 
 read-only-violation: FAILED at code_audit, 1 builds, 3 audits
   spec success > build success > check success > code_audit failure feedback > code_audit failure feedback > code_audit failure feedback
   notify stage_started, run code_audit, step fake failure, return, notify stage_completed, receipt, to FAILED, notify task_failed
+  code_audit feedback: Read-only stage violation: app.py
+  live: code_audit stdout VERDICT: APPROVED
+  live: code_audit stage Stage 'code_audit' finished (failure)
 
 quota: FAILED at build, 1 builds, 0 audits
   spec success > build failure feedback FAILED
   notify stage_started, run build, step fake failure, to FAILED, notify task_failed, return, notify stage_completed
+  build feedback: Quota exhausted (fail-fast for recovery): quota exhausted
+  live: build stage Stage 'build' started (attempt 1)
+  live: build stage Stage 'build' finished (failure)
 
 cooldown: PAUSED_COOLDOWN at build, 1 builds, 0 audits
   spec success > build failure feedback PAUSED_COOLDOWN
   notify stage_started, run build, step fake cooldown, to PAUSED_COOLDOWN, notify task_paused_cooldown, return, notify stage_completed
+  build feedback: slow down
+  live: build stage Stage 'build' started (attempt 1)
+  live: build stage Stage 'build' paused (cooldown)
 
 crash: FAILED at build, 1 builds, 0 audits
   spec success > build failure feedback
   notify stage_started, run build, step fake failure, return, notify stage_completed, to FAILED, notify task_failed
+  build feedback: agent crashed
+  live: build stage Stage 'build' started (attempt 1)
+  live: build stage Stage 'build' finished (failure)
 
 crashed-audit: FAILED at code_audit, 1 builds, 3 audits
   spec success > build success > check success > code_audit failure feedback > code_audit failure feedback > code_audit failure feedback
   notify stage_started, run code_audit, step fake failure, return, notify stage_completed, receipt, to FAILED, notify task_failed
+  code_audit feedback: socket closed
+  live: code_audit stage Stage 'code_audit' started (attempt 3)
+  live: code_audit stage Stage 'code_audit' finished (failure)
 
 refuter-no-calls-left: FAILED at review, 1 builds, 1 audits
   explore success > implement success > verify success > review failure feedback FAILED
   notify stage_started, run review, step fake pending_refutation, step budget_breaker failure, to FAILED, notify task_failed, return, notify stage_completed
+  review feedback: Presupuesto del encargo agotado. Registre la ampliación con factory budget-grant y reintente.
+  live: review stdout VERDICT: REQUEST_CHANGES
+  live: review stage Stage 'review' finished (failure)
 
 refuter-quota: FAILED at review, 1 builds, 1 audits
   explore success > implement success > verify success > review failure feedback FAILED
   notify stage_started, run review, run review, step fake failure, step fake pending_refutation, to FAILED, notify task_failed, return, notify stage_completed
+  review feedback: Quota exhausted (fail-fast for recovery): quota exhausted
+  live: review stdout VERDICT: REQUEST_CHANGES
+  live: review stage Stage 'review' finished (failure)
 
 refuter-cooldown: PAUSED_COOLDOWN at review, 1 builds, 1 audits
   explore success > implement success > verify success > review failure feedback PAUSED_COOLDOWN
   notify stage_started, run review, run review, step fake cooldown, step fake pending_refutation, to PAUSED_COOLDOWN, notify task_paused_cooldown, return, notify stage_completed
+  review feedback: slow down
+  live: review stdout VERDICT: REQUEST_CHANGES
+  live: review stage Stage 'review' paused (cooldown)
 
 refuted: COMPLETED at risk_gate, 1 builds, 1 audits
   explore success > implement success > verify success > review success > risk_gate
   notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver, commit, to COMPLETED, notify task_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
 
 refuter-breaks: FAILED at review, 1 builds, 1 audits
   explore success > implement success > verify success
   notify stage_started, run review, run review, step fake pending_refutation, receipt, to FAILED, notify task_failed
+  live: review stdout AUDIT_V1: {"blockers": [{"cause": "typo", "severity": "MAJOR", "criterion": "CA-1", "location": "app.py:1", "scenario": "read typo", "evidence": "observed typo"}], "suggestions": [], "verified": []}
+  live: review stdout VERDICT: REQUEST_CHANGES
 
 refuter-trespass: FAILED at review, 1 builds, 1 audits
   explore success > implement success > verify success
   notify stage_started, run review, run review, step fake refuter_violation, step fake pending_refutation, receipt, to FAILED, notify task_failed
+  live: review stdout AUDIT_V1: {"blockers": [{"cause": "typo", "severity": "MAJOR", "criterion": "CA-1", "location": "app.py:1", "scenario": "read typo", "evidence": "observed typo"}], "suggestions": [], "verified": []}
+  live: review stdout VERDICT: REQUEST_CHANGES
 
 dispute: AWAITING_APPROVAL at code_audit, 1 builds, 1 audits
   spec success > build success > check success > code_audit failure AWAITING_APPROVAL
   notify stage_started, run code_audit, step fake failure, to AWAITING_APPROVAL, notify task_awaiting_approval, return, notify stage_completed
+  live: code_audit stdout VERDICT: REQUEST_CHANGES
+  live: code_audit stage Stage 'code_audit' paused (human decision)
 
 unreadable-audit: FAILED at code_audit, 1 builds, 1 audits
   spec success > build success > check success > code_audit failure FAILED
   notify stage_started, run code_audit, step fake failure, receipt, to FAILED, notify task_failed, return, notify stage_completed
+  live: code_audit stdout AUDIT_V1: {
+  live: code_audit stage Stage 'code_audit' finished (failure)
 
 rejected: FAILED at code_audit, 2 builds, 2 audits
-  spec success > build success > check success > code_audit failure feedback > build success > check success > code_audit failure feedback
+  spec success > build success > check success > code_audit failure feedback > build (given feedback) success > check success > code_audit failure feedback
   notify stage_started, run code_audit, step fake failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
+  code_audit feedback: code_audit: REQUEST_CHANGES. See factory audit-report TASK.
+  live: code_audit stdout VERDICT: REQUEST_CHANGES
+  live: code_audit stage Stage 'code_audit' finished (failure)
 
 legacy-rejection: FAILED at code_audit, 2 builds, 2 audits
-  spec success > build success > check success > code_audit failure feedback > build success > check success > code_audit failure feedback
+  spec success > build success > check success > code_audit failure feedback > build (given feedback) success > check success > code_audit failure feedback
   notify stage_started, run code_audit, step fake failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
+  code_audit feedback: Bad. / VERDICT: REQUEST_CHANGES
+  live: code_audit stdout VERDICT: REQUEST_CHANGES
+  live: code_audit stage Stage 'code_audit' finished (failure)
 
 escalated: FAILED at code_audit, 2 builds, 2 audits
-  spec success > build success > check success > code_audit escalate feedback > spec success > build success > check success > code_audit escalate feedback
+  spec success > build success > check success > code_audit escalate feedback > spec (given feedback) success > build success > check success > code_audit escalate feedback
   notify stage_started, run code_audit, step fake escalate, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
+  code_audit feedback: AUDIT_V1: {"blockers":[{"cause":"unclear","severity":"MAJOR","criterion":"CA-1","location":"app.py:1","scenario":"read unclear","evidence":"observed unclear"}],"suggestions":[],"verified":[]} / VERDICT: ESCALATE_SPEC
+  live: code_audit stdout VERDICT: ESCALATE_SPEC
+  live: code_audit stage Stage 'code_audit' finished (escalate)
 
 question: AWAITING_APPROVAL at spec, 0 builds, 0 audits
   spec success decision
   notify stage_started, run spec, step fake success, return, notify stage_completed, step semantic_decision_gate awaiting_decision, commit, to AWAITING_APPROVAL, notify task_awaiting_approval
+  live: spec stdout - Blue
+  live: spec stage Stage 'spec' finished (success)
 
 pause-after-stage: AWAITING_APPROVAL at build, 1 builds, 0 audits
   spec success > build success
   notify stage_started, run build, step fake success, return, notify stage_completed, commit, to AWAITING_APPROVAL, notify task_awaiting_approval
+  live: build stdout done
+  live: build stage Stage 'build' finished (success)
 
 token-budget: AWAITING_APPROVAL at code_audit, 1 builds, 0 audits
   spec success > build success > check success
   notify stage_started, run test_cmd lint_cmd compass check, receipt, step subprocess_checker success, return, notify stage_completed, step budget_breaker paused, to AWAITING_APPROVAL, notify task_awaiting_approval
+  live: check command $ suite -> PASS
+  live: check stage Stage 'check' finished (success)
 
 check-fails: FAILED at check, 2 builds, 0 audits
-  spec success > build success > check failure feedback > build success > check failure feedback
+  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback
   notify stage_started, run test_cmd lint_cmd compass check, receipt, step subprocess_checker failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
+  check feedback: Command `suite` failed (exit_code=1): / boom
+  live: check stderr boom
+  live: check stage Stage 'check' finished (failure)
 
 check-cannot-run: FAILED at check, 1 builds, 0 audits
   spec success > build success > check failure feedback > check failure feedback > check failure feedback
   notify stage_started, receipt, run test_cmd lint_cmd compass check, receipt, step subprocess_checker failure, return, notify stage_completed, receipt, to FAILED, notify task_failed
+  check feedback: Command `suite` failed (exit_code=127): / boom
+  live: check stderr boom
+  live: check stage Stage 'check' finished (failure)
 
-failure-on-the-base: FAILED at check, 2 builds, 0 audits
-  spec success > build success > check failure feedback > build success > check failure feedback
-  notify stage_started, run test_cmd lint_cmd compass check, run pytest -q t.py::a, receipt, step subprocess_checker failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
+failure-on-the-base: FAILED at check, 1 builds, 0 audits
+  spec success > build success > check failure feedback
+  notify stage_started, run test_cmd lint_cmd compass check, run pytest -q t.py::a, receipt, step subprocess_checker failure, return, notify stage_completed, receipt, to FAILED, notify task_failed
+  check feedback: Fallo del entorno anterior al cambio: la base sin modificar falla igual en t.py::a. Hay que arreglar el entorno y repetir la comprobación. / pytest failed
+  live: check stdout 1 failed in Ns
+  live: check stage Stage 'check' finished (failure)
 
 not-accepted: FAILED at check, 2 builds, 0 audits
-  spec success > build success > check failure feedback > build success > check failure feedback
+  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback
   notify stage_started, run test_cmd lint_cmd compass check, run serve, step acceptance fail, receipt, step subprocess_checker failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
+  check feedback: Acceptance (enforce) · FAIL / - [FAIL] revision · Serve the revision (Ns) — Scenario exited with a nonzero status.
+  live: check command $ suite -> PASS
+  live: check stage Stage 'check' finished (failure)
 
 acceptance-cannot-run: FAILED at check, 1 builds, 0 audits
   spec success > build success
   notify stage_started, run test_cmd lint_cmd compass check, run serve, step acceptance error, receipt, step subprocess_checker failure, receipt, to FAILED, notify task_failed
+  live: check stage Stage 'check' started (attempt 1)
+  live: check command $ suite -> PASS
 
 completed: COMPLETED at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate
   notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver, commit, to COMPLETED, notify task_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
 
 completed-and-merged: COMPLETED at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate auto_merge
   notify stage_started, receipt, step risk_gate success, return, notify stage_completed, deliver and merge, commit, to COMPLETED, notify task_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
 
 approval: AWAITING_APPROVAL at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate AWAITING_APPROVAL
   notify stage_started, receipt, step risk_gate success, commit, receipt, step pr_delivery success, receipt, to AWAITING_APPROVAL, notify task_awaiting_approval, return, notify stage_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
 
 approval-without-sync: AWAITING_APPROVAL at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate AWAITING_APPROVAL
   notify stage_started, receipt, step risk_gate success, commit, receipt, to AWAITING_APPROVAL, notify task_awaiting_approval, return, notify stage_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
 
 approval-in-another-repo: AWAITING_APPROVAL at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate AWAITING_APPROVAL
   notify stage_started, receipt, step risk_gate success, commit, receipt, step pr_delivery failure, receipt, to AWAITING_APPROVAL, notify task_awaiting_approval, return, notify stage_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
 
 sync-cooldown: PAUSED_COOLDOWN at risk_gate, 1 builds, 1 audits
   spec success > build success > check success > code_audit success > risk_gate PAUSED_COOLDOWN
   notify stage_started, receipt, step risk_gate success, commit, to PAUSED_COOLDOWN, return, notify stage_completed
+  live: risk_gate stage Stage 'risk_gate' started (attempt 1)
+  live: risk_gate stage Stage 'risk_gate' finished (success)
