@@ -12,4 +12,4 @@
   - **Prueba Observada**: `pytest tests/test_chat_schedule.py tests/test_chat_schedule_sender.py` → 45 pasan, con casos nuevos: un fallo cualquiera no frena a las demás, el reloj que retrocede, el cambio de texto con la hora ya vencida y el hilo al que un servicio anterior dejó cambiar código. 45 roturas a propósito, todas detectadas. La prueba de navegador inestable: 20 de 20. Una prueba de la spec 50 reiniciaba antes de que el agente recibiera el mensaje; ahora espera a que conteste.
 - [x] T6 · Segunda auditoría
   - **Prueba Observada**: `VERDICT: APPROVED` en `3eaaf2c`, sin hallazgos nuevos. En ese commit: 1.882 pruebas de Python, 293 de web y 205 de navegador (una se salta) pasan.
-- [ ] T7 · Entrega: primero el servicio de chat y después `master`. Solo cuando la pida el operador
+- [ ] T7 · Entrega: primero el servicio de chat y después `master`. Pedida por el operador el 27-12-2026
