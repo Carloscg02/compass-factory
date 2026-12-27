@@ -922,6 +922,14 @@ class TaskRecord:
     enable_refuter: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class StageResult:
+    """What a pipeline stage returns for the loop to decide what comes next."""
+
+    outcome: StageOutcome
+    feedback: str | None = None
+
+
 class FailureCause(StrEnum):
     """Deterministic classification of why a FAILED task stopped."""
 

@@ -138,6 +138,7 @@ from compass_factory.core.models import (
     StageCheckReport,
     StageKind,
     StageOutcome,
+    StageResult,
     StepRunInput,
     StepRunRecord,
     TamperingReport,
@@ -3443,7 +3444,7 @@ class SddPipelineOrchestrator:
                         stage_map,
                     )
             elif current_stage.kind == StageKind.COMMAND:
-                outcome, feedback = self._run_command_stage(
+                result = self._run_command_stage(
                     task=task,
                     stage=current_stage,
                     attempt=attempt,
@@ -3451,6 +3452,7 @@ class SddPipelineOrchestrator:
                     config=config,
                     base_ref=base_ref,
                 )
+                outcome, feedback = result.outcome, result.feedback
                 latest_task = self._store.get_task(task.task_id) or task
                 self._emit_notification(
                     latest_task,
@@ -4790,7 +4792,7 @@ class SddPipelineOrchestrator:
         worktree_path: Path,
         config: FactoryConfig,
         base_ref: str = "HEAD",
-    ) -> tuple[StageOutcome, str | None]:
+    ) -> StageResult:
         # A crash during this attempt must not leave the previous receipt current.
         self._invalidate_evidence(task)
         source_digest = self._worktree_manager.candidate_digest(worktree_path)
@@ -4940,11 +4942,11 @@ class SddPipelineOrchestrator:
             ),
         )
         if passed:
-            return StageOutcome.SUCCESS, None
+            return StageResult(StageOutcome.SUCCESS)
         if receipt and receipt.status == "error":
             # A missing evaluator cannot be fixed by another paid builder turn.
             raise InvalidPipelineConfigError(failure or "Acceptance unavailable.")
-        return StageOutcome.FAILURE, failure
+        return StageResult(StageOutcome.FAILURE, failure)
 
     def _run_gate_stage(
         self,

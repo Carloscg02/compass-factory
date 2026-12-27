@@ -76,8 +76,7 @@ def named(method: str, value) -> dict:
         stopped, auto_merge = value
         return dict(stopped=stopped and stopped.status.value, auto_merge=auto_merge)
     if method == "_run_command_stage":
-        outcome, feedback = value
-        return dict(outcome=outcome.value, feedback=feedback)
+        return dict(outcome=value.outcome.value, feedback=value.feedback)
     outcome, feedback, stopped, decision = value
     return dict(
         outcome=outcome.value,
