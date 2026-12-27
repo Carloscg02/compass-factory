@@ -108,6 +108,7 @@ function End({ item, onRetry }: { item: ChatItem; onRetry?: () => void }) {
           {PROBLEM[reason] ?? "La respuesta no se pudo completar."}
         </p>
         {detail && <p className="text-dense text-text-secondary lg:text-meta">{detail}</p>}
+        {item.data.retry && <p className="text-dense text-text-secondary lg:text-meta">kband lo intentará otra vez en un minuto.</p>}
         <p className="text-dense text-text-secondary lg:text-meta">Lo escrito hasta aquí está guardado.</p>
         {onRetry && (
           <Button size="sm" className="mt-2" onClick={onRetry}>
@@ -161,7 +162,7 @@ export const MessageRow = memo(function MessageRow({
   if (item.kind === "user")
     content = (
       <>
-        {item.data.scheduled && <p className="mb-1 text-right text-meta text-text-muted">Tarea periódica · {when(item)}</p>}
+        {item.data.scheduled && <p className="mb-1 text-right text-meta text-text-muted">Tarea periódica{item.data.retry && " · Segundo intento"} · {when(item)}</p>}
         <UserMessage text={item.body} images={item.data.images} onView={onView} />
       </>
     );

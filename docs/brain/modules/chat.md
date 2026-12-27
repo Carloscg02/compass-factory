@@ -29,7 +29,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **Los agentes en JavaScript parten emojis por la mitad.** Todo texto suyo pasa por `clean()` antes de guardarse; SQLite rechaza las mitades.
 - **Un turno siempre libera su sitio**, aunque falle el guardado. El hilo que quede a medias lo cierra la limpieza periódica.
 - **Un 401 del servicio llega al navegador como 503**: un token interno mal puesto no debe cerrar la sesión de la persona.
-- **opencode reintenta en silencio ante un 503 del modelo**; el hilo termina con `silent` a los 120 s. Un 400 se muestra al momento.
+- **opencode reintenta en silencio ante un 503 o un límite de uso del modelo**; el hilo termina con `silent` a los 300 s. Eran 120 hasta que cortaron a un agente que siguió hablando justo después. Un 400 se muestra al momento.
 
 ## Fichas desde el chat
 - **El agente propone y la persona guarda.** El servicio de chat no conoce el backlog: kband le da el texto de la ficha y escribe lo revisado. El navegador no puede marcar una propuesta como guardada ni escribir el contexto.
@@ -134,6 +134,8 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **Una vez por hora prevista**: `client_id` es `run-<hilo>-<hora>` y la siguiente se guarda con el mensaje. Se calcula desde ahora: tras un apagón se hace una vez, no todas las que faltaron.
 - **Sesión nueva cada vez**, con el historial recortado: el gasto no crece con el hilo.
 - **`423` es «ahora no»** y se reintenta; otro rechazo deja la nota `missed`, avisa y pasa a la siguiente. Cualquier fallo se intenta tres veces, porque cada intento puede reservar una llamada, y no frena a las demás tareas.
+- **El agente sabe que es una tarea de kband**: se le dice también la primera vez y cuando la persona escribe en ese hilo. Sin eso contestó que no podía programar nada.
+- **Si falla el agente, hay un segundo intento al minuto** (`retry` en la tarea), con su propia reserva, y el aviso llega solo si falla también. No lo hay si la persona lo paró ni si la hora siguiente está más cerca.
 - **Un hilo que se repite solo lee**, y uno que cambia código no se puede repetir: nadie miraría lo que cambia.
 - **Si el servicio se reinicia a mitad de una respuesta, esa vez no se repite sola.**
 

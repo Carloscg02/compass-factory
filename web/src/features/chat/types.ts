@@ -43,6 +43,8 @@ export interface ChatItem {
     draft?: DraftMode | "missing";
     /** A message that kband sent when it was its time. */
     scheduled?: boolean;
+    /** In that message, that it is the second try. At the end of an answer, that there will be one. */
+    retry?: boolean;
     /** The images sent with a message. */
     images?: string[];
     /** The model that looks at them from now on. */

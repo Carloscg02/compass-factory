@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import time
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
 from support.chat import (
+    FAST,
     TOKEN,
     ask,
     async_test,
@@ -28,7 +31,7 @@ from compass_factory.adapters.chat_schedule import Schedules
 from compass_factory.adapters.chat_service import create_chat_app
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
 from compass_factory.core.chat import GENERAL, CannotRepeat, ChatLimits, NotDue
-from compass_factory.core.chat_schedule import errand, next_time, planned
+from compass_factory.core.chat_schedule import again, errand, in_words, next_time, planned
 
 MADRID = "Europe/Madrid"
 DAILY = {"every": "day", "at": "07:00", "day": 0, "zone": MADRID, "paused": False}
@@ -79,9 +82,9 @@ def test_paused_has_no_next_time_and_the_agent_knows_the_day():
     assert "07:00 del domingo 27-12-2026" in told and told.endswith("\n\nResume.")
 
 
-def make_due(engine, thread_id: str) -> float:
-    """As if its time had just come."""
-    due = time.time() - 5
+def make_due(engine, thread_id: str, ago: float = 5) -> float:
+    """As if its time had just come. Two times of the same second are the same one."""
+    due = time.time() - ago
     engine.store.plan(thread_id, engine.store.thread(thread_id)["schedule"] | {"next_at": due})
     return due
 
@@ -193,6 +196,107 @@ async def test_a_time_that_was_missed_is_told_and_the_next_one_goes_on(tmp_path)
         await until(lambda: told == [(tid, False)])
         with pytest.raises(NotDue):
             engine.missed(tid, due, "Otra vez.")
+
+
+@async_test
+async def test_the_agent_always_knows_that_it_is_repeated_by_kband(tmp_path):
+    """It said that it could not do it: nobody had told it that it was already arranged."""
+    async with running_engine(tmp_path) as engine:
+        tid = open_daily(engine, "Dame una noticia cada día a esta hora")
+        await idle(engine, tid)
+        engine.send(tid, uuid.uuid4().hex, "Más corta")
+        await idle(engine, tid)
+        first, later = told_to(engine, tid, tmp_path)
+        when = f"cada día a las {DAILY['at']}"
+        assert "kband ya tiene programada" in first and when in first and "Son las" in first
+        assert first.endswith("Dame una noticia cada día a esta hora")
+        assert "tarea periódica programada" in later and when in later
+        assert later.endswith("Más corta") and "opciones del hilo" in later
+        # What the person sees is what was written.
+        users = [i["body"] for i in engine.store.page(tid) if i["kind"] == "user"]
+        assert users == ["Dame una noticia cada día a esta hora", "Más corta"]
+        engine.repeat(tid, None)
+        engine.send(tid, uuid.uuid4().hex, "Y ahora")
+        await idle(engine, tid)
+        assert told_to(engine, tid, tmp_path)[-1] == "Y ahora"
+
+
+@pytest.mark.parametrize(
+    ("change", "words"),
+    [
+        ({"every": "hour"}, "cada hora, en el minuto 05"),
+        ({"every": "weekdays"}, "de lunes a viernes a las 07:05"),
+        ({"every": "week", "day": 2}, "cada miércoles a las 07:05"),
+    ],
+)
+def test_when_it_repeats_is_said_in_words(change, words):
+    assert words in in_words(DAILY | {"at": "07:05"} | change)
+
+
+@async_test
+@pytest.mark.parametrize("text", ["cuelga", "muere"])
+async def test_what_fails_is_tried_once_more_and_only_then_told(tmp_path, text):
+    told = []
+
+    async def notice(thread, ok):
+        told.append(ok)
+
+    limits = replace(FAST, silence_timeout=0.3, seen_grace=0.01)
+    async with running_engine(tmp_path, limits) as engine:
+        tid = open_daily(engine)
+        await idle(engine, tid)
+        engine.on_unseen = notice
+        engine.repeat(tid, engine.store.thread(tid)["schedule"] | {"text": text})
+        engine.run(tid, make_due(engine, tid))
+        await idle(engine, tid)
+        end, rule = engine.store.page(tid)[-1], engine.store.thread(tid)["schedule"]
+        assert end["status"] == "failed" and end["data"]["retry"]
+        assert rule["retry"] and 50 < rule["next_at"] - time.time() <= 60
+        await asyncio.sleep(0.1)
+        assert told == []
+
+        engine.run(tid, make_due(engine, tid, 2))
+        await idle(engine, tid)
+        items, rule = engine.store.page(tid), engine.store.thread(tid)["schedule"]
+        assert [i["data"].get("retry") for i in items if i["kind"] == "user"] == [None, None, True]
+        assert "retry" not in items[-1]["data"] and "retry" not in rule
+        assert rule["next_at"] > time.time()
+        await until(lambda: told == [False])
+
+
+@async_test
+async def test_there_is_no_second_try_when_it_is_stopped_or_no_longer_wanted(tmp_path):
+    async with running_engine(tmp_path, replace(FAST, silence_timeout=0.5)) as engine:
+        tid = open_daily(engine)
+        await idle(engine, tid)
+        rule = engine.store.thread(tid)["schedule"] | {"text": "cuelga"}
+        engine.repeat(tid, rule)
+        engine.run(tid, make_due(engine, tid))
+        await until(lambda: engine.live)
+        engine.cancel(tid)
+        await idle(engine, tid)
+        assert engine.store.page(tid)[-1]["data"]["reason"] == "cancelled"
+        assert "retry" not in engine.store.thread(tid)["schedule"]
+        for ago, change in ((50, rule | {"paused": True}), (90, None)):
+            engine.repeat(tid, rule)
+            engine.run(tid, make_due(engine, tid, ago))
+            engine.repeat(tid, change)
+            await idle(engine, tid)
+            assert engine.store.page(tid)[-1]["data"]["reason"] == "silent"
+            assert "retry" not in engine.store.page(tid)[-1]["data"]
+            assert (engine.store.thread(tid)["schedule"] or {}).get("next_at") is None
+        # What the person writes is not sent again by itself.
+        engine.repeat(tid, rule)
+        engine.send(tid, uuid.uuid4().hex, "cuelga")
+        await idle(engine, tid)
+        assert engine.store.page(tid)[-1]["data"]["reason"] == "silent"
+        assert "retry" not in engine.store.page(tid)[-1]["data"]
+
+
+def test_a_second_try_does_not_go_past_the_next_time():
+    rule = DAILY | {"next_at": 1000.0}
+    assert again(rule, 939.5)["next_at"] == 999.0
+    assert again(rule, 940.0) is None and again(rule | {"retry": True}, 0) is None
 
 
 @async_test

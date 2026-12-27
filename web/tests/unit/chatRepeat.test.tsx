@@ -110,6 +110,17 @@ describe("a thread that repeats", () => {
     expect(screen.getAllByText(/Cada día, 07:00/).length).toBeGreaterThan(0);
   });
 
+  it("says that a failure will be tried again, and which was the second try", async () => {
+    server.resetHandlers();
+    const failed = { ...item, id: "e", pos: 3, kind: "end", body: "", status: "failed", data: { reason: "silent", retry: true } };
+    const second = { ...item, id: "s", pos: 4, kind: "user", body: "Otra vez.", data: { scheduled: true, retry: true } };
+    items.push(failed as never, second as never);
+    open(`/chat/${ID}`, { ...thread, schedule: daily });
+    expect(await screen.findByText("kband lo intentará otra vez en un minuto.")).toBeInTheDocument();
+    expect(screen.getByText(/^Tarea periódica · Segundo intento · /)).toBeInTheDocument();
+    items.splice(2);
+  });
+
   it("is paused and changed from its options", async () => {
     open(`/chat/${ID}`, { ...thread, schedule: daily });
     const sheet = await options();

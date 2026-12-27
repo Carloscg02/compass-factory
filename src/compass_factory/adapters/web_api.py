@@ -2270,6 +2270,10 @@ def create_web_app(
             if assets_dir.is_dir():
                 app.mount("/assets", StaticFiles(directory=assets_dir), name="spa_assets")
 
+            # Their names do not change with each version: without this a phone may keep the old
+            # ones, also `sw.js`, for as long as it likes.
+            revalidate = {"Cache-Control": "no-cache"}
+
             @app.exception_handler(StarletteHTTPException)
             async def spa_http_exception_handler(
                 request: Request,
@@ -2308,8 +2312,8 @@ def create_web_app(
                                 content={"detail": "Forbidden static path."},
                             )
                         if candidate.is_file():
-                            return FileResponse(candidate)
-                    return FileResponse(index_html)
+                            return FileResponse(candidate, headers=revalidate)
+                    return FileResponse(index_html, headers=revalidate)
                 return await http_exception_handler(request, exc)
 
     return app

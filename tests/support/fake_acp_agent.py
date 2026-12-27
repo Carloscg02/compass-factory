@@ -42,6 +42,8 @@ def prompt(rid, sid, text, images):
     memory.append(text)
     path.write_text(json.dumps(memory))
     ask = text.rsplit("---\n", 1)[-1].strip()
+    if ask.startswith(("Esto es una tarea periódica", "Este hilo tiene una tarea periódica")):
+        ask = ask.partition("\n\n")[2]  # What kband says first, for the agent.
     word, _, arg = ask.partition(" ")
     stop = "end_turn"
     if images:

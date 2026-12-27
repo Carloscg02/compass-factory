@@ -10,6 +10,7 @@ Row = dict[str, Any]
 
 EVERY = ("hour", "day", "weekdays", "week")
 _DAYS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+RETRY_SECS = 60
 _MOST_MINUTES = 180  # Until the next hour, even if a zone moves its clock meanwhile.
 
 
@@ -53,7 +54,8 @@ def planned(rule: Row | None, now: float) -> Row | None:
     """The same rule with its next time, or without any while it is paused."""
     if rule is None:
         return None
-    return {**rule, "next_at": None if rule.get("paused") else next_time(rule, now)}
+    kept = {key: value for key, value in rule.items() if key != "retry"}
+    return {**kept, "next_at": None if rule.get("paused") else next_time(rule, now)}
 
 
 def still_due(before: Row, new: Row, now: float) -> bool:
@@ -63,11 +65,44 @@ def still_due(before: Row, new: Row, now: float) -> bool:
     return all(before[key] == new[key] for key in ("every", "at", "day", "zone"))
 
 
+def again(rule: Row | None, now: float) -> Row | None:
+    """The same rule to be done once more in a moment, or None if its next time is as near."""
+    if rule is None or rule.get("retry") or rule["next_at"] is None:
+        return None
+    soon = float(int(now) + RETRY_SECS)
+    return {**rule, "next_at": soon, "retry": True} if soon < rule["next_at"] else None
+
+
+def in_words(rule: Row) -> str:
+    """When it repeats, for the agent."""
+    if rule["every"] == "hour":
+        return f"cada hora, en el minuto {rule['at'][3:]}"
+    days = {
+        "day": "cada día",
+        "weekdays": "de lunes a viernes",
+        "week": f"cada {_DAYS[rule.get('day', 0)]}",
+    }
+    return f"{days[rule['every']]} a las {rule['at']} ({rule['zone']})"
+
+
 def errand(rule: Row, now: float) -> str:
     """What the agent is asked. Without a project nobody else tells it what day it is."""
     at = datetime.fromtimestamp(now, zone_of(rule["zone"]))
     return (
-        f"Esto es una tarea periódica. Ahora son las {at:%H:%M} del {_DAYS[at.weekday()]}"
-        f" {at:%d-%m-%Y} ({rule['zone']}). No hay nadie delante: no preguntes, haz lo que puedas y"
-        f" di lo que te haya faltado.\n\n{rule['text']}"
+        f"Esto es una tarea periódica que kband ya tiene programada {in_words(rule)}: kband te la"
+        " manda a su hora, así que no tienes que programar nada ni decir que no puedes. Haz ahora"
+        f" lo que toca esta vez. Son las {at:%H:%M} del {_DAYS[at.weekday()]} {at:%d-%m-%Y}"
+        f" ({rule['zone']}). No hay nadie delante: no preguntes, haz lo que puedas y di lo que te"
+        f" haya faltado.\n\n{rule['text']}"
+    )
+
+
+def aside(rule: Row, text: str) -> str:
+    """What the person writes in a thread that repeats, for an agent that would not know it."""
+    state = "en pausa" if rule.get("paused") else "programada"
+    return (
+        f"Este hilo tiene una tarea periódica {state}, {in_words(rule)}: «{rule['text'][:500]}»."
+        " La manda kband a su hora, no tú. Si la persona quiere cambiarla, pausarla o quitarla, se"
+        " hace en las opciones del hilo. Lo que sigue lo escribe la persona ahora.\n\n"
+        f"{text}"
     )

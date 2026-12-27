@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from compass_factory.core.chat_draft import draft_prompt, parse_card
-from compass_factory.core.chat_schedule import errand, planned, still_due
+from compass_factory.core.chat_schedule import again, aside, errand, planned, still_due
 from compass_factory.ports.chat import (
     AgentError,
     AgentExited,
@@ -41,6 +41,8 @@ MAX_IMAGES = 4  # In one message.
 REQUEST_TIMEOUT = 30.0
 _CHOICES_LAST = 3600.0
 _COMPLETED = ("end_turn", "max_tokens", "refusal")
+# Of what repeats: failures that may well not happen again in a minute.
+_WORTH_A_RETRY = ("silent", "agent_exited", "agent_error", "failed")
 _DRAFT_LABEL = {"create": "Crear ficha", "update": "Actualizar ficha"}
 _STOP_REASONS = (*_COMPLETED, "cancelled", "max_turn_requests")
 
@@ -180,7 +182,8 @@ class ChatLimits:
     max_live: int = 1
     idle_close: float = 120
     turn_timeout: float = 900
-    silence_timeout: float = 120
+    # Models and searches stop for a minute or two now and then, and go on.
+    silence_timeout: float = 300
     # Whoever works runs tests, that take their time and say nothing until they end.
     work_timeout: float = 3600
     work_silence: float = 900
@@ -285,6 +288,8 @@ class Turn:
     images: list[str] = field(default_factory=list)
     # It repeats: it starts a new session, so that what each time costs does not grow.
     anew: bool = False
+    # It is the second try of what repeats: there is no third.
+    retry: bool = False
     # The thread has images and no model can see them now.
     blind: bool = False
     # The reservation of kband that pays for it.
@@ -641,7 +646,9 @@ class ChatEngine:
                 if about:
                     self.store.link(thread_id, "about", about)
                 previous = self._save(thread_id, client_id, text, images=images, charge=charge)
-            self._begin(previous, text, "", state=state)
+            now = time.time()
+            prompt = errand({**repeat, "text": text}, now) if repeat else text
+            self._begin(previous, prompt, "", state=state)
         thread = self.store.thread(previous["thread_id"])
         assert thread is not None
         return thread
@@ -656,8 +663,10 @@ class ChatEngine:
         charge: str | None = None,
     ) -> Row:
         """Accept a message once per client_id and start its turn. KeyError if an image is gone."""
+        rule = (self.store.thread(thread_id) or {}).get("schedule")
+        prompt = aside(rule, text) if rule else text
         return self._accept(
-            thread_id, client_id, text, text, state=state, images=images, charge=charge
+            thread_id, client_id, text, prompt, state=state, images=images, charge=charge
         )
 
     def draft(
@@ -707,6 +716,7 @@ class ChatEngine:
         images: Sequence[str] = (),
         charge: str | None = None,
         schedule: Row | None = None,
+        retry: bool = False,
     ) -> Row:
         previous = self.store.by_client_id(client_id)
         if previous:
@@ -721,7 +731,7 @@ class ChatEngine:
             if schedule:
                 self.store.plan(thread_id, schedule)
             item = self._save(
-                thread_id, client_id, text, draft, images, charge, scheduled=schedule is not None
+                thread_id, client_id, text, draft, images, charge, schedule is not None, retry
             )
         self._begin(item, prompt, history, draft, state)
         return item
@@ -759,10 +769,13 @@ class ChatEngine:
         images: Sequence[str] = (),
         charge: str | None = None,
         scheduled: bool = False,
+        retry: bool = False,
     ) -> Row:
         data: Row = {"draft": draft["mode"]} if draft else {}
         if scheduled:
             data["scheduled"] = True
+        if retry:
+            data["retry"] = True
         thread = self.store.thread(thread_id)
         if thread and self.agents[thread["agent"]].billed():
             if charge is None:
@@ -795,6 +808,7 @@ class ChatEngine:
             images=item["data"].get("images", []),
             charge=item["data"].get("charge"),
             anew=item["data"].get("scheduled", False),
+            retry=item["data"].get("retry", False),
         )
         self._spawn(self._run(thread_id, turn, prompt, history))
         self._publish_item(item)
@@ -884,6 +898,7 @@ class ChatEngine:
             state=state,
             charge=charge,
             schedule=planned(rule, max(due, now)),
+            retry=rule.get("retry", False),
         )
 
     def missed(self, thread_id: str, due: float, reason: str) -> None:
@@ -1353,13 +1368,22 @@ class ChatEngine:
         if turn.charge:
             data["charge"] = turn.charge
         status = "done" if ok or reason == "cancelled" else "failed"
+        retry = None
+        if turn.anew and reason in _WORTH_A_RETRY:
+            # kband sends it, as each time: so it has a reservation of its own.
+            retry = again((self.store.thread(thread_id) or {}).get("schedule"), time.time())
+            if turn.retry:
+                retry = None
         with self.store.transaction():
+            if retry:
+                self.store.plan(thread_id, retry)
+                data["retry"] = True
             end = self.store.add_item(thread_id, "end", data=data, status=status)
             thread = self.store.update_thread(thread_id, status="idle")
         self._publish_item(end)
         self._publish_thread(thread)
         stopped = reason in ("cancelled", "server_restart")
-        if self.on_unseen and not stopped:
+        if self.on_unseen and not stopped and not retry:
             self._spawn(self._tell(thread, ok))
 
     def seen(self, thread_id: str) -> None:

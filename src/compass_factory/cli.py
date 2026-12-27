@@ -3062,7 +3062,7 @@ def chat_serve_command(
     ] = 120,
     silence: Annotated[
         float, typer.Option("--silence", min=1, help="Seconds without news before giving up.")
-    ] = 120,
+    ] = 300,
     agents_dir: Annotated[
         Path | None,
         typer.Option(

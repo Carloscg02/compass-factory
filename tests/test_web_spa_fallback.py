@@ -211,3 +211,12 @@ def test_api_meta_returns_real_workflows_with_stages(tmp_path: Path) -> None:
         isinstance(s.get("id"), str) and isinstance(s.get("kind"), str) and "enabled" in s
         for s in sdd_stages
     )
+
+
+def test_what_changes_with_each_version_is_always_asked_for_again(tmp_path: Path) -> None:
+    """A phone kept the old `sw.js` and took the same version for a new one."""
+    client, static_dir = _build_spa_client(tmp_path)
+    (static_dir / "sw.js").write_text("// uno", encoding="utf-8")
+    for path in ("/", "/sw.js", "/index.html", "/chat/abc"):
+        assert client.get(path).headers["cache-control"] == "no-cache", path
+    assert "cache-control" not in client.get("/assets/app.js").headers

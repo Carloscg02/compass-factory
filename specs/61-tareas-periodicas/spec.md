@@ -17,6 +17,8 @@ Un hilo puede repetir su encargo cada hora, cada día, de lunes a viernes o cada
 - **CA-5** · Cada vez empieza una sesión nueva con la parte reciente del hilo, para que el gasto no crezca. Vehículo: `new-seam-test`.
 - **CA-6** · Lleva el estado de los proyectos y respeta el presupuesto, como un mensaje escrito. Vehículo: `new-seam-test`.
 - **CA-7** · Si no se puede hacer (sin cuenta, sin presupuesto), queda dicho en el hilo, llega un aviso y se intenta la vez siguiente. Vehículo: `new-seam-test`.
+- **CA-13** · El agente sabe siempre que la tarea ya está programada en kband, también la primera vez. Vehículo: `new-seam-test`.
+- **CA-14** · Si el agente falla a su hora, se intenta una vez más al minuto y el aviso de fallo llega solo si vuelve a fallar. Vehículo: `new-seam-test`.
 - **CA-8** · Se pausa, se cambia y se quita desde el hilo. Al borrar el hilo desaparece. Vehículo: `new-seam-test`.
 - **CA-9** · Un hilo que se repite no puede cambiar código, y uno que lo cambia no se puede repetir. Vehículo: `new-seam-test`.
 - **CA-10** · Se ve y se usa bien a 375 y 1280 px, en claro y oscuro. Vehículo: `visual-check`.

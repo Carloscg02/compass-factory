@@ -15,3 +15,6 @@
 - [x] T7 · Entrega: primero el servicio de chat y después `master`, pedida por el operador el 27-12-2026
   - **Prueba Observada**: `6ab95f3` en los dos, CI correcta y servicios activos; kband pregunta cada 30 s qué toca. Con el código instalado, en una carpeta temporal del VPS y sin cuenta, opencode hizo una tarea a su hora y buscó en la web.
 - [ ] T8 · Una tarea creada desde la app con la cuenta de la persona, y su aviso en el móvil (`manual-only`)
+- [ ] T9 · Correcciones tras la primera tarea del operador en su iPhone (CA-13, CA-14)
+  - Falló lo siguiente: la primera respuesta no sabía que la tarea ya estaba programada; a su hora el agente pasó 120 s callado y se cortó; y la franja «Recargar» salía sin versión nueva.
+  - Sin causa probada para el silencio. No se reprodujo en 79 turnos con un modelo simulado y opencode real, y el registro del puente no muestra datos retenidos. Se responde con más espera (300 s) y un segundo intento.
