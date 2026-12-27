@@ -50,18 +50,21 @@ describe("PwaUpdateBanner", () => {
     expect(updateServiceWorkerMock).toHaveBeenCalledWith(true);
   });
 
-  it("looks for a new version each time the person comes back, and without network nothing breaks", () => {
+  it("looks for a new version on opening and each time the person comes back, and without network nothing breaks", () => {
     const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-    const { unmount } = render(<PwaUpdateBanner />);
+    const hidden = render(<PwaUpdateBanner />);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(update).not.toHaveBeenCalled();
+    hidden.unmount();
     visible.mockReturnValue("visible");
+    const { unmount } = render(<PwaUpdateBanner />);
+    expect(update).toHaveBeenCalledTimes(1);
     document.dispatchEvent(new Event("visibilitychange"));
     document.dispatchEvent(new Event("visibilitychange"));
-    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenCalledTimes(3);
     unmount();
     document.dispatchEvent(new Event("visibilitychange"));
-    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenCalledTimes(3);
     visible.mockRestore();
   });
 

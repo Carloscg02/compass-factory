@@ -13,13 +13,15 @@ export function PwaUpdateBanner() {
     updateServiceWorker,
   } = useRegisterSW({ onRegisteredSW: (_url, found) => setRegistration(found) });
 
-  // A phone goes back to the app without loading it again, and then the browser does not look.
+  // The browser should look each time the app is loaded, but an iPhone may not do it even when it
+  // is opened anew, and going back to it loads nothing. So it is always asked for.
   useEffect(() => {
     if (!registration) return;
     const look = () => {
       // Without network it fails: it is looked at again the next time.
       if (document.visibilityState === "visible") registration.update().catch(() => undefined);
     };
+    look();
     document.addEventListener("visibilitychange", look);
     return () => document.removeEventListener("visibilitychange", look);
   }, [registration]);
