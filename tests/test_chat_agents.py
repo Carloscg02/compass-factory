@@ -71,6 +71,16 @@ def test_opencode_is_launched_read_only_without_server_env(tmp_path, monkeypatch
     assert launch.argv[launch.argv.index("OPENCODE_ENABLE_EXA") + 1] == "1"
 
 
+@pytest.fixture
+def bwrap_for_argv(monkeypatch):
+    """These tests only inspect launch arguments, never execute the sandbox."""
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else which(name)
+    )
+
+
+@pytest.mark.usefixtures("bwrap_for_argv")
 def test_opencode_closes_its_own_server_and_has_another_home_when_told(tmp_path):
     """With the web it could read there its account, and every thread, as one more page."""
     home, own = tmp_path / "home", tmp_path / "own"
@@ -83,6 +93,7 @@ def test_opencode_closes_its_own_server_and_has_another_home_when_told(tmp_path)
     assert f"--bind {home} /home/agent" in " ".join(second)
 
 
+@pytest.mark.usefixtures("bwrap_for_argv")
 def test_the_other_home_of_opencode_follows_what_the_person_configures(tmp_path):
     home, own, name = tmp_path / "home", tmp_path / "own", ".opencode/opencode.jsonc"
     home.mkdir()
