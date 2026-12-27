@@ -142,6 +142,9 @@ function End({ item, onRetry }: { item: ChatItem; onRetry?: () => void }) {
   );
 }
 
+const when = ({ created_at }: ChatItem) =>
+  new Date((created_at ?? 0) * 1000).toLocaleString("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
 // Rows outside the viewport skip layout and paint, so long threads stay cheap.
 export const MessageRow = memo(function MessageRow({
   item,
@@ -155,7 +158,13 @@ export const MessageRow = memo(function MessageRow({
   onView: (image: string) => void;
 }) {
   let content;
-  if (item.kind === "user") content = <UserMessage text={item.body} images={item.data.images} onView={onView} />;
+  if (item.kind === "user")
+    content = (
+      <>
+        {item.data.scheduled && <p className="mb-1 text-right text-meta text-text-muted">Tarea periódica · {when(item)}</p>}
+        <UserMessage text={item.body} images={item.data.images} onView={onView} />
+      </>
+    );
   else if (item.kind === "text") content = <Answer item={item} />;
   else if (item.kind === "draft") content = <DraftRow item={item} onReview={onReview} />;
   else if (item.kind === "thought") content = <Thought item={item} />;
@@ -172,7 +181,9 @@ export const MessageRow = memo(function MessageRow({
             ? item.data.model
               ? `Este hilo sigue con ${item.data.model.split("/").at(-1)}, un modelo que ve imágenes.`
               : "Ahora mismo no hay un modelo que vea las imágenes de este hilo. El agente contesta sin ellas."
-            : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}
+            : item.data.reason === "missed"
+              ? `La tarea periódica del ${when(item)} no se pudo hacer. ${item.data.detail ?? ""}`
+              : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}
       </p>
     );
   return (

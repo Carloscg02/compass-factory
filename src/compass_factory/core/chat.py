@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from compass_factory.core.chat_draft import draft_prompt, parse_card
+from compass_factory.core.chat_schedule import errand, planned
 from compass_factory.ports.chat import (
     AgentError,
     AgentExited,
@@ -158,6 +159,14 @@ class NotOffered(Exception):
     """The agent does not announce what was chosen."""
 
 
+class CannotRepeat(Exception):
+    """Nobody would be looking at what its agent changes."""
+
+
+class NotDue(Exception):
+    """It was done already, or the person has changed it."""
+
+
 class Unpaid(Exception):
     """The agent costs money and the message brings no reservation."""
 
@@ -274,6 +283,8 @@ class Turn:
     state: Row | None = None
     # The images that go with the message.
     images: list[str] = field(default_factory=list)
+    # It repeats: it starts a new session, so that what each time costs does not grow.
+    anew: bool = False
     # The thread has images and no model can see them now.
     blind: bool = False
     # The reservation of kband that pays for it.
@@ -605,13 +616,16 @@ class ChatEngine:
         charge: str | None = None,
         options: dict[str, str] | None = None,
         works: bool = False,
+        repeat: Row | None = None,
     ) -> Row:
         """Create a thread with its first message, once per client_id.
 
         ``about`` is what it discusses: a backlog item (item_id, title and context for the agent)
         or a task (task_id and title). ``state`` is what kband knows about the projects right now.
-        KeyError if one of the ``images`` is gone.
+        KeyError if one of the ``images`` is gone. ``repeat`` is when to ask the same again.
         """
+        if repeat and works:
+            raise CannotRepeat
         previous = self.store.by_client_id(client_id)
         if previous is None:
             self._check_capacity()
@@ -622,6 +636,8 @@ class ChatEngine:
                     self.store.update_thread(thread_id, work=dict(_NO_COPY))
                 if options:
                     self.store.choose(thread_id, options)
+                if repeat:
+                    self.store.plan(thread_id, planned({**repeat, "text": text}, time.time()))
                 if about:
                     self.store.link(thread_id, "about", about)
                 previous = self._save(thread_id, client_id, text, images=images, charge=charge)
@@ -690,6 +706,7 @@ class ChatEngine:
         state: Row | None = None,
         images: Sequence[str] = (),
         charge: str | None = None,
+        schedule: Row | None = None,
     ) -> Row:
         previous = self.store.by_client_id(client_id)
         if previous:
@@ -701,7 +718,11 @@ class ChatEngine:
             history = self.store.transcript(thread_id, CONTEXT_CHARS)
             if about:
                 self.store.link(thread_id, "about", about)
-            item = self._save(thread_id, client_id, text, draft, images, charge)
+            if schedule:
+                self.store.plan(thread_id, schedule)
+            item = self._save(
+                thread_id, client_id, text, draft, images, charge, scheduled=schedule is not None
+            )
         self._begin(item, prompt, history, draft, state)
         return item
 
@@ -737,8 +758,11 @@ class ChatEngine:
         draft: Row | None = None,
         images: Sequence[str] = (),
         charge: str | None = None,
+        scheduled: bool = False,
     ) -> Row:
         data: Row = {"draft": draft["mode"]} if draft else {}
+        if scheduled:
+            data["scheduled"] = True
         thread = self.store.thread(thread_id)
         if thread and self.agents[thread["agent"]].billed():
             if charge is None:
@@ -770,6 +794,7 @@ class ChatEngine:
             state=state,
             images=item["data"].get("images", []),
             charge=item["data"].get("charge"),
+            anew=item["data"].get("scheduled", False),
         )
         self._spawn(self._run(thread_id, turn, prompt, history))
         self._publish_item(item)
@@ -812,6 +837,61 @@ class ChatEngine:
         if self.work and thread and thread["work"] and thread["work"]["copy"]:
             await self._drop_soon(thread["work"]["copy"])
 
+    # -- threads that repeat ---------------------------------------------------------------------
+
+    def repeat(self, thread_id: str, rule: Row | None) -> Row:
+        """Ask the same from time to time, or no more."""
+        thread = self.store.thread(thread_id)
+        if rule and thread and thread["work"] is not None:
+            raise CannotRepeat
+        thread = self.store.plan(thread_id, planned(rule, time.time()))
+        self._publish_thread(thread)
+        return thread
+
+    def due(self) -> list[Row]:
+        """The threads to be asked now: no more than there is room for."""
+        room = max(0, self.limits.max_live - len(self._turns))
+        waiting = [t for t in self.store.due(time.time()) if t["id"] not in self._turns]
+        return waiting[:room]
+
+    def run(
+        self, thread_id: str, due: float, state: Row | None = None, charge: str | None = None
+    ) -> Row:
+        """Do what repeats, once for each time. The next one counts from now: what was missed
+        while this was stopped is done once."""
+        client_id = f"run-{thread_id}-{int(due)}"
+        previous = self.store.by_client_id(client_id)
+        if previous:
+            return previous
+        rule, now = self._due(thread_id, due), time.time()
+        return self._accept(
+            thread_id,
+            client_id,
+            rule["text"],
+            errand(rule, now),
+            state=state,
+            charge=charge,
+            schedule=planned(rule, now),
+        )
+
+    def missed(self, thread_id: str, due: float, reason: str) -> None:
+        """It could not be done this time."""
+        rule = self._due(thread_id, due)
+        with self.store.transaction():
+            data = {"reason": "missed", "detail": reason}
+            note = self.store.add_item(thread_id, "note", data=data)
+            thread = self.store.plan(thread_id, planned(rule, time.time()))
+        self._publish_item(note)
+        self._publish_thread(thread)
+        if self.on_unseen:
+            self._spawn(self._tell(thread, False))
+
+    def _due(self, thread_id: str, due: float) -> Row:
+        rule = (self.store.thread(thread_id) or {}).get("schedule")
+        if not rule or rule["next_at"] != due:
+            raise NotDue
+        return rule
+
     # -- the copy of a thread ------------------------------------------------------------------
 
     def can_work(self, name: str) -> bool:
@@ -821,6 +901,8 @@ class ChatEngine:
         """From the next message on, its agent writes in a copy of the repository."""
         thread = self.store.thread(thread_id)
         assert thread is not None
+        if thread["schedule"]:
+            raise CannotRepeat
         if not self.can_work(thread["agent"]) or thread["repo"] == GENERAL:
             raise CannotWork
         if thread["work"] is None:
@@ -909,6 +991,10 @@ class ChatEngine:
         started = time.monotonic()
         reason, detail = "failed", ""
         try:
+            if turn.anew:
+                await self.release(thread_id)
+                self._update_thread(thread_id, session_id=None)
+                self._sweep = True
             session = await self._start_agent(thread_id, turn, bool(history))
             if session is None:
                 reason = "cancelled"
@@ -1228,8 +1314,9 @@ class ChatEngine:
         session.fresh = False
         if session.needs_history:
             session.needs_history = False
-            note = self.store.add_item(thread_id, "note", data={"reason": "context_restored"})
-            self._publish_item(note)
+            if not (session.turn and session.turn.anew):  # Then it was meant to be so.
+                note = self.store.add_item(thread_id, "note", data={"reason": "context_restored"})
+                self._publish_item(note)
         thread = self.store.thread(thread_id)
         if thread and thread["session_id"] != session.session_id:
             self._sweep = self._sweep or thread["session_id"] is not None

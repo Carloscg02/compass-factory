@@ -7,6 +7,7 @@ import { MetaSep, RowLink, RowList } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonRows } from "@/ui/States";
 import { SignalGlyph } from "@/ui/Status";
 import { useThreadSearch } from "./api";
+import { repeatLabel } from "./schedule";
 import type { ChatThread, FoundThread } from "./types";
 
 /** Long enough not to ask for every letter, short enough not to be noticed. */
@@ -136,6 +137,12 @@ function Facts({ thread }: { thread: ChatThread }) {
       <span>{thread.repo || "General"}</span>
       <MetaSep />
       <span>{thread.agent}</span>
+      {thread.schedule && (
+        <>
+          <MetaSep />
+          <span>{thread.schedule.paused ? "En pausa" : repeatLabel(thread.schedule)}</span>
+        </>
+      )}
       {thread.status === "running" && (
         <>
           <MetaSep />

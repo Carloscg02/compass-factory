@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -30,6 +30,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from compass_factory.adapters.chat_cards import build_cards_router
 from compass_factory.adapters.chat_deliver import build_deliver_router
 from compass_factory.adapters.chat_proxy import ChatLink, build_chat_router
+from compass_factory.adapters.chat_schedule import Schedules
 from compass_factory.adapters.chat_state import StateSource, build_state_router
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.file_digest import cached_digest
@@ -1005,7 +1006,18 @@ def create_web_app(
         notifier=JsonlFileNotifier(ctx.events_path),
     )
 
-    app = FastAPI(title="Compass Control Center API", docs_url=None, redoc_url=None)
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        schedules = Schedules(ctx.chat, chat_state) if ctx.chat else None
+        if schedules:
+            schedules.start()
+        yield
+        if schedules:
+            await asyncio.to_thread(schedules.stop)
+
+    app = FastAPI(
+        title="Compass Control Center API", docs_url=None, redoc_url=None, lifespan=lifespan
+    )
 
     def _verify_credentials(
         authorization: str | None,

@@ -23,7 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from compass_factory.adapters.acp_process import AcpProcess
 from compass_factory.adapters.chat_login import Account, Logins
@@ -34,14 +34,17 @@ from compass_factory.core.chat import (
     GENERAL,
     MAX_IMAGES,
     Busy,
+    CannotRepeat,
     CannotWork,
     ChatAgent,
     ChatEngine,
     ChatLimits,
     NoCapacity,
+    NotDue,
     NotOffered,
     Unpaid,
 )
+from compass_factory.core.chat_schedule import zone_of
 from compass_factory.ports.chat import AgentError, AgentExited, NoRoom, Row, WorkError
 
 log = logging.getLogger(__name__)
@@ -77,12 +80,44 @@ class _Message(BaseModel):
 _Options = Annotated[dict[str, Annotated[str, Field(max_length=200)]], Field(max_length=8)]
 
 
+class _Repeat(BaseModel):
+    every: Literal["hour", "day", "weekdays", "week"]
+    at: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    # Of the week, from Monday.
+    day: int = Field(0, ge=0, le=6)
+    zone: str = Field(max_length=64)
+
+    @field_validator("zone")
+    @classmethod
+    def _known(cls, name: str) -> str:
+        zone_of(name)
+        return name
+
+
+class _Schedule(_Repeat):
+    text: str = Field(max_length=20_000)
+    paused: bool = False
+
+
+class _Run(BaseModel):
+    due: float
+    state: _State | None = None
+    charge: ImageId | None = None
+
+
+class _Missed(BaseModel):
+    due: float
+    reason: str = Field(max_length=500)
+
+
 class _NewThread(_Message):
     agent: str
     repo: str
     options: _Options = {}
     # Whether its agent can change the code, in a copy.
     works: bool = False
+    # And whether the same is asked again from time to time.
+    schedule: _Repeat | None = None
 
 
 class _NewCardThread(_NewThread):
@@ -287,6 +322,7 @@ def create_chat_app(
             "repos": sorted(engine.repos),
             # Whether there are threads about none of them.
             "general": engine.reads(GENERAL),
+            "schedules": True,
             "now": time.time(),
             "push_key": app.state.push.public_key if app.state.push else None,
         }
@@ -439,8 +475,11 @@ def create_chat_app(
                 raise HTTPException(422, "Este agente no está disponible.")
         if body.works and (body.repo == GENERAL or not engine.can_work(body.agent)):
             raise _only_reads()
-        given = (_clean(body), about, _state(body), body.images, body.charge)
-        given += (body.options, body.works)
+        text = _clean(body)
+        if body.schedule and (body.works or not text):
+            raise _cannot_repeat() if body.works else _nothing_to_do()
+        given = (text, about, _state(body), body.images, body.charge, body.options, body.works)
+        given += (body.schedule.model_dump() | {"paused": False} if body.schedule else None,)
         try:
             made = _public(engine.open_thread(body.agent, body.repo, body.client_id, *given))
             first = engine.store.by_client_id(body.client_id)
@@ -481,6 +520,8 @@ def create_chat_app(
                 return _public(await engine.let_work(thread["id"]))
             except CannotWork as exc:
                 raise _only_reads() from exc
+            except CannotRepeat as exc:
+                raise _cannot_repeat() from exc
             except Busy as exc:
                 raise _answering() from exc
             except KeyError as exc:
@@ -489,6 +530,56 @@ def create_chat_app(
         if not any(c.isprintable() and c != " " for c in title):
             raise HTTPException(422, "Escribe un nombre.")
         return _public(engine.rename(thread["id"], title))
+
+    @app.post("/api/threads/{thread_id}/schedule")
+    async def repeat(body: _Schedule, thread: _Thread, engine: _Engine) -> Row:
+        rule = body.model_dump() | {"text": body.text.strip()}
+        if not rule["text"]:
+            raise _nothing_to_do()
+        try:
+            return _public(engine.repeat(thread["id"], rule))
+        except CannotRepeat as exc:
+            raise _cannot_repeat() from exc
+
+    @app.delete("/api/threads/{thread_id}/schedule")
+    async def repeat_no_more(thread: _Thread, engine: _Engine) -> Row:
+        return _public(engine.repeat(thread["id"], None))
+
+    @app.get("/api/schedules/due")
+    async def due(engine: _Engine) -> list[Row]:
+        """For kband, that has what each message carries."""
+        return [
+            {
+                "thread_id": thread["id"],
+                "agent": thread["agent"],
+                "repo": thread["repo"],
+                "task_id": (thread["about"] or {}).get("task_id"),
+                "zone": thread["schedule"]["zone"],
+                "due": thread["schedule"]["next_at"],
+            }
+            for thread in engine.due()
+        ]
+
+    @app.post("/api/threads/{thread_id}/run", status_code=202)
+    async def run(body: _Run, thread: _Thread, engine: _Engine) -> Row:
+        state = body.state.model_dump() if body.state else None
+        try:
+            if not engine.available(thread):
+                raise HTTPException(409, "El agente o el repositorio de este hilo ya no está.")
+            return _with_charge(engine.run(thread["id"], body.due, state, body.charge))
+        except NotDue as exc:
+            raise _not_due() from exc
+        except (Busy, NoCapacity) as exc:
+            raise HTTPException(423, "Ahora no puede ser: hay otra respuesta en marcha.") from exc
+        except Unpaid as exc:
+            raise _unpaid() from exc
+
+    @app.post("/api/threads/{thread_id}/missed", status_code=204)
+    async def missed(body: _Missed, thread: _Thread, engine: _Engine) -> None:
+        try:
+            engine.missed(thread["id"], body.due, body.reason)
+        except NotDue as exc:
+            raise _not_due() from exc
 
     @app.get("/api/threads/{thread_id}/changes")
     async def changes(thread: _Thread, engine: _Engine) -> Row:
@@ -611,6 +702,18 @@ def _public(thread: Row) -> Row:
 
 def _only_reads() -> HTTPException:
     return HTTPException(422, "Este agente no puede cambiar código.")
+
+
+def _cannot_repeat() -> HTTPException:
+    return HTTPException(422, "Un hilo que se repite no puede cambiar código.")
+
+
+def _nothing_to_do() -> HTTPException:
+    return HTTPException(422, "Escribe qué hay que hacer cada vez.")
+
+
+def _not_due() -> HTTPException:
+    return HTTPException(404, "Esta vez ya se hizo o ha cambiado.")
 
 
 def _gone() -> HTTPException:

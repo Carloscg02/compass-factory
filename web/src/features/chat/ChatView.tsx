@@ -12,6 +12,7 @@ import { Notices } from "./Notices";
 import { ThreadList } from "./ThreadList";
 import { ThreadOptions } from "./ThreadOptions";
 import { ThreadView } from "./ThreadView";
+import { repeatLabel } from "./schedule";
 import type { ChatThread } from "./types";
 import { useVisibleArea } from "./useVisibleArea";
 
@@ -69,7 +70,7 @@ function Chat() {
       <ViewHeader
         title={title}
         displayTitle={!threadId}
-        subtitle={thread && [thread.repo || "General", thread.agent, thread.options?.model, thread.work && "cambia código"].filter(Boolean).join(" · ")}
+        subtitle={thread && [thread.repo || "General", thread.agent, thread.options?.model, thread.work && "cambia código", thread.schedule && (thread.schedule.paused ? "en pausa" : repeatLabel(thread.schedule))].filter(Boolean).join(" · ")}
         leading={
           threadId ? (
             <IconButton label="Volver a los hilos" onClick={() => navigate("/chat")} className="lg:hidden">

@@ -2,13 +2,15 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "@/api/client";
 import { Button } from "@/ui/Button";
-import { TextField } from "@/ui/Field";
+import { TextArea, TextField, Toggle } from "@/ui/Field";
 import { Sheet } from "@/ui/Sheet";
 import { chatApi, chatErrorMessage, chatKeys, useChatChoices, useChatMeta } from "./api";
 import { Choices, stillOffered, withChoice } from "./Choices";
+import { RepeatField } from "./Repeat";
+import { nextLabel } from "./schedule";
 import { WorkField } from "./WorkField";
 import { forgetThread } from "./localText";
-import type { ChatThread } from "./types";
+import type { ChatRepeat, ChatThread } from "./types";
 
 const MAX_TITLE = 80;
 
@@ -37,10 +39,27 @@ export function ThreadOptions({
   const changes = Object.keys(picked).length > 0 ? stillOffered(picked, choices.data) : {};
   const changed = Object.keys(changes).length > 0;
   const waiting = Object.keys(picked).length > 0 && choices.isLoading;
-  const canWork = useChatMeta().data?.agents.find(({ name: known }) => known === thread.agent)?.works ?? false;
-  // There is no code in a thread about no repository.
-  const canChange = canWork && thread.repo !== "" && !thread.work;
-  const [works, setWork] = useState(false);
+  const meta = useChatMeta().data;
+  const canWork = meta?.agents.find(({ name: known }) => known === thread.agent)?.works ?? false;
+  const planned = thread.schedule ?? null;
+  const [repeat, setRepeat] = useState<ChatRepeat | null>(planned);
+  const [errand, setErrand] = useState(planned?.text ?? "");
+  const [paused, setPaused] = useState(planned?.paused ?? false);
+  const wantedPlan = repeat && {
+    every: repeat.every,
+    at: repeat.at,
+    day: repeat.day,
+    zone: repeat.zone,
+    text: errand.trim(),
+    paused,
+  };
+  const keys = ["every", "at", "day", "zone", "text", "paused"] as const;
+  const replanned = wantedPlan ? !planned || keys.some((key) => wantedPlan[key] !== planned[key]) : planned !== null;
+  const incomplete = wantedPlan !== null && (!wantedPlan.text || !wantedPlan.at);
+  // There is no code in a thread about no repository, and what repeats only reads.
+  const canChange = canWork && thread.repo !== "" && !thread.work && !repeat;
+  const [wantsWork, setWork] = useState(false);
+  const works = wantsWork && canChange;
   const name = title.trim();
   const running = thread.status === "running";
 
@@ -48,6 +67,10 @@ export function ThreadOptions({
     mutationFn: async () => {
       let saved = thread;
       if (name !== before) saved = await chatApi.rename(thread.id, name);
+      // First: one that repeats cannot be let to change code.
+      if (replanned) {
+        saved = await (wantedPlan ? chatApi.repeat(thread.id, wantedPlan) : chatApi.repeatNoMore(thread.id));
+      }
       if (works) saved = await chatApi.letWork(thread.id);
       if (changed) {
         saved = await chatApi.choose(thread.id, changes).catch((error: unknown) => {
@@ -97,7 +120,7 @@ export function ThreadOptions({
           <p className="font-medium break-words">{thread.title}</p>
           <p className="text-text-secondary">
             Se borran sus mensajes y lo que el agente guarda de él. No se puede deshacer. Las fichas que guardaste desde
-            aquí siguen en el backlog.
+            aquí siguen en el backlog.{planned && " Deja de repetirse."}
           </p>
           {running && <p className="text-text-secondary">Está respondiendo: detén la respuesta para poder borrarlo.</p>}
           {remove.error && (
@@ -120,7 +143,7 @@ export function ThreadOptions({
           <Button variant="danger" className="mr-auto" onClick={() => setConfirming(true)}>
             Borrar hilo
           </Button>
-          <Button form="thread-name" type="submit" variant="primary" busy={rename.isPending} disabled={!name || waiting}>
+          <Button form="thread-name" type="submit" variant="primary" busy={rename.isPending} disabled={!name || waiting || incomplete}>
             Guardar
           </Button>
         </>
@@ -131,8 +154,8 @@ export function ThreadOptions({
         className="flex flex-col gap-4 px-4 py-4 lg:px-6"
         onSubmit={(event) => {
           event.preventDefault();
-          if (name === before && !changed && !works) onClose();
-          else if (name) rename.mutate();
+          if (name === before && !changed && !works && !replanned) onClose();
+          else if (name && !incomplete) rename.mutate();
         }}
       >
         <TextField
@@ -150,6 +173,28 @@ export function ThreadOptions({
         />
         {canChange && (
           <WorkField works={works} onChange={setWork} disabled={rename.isPending || running} />
+        )}
+        {meta?.schedules && !thread.work && !works && (
+          <>
+            <RepeatField
+              repeat={repeat}
+              onChange={setRepeat}
+              disabled={rename.isPending}
+              hint={planned && !replanned ? nextLabel(planned) : "Solo lee y te avisa al terminar."}
+            />
+            {repeat && (
+              <>
+                <TextArea
+                  label="Qué hacer cada vez"
+                  value={errand}
+                  maxLength={20_000}
+                  onChange={(event) => setErrand(event.target.value)}
+                  disabled={rename.isPending}
+                />
+                <Toggle label="En pausa" checked={paused} onChange={setPaused} disabled={rename.isPending} />
+              </>
+            )}
+          </>
         )}
         {rename.error && (
           <p role="alert" className="text-dense text-signal-fail lg:text-meta">

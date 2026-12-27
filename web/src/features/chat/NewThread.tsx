@@ -11,13 +11,14 @@ import { EmptyState, QueryState, SkeletonBar } from "@/ui/States";
 import { AboutBar, aboutItem, aboutTask } from "./AboutBar";
 import { chatApi, chatErrorMessage, chatKeys, useChatAccounts, useChatBudget, useChatChoices, useChatMeta } from "./api";
 import { Choices, stillOffered, withChoice } from "./Choices";
+import { RepeatField } from "./Repeat";
 import { WorkField } from "./WorkField";
 import { Accounts } from "./Accounts";
 import { BudgetNote } from "./Budget";
 import { Composer } from "./Composer";
 import { ImageSheet } from "./Images";
 import { useImages } from "./images";
-import type { ChatMeta, ChatThread, NewChatThread } from "./types";
+import type { ChatMeta, ChatRepeat, ChatThread, NewChatThread } from "./types";
 import { readLocal, writeLocal } from "./localText";
 import { useDraft } from "./useDraft";
 
@@ -29,6 +30,7 @@ interface Attempt {
   client_id: string;
   options: Record<string, string>;
   works: boolean;
+  schedule?: ChatRepeat;
 }
 
 function lastAttempt(place: string): Partial<Attempt> {
@@ -200,7 +202,9 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
   // It is asked for each time: nobody should find an agent working without having said so.
   const [wantsWork, setWork] = useState(false);
   const canWork = (chosen.works ?? false) && repo !== GENERAL;
-  const works = wantsWork && canWork;
+  const [repeat, setRepeat] = useState<ChatRepeat | null>(null);
+  const schedule = meta.schedules ? repeat : null;
+  const works = wantsWork && canWork && !schedule;
   // What was chosen the last time cannot be sent until it is known to go on being offered.
   const waiting = choices.isLoading && Object.keys(picked).length > 0;
   const billed = chosen.billed ?? false;
@@ -214,15 +218,15 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
     const last = lastAttempt(place);
     // The same message again keeps its id, even after a reload: if it did arrive, it is one thread.
     const seen = (last.images ?? []).join() === shown.join();
-    const alike = JSON.stringify([last.options ?? {}, last.works ?? false]) === JSON.stringify([options, works]);
+    const alike = JSON.stringify([last.options ?? {}, last.works ?? false, last.schedule ?? null]) === JSON.stringify([options, works, schedule]);
     const same = last.agent === agent && last.repo === repo && last.text === text && seen && alike && last.client_id;
-    const attempt = { agent, repo, text, images: shown, options, works, client_id: same || crypto.randomUUID() };
+    const attempt = { agent, repo, text, images: shown, options, works, ...(schedule && { schedule }), client_id: same || crypto.randomUUID() };
     writeLocal(`attempt.${place}`, JSON.stringify(attempt));
     setBusy(true);
     setError(null);
     try {
       const thread = topic
-        ? await topic.open({ agent, text, images: shown, options, works, client_id: attempt.client_id })
+        ? await topic.open({ agent, text, images: shown, options, works, ...(schedule && { schedule }), client_id: attempt.client_id })
         : await chatApi.create(attempt);
       // A quick question leaves alone what was being written.
       if (text === draft.trim()) setDraft("");
@@ -251,7 +255,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
             title={topic?.heading ?? (repo === GENERAL ? "¿En qué te ayudo?" : "¿Qué quieres saber?")}
             description={topic?.hint ?? (repo === GENERAL ? ABOUT_NOTHING : ABOUT_REPO)}
           />
-          {!topic && repo !== GENERAL && (
+          {!topic && repo !== GENERAL && !schedule && (
             <RowList label="Preguntas rápidas">
               {QUICK.map((question) => (
                 <li key={question} className="min-w-0">
@@ -290,7 +294,15 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
               onChoose={(id, value) => setPicked(withChoice(picked, id, value))}
               disabled={busy}
             />
-            {canWork && <WorkField works={works} onChange={setWork} disabled={busy} />}
+            {canWork && !schedule && <WorkField works={works} onChange={setWork} disabled={busy} />}
+            {meta.schedules && !works && (
+              <RepeatField
+                repeat={schedule}
+                onChange={setRepeat}
+                disabled={busy}
+                hint={`La primera vez, en cuanto lo envíes. Solo lee y te avisa al terminar.${billed ? " Cada vez gasta de tu cuenta." : ""}`}
+              />
+            )}
             {error && (
               <p role="alert" className="text-dense text-signal-fail lg:text-meta">
                 {error} El mensaje sigue aquí: puedes enviarlo otra vez.
@@ -306,7 +318,7 @@ function NewThreadForm({ meta, topic }: { meta: ChatMeta; topic?: Topic }) {
         onSend={() => void start(draft.trim(), images.ids)}
         onStop={() => undefined}
         running={false}
-        blocked={busy || spent || waiting}
+        blocked={busy || spent || waiting || schedule?.at === "" || (schedule !== null && !draft.trim())}
         autoFocus
         images={images}
         canSee={chosen.images ?? false}

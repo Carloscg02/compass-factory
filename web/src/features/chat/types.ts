@@ -23,6 +23,8 @@ export interface ChatItem {
   body: string;
   status: ItemStatus;
   client_id: string | null;
+  /** In seconds. */
+  created_at?: number;
   thread_id: string;
   data: {
     reason?: string;
@@ -39,6 +41,8 @@ export interface ChatItem {
     denied?: boolean;
     /** In a request, what was asked for; at the end of a turn, that the agent did not write it. */
     draft?: DraftMode | "missing";
+    /** A message that kband sent when it was its time. */
+    scheduled?: boolean;
     /** The images sent with a message. */
     images?: string[];
     /** The model that looks at them from now on. */
@@ -51,6 +55,21 @@ export interface ChatItem {
     base_rev?: string;
     saved?: { item_id: string; title: string };
   };
+}
+
+/** When something is asked again: `at` is HH:MM and `day` the one of the week, from Monday. */
+export interface ChatRepeat {
+  every: "hour" | "day" | "weekdays" | "week";
+  at: string;
+  day: number;
+  zone: string;
+}
+
+/** `next_at` in seconds; null while it is paused. */
+export interface ChatSchedule extends ChatRepeat {
+  text: string;
+  paused: boolean;
+  next_at: number | null;
 }
 
 export interface ChatThread {
@@ -68,6 +87,8 @@ export interface ChatThread {
   options?: Record<string, string>;
   /** Null: its agent only reads. `copy`: it has begun one. `pr`: where its changes were proposed. */
   work?: { copy: boolean; pr: string } | null;
+  /** What it asks by itself, and when. An older service has none. */
+  schedule?: ChatSchedule | null;
 }
 
 /** What an agent has changed. `mark` tells these changes from any other; empty without any. */
@@ -118,6 +139,8 @@ export interface ChatMeta {
   repos: string[];
   /** Whether there are threads about no repository. An older service has none. */
   general?: boolean;
+  /** Whether a thread can repeat. An older service cannot. */
+  schedules?: boolean;
   /** The key its notices are signed with. An older service has none. */
   push_key?: string | null;
 }
@@ -145,6 +168,7 @@ export interface NewChatThread {
   /** Only what the person chose. */
   options?: Record<string, string>;
   works?: boolean;
+  schedule?: ChatRepeat;
 }
 
 export interface SavedDraft {

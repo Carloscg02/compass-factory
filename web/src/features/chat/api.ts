@@ -9,6 +9,7 @@ import type {
   ChatItem,
   ChatMeta,
   ChatPage,
+  ChatSchedule,
   ChatThread,
   DraftMode,
   FoundThread,
@@ -54,6 +55,9 @@ export const chatApi = {
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ options }) }),
   letWork: (id: string) =>
     request<ChatThread>(thread(id), { method: "PATCH", body: JSON.stringify({ works: true }) }),
+  repeat: (id: string, schedule: Omit<ChatSchedule, "next_at">) =>
+    post<ChatThread>(`${thread(id)}/schedule`, schedule),
+  repeatNoMore: (id: string) => request<ChatThread>(`${thread(id)}/schedule`, { method: "DELETE" }),
   deliver: (id: string, mark: string, title: string) =>
     post<{ url: string }>(`${thread(id)}/deliver`, { mark, title }),
   discard: (id: string) => request<ChatThread>(`${thread(id)}/work`, { method: "DELETE" }),

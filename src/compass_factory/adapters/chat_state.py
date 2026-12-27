@@ -53,6 +53,8 @@ class Opening(Asked):
     agent: str
     options: dict[str, str] = Field(default={}, max_length=8)
     works: bool = False
+    # When to ask the same again. The service knows what is valid.
+    schedule: dict[str, Any] | None = Field(None, max_length=8)
 
 
 class _NewThread(Opening):

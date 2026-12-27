@@ -1,4 +1,4 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`, `Spec 57`, `Spec 59`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`, `Spec 57`, `Spec 59`, `Spec 61`)
 
 > **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md), [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md), [54 · agentes y presupuesto](../../../specs/54-agentes-y-presupuesto-del-chat/spec.md), [55 · conectar agentes](../../../specs/55-conectar-agentes/spec.md), [56 · sin tope y con elección de modelo](../../../specs/56-sin-limite-y-modelos/spec.md) y [57 · cambiar código](../../../specs/57-editar-codigo/spec.md)
 
@@ -128,6 +128,14 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **Una página puede traer instrucciones.** Cada vez que arranca un agente se le dice que son datos, pero eso no lo impide. Para lo delicado, un chat general: no ve ningún proyecto.
 - **opencode abre un servidor dentro de su jaula**, con su cuenta y sus conversaciones. Lleva una contraseña aleatoria (`OPENCODE_SERVER_PASSWORD`): sin ella lo leería como una página más.
 - **`repo` vacío es un chat general**: carpeta vacía (`data/blank`), otra carpeta personal (`data/general/<agente>`, con la misma cuenta) para que no lea lo hablado de los proyectos, sin estado de los proyectos, sin fichas y sin cambiar código.
+
+## Tareas periódicas
+- **El servicio guarda la tarea y kband la lanza.** El servicio sabe qué toca (`threads.schedule`); un hilo de fondo de `factory serve` ([`adapters/chat_schedule.py`](../../../src/compass_factory/adapters/chat_schedule.py)) lo pregunta cada 30 s y manda el mensaje con el estado y la reserva. Sin kband en marcha no se lanza nada. Entre una vez y otra no vive ningún agente.
+- **Una vez por hora prevista**: `client_id` es `run-<hilo>-<hora>` y la siguiente se guarda con el mensaje. Se calcula desde ahora: tras un apagón se hace una vez, no todas las que faltaron.
+- **Sesión nueva cada vez**, con el historial recortado: el gasto no crece con el hilo.
+- **`423` es «ahora no»** y se reintenta; otro rechazo deja la nota `missed`, avisa y pasa a la siguiente. Un fallo del servicio se intenta tres veces, porque cada intento puede reservar una llamada.
+- **Un hilo que se repite solo lee**, y uno que cambia código no se puede repetir: nadie miraría lo que cambia.
+- **Si el servicio se reinicia a mitad de una respuesta, esa vez no se repite sola.**
 
 ## La red de los agentes
 - **Una jaula no tiene red.** Al arrancar, `chat_net.py` abre un puerto dentro y atiende fuera: solo `CONNECT`, a los puertos 80 y 443 y a direcciones públicas que no sean de este servidor. El nombre se resuelve una sola vez, fuera.

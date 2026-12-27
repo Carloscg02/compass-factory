@@ -27,11 +27,11 @@ _ROUTES = {
     ),
     # New threads and messages go through ``chat_state``.
     "POST": re.compile(
-        r"images|search|devices|notices|threads/[0-9a-f]{32}/(cancel|seen)"
+        r"images|search|devices|notices|threads/[0-9a-f]{32}/(cancel|seen|schedule)"
         r"|accounts/[a-z]{1,20}/(login|code|stop)"
     ),
     "PATCH": re.compile(r"threads/[0-9a-f]{32}"),
-    "DELETE": re.compile(r"threads/[0-9a-f]{32}(/work)?|accounts/[a-z]{1,20}"),
+    "DELETE": re.compile(r"threads/[0-9a-f]{32}(/work|/schedule)?|accounts/[a-z]{1,20}"),
 }
 # The service pings its streams every 15 s: longer silence means it is gone.
 _TIMEOUT = httpx.Timeout(10, read=45)

@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS threads (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, agent TEXT NOT NULL, repo TEXT NOT NULL,
   session_id TEXT, status TEXT NOT NULL DEFAULT 'idle', rev INTEGER NOT NULL,
   created_at REAL NOT NULL, updated_at REAL NOT NULL, options TEXT NOT NULL DEFAULT '{}',
-  work TEXT
+  work TEXT, schedule TEXT
 );
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(id), pos INTEGER NOT NULL,
@@ -138,9 +138,14 @@ class SqliteChatStore:
             self._db.execute(
                 "ALTER TABLE thread_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'card'"
             )
-        # Until spec 56 the model of a thread could not be chosen, and until 57 it only read.
+        # Until spec 56 the model of a thread could not be chosen, until 57 it only read, and
+        # until 61 it did not repeat.
         columns = {row["name"] for row in self._db.execute("PRAGMA table_info(threads)")}
-        for name, kind in (("options", "TEXT NOT NULL DEFAULT '{}'"), ("work", "TEXT")):
+        for name, kind in (
+            ("options", "TEXT NOT NULL DEFAULT '{}'"),
+            ("work", "TEXT"),
+            ("schedule", "TEXT"),
+        ):
             if name not in columns:
                 self._db.execute(f"ALTER TABLE threads ADD COLUMN {name} {kind}")
 
@@ -195,6 +200,7 @@ class SqliteChatStore:
         thread = dict(row)
         thread["options"] = json.loads(thread["options"])
         thread["work"] = json.loads(thread["work"]) if thread["work"] else None
+        thread["schedule"] = json.loads(thread["schedule"]) if thread["schedule"] else None
         about_id, title = thread.pop("about_id"), thread.pop("about_title")
         kind = thread.pop("about_kind")
         thread["about"] = {_ABOUT[kind]: about_id, "title": title} if about_id else None
@@ -256,6 +262,23 @@ class SqliteChatStore:
             (json.dumps(options), self._next(), thread_id),
         )
         return self._thread(thread_id)
+
+    def plan(self, thread_id: str, schedule: Row | None) -> Row:
+        """When it is asked again by itself, and what. Without it, never. It is not activity."""
+        saved = json.dumps(schedule, ensure_ascii=False) if schedule else None
+        self._write(
+            "UPDATE threads SET schedule=?,rev=? WHERE id=?", (saved, self._next(), thread_id)
+        )
+        return self._thread(thread_id)
+
+    def due(self, now: float) -> list[Row]:
+        """The threads whose time has come, the one that has waited the longest first."""
+        rows = self._db.execute(
+            f"{_THREADS} WHERE json_extract(t.schedule,'$.next_at')<=?"
+            " ORDER BY json_extract(t.schedule,'$.next_at')",
+            (now,),
+        )
+        return [self._with_about(row) for row in rows]
 
     def rename(self, thread_id: str, title: str) -> Row:
         """It is not activity: the thread keeps its place in the list."""

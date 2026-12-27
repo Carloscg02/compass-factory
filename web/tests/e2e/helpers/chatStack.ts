@@ -173,6 +173,16 @@ export class ChatStack {
     });
   }
 
+  /** As if the time of what repeats had come while everything was off. */
+  async sleepUntilDue(id: string): Promise<void> {
+    await Promise.all([this.killKband(), this.killChat()]);
+    const sql = "UPDATE threads SET schedule=json_set(schedule,'$.next_at',1000.0) WHERE id=?";
+    const code = "import sqlite3,sys; d=sqlite3.connect(sys.argv[1]); d.execute(sys.argv[2],[sys.argv[3]]); d.commit()";
+    execFileSync(path.join(BIN, "python"), ["-c", code, path.join(this.data, "chat.db"), sql, id]);
+    await this.startChat();
+    await this.startKband();
+  }
+
   /** Tasks in every state and some items, as if the factory had been working. */
   seedTasks(): void {
     const script = path.join(ROOT, "tests", "support", "chat_tasks.py");
