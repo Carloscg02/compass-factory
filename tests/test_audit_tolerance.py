@@ -9,7 +9,12 @@ import pytest
 from test_review_breaker import Lab, finding, rejected
 
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
-from compass_factory.core.audit_findings import builder_context, review, review_summary
+from compass_factory.core.audit_findings import (
+    builder_context,
+    inconclusive_error,
+    review,
+    review_summary,
+)
 from compass_factory.core.delivery_usage import summarize_usage
 from compass_factory.core.models import (
     RoleRoutingConfig,
@@ -167,6 +172,29 @@ def test_ambiguous_reports_stay_inconclusive_and_say_what_was_readable(raw, read
         assert len(result["unconfirmed"]) == readable
         assert f"Sin confirmar: {readable}" in summary
     assert builder_context("t", [dict(result, step_id=1)]) == ""
+
+
+@pytest.mark.parametrize("field", ["cause", "location"])
+def test_a_credential_is_hidden_before_the_report_is_shortened(field):
+    limit = {"cause": 80, "location": 120}[field]
+    url = "postgres://admin:"
+    secret = "S3cretPassw0rd" + "x" * (limit - len(url) - 14)
+    row = dict(finding("a"), **{field: f"{url}{secret}@db.example/app:1"})
+    result = review(report([row], verdict="APPROVED"), tree("old"))
+    result["unconfirmed"] = [row]  # Whatever the parser accepts as a location.
+    assert "S3cret" not in inconclusive_error(result, "review")
+
+
+def test_the_reason_of_a_discarded_row_does_not_keep_half_a_credential():
+    url = "postgres://admin:"
+    row = check(url + "S3cretPassw0rd" + "x" * (200 - len(url) - 14) + "@db.example/app")
+    result = review(report([finding("real")], [row]), tree("old"))
+    assert "S3cret" not in json.dumps(result["discarded"])
+
+
+def test_an_indented_report_keeps_its_readable_blockers():
+    result = review("  " + report([finding("real")], verdict="APPROVED"), tree("old"))
+    assert result["verdict"] == "INCONCLUSIVE" and len(result["unconfirmed"]) == 1
 
 
 def test_an_interrupted_review_keeps_its_readable_blocker_unconfirmed():

@@ -234,6 +234,39 @@ def test_others_changes_are_only_told_apart_by_an_audit_of_the_checked_candidate
     assert [call["auto_merge"] for call in calls] == [merges]
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_others_changes_do_not_revive_a_receipt_that_was_already_stale(
+    tmp_path, monkeypatch, stale
+):
+    lab = Lab(tmp_path)
+    start = lab.start
+    permissive(lab, monkeypatch)
+    calls = with_delivery(lab)
+    with_remote(lab, tmp_path, "elsewhere.py")
+    original = lab.orch._finalize_completed
+
+    def undelivered(task_id, *_args, **_kwargs):
+        return lab.orch._fail_task(
+            task_id, current_stage="risk_gate", error="PR delivery failed: push rejected"
+        )
+
+    monkeypatch.setattr(lab.orch, "_finalize_completed", undelivered)
+    assert start(brief=ORDER, confirm=True).status == TaskStatus.FAILED
+    if stale:
+        raw = json.loads(lab.store.get_task(lab.task_id).verification_evidence_json)
+        with sqlite3.connect(lab.cfg.db_path) as db:
+            db.execute(
+                "UPDATE tasks SET verification_evidence_json = ? WHERE task_id = ?",
+                (json.dumps({**raw, "evidence_stale": True}), lab.task_id),
+            )
+    lab.orch.retry_task(lab.task_id, target_stage="risk_gate", config=lab.cfg)
+    assert lab.go().status == TaskStatus.FAILED
+    monkeypatch.setattr(lab.orch, "_finalize_completed", original)
+    lab.orch.retry_task(lab.task_id, target_stage="delivery", config=lab.cfg)
+    assert lab.go().status == TaskStatus.COMPLETED
+    assert [call["auto_merge"] for call in calls] == [not stale]
+
+
 def test_acceptance_alone_can_be_delivered_but_not_merged_alone(tmp_path, monkeypatch):
     """A repository may have no suite. Its acceptance still allows a reviewed delivery."""
     scenario = AcceptanceScenario("ok", "Funciona", "suite", "")

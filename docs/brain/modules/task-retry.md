@@ -27,7 +27,7 @@ Las pruebas de referencia están en [test_task_retry.py](../../../tests/test_tas
 
 ## Fallo anterior al cambio ([spec 66](../../../specs/66-fallo-anterior/spec.md))
 
-Al fallar una comprobación, `core/base_failure.py` la repite sobre un checkout intacto de la base, sin copiar pruebas del candidato. Con pytest repite solo las pruebas fallidas.
+Cuando falla pytest, `core/base_failure.py` repite solo las pruebas fallidas sobre un checkout intacto de la base, sin copiar pruebas del candidato. No repite ninguna otra orden, porque comparte las dependencias instaladas con el candidato y una instalación las cambiaría. El tiempo de la repetición se suma al de la etapa.
 
 | Contraste | Qué ocurre |
 |---|---|
@@ -37,8 +37,8 @@ Al fallar una comprobación, `core/base_failure.py` la repite sobre un checkout 
 | Pasa en la base y al repetirlo en el candidato | Vuelve al constructor con la nota de intermitente. Puede depender del orden de la suite |
 | Tiempo agotado, herramienta ausente, causa sin mensaje o base imposible de preparar | Como antes de este cambio |
 
-**Coste.** Sin llamadas a modelos. Un comando que no sea un pytest simple, o cuyas opciones no permitan separar los destinos, se repite entero en la base, así que un fallo de una suite larga tarda más en llegar al constructor.
+**Coste.** Sin llamadas a modelos. Si las opciones de pytest no permiten separar los destinos, se repite entero, así que un fallo de una suite larga tarda más en llegar al constructor.
 
-Solo se detiene ante un pytest simple cuyo recuento final coincide con los fallos leídos. Con comandos encadenados, `make`, un resumen recortado o una cobertura insuficiente sigue el constructor.
+Solo se detiene si pytest es toda la orden, su recuento final coincide con los fallos leídos y cada excepción es de una herramienta, un módulo o un servicio ausente. Con órdenes encadenadas, `make`, `uv run`, un resumen recortado o una cobertura insuficiente sigue el constructor.
 
 **Límite.** El checkout comparte `.venv` y `node_modules`. Si una instalación editable o un paquete enlazado carga el código del candidato, el contraste no sirve y se descarta. Un módulo que el encargo debía crear y no creó también se lee como entorno: la tarea se detiene y se puede volver al constructor a mano. Un candidato que agrava un fallo anterior con el mismo mensaje no se distingue, pero nunca se entrega.

@@ -48,6 +48,12 @@ describe("explainTaskFailure", () => {
     });
     expect(explained.headline).toBe("El entorno ya fallaba antes del cambio");
     expect(explained.summary).toContain("t.py::a");
+    const quoted = explainTaskFailure({
+      ...base,
+      failure_cause: "check" as const,
+      failure_reason: "Fallo del entorno anterior al cambio: la base falla igual.\nusage limit reached",
+    });
+    expect(quoted.headline).toBe("El entorno ya fallaba antes del cambio");
   });
 
   it("keeps rejections and real quota stops as they were", () => {

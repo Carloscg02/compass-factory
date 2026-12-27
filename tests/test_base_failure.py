@@ -21,6 +21,7 @@ from compass_factory.core.base_failure import (
     contrast_command,
     contrast_with_base,
 )
+from compass_factory.core.delivery_usage import summarize_usage
 from compass_factory.core.models import CommandCheckResult, StageKind, TaskStatus
 from compass_factory.core.verification import (
     CheckOutcome,
@@ -88,12 +89,7 @@ OWN = "FAILED tests/test_a.py::test_own - assert 1 == 2"
         pytest.param(
             result("app.py:1 E501", command="ruff check"),
             result("app.py:1 E501", command="ruff check"),
-            None, "preexisting", id="lint-same",
-        ),
-        pytest.param(
-            result("app.py:1 E501", "new.py:1 F401", command="ruff check"),
-            result("app.py:1 E501", command="ruff check"),
-            None, "different", id="lint-more",
+            None, "inconclusive", id="not-pytest",
         ),
     ],
 )
@@ -113,6 +109,10 @@ def test_origin_of_a_failure(candidate, base, again, origin):
         ("FileNotFoundError: [Errno 2] No such file or directory: 'out/report.json'", False),
         ("FileNotFoundError: [Errno 2] No such file or directory: 'report.json'", False),
         ("AssertionError: must be 2", False),
+        ("AssertionError: assert 'command not found' == 'not installed'", False),
+        ("AssertionError: assert \"No module named 'x'\" == ''", False),
+        ("AssertionError: assert \"ModuleNotFoundError: No module named 'x'\" == ''", False),
+        ("ValueError: bwrap is required to run a chat agent", False),
     ],
 )
 def test_only_missing_tooling_stops_the_task(reason, stops):
@@ -125,13 +125,28 @@ def test_only_missing_tooling_stops_the_task(reason, stops):
 def test_reasons_cut_by_the_terminal_are_read_in_full():
     cut = "FAILED t.py::a - FileNotFoundError: [Errno 2] No such file or directory: '..."
     full = "E       FileNotFoundError: [Errno 2] No such file or directory: '"
-    tool, report = full + "bwrap'", full + "out/a.json'"
+    tool, report = f"____ a ____\n{full}bwrap'", f"____ a ____\n{full}out/a.json'"
     assert contrast(result(tool, cut), result(tool, cut))[0].stops
     assert not contrast(result(report, cut), result(report, cut))[0].stops
     assert contrast(result(tool, cut), result(report, cut))[0].origin == FailureOrigin.DIFFERENT
-    # Two failures cut at the same place cannot be told apart, so both have to be tooling.
+    # Two failures cut at the same place cannot be told apart.
     both = result(tool, report, cut)
-    assert not contrast(both, both)[0].stops
+    assert contrast(both, both)[0].origin == FailureOrigin.INCONCLUSIVE
+
+
+def test_a_cut_reason_is_read_from_the_section_of_its_own_test():
+    def missing(a: str, b: str) -> CommandCheckResult:
+        lines = []
+        for test, module in (("a", a), ("b", b)):
+            lines.append(f"____ {test} ____")
+            lines.append(f"E   ModuleNotFoundError: No module named 'pkg.{module}'")
+        cut = "ModuleNotFoundError: No module named 'pk..."
+        return result(*lines, "=== info ===", f"FAILED t.py::a - {cut}", f"FAILED t.py::b - {cut}")
+
+    assert contrast(missing("one", "two"), missing("one", "two"))[0].stops
+    assert contrast(missing("one", "two"), missing("two", "one"))[0].origin == (
+        FailureOrigin.DIFFERENT
+    )
 
 
 def test_reasons_that_do_not_fit_in_the_summary_are_read_from_their_section():
@@ -200,17 +215,32 @@ def test_only_the_failing_tests_are_repeated_when_the_command_allows_it():
     whole = ("pytest -q && ruff check", "npm test", "pytest --cov src", "pytest t/*.py")
     for command in (*whole, 'PYTEST_ADDOPTS="-q -x" pytest tests'):
         assert contrast_command(command, ["t.py::a"]) == command
-    _, ran = contrast(result("x", command="npm test"), result(command="npm test", code=0))
-    assert ran == [(BASE, "npm test")]  # A whole suite is not repeated on the candidate.
+    _, ran = contrast(result(OWN, command="pytest --cov src"), result(code=0))
+    assert ran == [(BASE, "pytest --cov src")]  # Nor is a whole suite on the candidate.
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm test",
+        "make check",
+        "python -m pip install . && python -m pytest",
+        "uv run pytest -q",
+        "tox -- pytest",
+    ],
+)
+def test_only_pytest_itself_is_repeated_next_to_the_shared_dependencies(command):
+    """Anything else could install the base over the environment of the candidate."""
+    found, ran = contrast(result(TOOL, command=command), result(TOOL, command=command))
+    assert found.origin == FailureOrigin.INCONCLUSIVE and ran == []
 
 
 def test_one_own_failure_among_several_commands_is_never_hidden():
-    runs = {"pytest -q": result(TOOL), "ruff check": result(command="ruff check", code=0)}
     found = contrast_with_base(
         [result(TOOL), result("app.py:1 F401", command="ruff check")], ROOT, BASE,
-        lambda workspace, command: runs[" ".join(command.split()[:2])],
+        lambda _workspace, _command: result(TOOL),
     )
-    assert found.origin == FailureOrigin.CANDIDATE
+    assert not found.stops
     assert found.preexisting == ("tests/test_t.py::test_tool",)
 
 
@@ -269,7 +299,11 @@ def test_missing_tool_on_the_base_stops_before_paying_for_another_build(
     assert lab.calls == ["spec", "build"]
     assert check_outcome(receipt(lab)) is CheckOutcome.FAILED and delivery.sent == []
     diagnosis = lab.diagnose()
+    assert diagnosis.failure_cause.value == "check"
     assert diagnosis.recommended_stage == failed.current_stage
+    # Repeating on the base also takes time, and it is part of this check.
+    (step,) = [s for s in lab.store.list_step_runs(lab.task_id) if s.runner == "subprocess_checker"]
+    assert step.duration_sec > sum(check.duration_sec for check in receipt(lab).checks)
     assert (Path(failed.worktree_path) / "app.py").read_text() == "VALUE = 1\n"
 
     # Repeating after repairing the environment continues with the same build.
@@ -299,6 +333,17 @@ def test_the_incident_stops_even_if_pytest_has_no_room_for_the_reason(tmp_path):
     lab = real(Lab(tmp_path), {"test_chat.py": text}, {})
     assert lab.start().error.startswith(PREEXISTING_PREFIX)
     assert lab.calls == ["spec", "build"]
+
+
+def test_the_name_of_a_test_does_not_offer_a_delivery(tmp_path):
+    text = MISSING_TOOL.replace("test_tool", "test_deliver_pr")
+    text = text.replace("    subprocess", "    print('usage limit reached')\n    subprocess")
+    lab = real(Lab(tmp_path), {"test_delivery.py": text}, {})
+    assert lab.start().error.startswith(PREEXISTING_PREFIX)
+    diagnosis = lab.diagnose()
+    assert (diagnosis.failure_cause.value, diagnosis.recommended_stage) == ("check", "check")
+    steps = lab.store.list_step_runs(lab.task_id)
+    assert all(a["quota"] == "none" for a in summarize_usage(steps)["attempts"])
 
 
 VALUE = "from app import VALUE\n\n\ndef test_value():\n    assert VALUE == 0, 'wrong value'\n"

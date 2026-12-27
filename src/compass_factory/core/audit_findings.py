@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 
 from compass_factory.core.acceptance_gate import candidate_digest
 from compass_factory.core.models import AcceptanceReceipt, WorktreeSnapshot
+from compass_factory.core.project_state import clip, hide_secrets
 
 AUDIT_CONTRACT = (
     "Return one AUDIT_V1: JSON line and a final VERDICT line. Example rejection:\n"
@@ -158,7 +159,8 @@ def _split_verified(rows: list, blockers: set[str], known: set[str]) -> tuple[li
         if reason and _may_hide_blocker(row):
             raise ValueError("invalid observation")
         if reason:
-            shown = scenario[:200].encode("utf-8", "replace").decode()  # Lone surrogates.
+            # Half a password no longer looks like one, so it is hidden before cutting.
+            shown = hide_secrets(scenario)[:200].encode("utf-8", "replace").decode()
             discarded.append(dict(scenario=shown, reason=reason))
         else:
             usable.append(row)
@@ -169,6 +171,7 @@ def _readable_blockers(raw: str) -> list[dict] | None:
     """Well-formed blockers of a report that cannot be used. None if no report was readable."""
     found: dict[str, dict] = {}
     readable = False
+    raw = raw.strip()  # As when the whole report is read.
     for match in re.finditer(r"^AUDIT_V1:\s*", raw, re.M):
         try:
             data, _ = json.JSONDecoder(object_pairs_hook=_unique).raw_decode(raw, match.end())
@@ -415,8 +418,7 @@ def inconclusive_error(report: dict, stage_id: str) -> str:
     if not unconfirmed:
         return text
     rows = [
-        f"{number}. [{row['severity']}] {' '.join(row['cause'].split())[:80]}"
-        f" ({row['location'][:120]})"
+        f"{number}. [{row['severity']}] {clip(row['cause'], 80)} ({clip(row['location'], 120)})"
         for number, row in enumerate(unconfirmed[:5], 1)
     ]
     if len(unconfirmed) > len(rows):

@@ -38,6 +38,8 @@ export function EvidenceTab() {
   const taskId = detail.task.task_id;
   const verification = detail.verification_evidence;
   const stale = detail.evidence_stale === true || verification?.evidence_stale === true;
+  // Before the first verification there is nothing that could be out of date.
+  const outdated = stale && verification?.check_outcome !== "pending";
   const validEvidence = detail.evidence_stale === false && verification?.evidence_stale !== true;
   const historicalNoDigest = Boolean(verification) && !verification?.candidate_digest;
   const unknownValidity = !stale && detail.evidence_stale !== false;
@@ -55,7 +57,7 @@ export function EvidenceTab() {
 
   return (
     <div className="min-w-0 flex-1">
-      {stale && (
+      {outdated && (
         <div role="alert" className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
           <SignalGlyph tone="attention" className="mt-1 shrink-0" />
           <div>
@@ -69,12 +71,12 @@ export function EvidenceTab() {
       {verification && (
         <Section
           id="evidence-receipt"
-          title={stale ? "Verificación anterior" : "Recibo de verificación"}
+          title={outdated ? "Verificación anterior" : "Recibo de verificación"}
           count={checksCount}
           tone={checkTone}
           action={
             <SignalLabel tone={checkTone}>
-              {stale
+              {outdated
                 ? "Histórico"
                 : verification.check_outcome === "pending"
                   ? "Pendiente de verificar"

@@ -7,7 +7,7 @@ import shlex
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from compass_factory.core.base_red import is_pytest_command
 from compass_factory.core.models import CommandCheckResult
@@ -20,16 +20,13 @@ _SUMMARY = re.compile(r"^(?:FAILED|ERROR) (\S+\.py(?:::.*?)?)(?: - (.*))?$", re.
 _UNLISTED = re.compile(r"^(?:FAIL |ERROR: )", re.M)
 _TALLY = re.compile(r"^.*\b\d+ (?:failed|errors?|passed)\b.* in \d.*$", re.M)
 _BARE_EXCEPTION = re.compile(r"[\w.]*")
-# What no build can repair. A missing file with a path or an extension may be the order itself.
+# What no build can repair, as its exception says it. The same words in an assertion may be the
+# order itself, and so may a missing file with a path or an extension.
 _ENVIRONMENT = re.compile(
-    r"No such file or directory: '[\w+-]+'"
-    r"|\bNo module named\b"
-    r"|\bcommand not found\b"
-    r"|\bexecutable (?:file )?not found\b"
-    r"|\bis not installed\b"
-    r"|\bbwrap is required\b"
-    r"|\bCannot connect to the Docker daemon\b",
-    re.I,
+    r"FileNotFoundError: \[Errno 2\] No such file or directory: '[\w+-]+'"
+    r"|(?:ModuleNotFoundError|ImportError): No module named\b"
+    r"|RuntimeError: bwrap is required\b"
+    r"|(?!AssertionError)[\w.]+: .*\bCannot connect to the Docker daemon\b"
 )
 _SHELL = re.compile(r"[;&|<>$`\n*?~{}\[\]]")
 # Options of pytest whose value is the next word, and flags that never have one.
@@ -58,6 +55,7 @@ class FailureContrast:
     origin: FailureOrigin
     preexisting: tuple[str, ...] = ()
     environment: bool = False  # All of it is missing tooling, so another build is useless.
+    seconds: float = 0.0  # Spent repeating commands.
 
     @property
     def stops(self) -> bool:
@@ -78,34 +76,45 @@ def _section_reasons(test: str, output: str) -> tuple[str, ...]:
     titles = list(_SECTION.finditer(output))
     texts = [
         output[title.end() : following.start() if following else None]
-        for title, following in zip(titles, [*titles[1:], None], strict=True)
+        for title, following in zip(titles, [*titles[1:], None], strict=False)
         if title[1] and _OF_TEST.sub("", title[1]) == (name.replace("::", ".") or path)
     ]
     return tuple(re.findall(r"^E +(.+)$", texts[0], re.M)) if len(texts) == 1 else ()
 
 
-def _full_reasons(test: str, reason: str, output: str) -> tuple[str, ...]:
+def _reasons(test: str, reason: str, output: str) -> tuple[str, ...]:
     """Pytest cuts or omits the reasons of its summary to fit the terminal."""
-    if not reason:
-        return _section_reasons(test, output) or ("",)
-    if not reason.endswith("..."):
+    if reason and not reason.endswith("..."):
         return (reason,)
-    start = re.escape(reason.removesuffix("..."))
-    return tuple(set(re.findall(rf"^E +({start}.*)$", output, re.M))) or ("",)
+    start = reason.removesuffix("...")
+    found = [line for line in _section_reasons(test, output) if line.startswith(start)]
+    if reason and len(found) != 1:
+        return ("",)
+    return tuple(found) or ("",)
 
 
-def _is_simple_pytest(command: str) -> bool:
-    return is_pytest_command(command) and not _SHELL.search(command)
+def _pytest_at(command: str) -> int | None:
+    """Position of pytest when it is all the command runs. None for any other command."""
+    if not is_pytest_command(command) or _SHELL.search(command):
+        return None
+    words = shlex.split(command)
+    start = next((i for i, w in enumerate(words) if not re.match(r"\w+=", w)), len(words))
+    # Quoting an assignment again would no longer assign a variable.
+    if any(shlex.quote(word) != word for word in words[:start]):
+        return None
+    if re.fullmatch(r"python[\d.]*", PurePosixPath(words[start]).name):
+        start += 1
+        while start < len(words) and re.fullmatch(r"-[BEIsSu]+", words[start]):
+            start += 1
+        start += words[start : start + 1] == ["-m"]
+    return start if PurePosixPath(words[start]).name == "pytest" else None
 
 
 def _causes(result: CommandCheckResult, root: Path) -> dict[str, tuple[str, ...]]:
-    """Reasons by failing test. For anything but pytest, the whole output is a single cause."""
-    if not _is_simple_pytest(result.command):
-        text = _normalize(f"{result.stdout}\n{result.stderr}", root)
-        return {result.command: (text,)} if text else {}
+    """Reasons by failing test."""
     found: dict[str, list[str]] = {}
     for test, reason in _SUMMARY.findall(result.stdout):  # A test may also fail in its teardown.
-        reasons = _full_reasons(test, reason, result.stdout)
+        reasons = _reasons(test, reason, result.stdout)
         found.setdefault(test, []).extend(_normalize(item, root) for item in reasons)
     return {test: tuple(sorted(reasons)) for test, reasons in found.items()}
 
@@ -128,31 +137,27 @@ def is_judged(result: CommandCheckResult) -> bool:
     return result.passed or 0 < result.exit_code < 124
 
 
-def _without_targets(command: str) -> list[str] | None:
-    """The words of a pytest command without what it collects. None if they are not clear."""
+def can_contrast(result: CommandCheckResult) -> bool:
+    """Only pytest is repeated. The base shares the installed dependencies of the candidate, and
+    anything else, like an installation, could change them."""
+    return not result.passed and is_judged(result) and _pytest_at(result.command) is not None
+
+
+def contrast_command(command: str, tests: Sequence[str]) -> str:
+    """Repeat only the failing tests, unless it is not clear what the command collects."""
+    start = _pytest_at(command)
+    if start is None or not 0 < len(tests) <= _MAX_TARGETS:
+        return command
     words = shlex.split(command)
-    start = next(i for i, w in enumerate(words) if is_pytest_command(w)) + 1
-    if any("=" in word and shlex.quote(word) != word for word in words[:start]):
-        return None  # Quoting it again would no longer assign a variable.
-    kept, rest = words[:start], iter(words[start:])
+    kept, rest = words[: start + 1], iter(words[start + 1 :])
     for word in rest:
         if word in _VALUED:
             kept += [word, next(rest, "")]
         elif _FLAG.fullmatch(word):
             kept.append(word)
         elif word.startswith("-"):
-            return None  # The next word may be its value.
-    return kept
-
-
-def contrast_command(command: str, tests: Sequence[str]) -> str:
-    """Repeat only the failing tests when the command allows it."""
-    if not _is_simple_pytest(command):
-        return command
-    if not 0 < len(tests) <= _MAX_TARGETS:
-        return command
-    words = _without_targets(command)
-    return command if words is None else shlex.join([*words, *tests])
+            return command  # The next word may be its value.
+    return shlex.join([*kept, *tests])
 
 
 def _contrast_one(
@@ -163,7 +168,7 @@ def _contrast_one(
 ) -> FailureContrast:
     inconclusive = FailureContrast(FailureOrigin.INCONCLUSIVE)
     causes = _causes(failed, root)
-    if not is_judged(failed) or not causes:
+    if not can_contrast(failed) or not causes:
         return inconclusive
     command = contrast_command(failed.command, tuple(causes))
     base = run(base_root, command)
@@ -177,7 +182,7 @@ def _contrast_one(
             FailureOrigin.INTERMITTENT if flaky else FailureOrigin.CANDIDATE
         )
     # Pytest runs nothing when a requested test does not exist, so it belongs to the candidate.
-    if base.exit_code == 4 and is_pytest_command(command):
+    if base.exit_code == 4:
         return FailureContrast(FailureOrigin.CANDIDATE)
     known = _causes(base, base_root)
     if not known:
@@ -188,8 +193,8 @@ def _contrast_one(
         if known.get(test) == reasons and not _vague(reasons)
     )
     if len(same) == len(causes):
-        environment = _is_simple_pytest(failed.command) and _lists_every_failure(failed) and all(
-            _ENVIRONMENT.search(reason) for reasons in causes.values() for reason in reasons
+        environment = _lists_every_failure(failed) and all(
+            _ENVIRONMENT.match(reason) for reasons in causes.values() for reason in reasons
         )
         return FailureContrast(FailureOrigin.PREEXISTING, same, environment)
     if any(test not in known for test in causes):

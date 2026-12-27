@@ -29,9 +29,9 @@ from compass_factory.core.base_failure import (
     PREEXISTING_PREFIX,
     FailureContrast,
     FailureOrigin,
+    can_contrast,
     contrast_with_base,
     explain_contrast,
-    is_judged,
 )
 from compass_factory.core.base_red import (
     build_base_red_test_command,
@@ -1141,8 +1141,11 @@ class SddPipelineOrchestrator:
         gap = evidence_gap(evidence)
         if gap != "evidence:stale" or evidence is None or not evidence.candidate_digest:
             return gap is None
-        if evidence.candidate_digest == self._safe_candidate_digest(worktree_path):
-            return False  # Nothing changed, so it was invalidated for another reason.
+        # Nothing changed, or the gate already saw it stale: others' changes are not the reason.
+        if evidence.candidate_digest == self._safe_candidate_digest(worktree_path) or any(
+            rule.startswith("evidence:") for rule in evidence.triggered_risk_rules
+        ):
+            return False
         reports = self._store.list_audit_reports(task.task_id)
         audits = {
             stage.id
@@ -1429,13 +1432,15 @@ class SddPipelineOrchestrator:
         isolated = getattr(self._worktree_manager, "base_checkout_is_isolated", None)
         if not (callable(prepare) and callable(cleanup) and callable(isolated)):
             return unknown
-        if not any(is_judged(item) for item in report.results if not item.passed):
+        if not any(can_contrast(item) for item in report.results):
             return unknown
+        spent: list[float] = []
 
         def run(workspace: Path, command: str) -> CommandCheckResult | None:
             again = self._run_checker_commands(
                 worktree_path=workspace, commands=(command,), config=config
             )
+            spent.extend(item.duration_sec for item in again.results)
             return again.results[0] if again.results else None
 
         checkout: Path | None = None
@@ -1446,9 +1451,10 @@ class SddPipelineOrchestrator:
             if not re.fullmatch(r"[0-9a-f]{40,64}", base):
                 return unknown  # A moving reference may already be the candidate.
             checkout = prepare(worktree_path, base_ref=base, test_files=())
-            return contrast_with_base(report.results, worktree_path, checkout, run)
+            found = contrast_with_base(report.results, worktree_path, checkout, run)
+            return replace(found, seconds=sum(spent))
         except Exception:
-            return unknown
+            return replace(unknown, seconds=sum(spent))
         finally:
             if checkout is not None:
                 try:
@@ -4837,6 +4843,7 @@ class SddPipelineOrchestrator:
         if not report.passed:
             contrast = self._contrast_with_base(task, worktree_path, base_ref, config, report)
             preexisting = contrast.stops
+            duration += contrast.seconds
             failure = explain_contrast(contrast, failure or "")
         failed_codes = [item.exit_code for item in report.results if not item.passed]
         judged = [code for code in failed_codes if not is_infrastructure_exit(code)]

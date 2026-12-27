@@ -142,10 +142,10 @@ export function explainTaskFailure(
   const cause = diagnostics.failure_cause.trim().toLowerCase();
   const rawReason = (diagnostics.failure_reason ?? "").trim();
   const isCancelled = diagnostics.task_status === "CANCELLED";
-  // Its text quotes the reviewer, so it can neither prove a rejection nor signal a quota.
+  // Both quote the reviewer or the tests, so they can neither prove a rejection nor a quota.
   const isInconclusiveAudit = cause === "audit" && rawReason.startsWith(INCONCLUSIVE_AUDIT_PREFIX);
   const isPreexisting = cause === "check" && rawReason.startsWith(PREEXISTING_FAILURE_PREFIX);
-  const hasQuotaSignal = !isInconclusiveAudit && QUOTA_EXHAUSTED_RE.test(rawReason);
+  const hasQuotaSignal = !isInconclusiveAudit && !isPreexisting && QUOTA_EXHAUSTED_RE.test(rawReason);
   const isQuotaExhausted = !isCancelled && hasQuotaSignal;
 
   const headline = isCancelled
