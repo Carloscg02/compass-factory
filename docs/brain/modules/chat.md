@@ -1,8 +1,10 @@
-# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`, `Spec 57`, `Spec 59`, `Spec 61`)
+# Módulo Vertical: `chat` (`Spec 40`, `Spec 41`, `Spec 50`, `Spec 51`, `Spec 52`, `Spec 53`, `Spec 54`, `Spec 55`, `Spec 56`, `Spec 57`, `Spec 59`, `Spec 61`, `Spec 64`)
 
 > **Specs de referencia**: [40 · chat de solo lectura](../../../specs/40-chat-en-kband/spec.md), [41 · fichas desde el chat](../../../specs/41-fichas-desde-el-chat/spec.md), [50 · asistente de proyectos](../../../specs/50-asistente-de-proyectos/spec.md), [51 · buscar, renombrar y borrar](../../../specs/51-gestionar-conversaciones/spec.md), [52 · avisos](../../../specs/52-avisos-del-chat/spec.md), [53 · capturas](../../../specs/53-adjuntar-capturas/spec.md), [54 · agentes y presupuesto](../../../specs/54-agentes-y-presupuesto-del-chat/spec.md), [55 · conectar agentes](../../../specs/55-conectar-agentes/spec.md), [56 · sin tope y con elección de modelo](../../../specs/56-sin-limite-y-modelos/spec.md) y [57 · cambiar código](../../../specs/57-editar-codigo/spec.md)
 
 Chat en vivo sobre un repositorio o sobre cualquier otra cosa, con hilos propios de kband e independiente del agente. Solo lee, salvo en los hilos en que la persona permite cambiar código en una copia. Desde un hilo se discute una ficha del backlog, se actualiza o se crea otra.
+
+**[Filtro por proyecto](../../../specs/64-filtro-proyecto/spec.md).** En la lista de hilos, elige Proyecto para restringir la lista y la búsqueda. Todos los proyectos vuelve a incluir las conversaciones generales. El filtro se guarda solo en la vista y se pierde al recargar o si desaparece el proyecto. No cambia el hilo abierto ni la API. El selector usa las conversaciones recientes disponibles (hasta 200) y filtra las coincidencias que devuelve la búsqueda (hasta 50). No implica una búsqueda exhaustiva en el histórico.
 
 ```
 PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ factory chat-serve ──ACP──▶ agente en bwrap

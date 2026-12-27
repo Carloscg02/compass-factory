@@ -1,8 +1,8 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { formatRelativeTime, useNowMs } from "@/features/attention/time";
 import { cn } from "@/ui/cn";
-import { SearchField } from "@/ui/Field";
+import { SearchField, SelectField } from "@/ui/Field";
 import { MetaSep, RowLink, RowList } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonRows } from "@/ui/States";
 import { SignalGlyph } from "@/ui/Status";
@@ -22,6 +22,7 @@ export function ThreadList({
 }) {
   const [typed, setTyped] = useState("");
   const [wanted, setWanted] = useState("");
+  const [project, setProject] = useState("");
   useEffect(() => {
     const timer = setTimeout(() => setWanted(typed.trim()), TYPING_MS);
     return () => clearTimeout(timer);
@@ -30,27 +31,52 @@ export function ThreadList({
   const found = useThreadSearch(wanted);
   // The rows of the search before this one stay, faded, until the new ones arrive.
   const stale = found.isPlaceholderData || typed.trim() !== wanted;
+  const projects = useMemo(
+    () =>
+      [...new Set((query.data ?? []).map((thread) => thread.repo).filter(Boolean))].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [query.data],
+  );
+  // Only an actual list response can remove the current selection.
+  if (query.isSuccess && !query.isPlaceholderData && project && !projects.includes(project)) {
+    setProject("");
+  }
 
   return (
     <>
       {(query.data?.length ?? 0) > 0 && (
-        <div role="search" className="border-b border-border-subtle px-4 py-3 lg:px-6">
-          <SearchField
-            label="Buscar en los hilos"
-            placeholder="Buscar en los hilos"
-            maxLength={200}
-            value={typed}
-            onValue={setTyped}
+        <div className="flex flex-col gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+          <SelectField
+            label="Proyecto"
+            value={project}
+            onChange={(event) => setProject(event.target.value)}
+            placeholder="Todos los proyectos"
+            options={projects.map((repo) => ({ value: repo, label: repo }))}
           />
+          <div role="search">
+            <SearchField
+              label="Buscar en los hilos"
+              placeholder="Buscar en los hilos"
+              maxLength={200}
+              value={typed}
+              onValue={setTyped}
+            />
+          </div>
         </div>
       )}
       {searching ? (
         <QueryState
           query={found}
-          isEmpty={(threads) => threads.length === 0}
+          isEmpty={(threads) => byProject(threads, project).length === 0}
           loading={<SkeletonRows count={4} label="Buscando" />}
           empty={
-            <EmptyState title="Sin resultados" description="Ningún hilo contiene todas esas palabras. Prueba con menos." />
+            <EmptyState
+              title="Sin resultados"
+              description={project
+                ? "Prueba con menos palabras o elige otro proyecto."
+                : "Ningún hilo contiene todas esas palabras. Prueba con menos."}
+            />
           }
           errorTitle="No se pudo buscar"
         >
@@ -61,14 +87,14 @@ export function ThreadList({
                   Buscando
                 </span>
               )}
-              <Rows label="Resultados" threads={threads} activeId={activeId} />
+              <Rows label="Resultados" threads={byProject(threads, project)} activeId={activeId} />
             </div>
           )}
         </QueryState>
       ) : (
         <QueryState
           query={query}
-          isEmpty={(threads) => threads.length === 0}
+          isEmpty={(threads) => byProject(threads, project).length === 0}
           loading={<SkeletonRows count={4} label="Cargando hilos" />}
           empty={
             <EmptyState
@@ -78,11 +104,15 @@ export function ThreadList({
           }
           errorTitle="No se pudieron cargar los hilos"
         >
-          {(threads) => <Rows label="Hilos" threads={threads} activeId={activeId} />}
+          {(threads) => <Rows label="Hilos" threads={byProject(threads, project)} activeId={activeId} />}
         </QueryState>
       )}
     </>
   );
+}
+
+function byProject<T extends { repo: string }>(threads: T[], project: string): T[] {
+  return project ? threads.filter((thread) => thread.repo === project) : threads;
 }
 
 function Rows({
