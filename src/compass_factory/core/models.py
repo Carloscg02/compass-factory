@@ -928,6 +928,8 @@ class StageResult:
 
     outcome: StageOutcome
     feedback: str | None = None
+    stopped: TaskRecord | None = None  # Already paused or failed, so the loop ends here.
+    auto_merge: bool = False
 
 
 class FailureCause(StrEnum):

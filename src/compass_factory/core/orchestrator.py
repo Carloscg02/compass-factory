@@ -3466,7 +3466,7 @@ class SddPipelineOrchestrator:
                     text=f"Stage '{current_stage.id}' finished ({outcome.value})",
                 )
             elif current_stage.kind == StageKind.GATE:
-                gate_result, auto_merge_allowed = self._run_gate_stage(
+                result = self._run_gate_stage(
                     task=task,
                     stage=current_stage,
                     attempt=attempt,
@@ -3475,7 +3475,7 @@ class SddPipelineOrchestrator:
                     base_ref=base_ref,
                     auto_commit=auto_commit,
                 )
-                latest_task = gate_result or self._store.get_task(task.task_id) or task
+                latest_task = result.stopped or self._store.get_task(task.task_id) or task
                 self._emit_notification(
                     latest_task,
                     "stage_completed",
@@ -3487,10 +3487,10 @@ class SddPipelineOrchestrator:
                     stream="stage",
                     text=f"Stage '{current_stage.id}' finished (success)",
                 )
-                if gate_result is not None:
-                    return gate_result
-                outcome = StageOutcome.SUCCESS
-                feedback = None
+                if result.stopped is not None:
+                    return result.stopped
+                outcome, feedback = result.outcome, result.feedback
+                auto_merge_allowed = result.auto_merge
             else:
                 raise InvalidPipelineConfigError(f"Unsupported stage kind: {current_stage.kind}")
 
@@ -4958,7 +4958,7 @@ class SddPipelineOrchestrator:
         config: FactoryConfig,
         base_ref: str,
         auto_commit: bool,
-    ) -> tuple[TaskRecord | None, bool]:
+    ) -> StageResult:
         changed_files, added_lines, deleted_lines = self._worktree_manager.inspect_diff(
             worktree_path, base_ref=base_ref
         )
@@ -5126,7 +5126,7 @@ class SddPipelineOrchestrator:
                     allow_cooldown_pause=True,
                 )
                 if paused_task is not None:
-                    return paused_task, False
+                    return StageResult(StageOutcome.SUCCESS, stopped=paused_task)
                 if not synced:
                     notify_msg = f"{notify_msg} (PR delivery warning: {sync_err})"
                 else:
@@ -5269,11 +5269,14 @@ class SddPipelineOrchestrator:
                 candidate_head_sha=gate_head_sha,
                 merge_governance_required=gov_eval.requires_explicit_merge_approval,
             )
-            return awaiting, False
-        return None, (
-            evaluation.auto_merge_allowed
-            and gov_eval.auto_merge_allowed
-            and not reviews_block_merge(self._store.list_step_runs(task.task_id), config.stages)
+            return StageResult(StageOutcome.SUCCESS, stopped=awaiting)
+        return StageResult(
+            StageOutcome.SUCCESS,
+            auto_merge=(
+                evaluation.auto_merge_allowed
+                and gov_eval.auto_merge_allowed
+                and not reviews_block_merge(self._store.list_step_runs(task.task_id), config.stages)
+            ),
         )
 
     def _run_enabled_command_checks(
