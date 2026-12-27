@@ -929,6 +929,7 @@ class StageResult:
     outcome: StageOutcome
     feedback: str | None = None
     stopped: TaskRecord | None = None  # Already paused or failed, so the loop ends here.
+    decision: HumanDecisionPrompt | None = None
     auto_merge: bool = False
 
 

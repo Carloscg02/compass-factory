@@ -72,17 +72,16 @@ class Exit:
 
 def named(method: str, value) -> dict:
     """Only this function knows the shape that a stage returns."""
+    stopped = value.stopped and value.stopped.status.value
     if method == "_run_gate_stage":
-        stopped = value.stopped and value.stopped.status.value
         return dict(stopped=stopped, auto_merge=value.auto_merge)
     if method == "_run_command_stage":
         return dict(outcome=value.outcome.value, feedback=value.feedback)
-    outcome, feedback, stopped, decision = value
     return dict(
-        outcome=outcome.value,
-        feedback=feedback,
-        stopped=stopped and stopped.status.value,
-        decision=decision and decision.summary,
+        outcome=value.outcome.value,
+        feedback=value.feedback,
+        stopped=stopped,
+        decision=value.decision and value.decision.summary,
     )
 
 
