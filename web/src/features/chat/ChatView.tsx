@@ -61,10 +61,10 @@ function Chat() {
     <div
       style={area}
       className={cn(
-        "lg:static lg:flex lg:h-dvh lg:translate-none lg:flex-col",
+        "lg:static lg:flex lg:h-[calc(100dvh-var(--update-bar))] lg:translate-none lg:flex-col",
         // On a phone an open thread takes the whole screen, above the keyboard.
         threadId &&
-          "fixed inset-x-0 top-0 z-30 flex h-(--chat-height) translate-y-(--chat-top) flex-col bg-surface",
+          "fixed inset-x-0 top-(--update-bar) z-30 flex h-[calc(var(--chat-height)-var(--update-bar))] translate-y-(--chat-top) flex-col bg-surface",
       )}
     >
       <ViewHeader

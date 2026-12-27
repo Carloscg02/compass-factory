@@ -17,6 +17,7 @@ PWA instalable en iOS y escritorio bajo la marca **`kband`**, construida en `web
    - Registro declarativo en `web/src/shell/spaces.ts`: `Atención` (con contador vivo `useAttentionCount`), `Discovery` y `Fábrica`.
    - Barra inferior fija con `safe-area-inset-bottom` y targets `>= 44px` en `< 1024px`; rail lateral de `220px` en `>= 1024px`. Selector de tema `Sistema / Claro / Oscuro` con script anti-FOUC.
    - `RequireAuth` + `LoginView` (`/login?next=...` sanitizado contra open redirects), cookie `HttpOnly` (cero almacenamiento de tokens en `localStorage`/`sessionStorage`) y logout explícito limpio.
+   - Versión nueva (`PwaUpdateBanner`): se busca al cargar y cada vez que la app vuelve a verse, porque un móvil la reanuda sin cargarla. La franja «Recargar» queda siempre arriba; lo fijo o pegajoso de la parte superior empieza debajo con `--update-bar`, también el chat a pantalla completa.
 3. **Motor SSE con Reconexión (`web/src/realtime/`)**:
    - `EventStream` con registro explícito de todos los eventos nombrados (`KNOWN_SSE_EVENTS`), backoff exponencial `1s → 30s` (`±20 %` jitter), cursores `?since=` y `?since_event=&since_log=`, resync en `visibilitychange`/`online`, e indicador `ConnectionIndicator`.
    - `useTaskStream` abre `/api/tasks/{id}/stream` bajo demanda con buffer circular de `500` líneas / `200` eventos y estado claveados por `taskId` (reseteo inmediato a vacío/`idle` al cambiar de tarea o deshabilitar el stream, sin `setState` síncrono en `useEffect`).

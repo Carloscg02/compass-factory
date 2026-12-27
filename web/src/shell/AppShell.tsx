@@ -127,7 +127,7 @@ export function ConnectionIndicator({ className, showLabel = false }: { classNam
 
 export function Rail() {
   return (
-    <aside className="sticky top-0 hidden h-dvh w-rail shrink-0 flex-col border-r border-border-subtle bg-surface lg:flex">
+    <aside className="sticky top-(--update-bar) hidden h-[calc(100dvh-var(--update-bar))] w-rail shrink-0 flex-col border-r border-border-subtle bg-surface lg:flex">
       <div className="flex h-14 items-center px-5">
         <Wordmark className="h-5 w-auto text-text-primary" />
       </div>
@@ -164,7 +164,7 @@ export function ViewHeader({
   displayTitle?: boolean;
 }) {
   return (
-    <header className="sticky top-0 z-20 border-b border-border-subtle bg-surface pt-safe">
+    <header className="sticky top-(--update-bar) z-20 border-b border-border-subtle bg-surface pt-safe-below-bar">
       <div className="flex min-h-14 items-center gap-3 px-4 lg:px-6">
         {leading ?? <KMark compact className="h-5 w-auto shrink-0 text-text-primary lg:hidden" />}
         <div className="flex min-w-0 flex-1 flex-col">
