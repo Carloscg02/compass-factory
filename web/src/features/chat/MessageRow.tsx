@@ -183,11 +183,13 @@ export const MessageRow = memo(function MessageRow({
             ? item.data.model
               ? `Este hilo sigue con ${item.data.model.split("/").at(-1)}, un modelo que ve imágenes.`
               : "Ahora mismo no hay un modelo que vea las imágenes de este hilo. El agente contesta sin ellas."
-            : item.data.reason === "arranged" && item.data.schedule
+            : item.data.reason === "arranged"
               ? arrangedLabel(item.data.schedule)
             : item.data.reason === "missed"
               ? `La tarea periódica del ${when(item)} no se pudo hacer. ${item.data.detail ?? ""}`
-              : "El agente no recordaba este hilo. Continúa con el historial guardado en kband."}
+              : item.data.reason === "context_restored"
+                ? "El agente no recordaba este hilo. Continúa con el historial guardado en kband."
+                : "Este aviso es de una versión más nueva. Recarga kband para verlo."}
       </p>
     );
   return (

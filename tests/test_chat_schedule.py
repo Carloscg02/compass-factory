@@ -148,6 +148,34 @@ async def test_it_waits_for_its_time_and_is_done_once_each_time(tmp_path):
 
 
 @async_test
+async def test_until_it_is_done_it_says_what_will_be(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        tid = open_daily(engine)
+        rule = engine.store.thread(tid)["schedule"]
+        changed = rule | {"at": "23:59", "text": "Otra cosa"}
+        saved = engine.repeat(tid, changed)["schedule"]
+        asked, note = engine.store.page(tid)
+        assert asked["body"] == "Otra cosa" and asked["data"] == {"arranged": True}
+        when = note["data"]["schedule"]
+        assert (when["at"], when["next_at"]) == ("23:59", saved["next_at"]) and "text" not in when
+        engine.repeat(tid, changed | {"paused": True})
+        assert engine.store.page(tid)[-1]["data"]["schedule"]["next_at"] is None
+        engine.repeat(tid, None)
+        assert engine.store.page(tid)[-1]["data"] == {"reason": "arranged", "schedule": None}
+        engine.repeat(tid, rule)
+        # Nobody had taken part yet, so nobody has forgotten anything.
+        engine.send(tid, uuid.uuid4().hex, "Más corta")
+        await idle(engine, tid)
+        assert "(Al programar la tarea periódica.)" in told_to(engine, tid, tmp_path)[-1]
+        notes = [i["data"]["reason"] for i in engine.store.page(tid) if i["kind"] == "note"]
+        assert notes == ["arranged"]
+        # What has already been is not written again.
+        before = [(i["id"], i["rev"]) for i in engine.store.page(tid)]
+        engine.repeat(tid, changed)
+        assert [(i["id"], i["rev"]) for i in engine.store.page(tid)] == before
+
+
+@async_test
 async def test_it_is_arranged_once_and_with_no_room_for_another_answer(tmp_path):
     async with running_engine(tmp_path, replace(FAST, max_live=1)) as engine:
         busy = open_thread(engine, "cuelga")

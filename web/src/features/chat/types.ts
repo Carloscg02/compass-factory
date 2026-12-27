@@ -45,8 +45,8 @@ export interface ChatItem {
     scheduled?: boolean;
     /** It says what a thread will repeat: nobody has been asked yet. */
     arranged?: boolean;
-    /** What was arranged then. */
-    schedule?: Omit<ChatSchedule, "text" | "paused">;
+    /** What is arranged. Null: it no longer repeats. */
+    schedule?: Omit<ChatSchedule, "text" | "paused"> | null;
     /** In that message, that it is the second try. At the end of an answer, that there will be one. */
     retry?: boolean;
     /** The images sent with a message. */

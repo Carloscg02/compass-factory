@@ -149,8 +149,15 @@ class ChatStorePort(Protocol):
     def append(self, item_id: str, text: str) -> int: ...
 
     def update_item(
-        self, item_id: str, *, status: str | None = None, data: Row | None = None
+        self,
+        item_id: str,
+        *,
+        status: str | None = None,
+        data: Row | None = None,
+        body: str | None = None,
     ) -> Row: ...
+
+    def answered(self, thread_id: str) -> bool: ...
 
     def by_client_id(self, client_id: str) -> Row | None: ...
 

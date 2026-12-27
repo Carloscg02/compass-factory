@@ -6,6 +6,7 @@ import { TextArea, TextField, Toggle } from "@/ui/Field";
 import { Sheet } from "@/ui/Sheet";
 import { chatApi, chatErrorMessage, chatKeys, useChatChoices, useChatMeta } from "./api";
 import { Choices, stillOffered, withChoice } from "./Choices";
+import { DoNow } from "./DoNow";
 import { RepeatField } from "./Repeat";
 import { nextLabel } from "./schedule";
 import { WorkField } from "./WorkField";
@@ -192,6 +193,8 @@ export function ThreadOptions({
                   disabled={rename.isPending}
                 />
                 <Toggle label="En pausa" checked={paused} onChange={setPaused} disabled={rename.isPending} />
+                {/* What it does is what is saved. */}
+                {meta.waits && planned && !replanned && <DoNow id={thread.id} disabled={running || rename.isPending} onDone={onClose} />}
               </>
             )}
           </>

@@ -6,7 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppQueryClient } from "@/api/queryClient";
 import { ChatView } from "@/features/chat/ChatView";
-import { nextLabel, repeatLabel } from "@/features/chat/schedule";
+import { arrangedLabel, nextLabel, repeatLabel } from "@/features/chat/schedule";
 import type { ChatSchedule, ChatThread } from "@/features/chat/types";
 import { AppShell } from "@/shell/AppShell";
 import { server } from "./msw/server";
@@ -143,15 +143,32 @@ describe("a thread that repeats", () => {
           keys.push(((await request.json()) as { client_id: string }).client_id);
           if (failed) return HttpResponse.json(items[0], { status: 202 });
           failed = true;
-          return HttpResponse.json({ detail: "Hay otra respuesta en marcha." }, { status: 503 });
+          return HttpResponse.json({ detail: "Ya hay otra respuesta en marcha." }, { status: 429 });
         }),
       );
       await userEvent.click(button()!);
-      expect(await screen.findByText("Hay otra respuesta en marcha.")).toBeInTheDocument();
+      expect(await screen.findByText("Ya hay otra respuesta en marcha.")).toBeInTheDocument();
       await userEvent.click(button()!);
       await waitFor(() => expect(keys).toHaveLength(2));
       expect(keys[0]).toBe(keys[1]);
       await waitFor(() => expect(button()).toBeDisabled());
+    });
+
+    it("says that it is in pause, or that it no longer repeats", () => {
+      const { every, at, day, zone } = daily;
+      expect(arrangedLabel({ every, at, day, zone, next_at: null })).toBe("Programada: cada día, 07:00. Está en pausa.");
+      expect(arrangedLabel(null)).toBe("Esta tarea ya no se repite.");
+    });
+
+    it("can also be done later from its options, with what is saved", async () => {
+      show({ ...thread, schedule: daily }, [...arranged, { ...items[0], id: "z", pos: 3 }]);
+      const sheet = await options();
+      await userEvent.type(sheet.getByRole("textbox", { name: "Qué hacer cada vez" }), "!");
+      expect(sheet.queryByRole("button", { name: "Hacerla ahora" })).toBeNull();
+      await userEvent.type(sheet.getByRole("textbox", { name: "Qué hacer cada vez" }), "{Backspace}");
+      await userEvent.click(sheet.getByRole("button", { name: "Hacerla ahora" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sent.map(({ method }) => method)).toEqual(["POST now"]);
     });
 
     it.each([

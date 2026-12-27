@@ -4,10 +4,10 @@ import { Button } from "@/ui/Button";
 import { chatApi, chatErrorMessage } from "./api";
 
 /** Does what a thread repeats without waiting for its time. */
-export function DoNow({ id, disabled }: { id: string; disabled: boolean }) {
+export function DoNow({ id, disabled, onDone }: { id: string; disabled: boolean; onDone?: () => void }) {
   // The same one if it has to be tapped again: it may have arrived.
   const [clientId] = useState(() => crypto.randomUUID());
-  const ask = useMutation({ mutationFn: () => chatApi.doNow(id, clientId) });
+  const ask = useMutation({ mutationFn: () => chatApi.doNow(id, clientId), onSuccess: onDone });
   return (
     <div className="flex flex-col items-start gap-2">
       {/* Once accepted it goes away by itself, when the thread says that it is working. */}

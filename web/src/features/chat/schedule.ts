@@ -19,10 +19,12 @@ export function nextLabel({ next_at, zone }: Pick<ChatSchedule, "next_at" | "zon
   return next_at === null ? "En pausa" : `Próxima vez: ${clock(next_at, zone)}`;
 }
 
-/** What a new one does. With its date: it is read again days after. */
-export function arrangedLabel(rule: Omit<ChatSchedule, "text" | "paused">): string {
+/** What a new one will do. With its date: it is read again days after. */
+export function arrangedLabel(rule?: Omit<ChatSchedule, "text" | "paused"> | null): string {
+  if (!rule) return "Esta tarea ya no se repite.";
   const label = repeatLabel(rule);
-  return `Programada: ${label[0].toLowerCase()}${label.slice(1)}. La primera vez, el ${clock(rule.next_at ?? 0, rule.zone)}.`;
+  const first = rule.next_at === null ? "Está en pausa" : `La primera vez, el ${clock(rule.next_at, rule.zone)}`;
+  return `Programada: ${label[0].toLowerCase()}${label.slice(1)}. ${first}.`;
 }
 
 function clock(seconds: number, zone: string): string {

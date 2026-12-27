@@ -327,6 +327,10 @@ class Session:
     agent: str = ""
 
 
+def _when(rule: Row) -> Row:
+    return {key: rule[key] for key in ("every", "at", "day", "zone", "next_at")}
+
+
 class ChatEngine:
     def __init__(
         self,
@@ -878,6 +882,7 @@ class ChatEngine:
         if before and new and before.get("untold"):
             new["untold"] = True
         thread = self.store.plan(thread_id, new)
+        self._arrange_again(thread_id, new)
         self._publish_thread(thread)
         return thread
 
@@ -891,9 +896,20 @@ class ChatEngine:
         item = self.store.add_item(
             thread_id, "user", body=rule["text"], data=data, client_id=client_id
         )
-        when = {key: rule[key] for key in ("every", "at", "day", "zone", "next_at")}
-        self.store.add_item(thread_id, "note", data={"reason": "arranged", "schedule": when})
+        data = {"reason": "arranged", "schedule": _when(rule)}
+        self.store.add_item(thread_id, "note", data=data)
         return item
+
+    def _arrange_again(self, thread_id: str, rule: Row | None) -> None:
+        """While nothing has been done, the thread says what will be, and not what was going to."""
+        items = self.store.page(thread_id, limit=2)
+        if [item["data"].get("reason") for item in items[1:]] != ["arranged"]:
+            return
+        asked, note = items
+        data = note["data"] | {"schedule": _when(rule) if rule else None}
+        self._publish_item(self.store.update_item(note["id"], data=data))
+        if rule and rule["text"] != asked["body"]:
+            self._publish_item(self.store.update_item(asked["id"], body=rule["text"]))
 
     def do_now(
         self, thread_id: str, client_id: str, state: Row | None = None, charge: str | None = None
@@ -1395,7 +1411,9 @@ class ChatEngine:
         session.fresh = False
         if session.needs_history:
             session.needs_history = False
-            if not (session.turn and session.turn.anew):  # Then it was meant to be so.
+            # Unless it was meant to be so, or there was nobody to remember: only what was arranged.
+            meant = session.turn and session.turn.anew
+            if not meant and self.store.answered(thread_id):
                 note = self.store.add_item(thread_id, "note", data={"reason": "context_restored"})
                 self._publish_item(note)
         thread = self.store.thread(thread_id)

@@ -479,18 +479,29 @@ class SqliteChatStore:
         ).fetchone()
         return self._item(row) if row else None
 
+    def answered(self, thread_id: str) -> bool:
+        """Whether an agent has already taken part, well or badly."""
+        found = "SELECT 1 FROM items WHERE thread_id=? AND kind='end' LIMIT 1"
+        return self._db.execute(found, (thread_id,)).fetchone() is not None
+
     def append(self, item_id: str, text: str) -> int:
         rev = self._next()
         self._write("UPDATE items SET body=body||?,rev=? WHERE id=?", (text, rev, item_id))
         return rev
 
     def update_item(
-        self, item_id: str, *, status: str | None = None, data: Row | None = None
+        self,
+        item_id: str,
+        *,
+        status: str | None = None,
+        data: Row | None = None,
+        body: str | None = None,
     ) -> Row:
         encoded = json.dumps(data, ensure_ascii=False) if data is not None else None
         self._write(
-            "UPDATE items SET status=coalesce(?,status),data=coalesce(?,data),rev=? WHERE id=?",
-            (status, encoded, self._next(), item_id),
+            "UPDATE items SET status=coalesce(?,status),data=coalesce(?,data),"
+            "body=coalesce(?,body),rev=? WHERE id=?",
+            (status, encoded, body, self._next(), item_id),
         )
         return self.item(item_id)
 
