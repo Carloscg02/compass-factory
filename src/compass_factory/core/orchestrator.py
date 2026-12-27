@@ -3401,7 +3401,7 @@ class SddPipelineOrchestrator:
             )
 
             if current_stage.kind == StageKind.AGENT:
-                result = self._run_agent_stage_with_decision(
+                result = self._run_agent_stage(
                     task=task,
                     stage=current_stage,
                     attempt=attempt,
@@ -3855,26 +3855,6 @@ class SddPipelineOrchestrator:
         )
         self._save_task_evidence(task_id, updated)
 
-    def _run_agent_stage(
-        self,
-        *,
-        task: TaskRecord,
-        stage: PipelineStageConfig,
-        attempt: int,
-        worktree_path: Path,
-        config: FactoryConfig,
-        feedback: str | None,
-    ) -> tuple[StageOutcome, str | None, TaskRecord | None]:
-        result = self._run_agent_stage_with_decision(
-            task=task,
-            stage=stage,
-            attempt=attempt,
-            worktree_path=worktree_path,
-            config=config,
-            feedback=feedback,
-        )
-        return result.outcome, result.feedback, result.stopped
-
     def _should_fail_fast_on_cooldown(
         self,
         task_id: str,
@@ -3913,7 +3893,7 @@ class SddPipelineOrchestrator:
             )
         return False, reason
 
-    def _run_agent_stage_with_decision(
+    def _run_agent_stage(
         self,
         *,
         task: TaskRecord,

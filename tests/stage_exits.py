@@ -31,7 +31,7 @@ STORE_WRITES = (
     "save_verification_evidence",
 )
 GIT_WRITES = ("commit_changes", "restore_snapshot", "abort_merge")
-STAGE_METHODS = ("_run_agent_stage_with_decision", "_run_command_stage", "_run_gate_stage")
+STAGE_METHODS = ("_run_agent_stage", "_run_command_stage", "_run_gate_stage")
 
 QUOTA = RunResult(
     status=RunStatus.COOLDOWN, exit_code=1, output="", error="quota exhausted",
