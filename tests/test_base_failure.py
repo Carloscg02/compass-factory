@@ -161,6 +161,9 @@ def test_reasons_that_do_not_fit_in_the_summary_are_read_from_their_section():
     # What another test says is not the reason of this one, and two sections are ambiguous.
     foreign = result(head, mine, other, tool, "=== short test summary info ===", failed)
     assert not contrast(foreign, foreign)[0].stops
+    # The same reason twice, as in the body and in the teardown, is not ambiguous.
+    both = result(head, tool, head, tool, "=== short test summary info ===", failed)
+    assert contrast(both, both)[0].stops
     twice = result(head, tool, head, mine, "=== short test summary info ===", failed)
     assert contrast(twice, twice)[0].origin == FailureOrigin.INCONCLUSIVE
 
@@ -227,6 +230,7 @@ def test_only_the_failing_tests_are_repeated_when_the_command_allows_it():
         "python -m pip install . && python -m pytest",
         "uv run pytest -q",
         "tox -- pytest",
+        "pytest -q  # don't stop",  # The shell takes it. Its quotes cannot be read as words.
     ],
 )
 def test_only_pytest_itself_is_repeated_next_to_the_shared_dependencies(command):
@@ -375,6 +379,14 @@ def test_builder_is_told_which_failures_are_not_its_own(tmp_path, flow):
     assert lab.calls.count("build") == 2
     notice = next(x for x in lab.prompts["build"][1].splitlines() if "untouched base" in x)
     assert "test_tool.py::test_tool" in notice and "test_value" not in notice
+
+
+def test_a_command_that_only_the_shell_understands_is_checked_as_always(tmp_path):
+    lab = real(Lab(tmp_path), {"test_tool.py": MISSING_TOOL}, {})
+    command = f"{lab.cfg.commands.test_cmd}  # don't stop"
+    lab.cfg = replace(lab.cfg, commands=replace(lab.cfg.commands, test_cmd=command))
+    lab.start()
+    assert lab.calls.count("build") == 2
 
 
 def test_a_failing_test_added_or_changed_by_the_candidate_is_its_own(tmp_path):

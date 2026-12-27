@@ -71,15 +71,15 @@ def _normalize(text: str, root: Path) -> str:
 
 
 def _section_reasons(test: str, output: str) -> tuple[str, ...]:
-    """What the section of a test says. Nothing if there is no section or more than one."""
+    """What the section of a test says. Nothing without one or if several say something else."""
     path, _, name = test.partition("::")
     titles = list(_SECTION.finditer(output))
-    texts = [
-        output[title.end() : following.start() if following else None]
-        for title, following in zip(titles, [*titles[1:], None], strict=False)
+    texts = {
+        tuple(re.findall(r"^E +(.+)$", output[title.end() : end.start() if end else None], re.M))
+        for title, end in zip(titles, [*titles[1:], None], strict=False)
         if title[1] and _OF_TEST.sub("", title[1]) == (name.replace("::", ".") or path)
-    ]
-    return tuple(re.findall(r"^E +(.+)$", texts[0], re.M)) if len(texts) == 1 else ()
+    }
+    return texts.pop() if len(texts) == 1 else ()
 
 
 def _reasons(test: str, reason: str, output: str) -> tuple[str, ...]:
@@ -97,7 +97,10 @@ def _pytest_at(command: str) -> int | None:
     """Position of pytest when it is all the command runs. None for any other command."""
     if not is_pytest_command(command) or _SHELL.search(command):
         return None
-    words = shlex.split(command)
+    try:
+        words = shlex.split(command)
+    except ValueError:  # The shell may still understand it.
+        return None
     start = next((i for i, w in enumerate(words) if not re.match(r"\w+=", w)), len(words))
     # Quoting an assignment again would no longer assign a variable.
     if any(shlex.quote(word) != word for word in words[:start]):
