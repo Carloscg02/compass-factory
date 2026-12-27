@@ -87,9 +87,7 @@ describe("PwaUpdateBanner", () => {
     "offers another version, with %s and %s, once it is ready, and loads it when asked",
     async (script, style) => {
       const reload = vi.fn();
-      const container = new EventTarget();
       vi.stubGlobal("location", { ...window.location, reload });
-      vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { serviceWorker: container }));
       vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(61);
       serves(`assets/${script}`, `assets/${style}`);
       // A copy of the version that is open waits since before.
@@ -107,7 +105,9 @@ describe("PwaUpdateBanner", () => {
       await userEvent.click(button()!);
       expect(next.postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
       expect(reload).not.toHaveBeenCalled();
-      container.dispatchEvent(new Event("controllerchange"));
+      next.becomes("activating");
+      expect(reload).not.toHaveBeenCalled();
+      next.becomes("activated");
       expect(reload).toHaveBeenCalledTimes(1);
       unmount();
       expect(room()).toBe("");

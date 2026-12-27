@@ -351,6 +351,7 @@ async def test_a_second_try_cut_by_a_restart_is_told_on_coming_back(tmp_path, cl
     await until(lambda: engine.live)
     if clean:
         await asyncio.sleep(0.2)
+        engine.repeat(tid, {key: rule[key] for key in DAILY} | {"text": "otra", "paused": True})
     await engine.stop()
     engine.store.close()
     for expected in ([False], []):  # Once.
@@ -360,7 +361,8 @@ async def test_a_second_try_cut_by_a_restart_is_told_on_coming_back(tmp_path, cl
         await asyncio.sleep(0.2)
         assert told == expected
         assert engine.store.page(tid)[-1]["data"]["reason"] == "server_restart"
-        assert engine.store.thread(tid)["schedule"]["next_at"] > time.time()
+        left = engine.store.thread(tid)["schedule"]
+        assert left["next_at"] is None if clean else left["next_at"] > time.time()
         await engine.stop()
         engine.store.close()
 

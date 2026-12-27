@@ -872,6 +872,8 @@ class ChatEngine:
             new["next_at"] = before["next_at"]
             if before.get("retry"):
                 new["retry"] = True  # Not a first one again: nobody has been told that it failed.
+        if before and new and before.get("untold"):
+            new["untold"] = True
         thread = self.store.plan(thread_id, new)
         self._publish_thread(thread)
         return thread

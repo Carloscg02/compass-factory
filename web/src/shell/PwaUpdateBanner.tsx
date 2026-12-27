@@ -81,8 +81,9 @@ export function PwaUpdateBanner() {
     const waiting = registration?.waiting;
     // Another page of kband may have already accepted it.
     if (!waiting) return window.location.reload();
-    navigator.serviceWorker.addEventListener("controllerchange", () => window.location.reload(), {
-      once: true,
+    // Not `controllerchange`: a page loaded by force has no worker, and would not be told.
+    waiting.addEventListener("statechange", () => {
+      if (waiting.state === "activated") window.location.reload();
     });
     waiting.postMessage({ type: "SKIP_WAITING" });
   }
