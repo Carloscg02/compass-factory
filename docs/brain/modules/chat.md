@@ -133,7 +133,7 @@ PWA ──/api/chat/*──▶ factory serve ──127.0.0.1 + token──▶ fa
 - **El servicio guarda la tarea y kband la lanza.** El servicio sabe qué toca (`threads.schedule`); un hilo de fondo de `factory serve` ([`adapters/chat_schedule.py`](../../../src/compass_factory/adapters/chat_schedule.py)) lo pregunta cada 30 s y manda el mensaje con el estado y la reserva. Sin kband en marcha no se lanza nada. Entre una vez y otra no vive ningún agente.
 - **Una vez por hora prevista**: `client_id` es `run-<hilo>-<hora>` y la siguiente se guarda con el mensaje. Se calcula desde ahora: tras un apagón se hace una vez, no todas las que faltaron.
 - **Sesión nueva cada vez**, con el historial recortado: el gasto no crece con el hilo.
-- **`423` es «ahora no»** y se reintenta; otro rechazo deja la nota `missed`, avisa y pasa a la siguiente. Un fallo del servicio se intenta tres veces, porque cada intento puede reservar una llamada.
+- **`423` es «ahora no»** y se reintenta; otro rechazo deja la nota `missed`, avisa y pasa a la siguiente. Cualquier fallo se intenta tres veces, porque cada intento puede reservar una llamada, y no frena a las demás tareas.
 - **Un hilo que se repite solo lee**, y uno que cambia código no se puede repetir: nadie miraría lo que cambia.
 - **Si el servicio se reinicia a mitad de una respuesta, esa vez no se repite sola.**
 

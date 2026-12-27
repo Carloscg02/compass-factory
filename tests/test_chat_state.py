@@ -397,7 +397,7 @@ async def test_a_broken_or_stopped_turn_does_not_count_as_told(tmp_path):
 async def test_a_restart_halfway_does_not_count_as_told(tmp_path):
     async with running_engine(tmp_path) as engine:
         tid = engine.open_thread("fake", "demo", new_id(), "eco 500 10", state=told())["id"]
-        await until(lambda: any(i["kind"] == "note" for i in engine.store.page(tid)))
+        await until(lambda: any(i["kind"] == "text" for i in engine.store.page(tid)))
     async with running_engine(tmp_path) as engine:
         assert (await talk(engine, tid, "recuerda", told())).count("ESTADO-1") == 2
 

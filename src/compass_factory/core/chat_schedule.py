@@ -56,6 +56,13 @@ def planned(rule: Row | None, now: float) -> Row | None:
     return {**rule, "next_at": None if rule.get("paused") else next_time(rule, now)}
 
 
+def still_due(before: Row, new: Row, now: float) -> bool:
+    """Whether a time that had come is still to be done after a change that is not of the time."""
+    if new["next_at"] is None or before["next_at"] is None or before["next_at"] > now:
+        return False
+    return all(before[key] == new[key] for key in ("every", "at", "day", "zone"))
+
+
 def errand(rule: Row, now: float) -> str:
     """What the agent is asked. Without a project nobody else tells it what day it is."""
     at = datetime.fromtimestamp(now, zone_of(rule["zone"]))

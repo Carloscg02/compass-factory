@@ -1,8 +1,8 @@
 """Messages to an agent that costs money, charged to the monthly calls before it is asked.
 
 Only when ``budget.chat_calls`` sets a limit: then the chat of each month is one more order of the
-call budget. Without it nothing is counted, because each message is written by a person and their
-subscription has a limit of its own. kband reserves because the chat service cannot see its
+call budget. Without it nothing is counted, not even what a thread repeats: the subscription of the
+person has a limit of its own. kband reserves because the chat service cannot see its
 database: it only gets the number of the reservation, and without one it does not ask.
 """
 

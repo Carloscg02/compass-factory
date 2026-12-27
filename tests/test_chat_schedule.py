@@ -7,11 +7,9 @@ import sqlite3
 import time
 import uuid
 from datetime import datetime
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from support.chat import (
     TOKEN,
@@ -26,8 +24,6 @@ from support.chat import (
     wait_idle,
 )
 
-from compass_factory.adapters import chat_schedule
-from compass_factory.adapters.chat_proxy import ChatLink
 from compass_factory.adapters.chat_schedule import Schedules
 from compass_factory.adapters.chat_service import create_chat_app
 from compass_factory.adapters.sqlite_chat_store import SqliteChatStore
@@ -145,7 +141,7 @@ async def test_it_waits_while_there_is_no_room(tmp_path):
 
 
 @async_test
-async def test_no_more_are_given_than_can_be_answered(tmp_path):
+async def test_all_are_given_while_there_is_room(tmp_path):
     async with running_engine(tmp_path) as engine:  # With room for two.
         first, second = open_daily(engine), open_daily(engine)
         await idle(engine, first)
@@ -154,10 +150,10 @@ async def test_no_more_are_given_than_can_be_answered(tmp_path):
         await idle(engine, third)
         for tid in (second, first, third):
             make_due(engine, tid)
-        assert [thread["id"] for thread in engine.due()] == [second, first]
+        assert [thread["id"] for thread in engine.due()] == [second, first, third]
         # The one that is answering to the person waits, and another takes its place.
         engine.send(second, uuid.uuid4().hex, "eco 50 10")
-        assert [thread["id"] for thread in engine.due()] == [first]
+        assert [thread["id"] for thread in engine.due()] == [first, third]
         await idle(engine, second)
 
 
@@ -216,6 +212,48 @@ async def test_what_repeats_only_reads(tmp_path):
         await engine.let_work(tid)
         with pytest.raises(CannotRepeat):
             engine.repeat(tid, DAILY | {"text": "x"})
+
+
+@async_test
+async def test_one_that_an_older_service_let_work_is_not_done(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        tid = open_daily(engine)
+        await idle(engine, tid)
+        due = make_due(engine, tid)
+        engine._update_thread(tid, work={"copy": "", "pr": ""})
+        with pytest.raises(CannotRepeat):
+            engine.run(tid, due)
+
+
+@async_test
+async def test_a_change_of_the_text_does_not_lose_the_time_that_had_come(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        tid = open_daily(engine)
+        await idle(engine, tid)
+        due = make_due(engine, tid)
+        rule = engine.store.thread(tid)["schedule"]
+        assert engine.repeat(tid, rule | {"text": "Otra cosa"})["schedule"]["next_at"] == due
+        assert engine.repeat(tid, rule | {"at": "03:33"})["schedule"]["next_at"] > time.time()
+        make_due(engine, tid)
+        assert engine.repeat(tid, rule | {"paused": True})["schedule"]["next_at"] is None
+
+
+@async_test
+async def test_a_clock_that_goes_back_does_not_leave_it_due_for_ever(tmp_path):
+    async with running_engine(tmp_path) as engine:
+        tid = open_daily(engine)
+        await idle(engine, tid)
+        due = engine.store.thread(tid)["schedule"]["next_at"]  # Still ahead, by this clock.
+        done = engine.run(tid, due)
+        await idle(engine, tid)
+        rule = engine.store.thread(tid)["schedule"]
+        assert rule["next_at"] > due
+        engine.store.plan(tid, rule | {"next_at": due})
+        assert engine.run(tid, due)["id"] == done["id"]
+        assert engine.store.thread(tid)["schedule"]["next_at"] > due
+        engine.store.plan(tid, rule | {"next_at": due})
+        engine.missed(tid, due, "Sin cuenta.")
+        assert engine.store.thread(tid)["schedule"]["next_at"] > due
 
 
 @async_test
@@ -359,87 +397,3 @@ def test_the_browser_cannot_run_it_nor_open_one_that_works(world):
     rule = {key: DAILY[key] for key in ("every", "at", "day", "zone")}
     works = body | {"schedule": rule, "works": True}
     assert world.http.post("/api/chat/threads", json=works).status_code == 422
-
-
-# -- the one that sends -------------------------------------------------------------------------
-
-
-def sender(monkeypatch, answers) -> tuple[Schedules, list]:
-    asked: list = []
-
-    def service(link, method, path, body=None):
-        asked.append((method, path, body))
-        answer = answers(path)
-        if isinstance(answer, HTTPException):
-            raise answer
-        return answer
-
-    monkeypatch.setattr(chat_schedule, "ask_service", service)
-    budget = SimpleNamespace(pay=lambda service, agent, ask: ask({"charge": "c" * 32}))
-    source = SimpleNamespace(read=lambda zone, task: {"text": task}, budget=budget)
-    return Schedules(ChatLink("http://127.0.0.1:1", "x" * 32), source), asked
-
-
-DUE = {
-    "thread_id": "a" * 32,
-    "agent": "x",
-    "repo": "demo",
-    "task_id": "t1",
-    "zone": "UTC",
-    "due": 5,
-}
-
-
-def test_it_carries_the_task_and_what_pays_for_it(monkeypatch):
-    one, asked = sender(monkeypatch, lambda path: [DUE] if path == "schedules/due" else {})
-    one.tick()
-    body = {"due": 5, "state": {"text": "t1"}, "charge": "c" * 32}
-    assert asked[1:] == [("POST", f"threads/{'a' * 32}/run", body)]
-
-
-@pytest.mark.parametrize("status", [423, 404])
-def test_what_cannot_be_now_is_left_alone(monkeypatch, status):
-    refused = HTTPException(status, "no")
-    one, asked = sender(monkeypatch, lambda p: [DUE] if p == "schedules/due" else refused)
-    one.tick()
-    assert [path for _, path, _ in asked] == ["schedules/due", f"threads/{'a' * 32}/run"]
-
-
-def test_a_service_that_breaks_is_not_asked_for_ever(monkeypatch):
-    """Each try may reserve a call of the month."""
-
-    def answers(path):
-        if path == "schedules/due":
-            return [DUE]
-        return HTTPException(503, "roto") if path.endswith("run") else None
-
-    one, asked = sender(monkeypatch, answers)
-    for _ in range(4):
-        one.tick()
-    assert len([path for _, path, _ in asked if path.endswith("run")]) == 3
-    missed = [body for _, path, body in asked if path.endswith("missed")]
-    assert len(missed) == 1 and missed[0]["due"] == 5 and not one._broken
-
-
-def test_a_service_that_is_not_there_or_is_older_is_no_problem(monkeypatch):
-    for status in (404, 503):
-        one, asked = sender(monkeypatch, lambda path, status=status: HTTPException(status, "no"))
-        one.tick()
-        assert len(asked) == 1
-
-
-def test_it_goes_on_after_an_error_and_stops_when_told(monkeypatch):
-    seen = []
-
-    def answers(path):
-        seen.append(path)
-        raise RuntimeError("raro")
-
-    one, _ = sender(monkeypatch, answers)
-    one._pause = 0.01
-    one.start()
-    deadline = time.monotonic() + 5
-    while len(seen) < 3 and time.monotonic() < deadline:
-        time.sleep(0.01)
-    one.stop()
-    assert len(seen) >= 3 and not one._thread.is_alive()

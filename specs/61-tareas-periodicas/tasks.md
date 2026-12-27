@@ -7,6 +7,8 @@
 - [x] T3 · Pantalla (CA-1, CA-8, CA-9, CA-10, CA-11)
   - **Prueba Observada**: `vitest run` → 293 pasan. `playwright test` → 205 pasan y una se salta; de ellas, 4 nuevas a 375 y 1280 px, en claro y oscuro, con todo apagado cuando le toca.
 - [x] T4 · Regresión y ensayo real (CA-12)
-  - **Prueba Observada**: suite de Python → 1.875 pasan; `ruff`, `tsc`, `eslint` y `check:tokens` limpios; 36 roturas a propósito, todas detectadas. opencode real en la jaula, con un modelo gratuito: 4 ensayos seguidos se lanzaron solos a su hora, buscaron en la web y contestaron en 9-15 s. Antes, en otros 2, la respuesta programada no llegó: uno terminó en `silent` y el otro se cortó sin esperar bastante. No se ha encontrado la causa.
-- [ ] T5 · Auditoría independiente
-- [ ] T6 · Entrega: primero el servicio de chat y después `master`. Solo cuando la pida el operador
+  - **Prueba Observada**: suite de Python → 1.875 pasan; `ruff`, `tsc`, `eslint` y `check:tokens` limpios; 35 roturas a propósito, todas detectadas. opencode real en la jaula, con un modelo gratuito: 4 ensayos seguidos se lanzaron solos a su hora, buscaron en la web y contestaron en 10-16 s. Antes, en otros 2, la respuesta programada no llegó: uno terminó en `silent` y el otro se cortó sin esperar bastante. No se ha encontrado la causa.
+- [x] T5 · Correcciones de la primera auditoría (`REQUEST_CHANGES`: 1 medio, 5 menores) (CA-2, CA-7, CA-9)
+  - **Prueba Observada**: `pytest tests/test_chat_schedule.py tests/test_chat_schedule_sender.py` → 45 pasan, con casos nuevos: un fallo cualquiera no frena a las demás, el reloj que retrocede, el cambio de texto con la hora ya vencida y el hilo al que un servicio anterior dejó cambiar código. 45 roturas a propósito, todas detectadas. La prueba de navegador inestable: 20 de 20. Una prueba de la spec 50 reiniciaba antes de que el agente recibiera el mensaje; ahora espera a que conteste.
+- [ ] T6 · Segunda auditoría
+- [ ] T7 · Entrega: primero el servicio de chat y después `master`. Solo cuando la pida el operador

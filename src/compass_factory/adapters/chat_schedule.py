@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 _PAUSE = 30.0
 _NOT_NOW = 423
 _GONE = 404
-_TRIES = 3  # When the service breaks: each try may have reserved a call.
+_TRIES = 3  # When something breaks: each try may have reserved a call.
 
 
 class Schedules:
@@ -32,8 +32,8 @@ class Schedules:
         self._source, self._pause = source, pause
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        # How many times the service has broken with each one, by thread and time.
-        self._broken: dict[tuple[str, float], int] = {}
+        # The time that has failed for each thread, and how often.
+        self._broken: dict[str, tuple[float, int]] = {}
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._go_on, name="chat-schedules", daemon=True)
@@ -61,19 +61,31 @@ class Schedules:
         for one in due:
             if self._stop.is_set():
                 return
-            key = (one["thread_id"], one["due"])
-            if self._broken.get(key, 0) >= _TRIES:
-                self._miss(one, "El servicio de chat ha fallado varias veces.")
-                continue
             try:
-                self._send(one)
-            except HTTPException as exc:
-                if exc.status_code >= 500:
-                    self._broken[key] = self._broken.get(key, 0) + 1
-                elif exc.status_code not in (_NOT_NOW, _GONE):
-                    self._miss(one, str(exc.detail))
-            else:
-                self._broken.pop(key, None)
+                self._do(one)
+            except Exception:  # The others do not wait for it.
+                log.exception("a thread that repeats could not be sent")
+
+    def _do(self, one: dict[str, Any]) -> None:
+        thread_id = one["thread_id"]
+        due, tries = self._broken.get(thread_id, (one["due"], 0))
+        if due != one["due"]:
+            tries = 0
+        if tries >= _TRIES:
+            return self._miss(one, "Ha fallado varias veces.")
+        # Counted before, so that whatever breaks it counts.
+        self._broken[thread_id] = (one["due"], tries + 1)
+        try:
+            self._send(one)
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                return
+            if exc.status_code not in (_NOT_NOW, _GONE):
+                return self._miss(one, str(exc.detail))
+            if tries:  # It has not broken this time, but it had.
+                self._broken[thread_id] = (one["due"], tries)
+                return
+        self._broken.pop(thread_id, None)
 
     def _send(self, one: dict[str, Any]) -> None:
         state = None
@@ -93,4 +105,4 @@ class Schedules:
         except HTTPException:
             log.warning("a thread could not be told that its time was missed")
         else:
-            self._broken.pop((one["thread_id"], one["due"]), None)
+            self._broken.pop(one["thread_id"], None)

@@ -569,6 +569,8 @@ def create_chat_app(
             return _with_charge(engine.run(thread["id"], body.due, state, body.charge))
         except NotDue as exc:
             raise _not_due() from exc
+        except CannotRepeat as exc:
+            raise HTTPException(409, "Este hilo puede cambiar código y no se repite.") from exc
         except (Busy, NoCapacity) as exc:
             raise HTTPException(423, "Ahora no puede ser: hay otra respuesta en marcha.") from exc
         except Unpaid as exc:

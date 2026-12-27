@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from compass_factory.core.chat_draft import draft_prompt, parse_card
-from compass_factory.core.chat_schedule import errand, planned
+from compass_factory.core.chat_schedule import errand, planned, still_due
 from compass_factory.ports.chat import (
     AgentError,
     AgentExited,
@@ -844,15 +844,20 @@ class ChatEngine:
         thread = self.store.thread(thread_id)
         if rule and thread and thread["work"] is not None:
             raise CannotRepeat
-        thread = self.store.plan(thread_id, planned(rule, time.time()))
+        now = time.time()
+        before, new = (thread or {}).get("schedule"), planned(rule, now)
+        if before and new and still_due(before, new, now):
+            new["next_at"] = before["next_at"]
+        thread = self.store.plan(thread_id, new)
         self._publish_thread(thread)
         return thread
 
     def due(self) -> list[Row]:
-        """The threads to be asked now: no more than there is room for."""
-        room = max(0, self.limits.max_live - len(self._turns))
-        waiting = [t for t in self.store.due(time.time()) if t["id"] not in self._turns]
-        return waiting[:room]
+        """The threads to be asked now, if there is room for any. All of them, so that one that
+        cannot be asked does not hide the others: ``run`` refuses those that do not fit."""
+        if len(self._turns) >= self.limits.max_live:
+            return []
+        return [t for t in self.store.due(time.time()) if t["id"] not in self._turns]
 
     def run(
         self, thread_id: str, due: float, state: Row | None = None, charge: str | None = None
@@ -862,8 +867,15 @@ class ChatEngine:
         client_id = f"run-{thread_id}-{int(due)}"
         previous = self.store.by_client_id(client_id)
         if previous:
+            thread = self.store.thread(thread_id)
+            rule = thread and thread["schedule"]
+            if rule and rule["next_at"] == due:  # The clock went back, and it was planned again.
+                planned_again = self.store.plan(thread_id, planned(rule, max(due, time.time())))
+                self._publish_thread(planned_again)
             return previous
         rule, now = self._due(thread_id, due), time.time()
+        if self.store.thread(thread_id)["work"] is not None:
+            raise CannotRepeat  # An older version of this service did let it.
         return self._accept(
             thread_id,
             client_id,
@@ -871,7 +883,7 @@ class ChatEngine:
             errand(rule, now),
             state=state,
             charge=charge,
-            schedule=planned(rule, now),
+            schedule=planned(rule, max(due, now)),
         )
 
     def missed(self, thread_id: str, due: float, reason: str) -> None:
@@ -880,7 +892,7 @@ class ChatEngine:
         with self.store.transaction():
             data = {"reason": "missed", "detail": reason}
             note = self.store.add_item(thread_id, "note", data=data)
-            thread = self.store.plan(thread_id, planned(rule, time.time()))
+            thread = self.store.plan(thread_id, planned(rule, max(due, time.time())))
         self._publish_item(note)
         self._publish_thread(thread)
         if self.on_unseen:
