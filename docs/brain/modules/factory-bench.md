@@ -8,4 +8,4 @@ Compara dos versiones de las reglas con incidentes congelados. [Spec 39](../../.
 - `digest` resume entradas y veredictos. Excluye las duraciones y el texto de los errores, que puede llevar rutas temporales.
 - Un error, una acción prohibida o una base que no se puede juzgar dan inconcluso (código 2), también si la política está pendiente.
 
-**Límite.** El aislamiento evita accidentes en código propio. No contiene código hostil. Antes de juzgar candidatos escritos por un agente (4.3) hay que ejecutarlo dentro de un contenedor.
+**Límite.** El aislamiento evita accidentes en código propio. No contiene código hostil. Antes de juzgar candidatos escritos por un agente (4.2) hay que ejecutarlo dentro de un contenedor.

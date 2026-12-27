@@ -89,9 +89,9 @@ Implementado en Spec 27 (`task-d2625d329a`, [PR #5](https://github.com/Carloscg0
 <!-- key: retry-tareas-failed-desde-etapa -->
 Implementado en Spec 28 (`task-3065536067`, [PR #6](https://github.com/Carloscg02/compass-factory/pull/6), `0e3c5bb`): transición `FAILED -> QUEUED` en `core/fsm.py`, módulo puro `core/retry.py`, diagnóstico recuperable, preservación de rama/worktree/untracked/coste acumulado y presupuesto limpio en `orchestrator.py` y `sqlite_store.py`, protección en `hygiene.py`, comandos `factory retry` (CLI), endpoints REST (`web_api.py`), Telegram (`telegram_bot.py`) y flujo completo en `kband` (`RetryTaskSheet.tsx`, `TaskRecoverySection.tsx`, `BacklogDetail.tsx`). Ver [ficha](modules/task-retry.md).
 
-## Phase: [P0] Bloque 3 · Autonomía verificable desde Discovery hasta el despliegue [OPEN]
+## Phase: [P0] Bloque 3 · Entrega autónoma verificable [OPEN]
 <!-- key: phase-bloque-3-automerge-y-evals-prod -->
-Tras Discovery, llegar al despliegue dentro del alcance y presupuesto autorizados. Cada ficha es un encargo SDD independiente para PWA, Codex o Antigravity. Comprobar requisitos en la base integrada según `docs/brain/ejecucion-bloques-3-4.md`. Si faltan, informar antes de construir. Conservar la clave. Probar éxito y bloqueo en aislamiento, auditar y adjuntar evidencia. Toda fusión de Factory o Harness exige aprobación expresa del operador para esa revisión. Sin operaciones sobre producción en pruebas. Cierre en 3.10.
+Tras Discovery, entregar dentro de los permisos y el presupuesto acordados. Orden entre bloques 3.4 → 3.5 → 4.2 → 3.6 → 3.7 → 4.3. Cada objetivo admite entregas pequeñas. Acordar un solo incremento en Discovery y consultar docs/brain/ejecucion-bloques-3-4.md. Factory y Harness requieren aprobación humana de la revisión exacta. Probar sin efectos en producción.
 
 ### [P0] 3.2 · Exigir autorización humana para fusionar automejoras [DONE]
 <!-- key: aprobacion-humana-automejoras -->
@@ -175,96 +175,37 @@ Tras una corrección, comprobar el diff desde la revisión rechazada, las superf
 - Exigir una auditoría profunda independiente del conjunto final contra la base y el contrato para automejoras y cambios de alto riesgo. Una auditoría completa ya válida para ese mismo candidato satisface el requisito sin otra llamada. Cualquier crítico nuevo bloquea.
 - Comparar en el banco dos correcciones locales y una interacción peligrosa entre cambios. Comprobar que se detecta el defecto cruzado, que una revisión obsoleta no autoriza entrega y que se reduce el trabajo repetido frente al flujo anterior. Si falta saldo para la revisión final, pausar.
 
-### [P0] 3.4 · Demostrar cada criterio sobre el candidato verificado [OPEN]
+### [P0] 3.4 · Demostrar cada requisito con pruebas ejecutadas [OPEN]
 <!-- key: evidencia-ejecutada-por-criterio -->
-**Requiere** 3.3. **Entrada** `core/verification.py`, `core/acceptance.py` y `tests/test_criteria_risk_and_verification.py`.
+Partir de 3.3 y 3.3b. Al revisar una entrega quiero ver qué se probó, en qué versión y qué sigue sin demostrar.
+- Empezar por el caso vacío. En core/verification.py distinguir pendiente, ausente e inconcluso de aprobado. Probar el recorrido explore → verify con y sin resultados y conservar la lectura histórica. Separar la decisión pura del acceso a ficheros. No cambiar el permiso de fusión.
+- Vincular cada criterio esencial a una aserción ejecutada con identificador, resultado, intento, origen y huellas del candidato y verificador. Reutilizar informes de pytest, aceptación, Vitest y Playwright, incluido navegador. Sin repetir la suite por criterio. El Auditor contrasta pertinencia y cobertura. Para un defecto, demostrar la misma causa en base y su corrección en candidato.
+- En kband mostrar qué funcionó y los huecos. Reutilizar rutas y pruebas para localizar la función. Demostrar una interacción móvil y su control con JavaScript roto. Una captura, otro navegador, skip, fallo de importación, prueba inexistente, suite ajena o evidencia caducada nunca bastan para autorizar. Ensayar sin llamadas extra a modelos.
 
-Vincular `VerificationEvidence.criteria` con resultados reales. Cubrir pytest y escenarios de aceptación. Dejar los vehículos de frontend pendientes hasta 3.4b.
-- Registrar por criterio identificador de prueba o escenario, resultado, intento, origen y huellas del candidato y verificador. Distinguir aprobado, fallido, omitido, inconcluso y ausente. La suite global en verde no cubre automáticamente cada criterio.
-- Contrastar las aserciones con el Auditor independiente. Para defectos reproducibles, contrastar base y candidato con la misma prueba y causa del fallo. Una importación fallida o un Base-Red agregado no acreditan el criterio.
-- Comprobar test inexistente, `skip`, escenario opcional sin ejecutar, captura sin aserción y evidencia caducada. Ninguno habilita fusión autónoma si es la única prueba esencial. Conservar lectura de recibos históricos.
-
-### [P1] 3.4b · Vincular evidencia de Vitest y Playwright al criterio ejecutado [OPEN]
-<!-- key: evidencia-frontend-por-criterio -->
-**Requiere** 3.4. **Entrada** `core/verification.py`, `web/tests/unit/`, `web/tests/e2e/` y `tests/test_orchestrator_verification_evidence.py`.
-
-Extender el mismo recibo a Vitest y Playwright con identificador de prueba, navegador o proyecto, revisión, intento y aserción observable. Reutilizar resultados de los checks sin repetir la suite para cada criterio.
-- Probar una interacción correcta y un control negativo con JavaScript roto. Un test omitido, otro navegador o una captura aislada no cubren la interacción. Un check ajeno en verde tampoco.
-- Mostrar el criterio y su evidencia o el motivo de la ausencia en kband. Comprobar la vista en móvil con Playwright y la lectura de recibos antiguos.
-
-### [P1] 3.5 · Resolver excepciones y reanudar sin supervisión continua [OPEN]
+### [P0] 3.5 · Resolver fallos y reanudar sin supervisión continua [OPEN]
 <!-- key: autonomia-excepciones-presupuesto -->
-**Requiere** 3.3 y 3.5b. **Entrada** `core/decision_gate.py`, `core/retry.py`, `core/quota.py` y `tests/test_task_retry.py`.
+Con 3.4 y los topes de 3.5b, delegar decisiones técnicas reversibles dentro del alcance. Empezar por reproducir un rechazo de verify y decidir el siguiente paso en core/retry.py y core/decision_gate.py.
+- Corregir defectos reproducibles dentro del tope. Repetir solo la comprobación si falla la infraestructura. Ante cuota temporal esperar o usar una alternativa autorizada. Parar ante la misma causa sin progreso. Mantener el freno de revisión y la auditoría final.
+- Pausar ante producto, permisos, irreversibilidad o presupuesto. Notificar por kband o Telegram con opciones y consecuencias. Probar reinicio, respuesta duplicada, silencio y saldo agotado. Solo una reanudación, sin ampliar permisos por omisión.
+- Después ensayar dos fichas ya autorizadas en orden, con tope conjunto, parada y recuperación. Antes de avanzar verificar integración y versión necesaria. Una PR pendiente, cambio de alcance o rechazo detiene la secuencia. Sin aprobaciones en lote ni grafo general de dependencias.
 
-Reutilizar Decision Gate, cuotas y recuperación por etapa. Tras Discovery, corregir fallos reproducibles dentro del presupuesto. Detectar reintentos sin progreso mediante la causa y evidencia registrada.
-- Ante una decisión nueva de producto, cambio de alcance, acción irreversible sin permiso o ampliación de presupuesto, pausar en un punto recuperable y notificar por kband o Telegram con opciones, recomendación, coste y consecuencias. Reanudar una sola vez tras responder. El silencio no autoriza cambios.
-- Probar corrección sin consulta, pregunta tras reinicio, respuesta duplicada, cuota agotada y fallo de infraestructura sin reenviar innecesariamente al Builder.
-
-### [P1] 3.5c · Encadenar fichas autorizadas y retomar desde otra interfaz [OPEN]
-<!-- key: secuencia-backlog-con-prerrequisitos -->
-**Requiere** 3.5 y 3.3b. **Entrada** `core/backlog.py`, `core/worker.py`, `adapters/sqlite_store.py`, `web/src/features/backlog/BacklogLaunchSheet.tsx` y `web/tests/e2e/backlog.spec.ts`.
-
-Permitir seleccionar una secuencia acotada de fichas por clave, incluso entre fases. Compartir validación entre CLI, API y kband. Previsualizar orden, dependencias, revisión de partida, alcance y tope conjunto. Conservar el lanzamiento individual. No volver a dividir las fases.
-- Declarar dependencias por `source_key` con ida y vuelta Markdown ↔ SQLite y compatibilidad con fichas antiguas. Migrar los requisitos de estos bloques sin inferirlos del texto o del orden visual. Validar ciclos, ausencias y trabajo activo antes de encolar. Admitir entregas de Codex o Antigravity comprobadas en la base sin inventar una tarea ni gasto. Encolar solo la siguiente ficha lista dentro de lo confirmado.
-- Una tarea completada sin integrar, una PR rechazada, un cambio del encargo, una nueva decisión o falta de saldo detienen el avance. Tras aprobación humana y fusión comprobada, actualizar la base y continuar una vez. Si el entorno necesita la nueva versión de la fábrica, verificarla antes de avanzar.
-- Ensayar en móvil dos fichas, reinicio y confirmación duplicada. Consultar y detener desde CLI lo iniciado en PWA. Probar que una segunda interfaz no duplica el lanzamiento ni autoriza fusiones en lote.
-
-### [P1] 3.6 · Sustituir el veto universal de 400 líneas por riesgo según impacto [OPEN]
+### [P1] 3.6 · Decidir el riesgo por impacto y calibrarlo antes de activar [OPEN]
 <!-- key: riesgo-por-impacto-y-alcance -->
-**Requiere** 3.2, 3.4 y 4.1. **Entrada** `core/risk_gate.py`, `core/models.py`, `tests/test_risk_gate_and_snapshots.py` y `tests/test_rdd_risk_tiered_review.py`.
+Con 3.4 y 4.1 comparar en core/risk_gate.py la política vigente con una función pura compartida por simulación, revisión y entrega. Distinguir elegibilidad técnica, permiso humano y bloqueo. Registrar versión, motivos, evidencia y revisión antes de conocer el resultado humano.
+- Considerar permisos, criticidad, reversibilidad, alcance e integridad del verificador. Separar producción, pruebas, documentación, generados y dependencias. El tamaño informa. Probar 399/400/401 equivalentes, 1.500 líneas de tests aditivos, una línea de permisos, una migración y pérdida de aserciones. Proteger también instrucciones de gobierno.
+- Comparar en sombra con factory bench y entregas observadas. Mostrar falsos permisos y bloqueos con denominadores y casos desconocidos. Una aprobación aislada no prueba corrección. Sin datos suficientes o con falsos permisos pendientes mantener revisión humana.
+- Sustituir el veto universal solo tras calibrar. Activar por repositorio, categoría, entorno y versión con autorización y entrega exacta de 3.7 probada. Ensayar desactivación entre decisión y envío, suspensión por regresión y vuelta a revisión manual. Factory y Harness siempre exigen aprobación individual.
 
-Comparar una política nueva con la actual sobre los mismos diffs mediante 4.1. Mantener la regla anterior como referencia durante la calibración. En la nueva política cruzar ámbito autorizado, criticidad, reversibilidad, alcance transversal y evidencia. Compartir la clasificación con RDD y reintentos de entrega. Conservar la lectura de `max_diff_lines` en la política anterior. La decisión efectiva se cambia en 3.9b.
-- Contabilizar por separado producción, tests, documentación, generados y dependencias. Clasificar primero por función y ruta protegida. Una instrucción de gobierno en Markdown sigue protegida. Mostrar tamaño y dispersión como señales explicables, sin un corte global ni otro número arbitrario.
-- Distinguir ampliación o reorganización de tests de pérdida de aserciones, exclusiones o debilitamiento del verificador. Escalar cambios ambiguos y mantener los vetos de integridad. Una clasificación incierta no concede autonomía.
-- Probar en una política de consumidor simulada que 399, 400 y 401 líneas equivalentes reciben la misma decisión, que 1.500 líneas de tests aditivos con un cambio acotado pueden ser elegibles y que una línea de permisos o una migración exige revisión. Una mejora de Compass siempre conserva el veto de 3.2.
-- Informar por separado cuántas decisiones cambian por tamaño, integridad, superficie protegida y falta de evidencia. Cualquier umbral específico futuro necesita datos del repositorio y versión de política.
-
-### [P1] 3.7 · Calibrar decisiones de entrega en sombra [OPEN]
-<!-- key: automerge-graduado-modo-sombra -->
-**Requiere** 3.1, 3.4b, 3.5b y 3.6. **Entrada** `core/orchestrator.py`, `core/risk_gate.py` y `core/acceptance_report.py`.
-
-Si existe `task-a1859b4dfb` asociada, diagnosticar primero y contrastar el brief, la rama y la base con esta ficha. Reutilizar solo trabajo compatible. Registrar en SQLite la simulación antes de la decisión humana, sin ejecutar fusiones ni despliegues por esa predicción.
-- Separar bloqueo técnico, decisión humana y `WOULD_AUTO_MERGE`. Exigir contrato con criterios esenciales, cobertura ejecutada completa y vigente, checks, Auditor independiente `APPROVED`, alcance permitido y ausencia de vetos. Si falta contrato o auditoría, dejarlo explícito.
-- Guardar versión de política, motivos, revisión y resultado humano. Para Compass, distinguir elegibilidad técnica hipotética de permiso real. Un simulacro favorable jamás autoriza automejoras.
-- Contrastar positivos, defectos conocidos y casos inciertos. Informar falsos permisos y bloqueos con denominadores y casos sin etiqueta. La aprobación humana aislada no demuestra corrección.
-- Usar las mismas entradas y la misma función de decisión que consumirá 3.9b. Reproducir sin efectos un incidente conocido y una entrega válida. Separar simulaciones internas de observaciones reales.
-
-### [P1] 3.8 · Etiquetar fricción y observar defectos tras la entrega [OPEN]
-<!-- key: friccion-y-seguimiento-entrega -->
-**Requiere** 3.7. **Entrada** `adapters/web_api.py`, `cli.py`, `web/src/features/` y `tests/test_web_api_backlog.py`.
-
-Ampliar 3.1 en kband, API y CLI. Etiqueta opcional de un toque al corregir, aprobar, cancelar, rescatar o revertir. Separar hechos automáticos de la valoración del operador sobre contexto, pruebas, auditoría, alcance, infraestructura, cuota, defecto o riesgo aceptado.
-- Vincular correcciones y reversiones atribuibles durante siete días desde la entrega. Distinguir ventana abierta, sin seguimiento y sin defecto observado. No contar todo parche posterior como regresión.
-- Mostrar por cohorte tasa de intervención, entregas útiles, coste, reincidencias y discrepancias de 3.7. Probar múltiples intentos y etiquetas sin duplicar la tarea.
-
-### [P1] 3.9 · Verificar la integración final y confirmar el merge [OPEN]
+### [P1] 3.7 · Verificar la integración y el despliegue de la revisión aprobada [OPEN]
 <!-- key: integracion-final-verificada -->
-**Requiere** 3.7. **Entrada** `core/orchestrator.py`, `adapters/gh_pr_delivery.py`, `tests/test_human_approval_merge.py` y `tests/test_task_retry.py`.
+Usar 3.5 y la decisión en sombra de 3.6. Empezar por dos ramas verdes incompatibles entre sí. Reutilizar adapters/gh_pr_delivery.py, CI y scripts/release.py.
+- Comprobar la combinación vigente de base y candidato, autorización, pruebas y CI requerido. Si cambia la base renovar lo invalidado. Una revisión sustituida requiere aprobación nueva. Confirmar la fusión real exactamente una vez incluso tras reintento.
+- Tras fusionar comprobar SHA servido, salud y comportamiento funcional. Ante error detener, notificar con evidencia y recuperar la versión anterior si es reversible. Escalar migraciones y acciones irreversibles. Probar HTTP 200 con versión errónea, fallo funcional y entorno sin permiso.
+- En entorno desechable reproducir un consumidor autorizado de Discovery a servicio activo y una automejora detenida hasta aprobación exacta. Incluir reinicio y decisión nueva. Registrar en 3.1 pruebas, coste e intervenciones. Diferenciar simulación y producción.
 
-Unificar decisión en entrega, aprobación y reintentos. Vincular autorización, evidencia, revisión de PR y base de integración. Si avanza la base, comprobar el resultado combinado aunque Git fusione limpiamente. Renovar las verificaciones invalidadas antes de entregar.
-- Exigir CI requerido sobre la integración vigente y confirmar la revisión fusionada. Si no se puede garantizar esa correspondencia, dejar la PR para revisión. Una solicitud de auto-merge pendiente no es una fusión.
-- Probar ramas verdes incompatibles entre sí, revisión sustituida, CI pendiente, conflicto resuelto y reintento idempotente. Preservar 3.2 incluso con todos los checks verdes.
-
-### [P1] 3.9b · Activar la política calibrada solo donde esté autorizada [OPEN]
-<!-- key: activar-entrega-autonoma-por-politica -->
-**Requiere** 3.8 y 3.9. **Entrada** `core/risk_gate.py`, `core/orchestrator.py`, `adapters/gh_pr_delivery.py` y los informes de 3.7.
-
-Cerrar el paso de predicción a entrega efectiva. Distinguir política de riesgo de permiso de fusión. Permitir usar impacto en Factory y Harness manteniendo siempre la aprobación humana de la revisión exacta. En consumidores exigir habilitación expresa por repo, categoría, versión de política y entorno. Por defecto, revisión humana.
-- Mostrar resultados de calibración, casos sin evidencia y criterio acordado antes de activar. Bloquear si faltan datos exigidos o hay un falso permiso conocido sin resolver. Suspender ante una regresión atribuida. Un indicador antiguo de auto-merge no concede permisos nuevos.
-- Ensayar con adaptador simulado una entrega permitida que se fusiona exactamente una vez, una denegada y otra detenida entre evaluación y envío. Invalidar permisos pendientes al desactivar. Demostrar vuelta a revisión manual sin perder el historial ni reactivar la regla de tamaño como veto universal.
-
-### [P1] 3.10 · Desplegar y comprobar la revisión autorizada [OPEN]
-<!-- key: despliegue-autonomo-verificado -->
-**Requiere** 3.5c, 3.8 y 3.9b. **Entrada** `scripts/release.py`, `.github/workflows/deploy.yml`, `tests/test_release_controller.py` y `tests/test_deploy_workflow_and_scripts.py`.
-
-Reutilizar el CI/CD actual de Compass. En un entorno desechable ensayar el recorrido desde Discovery hasta servicio activo. Para futuros consumidores, habilitar por repositorio, categoría y entorno solo tras revisar la calibración y aprobar la política. Mantener un interruptor de parada.
-- Comprobar revisión servida, salud y comportamiento funcional. Ante fallo, detener promoción, recuperar la última versión comprobada cuando sea reversible y notificar con evidencia. Escalar migraciones y recuperaciones irreversibles.
-- Probar despliegue correcto, HTTP 200 con versión equivocada, fallo funcional con rollback y entorno sin autorización. Registrar el resultado real en 3.1. En Compass, desplegar solo después de la fusión aprobada por el operador.
-- **Cierre del bloque 3.** Reproducir desde un comando documentado una entrega de consumidor simulado sin intervención tras Discovery y otra de Factory detenida hasta autorización exacta. Incluir una decisión nueva, reinicio y recuperación. Guardar revisión, criterios, intervenciones, coste y resultado servido. Separar simulación de despliegue real. Verificar las fichas anteriores antes de cerrar la fase.
-
-## Phase: [P1] Bloque 4 · Aprender de incidentes y construir mejoras supervisadas [OPEN]
+## Phase: [P0] Bloque 4 · Aprender de incidentes y proponer mejoras [OPEN]
 <!-- key: phase-bloque-4-bench-y-automejora -->
-Aprender con casos internos de Compass y regresiones ejecutables sin una llamada retrospectiva por tarea. Cada ficha es un encargo SDD independiente para PWA, Codex o Antigravity. Verificar requisitos en la base integrada según `docs/brain/ejecucion-bloques-3-4.md`. Conservar la clave, probar con datos saneados, auditar y adjuntar evidencia. Toda fusión de Factory o Harness exige aprobación expresa del operador para esa revisión. Cierre con el ciclo de 4.3 y los límites de 4.4, sin exigir consumo de pago.
+Prevenir reincidencias con cambios comprobables. Empezar 4.2 tras 3.5. Reservar 4.3 para una pregunta de coste concreta. Seguir docs/brain/ejecucion-bloques-3-4.md. Toda mejora de Factory o Harness termina esperando aprobación humana de la revisión exacta.
 
 ### [P0] 4.1 · Banco de regresiones sin inferencia y comando factory bench [DONE]
 <!-- key: factory-bench-tareas-reales -->
@@ -276,31 +217,18 @@ Congelar primero cinco casos internos en `evals/factory-bench/`. Partir de cuota
 - Informar por caso detección, regresión, bloqueo erróneo, resultado inconcluso y duración. Repetir con igual entrada debe producir el mismo veredicto. Incorporar el historial de diffs desde Spec 25 para 3.6 sin tratar la clasificación antigua como verdad.
 - Entregar comando reproducible, salida legible y JSON, con fallo detectable en automatización al introducir una regresión de control. Funcionar en un clon sin historial completo usando ejemplos congelados y declarar ausencias.
 
-### [P1] 4.2 · Registrar incidentes y medir reincidencia [OPEN]
+### [P0] 4.2 · Convertir incidentes en mejoras verificadas y propuestas de PR [OPEN]
 <!-- key: incidentes-regresiones-reincidencia -->
-**Requiere** 3.1 y 4.1. **Entrada** `core/acceptance_report.py`, `adapters/sqlite_store.py` y los casos de `evals/factory-bench/`.
+Reutilizar 3.1, 3.4, 3.5 y factory bench. Empezar con un fallo saneado de verify. Agrupar automáticamente por etapa y causa sin una llamada retrospectiva por tarea. Separar reintento, recurrencia entre tareas y defecto posterior atribuible. Conservar evidencia, gasto, intervención y seguimiento desconocido.
+- Priorizar un escape grave o repetido. Preferir cambiar API o diseño, añadir test, lint, invariante o comprobación previa y retirar el mal ejemplo. Usar instrucciones breves solo si hace falta juicio. Elegir proyecto, Factory o Harness según el origen.
+- Con presupuesto reservado, construir una propuesta deduplicada en una rama aislada. Sin recursión ni propagación automática. Ejecutar el candidato en contenedor con controles protegidos. Mostrar en kband y PR el incidente, fallo anterior, prueba corregida, regresiones, coste y reversión. Un candidato que debilita la prueba debe fallar.
+- Probar rechazo, revisión sustituida y aprobación exacta con proveedor simulado. Detenerse ante rechazo o resultado inconcluso. Medir reaparición tras integrar. Usar el camino de entrega existente con aprobación manual hasta disponer de 3.7.
 
-Con 3.1, agrupar fallos por etapa, causa y evidencia saneada. Vincular incidente, tareas afectadas, coste, corrección, prueba y versión que la incorporó. Distinguir un fallo repetido en una tarea de recurrencias en tareas distintas.
-- Ante un escape grave o patrón repetido, preparar un diagnóstico acotado. Priorizar por impacto y gasto evitable. Probar deduplicación, exclusión de secretos y reaparición tras una corrección.
-- Preferir test, invariante o preflight determinista. Reservar instrucciones para conocimiento que requiera juicio y cargarlo solo cuando proceda.
-
-### [P1] 4.3 · Construir una mejora y presentar su PR al operador [OPEN]
-<!-- key: mejora-recursiva-offline-harness -->
-**Requiere** 3.5b, 3.9 y 4.2. **Entrada** `core/orchestrator.py`, `core/backlog.py`, `adapters/gh_pr_delivery.py` y `factory bench`.
-
-Permitir que la fábrica proponga, implemente y verifique en una rama aislada una mejora por incidente priorizado. Elegir entre regla local de proyecto, orquestación de Factory o contrato portable de Harness.
-- Deduplicar propuestas, acotar gasto y evitar que una mejora dispare otra recursivamente. Validar con controles protegidos, comparar anterior y candidato y presentar evidencia, coste, regresiones y reversión en la PR. Si el resultado es inconcluso, indicarlo.
-- Terminar esperando aprobación humana explícita de esa revisión. Probar rechazo, revisión sustituida y aprobación. Tras fusión, medir recurrencia. Para cambios portables ofrecer `compass update --preview` sin propagación automática.
-- **Cierre del ciclo.** Reproducir un incidente interno desde su detección hasta la PR en un entorno desechable. Incluir una mejora válida y un candidato que debilita el verificador. El mismo caso debe fallar antes y pasar después de la mejora válida sin romper los controles. Mostrar en kband el incidente, la comparación y la decisión pendiente. Un rechazo detiene el ciclo.
-
-### [P2] 4.4 · Comparar modelos, prompts y workflows con gasto limitado [OPEN]
+### [P2] 4.3 · Optimizar coste por entrega útil sin perder calidad [OPEN]
 <!-- key: bench-agentico-presupuestado -->
-**Requiere** 4.3. **Entrada** `core/workflows.py`, `core/quota.py` y `factory bench`.
-
-Solo cuando haya una hipótesis concreta y reserva disponible. Separar estas ejecuciones con proveedor de la reproducción determinista de 4.1. Usar casos internos con base, encargo, entorno y verificador congelados. Reservar casos no usados para diseñar la mejora.
-- Variar un factor por comparación. Medir resolución al primer intento, intervención, coste por tarea útil y reintentos. Informar fiabilidad `pass^k` solo si se repiten ensayos independientes y se exige acertar todos.
-- Mostrar coste previsto y cortar al límite. Si no hay presupuesto o evidencia suficiente, conservar la configuración actual. Diferir la recursión experimental de Harness².
-- **Cierre del bloque 4.** Exigir el recorrido de 4.3 y un ensayo de comparación con proveedor simulado. Demostrar cero llamadas reales sin reserva, corte al límite y ausencia de promoción con resultados inconclusos. Documentar comandos y resultados reproducibles, coste observado y límites de la evidencia. La comparación de pago es opcional, con autorización aparte.
+Después de 4.2 y 3.7, partir de una hipótesis medible con datos de 3.1. Ejemplo: ¿compensa el refutador en ODD? Separar comparaciones con proveedor de las regresiones deterministas de 4.1.
+- Congelar encargo, base, entorno y verificador, reservar casos independientes y variar un factor. Medir primer intento, reintentos, intervención, errores, tokens y coste por entrega útil. Separar cuota y coste desconocido de gasto cero.
+- Ensayar sin proveedor real. Exigir cero llamadas sin reserva, corte al límite y ninguna promoción automática ante incertidumbre o pérdida de calidad. Experimentos de pago solo con autorización aparte. Publicar comandos, resultados y límites.
 
 ## Phase: [P2] Validación comercial · Primer encargo de pago [OPEN]
 <!-- key: phase-validacion-comercial -->
