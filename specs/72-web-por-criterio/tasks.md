@@ -30,3 +30,5 @@ No leas el orquestador entero: `_run_command_stage` empieza hacia la línea 4797
 
 - [x] Seis hallazgos corregidos en la rama de la 73: archivo de otra aplicación, reintentos sin éxito, título repetido fuera de un grupo, informes que se pisaban, herramienta no ejecutada y orden de las citas.
   - **Prueba Observada**: `test_web_results_never_come_from_another_test_file_or_a_retry_that_failed`, `test_citations_are_read_whole_and_in_any_order` y dos ejecuciones seguidas de Playwright, una por proyecto, con los dos resultados conservados.
+- [x] Segunda revisión, sobre esas correcciones · Cuatro hallazgos: ruta relativa de otro proyecto de Playwright, cita descartada en silencio, repetición de la verificación (retirada) y archivo sin pruebas.
+  - **Prueba Observada**: las dos pruebas anteriores, ampliadas con cada caso.

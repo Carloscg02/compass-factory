@@ -7,6 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Collection, Iterator, Sequence
 from itertools import pairwise
+from posixpath import normpath
 
 from compass_factory.core.models import CriteriaContract, CriterionTest, VerificationVehicleKind
 
@@ -62,18 +63,25 @@ def _web_citations(text: str) -> list[str]:
     return [part for part in parts if _WEB_PREFIX_RE.match(part)]
 
 
+def _citations(text: str) -> list[str]:
+    return [*_TEST_ID_RE.findall(text.replace("`", " ")), *_web_citations(text)]
+
+
 def cited_tests(contract: CriteriaContract) -> tuple[str, ...]:
     """Test identifiers cited by existing-test and new-seam-test criteria."""
     found: list[str] = []
     for criterion in contract.criteria:
         if criterion.vehicle_kind not in _CITED_KINDS:
             continue
-        text = criterion.target
-        citations = [*_TEST_ID_RE.findall(text.replace("`", "")), *_web_citations(text)]
-        for cleaned in map(_clean_identifier, citations):
+        for cleaned in map(_clean_identifier, _citations(criterion.target)):
             if cleaned not in found:
                 found.append(cleaned)
     return tuple(found)
+
+
+def has_unread_citation(target: str) -> bool:
+    """Whether it names a test that could not be read. The others alone would prove too much."""
+    return len(_ANY_PREFIX_RE.findall(target)) > len(_citations(target))
 
 
 def with_report(command: str) -> str | None:
@@ -156,6 +164,8 @@ def _vitest_cases(data: dict) -> Iterator[WebCase]:
         cases = file.get("assertionResults", ())
         if not cases and file["status"] == "failed":  # The file could not be loaded.
             yield str(file["name"]), None, "", "error"
+        elif not cases:
+            yield str(file["name"]), ("",), "", "absent"
         for case in cases:
             chain = tuple(map(str, (*case["ancestorTitles"], case["title"])))
             yield str(file["name"]), chain, "", _VITEST_STATUS.get(case["status"], "error")
@@ -220,7 +230,8 @@ def read_web_reports(
     results: list[CriterionTest] = []
     for test_id in cited:
         path, _, title = test_id.partition("::")
-        in_file = [case for case in cases if case[0] in {f"{root}/{path}" for root in roots}]
+        names = {normpath(f"{root}/{path}") for root in roots}
+        in_file = [case for case in cases if normpath(case[0]) in names]
         if not in_file:
             continue
         worst: dict[str, str] = {}

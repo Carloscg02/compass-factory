@@ -176,6 +176,17 @@ def test_citations_are_read_whole_and_in_any_order() -> None:
     assert cited("tests/test_a.py::test_two[a]x") == ()
     assert cited("tests/test_a.py::test_two[[P0]]") == ("tests/test_a.py::test_two[[P0]]",)
     assert cited("(ver tests/test_a.py::test_two).") == (python,)
+    assert set(cited(f"[`{web}`, `{python}`]")) == {web, python}
+
+    # What cannot be read is told, instead of proving the criterion with the rest.
+    for target in (f"[{python}, tests/test_a.py::test_x]", f"{python}, tests/test_a.py::test-x"):
+        contract = CriteriaContract(criteria=(_criterion("CA-1", target),))
+        item = project_criterion_evidence(
+            _evidence(contract, (CriterionTest(python, "pass"),))
+        ).items[0]
+        assert (item.state, item.detail) == (
+            "pending", "una de las pruebas citadas no se entiende",
+        )
 
 
 def test_cited_tests_recognizes_all_web_extensions() -> None:
@@ -353,7 +364,9 @@ def test_a_filtered_suite_does_not_prove_every_case(tmp_path) -> None:
         assert outcomes(partial) == ["test_param[uno]", "test_uno"]
 
 
-def test_the_report_is_only_asked_for_when_names_start_at_the_project(tmp_path) -> None:
+def test_the_report_is_only_asked_for_when_names_start_at_the_project(
+    tmp_path, monkeypatch
+) -> None:
     files = ["tests/test_a.py"]
     (tmp_path / "tests").mkdir()
     assert has_plain_report(tmp_path, "pytest -q", files)
@@ -367,6 +380,9 @@ def test_the_report_is_only_asked_for_when_names_start_at_the_project(tmp_path) 
     (tmp_path / "pyproject.toml").write_text(
         "[tool.pytest.ini_options]\naddopts = '--junitxml=ci.xml'\n"
     )
+    assert not has_plain_report(tmp_path, "pytest -q", files)
+    (tmp_path / "pyproject.toml").unlink()
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:junitxml")
     assert not has_plain_report(tmp_path, "pytest -q", files)
 
 
@@ -463,6 +479,22 @@ def test_web_results_never_come_from_another_test_file_or_a_retry_that_failed() 
     # The first file and the last one are in no report of the project, so nothing is told.
     assert read_web_reports([json.dumps(data)], cited, ROOTS) == (
         CriterionTest(cited[1], "absent"), CriterionTest(cited[2], "skipped"),
+    )
+
+    empty = {"testResults": [dict(file("/r/web/a.test.ts"), status="passed")]}
+    found = read_web_reports([json.dumps(empty)], cited, ROOTS)
+    assert found == (CriterionTest(cited[0], "absent"),)
+
+    # A project with its own folder names the file from another one.
+    away = _playwright_report()
+    away["config"]["rootDir"] = "/ruta/absoluta/web/tests/otra"
+    spec = away["suites"][0]["suites"][0]
+    spec["file"] = "../e2e/a.spec.ts"
+    spec["specs"][1]["tests"][0].update(projectName="desktop", status="unexpected")
+    target = "web/tests/e2e/a.spec.ts::solo mobile"
+    texts = [json.dumps(_playwright_report()), json.dumps(away)]
+    assert read_web_reports(texts, (target,), ROOTS) == (
+        CriterionTest(target, "pass", "mobile"), CriterionTest(target, "fail", "desktop"),
     )
 
     for expected, tries, outcome in (
@@ -1059,25 +1091,3 @@ def test_non_pytest_test_cmd_is_left_unchanged(tmp_path, monkeypatch) -> None:
     assert seen_commands == [command]
     pr = format_pr_evidence_markdown(evidence)
     assert "no hay resultados individuales registrados" in pr.lower()
-
-
-def test_real_pytest_that_rejects_the_report_is_verified_as_before(tmp_path, monkeypatch) -> None:
-    rejected = f"{REAL_PYTEST} --opcion-que-no-existe"
-    monkeypatch.setattr(
-        "compass_factory.core.orchestrator.with_report", lambda _command: rejected
-    )
-    evidence, seen_commands, runs_file = _run_real_flow(
-        tmp_path,
-        monkeypatch,
-        test_body=(
-            "def test_ok() -> None:\n"
-            "    with RUNS.open('a', encoding='utf-8') as stream:\n"
-            "        stream.write('run\\n')\n"
-            "    assert ok()\n"
-        ),
-        test_cmd=REAL_PYTEST,
-    )
-    assert seen_commands == [rejected, REAL_PYTEST]
-    assert evidence.all_checks_passed and evidence.criterion_tests is None
-    assert evidence.checks[0].command == REAL_PYTEST
-    assert runs_file.read_text(encoding="utf-8").splitlines() == ["run"]

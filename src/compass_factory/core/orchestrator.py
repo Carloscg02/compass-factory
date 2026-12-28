@@ -4881,15 +4881,6 @@ class SddPipelineOrchestrator:
                 config=run_config,
                 extra_env=extra_env,
             )
-            if any(r.command == augmented and r.exit_code in {3, 4} for r in report.results):
-                # Pytest could not even start, and asking for the report may be the reason.
-                augmented = None
-                report = self._run_checker_commands(
-                    worktree_path=worktree_path,
-                    commands=self._stage_commands(stage, worktree_path, base_ref),
-                    config=config,
-                    extra_env=extra_env,
-                )
             pytest_results: tuple[CriterionTest, ...] | None = None
             if augmented is not None:
                 original_cmd = config.commands.test_cmd

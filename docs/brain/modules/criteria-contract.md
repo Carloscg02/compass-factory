@@ -62,11 +62,11 @@ Un criterio `existing-test` o `new-seam-test` nombra su prueba exacta en `objeti
 | FAIL, ERROR | Falló, o no pudo prepararse o cerrarse. |
 | OMITIDO | La suite puede estar en verde, pero esa prueba se saltó o su fallo está previsto (`xfail`). |
 | AUSENTE | No figura en el informe. Suele indicar otro nombre o que no se escribió. |
-| PENDIENTE | Se cita solo un archivo, no se entiende la cita, no hubo informe o este no basta para afirmarlo. |
+| PENDIENTE | Se cita solo un archivo, no se entiende alguna de las citas, no hubo informe o este no basta para afirmarlo. |
 
 PASS dice que la prueba pasó, no que compruebe lo pedido. Eso lo contrasta el Auditor. El resultado informa y no cambia riesgo ni fusión.
 
-La fábrica añade `--junitxml` a la ejecución normal de `test_cmd`, sin repetir la suite, solo cuando hay pruebas citadas y la orden es un pytest claro. Una orden con `&&` u otra sintaxis de shell se queda como estaba y sin informe. Tampoco lo pide si el proyecto ya configura el suyo, elige otra raíz o tiene una configuración de pytest más cerca de las pruebas, porque los nombres no empezarían en la raíz del repositorio. Si pytest rechaza la opción, la verificación se repite con la orden original. Cuando la suite filtra pruebas o se corta, una prueba con varios casos no figura como PASS: el informe no dice cuáles faltan. El recibo conserva la orden original y, por prueba, el identificador y el resultado. La lectura está en `core/criterion_tests.py` y las reglas en `core/criterion_evidence.py`.
+La fábrica añade `--junitxml` a la ejecución normal de `test_cmd`, sin repetir la suite, solo cuando hay pruebas citadas y la orden es un pytest claro. Una orden con `&&` u otra sintaxis de shell se queda como estaba y sin informe. Tampoco lo pide si el proyecto ya configura el suyo, elige otra raíz o tiene una configuración de pytest más cerca de las pruebas, porque los nombres no empezarían en la raíz del repositorio. Cuando la suite filtra pruebas o se corta, una prueba con varios casos no figura como PASS: el informe no dice cuáles faltan. El recibo conserva la orden original y, por prueba, el identificador y el resultado. La lectura está en `core/criterion_tests.py` y las reglas en `core/criterion_evidence.py`.
 
 Para reproducirlo: `.venv/bin/python -m pytest -q tests/test_criterion_tests.py`.
 

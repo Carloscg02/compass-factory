@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from compass_factory.core.criteria import CriteriaContractError, parse_verification_vehicle
-from compass_factory.core.criterion_tests import STATUS_RANK, cited_tests
+from compass_factory.core.criterion_tests import STATUS_RANK, cited_tests, has_unread_citation
 from compass_factory.core.models import (
     AcceptanceCriterion,
     AcceptanceReceipt,
@@ -163,6 +163,8 @@ def _decide_test(
         return "pending", False, "solo cita un archivo, no una prueba"
     if tests_index is None:
         return "pending", False, "sin informe de pruebas"
+    if has_unread_citation(target):
+        return "pending", False, "una de las pruebas citadas no se entiende"
     problem_kind, problem_detail = _evidence_vigencia_problem(evidence)
     if problem_kind is not None:
         return problem_kind, False, problem_detail

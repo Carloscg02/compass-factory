@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from collections.abc import Callable, Sequence
@@ -110,6 +111,8 @@ def has_plain_report(root: Path, command: str, files: Sequence[str]) -> bool:
     parents |= {root / part for word in asked for part in (word, *PurePosixPath(word).parents)}
     above = root.resolve().parents
     if any(_configures_pytest(p) or (p / "setup.py").is_file() for p in parents - {root}):
+        return False
+    if re.search("junit|rootdir", os.environ.get("PYTEST_ADDOPTS", "")):
         return False
     configs = [folder / name for folder in (root, *above) for name in _CONFIGS]
     if any(p.is_file() and "junit" in p.read_text("utf-8", "replace") for p in configs):

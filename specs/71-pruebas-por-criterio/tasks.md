@@ -23,5 +23,5 @@ Ahorra contexto: no leas el orquestador entero. `_run_command_stage` empieza en 
 
 ## Tras la auditoría de Codex
 
-- [x] Cinco hallazgos corregidos en la rama de la 73: casos filtrados, citas cortadas, órdenes que rechazan o ya configuran el informe, raíz distinta y lectura segura del archivo.
-  - **Prueba Observada**: `test_a_filtered_suite_does_not_prove_every_case`, `test_citations_are_read_whole_and_in_any_order`, `test_real_pytest_that_rejects_the_report_is_verified_as_before`, `test_the_report_is_only_asked_for_when_names_start_at_the_project` y `test_a_candidate_report_is_never_followed_nor_waited_for`.
+- [x] Cinco hallazgos corregidos en la rama de la 73: casos filtrados, citas cortadas, órdenes y configuraciones que desactivan o ya eligen el informe, raíz distinta y lectura segura del archivo.
+  - **Prueba Observada**: `test_a_filtered_suite_does_not_prove_every_case`, `test_citations_are_read_whole_and_in_any_order`, `test_the_report_is_only_asked_for_when_names_start_at_the_project` y `test_a_candidate_report_is_never_followed_nor_waited_for`.
