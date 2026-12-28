@@ -251,9 +251,10 @@ def test_documenting_after_the_audit_keeps_what_the_audit_covered(
     assert (True in [call["auto_merge"] for call in calls]) is merges
 
 
+@pytest.mark.parametrize("gate_again", [True, False])
 @pytest.mark.parametrize("stale", [False, True])
 def test_others_changes_do_not_revive_a_receipt_that_was_already_stale(
-    tmp_path, monkeypatch, stale
+    tmp_path, monkeypatch, stale, gate_again
 ):
     lab = Lab(tmp_path)
     start = lab.start
@@ -276,8 +277,9 @@ def test_others_changes_do_not_revive_a_receipt_that_was_already_stale(
                 "UPDATE tasks SET verification_evidence_json = ? WHERE task_id = ?",
                 (json.dumps({**raw, "evidence_stale": True}), lab.task_id),
             )
-    lab.orch.retry_task(lab.task_id, target_stage="risk_gate", config=lab.cfg)
-    assert lab.go().status == TaskStatus.FAILED
+    if gate_again:  # Otherwise, no rule of the gate remembers that it was stale.
+        lab.orch.retry_task(lab.task_id, target_stage="risk_gate", config=lab.cfg)
+        assert lab.go().status == TaskStatus.FAILED
     monkeypatch.setattr(lab.orch, "_finalize_completed", original)
     lab.orch.retry_task(lab.task_id, target_stage="delivery", config=lab.cfg)
     assert lab.go().status == TaskStatus.COMPLETED

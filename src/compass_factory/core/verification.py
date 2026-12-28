@@ -304,6 +304,7 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
         "artifacts": [asdict(art) for art in evidence.artifacts],
         "candidate_digest": evidence.candidate_digest,
         "checked_digest": evidence.checked_digest,
+        "stale_by_sync": evidence.stale_by_sync,
         "contract_revision": evidence.contract_revision,
         "attempt": evidence.attempt,
         "evidence_stale": evidence.evidence_stale,
@@ -666,6 +667,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         merge_governance=_deserialize_merge_governance(data.get("merge_governance")),
         contract_revision=data.get("contract_revision"),
         checked_digest=data.get("checked_digest"),
+        stale_by_sync=bool(data.get("stale_by_sync")),
     )
 
 

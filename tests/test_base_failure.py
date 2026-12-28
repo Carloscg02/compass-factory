@@ -77,10 +77,13 @@ def test_a_base_that_says_nothing_shares_nothing(tmp_path, base):
 
 
 def test_cases_of_a_parametrized_test_are_not_mixed_up(tmp_path):
-    mine = "FAILED tests/test_a.py::test_id[1 - new] - assert [1] - 2"
+    mine = "FAILED tests/test_a.py::test_id[1 - new] - boom"
     assert contrast(tmp_path, result(mine.replace("new", "old")), result(mine))[0] == ()
     shared = ("tests/test_a.py::test_id[1 - new]",)
     assert contrast(tmp_path, result(mine), result(mine))[0] == shared
+    # Here it is not clear where the name ends.
+    nested = "FAILED tests/test_a.py::test_id[a[1] - new]"
+    assert contrast(tmp_path, result(nested.replace("new", "old")), result(nested))[0] == ()
 
 
 def test_nothing_outside_the_base_is_run(tmp_path):
@@ -123,6 +126,10 @@ def test_the_base_repeats_the_same_pytest_only_over_the_files(tmp_path):
         "pytest -q  # don't stop",  # The shell takes it. Its quotes cannot be read as words.
         "python -m",
         "X=pytest",
+        "pytest --junitxml=/tmp/report.xml",  # It would replace the report of the candidate.
+        "pytest --junitxml=../report.xml",
+        "pytest --cov-report=xml:/tmp/c.xml",
+        "PYTEST_ADDOPTS=--junitxml=/tmp/report.xml pytest",
     ],
 )
 def test_nothing_but_a_clear_pytest_is_repeated(tmp_path, command):
@@ -140,6 +147,7 @@ def test_the_notice_is_short_and_keeps_the_failure():
     assert explain_base_failures((), "boom") == "boom"
     text = explain_base_failures([f"t.py::t{n}" for n in range(8)], "boom")
     assert "t.py::t4 and 3 more" in text and "t5" not in text and text.endswith("\nboom")
+    assert len(explain_base_failures([f"t.py::t[{'x' * 99_999}]"] * 5, "boom")) < 1500
 
 
 # CA-3 to CA-5. Real pytest over a real base ---------------------------------------------------

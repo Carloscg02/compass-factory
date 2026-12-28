@@ -10,10 +10,15 @@ from pathlib import Path, PurePosixPath
 from compass_factory.core.base_red import is_pytest_command
 from compass_factory.core.models import CommandCheckResult
 
-_MAX_SHOWN = 5
+_MAX_SHOWN, _MAX_NAME = 5, 200
 _HEADER = "short test summary info"
-# The values between brackets may contain the same dash that separates the reason.
-_SUMMARY = re.compile(r"^(?:FAILED|ERROR) (\S+\.py(?:::[^\[\n]*?(?:\[.*?\])?)?)(?: - .*)?$", re.M)
+# The values between brackets may contain the same dash that separates the reason. With another
+# bracket after them it is not clear where the name ends, and the line is not read.
+_SUMMARY = re.compile(
+    r"^(?:FAILED|ERROR) (\S+\.py(?:::[^\[\n]*?(?:\[[^\]\n]*\](?=$| - [^\]\n]*$))?)?)(?: - .*)?$",
+    re.M,
+)
+_OUTSIDE = re.compile(r"(?:^|[=:])/|\.\.")  # A report written there would replace another one.
 _SHELL = re.compile(r"[;&|<>$`\n*?~{}\[\]]")
 # Options of pytest whose value is the next word, and flags that never have one.
 _VALUED = frozenset({"-k", "-m", "-p", "-c", "-n", "-o", "-W", "-r"})
@@ -48,6 +53,8 @@ def _pytest_at(command: str) -> int | None:
     start = next((i for i, w in enumerate(words) if not re.match(r"\w+=", w)), len(words))
     # Quoting an assignment again would no longer assign a variable.
     if start == len(words) or any(shlex.quote(word) != word for word in words[:start]):
+        return None
+    if any(_OUTSIDE.search(word) for i, word in enumerate(words) if i != start):
         return None
     if re.fullmatch(r"python[\d.]*", PurePosixPath(words[start]).name):
         start += 1
@@ -110,7 +117,8 @@ def explain_base_failures(shared: Sequence[str], failure: str) -> str:
     """Prepend what the base shows to the feedback of the check."""
     if not shared:
         return failure
-    shown = ", ".join(shared[:_MAX_SHOWN])
+    names = (n if len(n) <= _MAX_NAME else f"{n[:_MAX_NAME]}…" for n in shared[:_MAX_SHOWN])
+    shown = ", ".join(names)
     if len(shared) > _MAX_SHOWN:
         shown += f" and {len(shared) - _MAX_SHOWN} more"
     return (

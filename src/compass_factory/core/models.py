@@ -1443,6 +1443,8 @@ class VerificationEvidence:
     contract_revision: str | None = None
     # What the checks ran on, if consolidating only documents moved `candidate_digest` since.
     checked_digest: str | None = None
+    # It was valid until a delivery brought what others had merged. A retry needs to know it.
+    stale_by_sync: bool = False
 
 
 @dataclass(frozen=True, slots=True)

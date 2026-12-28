@@ -6,3 +6,5 @@
   - **Prueba Observada**: `tests/test_base_failure.py`, 30 en verde sobre c7d25be. Una prueba nueva que falla junto a otra ya rota no oculta el aviso de la segunda. `core/base_failure.py` pasa de 255 a 105 líneas y desaparecen la parada, el código 125 y su mensaje propio en la web.
 - [x] Cuarta auditoría de Codex, sobre c7d25be: cuatro casos en los que el aviso podía ser falso. Corregido: solo se lee el resumen final de un pytest fallido, los casos parametrizados no se confunden, no se ejecuta nada fuera de la base y la repetición recibe las mismas variables, con su propia carpeta de capturas.
   - **Prueba Observada**: siete casos fallaban antes. `tests/test_base_failure.py`, 36 en verde. Sin las variables, la prueba de capturas vuelve a fallar.
+- [x] Quinta auditoría de Codex, sobre e8cc289. Corregido: no se repite una orden que escriba informes fuera del checkout, el aviso limita la longitud de cada nombre y una línea en la que no se distingue el final del nombre no se lee.
+  - **Prueba Observada**: seis casos fallaban antes. `tests/test_base_failure.py`, 40 en verde.

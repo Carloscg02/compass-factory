@@ -1129,6 +1129,8 @@ class SddPipelineOrchestrator:
         worktree_path: Path,
         base_ref: str,
         evidence: VerificationEvidence | None,
+        *,
+        already_stale: bool,
     ) -> bool:
         """Whether an unattended merge rests on checks that ran on what the task delivers.
 
@@ -1138,10 +1140,8 @@ class SddPipelineOrchestrator:
         gap = evidence_gap(evidence)
         if gap != "evidence:stale" or evidence is None or not evidence.candidate_digest:
             return gap is None
-        # Nothing changed, or the gate already saw it stale: others' changes are not the reason.
-        if evidence.candidate_digest == self._safe_candidate_digest(worktree_path) or any(
-            rule.startswith("evidence:") for rule in evidence.triggered_risk_rules
-        ):
+        # It was stale before bringing others' changes, or nothing changed: they are not the reason.
+        if already_stale or evidence.candidate_digest == self._safe_candidate_digest(worktree_path):
             return False
         reports = self._store.list_audit_reports(task.task_id)
         audits = {
@@ -5666,6 +5666,12 @@ class SddPipelineOrchestrator:
             and current_task.branch_name
         ):
             stage_id = final_stage or current_task.current_stage
+            already_stale = (
+                evidence is not None and evidence.evidence_stale and not evidence.stale_by_sync
+            )
+            was_current = evidence_gap(evidence) is None and evidence.candidate_digest == (
+                self._safe_candidate_digest(worktree_path)
+            )
             synced, paused_task, sync_err = self._sync_before_push(
                 current_task,
                 worktree_path,
@@ -5687,8 +5693,12 @@ class SddPipelineOrchestrator:
                 evidence = self._delivery_evidence(
                     current_task, config, worktree_path, pushing=True
                 )
+                if was_current and evidence is not None and evidence.evidence_stale:
+                    evidence = replace(evidence, stale_by_sync=True)
+                    self._save_task_evidence(task_id, evidence)
                 auto_merge = auto_merge and self._checks_cover_delivery(
-                    current_task, config, worktree_path, base_ref, evidence
+                    current_task, config, worktree_path, base_ref, evidence,
+                    already_stale=already_stale,
                 )
                 # Functional success on new content cannot confer auto-merge rights
                 # from a different reviewed candidate (e.g. after conflict resolution).
