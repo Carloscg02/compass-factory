@@ -156,11 +156,11 @@ check-cannot-run: FAILED at check, 1 builds, 0 audits
   live: check stderr boom
   live: check stage Stage 'check' finished (failure)
 
-failure-on-the-base: FAILED at check, 1 builds, 0 audits
-  spec success > build success > check failure feedback
-  notify stage_started, run test_cmd lint_cmd compass check, run pytest -q t.py::a, receipt, step subprocess_checker failure, return, notify stage_completed, receipt, to FAILED, notify task_failed
-  check feedback: Fallo del entorno anterior al cambio: la base sin modificar falla igual en t.py::a. Hay que arreglar el entorno y repetir la comprobación. / pytest failed
-  live: check stdout 1 failed in Ns
+failure-on-the-base: FAILED at check, 2 builds, 0 audits
+  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback
+  notify stage_started, run test_cmd lint_cmd compass check, run pytest -q t.py, receipt, step subprocess_checker failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
+  check feedback: Also failing on the untouched base: t.py::a. Fix that only if this order asks for it or your change makes it worse. Otherwise leave that code and its tests as they are. / pytest failed
+  live: check stdout FAILED t.py::a - ModuleNotFoundError: No module named 'httpx'
   live: check stage Stage 'check' finished (failure)
 
 not-accepted: FAILED at check, 2 builds, 0 audits

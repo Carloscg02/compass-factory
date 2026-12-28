@@ -247,7 +247,13 @@ def unacceptable(tmp_path, code: int) -> Lab:
 
 def preexisting(tmp_path) -> Lab:
     lab = Lab(tmp_path)
-    line = "FAILED t.py::a - ModuleNotFoundError: No module named 'httpx'\n1 failed in 0.1s"
+    (lab.repo / "t.py").touch()
+    subprocess.run(["git", "add", "."], cwd=lab.repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "test"], cwd=lab.repo, check=True)
+    line = (
+        "=== short test summary info ===\n"
+        "FAILED t.py::a - ModuleNotFoundError: No module named 'httpx'"
+    )
 
     def run_commands(workspace_dir, commands, command_config, timeout_sec, extra_env=None):
         item = CommandCheckResult("pytest -q", 1, line, "", 0.1, False)
