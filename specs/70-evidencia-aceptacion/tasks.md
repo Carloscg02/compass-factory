@@ -17,7 +17,8 @@ Ahorra contexto. Usa lecturas parciales de verification.py líneas 778-1001, mod
 
 - Codex diseñó la spec, dirigió la implementación y una corrección. Se quedó sin cuota y Claude continuó. DeepSeek implementó las tres rondas.
 - Hallazgo del relevo: tras consolidar documentos el motor mueve `candidate_digest`, y el criterio salía CADUCADO en una entrega normal. La integración no lo veía porque su etapa final no escribía nada. Ahora escribe `docs/brain/handoff.md`: rojo antes, verde después, igual que el caso unitario con `checked_digest`.
-- Primera auditoría de Claude, sobre 5c36635: un MAJOR. El resultado en `shadow` llegaba al agente que consolida y al turno de preguntas. Corregido por Claude, agotadas las dos rondas de DeepSeek: solo lo reciben en `enforce`. `test_agents_only_read_the_result_when_the_mode_is_enforce` fallaba antes.
+- Primera auditoría de Claude, sobre 5c36635: un MAJOR. El resultado en `shadow` llegaba al agente que consolida. Corregido por Claude, agotadas las dos rondas de DeepSeek: solo lo recibe en `enforce`. `test_agents_only_read_the_result_when_the_mode_is_enforce` fallaba antes.
+- Segunda auditoría, sobre bcbdc57: APPROVED con dos MINOR sobre el turno de preguntas. Se retiró ese cambio, que no cerraba la vía existente, y se corrigió el texto.
 - MENOR aceptado: si un recibo corrupto repite un escenario, todos los criterios `invariant` salen como duplicados. Nunca atribuye un éxito y la configuración ya rechaza IDs repetidos.
-- Suite de Python: 2.230 en verde. Ruff y `compass check` correctos.
+- Suite de Python: 2.232 en verde. Ruff y `compass check` correctos.
 - Escenario real de la cola, en una copia temporal: `parent independent idle child` da PASS vinculado a CA-1, el orden incorrecto da FAIL y el recibo obsoleto da caducidad.

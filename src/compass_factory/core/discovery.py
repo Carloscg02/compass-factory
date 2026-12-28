@@ -430,8 +430,7 @@ def build_task_qa_prompt(
         lines.extend(
             [
                 "",
-                "Verification Evidence: "
-                + format_evidence_compact_summary(evidence, for_agent=True),
+                f"Verification Evidence: {format_evidence_compact_summary(evidence)}",
             ]
         )
         if evidence.exception_summary:

@@ -521,7 +521,7 @@ def test_checked_digest_from_docs_only_consolidation_keeps_receipt_valid() -> No
 
 @pytest.mark.parametrize("status", ["pass", "fail"])
 def test_agents_only_read_the_result_when_the_mode_is_enforce(status) -> None:
-    """`shadow` promises that agents get no feedback. People do see it."""
+    """`shadow` promises that working agents get no feedback. People do see it."""
     contract = _contract(
         _criterion(
             "CA-2",

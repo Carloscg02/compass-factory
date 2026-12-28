@@ -957,7 +957,7 @@ def format_evidence_compact_summary(
     evidence: VerificationEvidence | None, *, for_agent: bool = False
 ) -> str:
     """Format a compact 1-line summary of VerificationEvidence for notifications and CLI.
-    An agent is not told what a scenario in `shadow` observed."""
+    A working agent is not told what a scenario in `shadow` observed."""
     if evidence is None:
         return "checks=none | tampering=unknown"
 

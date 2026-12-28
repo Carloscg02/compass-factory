@@ -46,7 +46,7 @@ En Discovery, cuando el proyecto tenga el [escenario de la cola](../../../exampl
 - Si otro criterio solo cita una prueba de pytest, sigue pendiente de vínculo individual aunque los comandos pasen. Si la revisión cambia o falta la huella, no uses el resultado anterior como prueba vigente. La excepción es la consolidación que solo toca documentos: el resultado sigue valiendo y la PR indica que se comprobó antes.
 - En una PR reutilizada el cuerpo conserva la revisión inicial. Contrasta el último recibo de la tarea y los comentarios de aceptación, que pueden actualizar la sección de aceptación sin repetir el desglose por criterio.
 
-En `shadow`, los agentes no reciben el resultado. Solo lo ven las personas. En `enforce` también lo reciben.
+En `shadow`, el resumen que recibe el agente que consolida omite el resultado. En `enforce` lo incluye. Si preguntas por una tarea, el agente que te contesta puede leerlo en los dos modos.
 
 La regla pura en `core/criterion_evidence.py` consulta el recibo al mostrarlo. No lanza comandos ni guarda una segunda copia. El intento identifica la verificación asociada. En `enforce` se puede volver a observar el candidato al entregar. La huella de la suite identifica la configuración registrada, sin garantizar que un ejecutable externo siga intacto.
 
