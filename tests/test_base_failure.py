@@ -58,7 +58,7 @@ def test_only_what_also_fails_on_the_base_is_shared(tmp_path):
     new = "FAILED tests/test_new.py::test_mine - boom"
     found, ran = contrast(tmp_path, result(ONE.replace("boom", "x")), result(ONE, TWO, new))
     # Files that the base does not have are not requested: pytest would run nothing.
-    assert ran == ["pytest -q tests/test_a.py"]
+    assert ran == ["pytest -q -p no:cacheprovider tests/test_a.py"]
     assert found == ("tests/test_a.py::test_one",)
     assert contrast(tmp_path, result(ONE), result(new)) == ((), [])
 
@@ -101,15 +101,15 @@ def test_nothing_outside_the_base_is_run(tmp_path):
 
 def test_the_base_repeats_the_same_pytest_only_over_the_files(tmp_path):
     expected = {
-        "pytest -q tests": "pytest -q t.py",
-        "pytest tests/test_a.py -x tests/test_b.py": "pytest -x t.py",
+        "pytest -q tests": "pytest -q {} t.py",
+        "pytest tests/test_a.py -x tests/test_b.py": "pytest -x {} t.py",
         "python -m pytest -k 'a and b' --tb=short tests": (
-            "python -m pytest -k 'a and b' --tb=short t.py"
+            "python -m pytest -k 'a and b' --tb=short {} t.py"
         ),
-        "PYTHONPATH=src pytest": "PYTHONPATH=src pytest t.py",
+        "PYTHONPATH=src pytest": "PYTHONPATH=src pytest {} t.py",
     }
     for command, narrowed in expected.items():
-        assert base_command(command, ["t.py"]) == narrowed
+        assert base_command(command, ["t.py"]) == narrowed.format("-p no:cacheprovider")
 
 
 @pytest.mark.parametrize(
@@ -146,6 +146,35 @@ def test_a_command_that_names_the_candidate_is_not_repeated(tmp_path):
     """The base would import the code under test and fail like it."""
     command = f"PYTHONPATH={tmp_path / 'task'}/src pytest -q"
     assert contrast(tmp_path, result(ONE), result(ONE, command=command)) == ((), [])
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["command", "environment"])
+def test_the_base_leaves_the_memory_of_the_candidate_alone(tmp_path, monkeypatch, inline):
+    """Pytest remembers what failed. With this variable it does so inside the dependencies."""
+    task, base = tmp_path / "task", tmp_path / "base"
+    (task / ".venv").mkdir(parents=True)
+    base.mkdir()
+    (base / ".venv").symlink_to(task / ".venv")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.delenv("TOX_ENV_DIR", raising=False)
+    if not inline:
+        monkeypatch.setenv("TOX_ENV_DIR", ".venv")
+    command = f"{'TOX_ENV_DIR=.venv ' if inline else ''}{sys.executable} -m pytest -q"
+
+    def run(root, command):
+        done = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True)
+        code = done.returncode
+        return CommandCheckResult(command, code, done.stdout, "", 0.1, code == 0)
+
+    tests = "def test_a():\n    assert {}\n\n\ndef test_b():\n    assert 0\n"
+    (task / "test_a.py").write_text(tests.format(0))
+    (base / "test_a.py").write_text(tests.format(1))
+    failed = run(task, command)
+    memory = task / ".venv/.pytest_cache/v/cache/lastfailed"
+    before = memory.read_text()
+    assert "test_a.py::test_a" in before
+    assert failures_on_base([failed], task, base, run) == ("test_a.py::test_b",)
+    assert memory.read_text() == before
 
 
 def test_the_notice_is_short_and_keeps_the_failure():

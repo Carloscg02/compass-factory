@@ -81,7 +81,8 @@ def base_command(command: str, files: Sequence[str]) -> str | None:
             kept.append(word)
         elif word.startswith("-") or "::" in word:
             return None  # The next word may be its value, or the rest of the file is left out.
-    return shlex.join([*kept, *files])
+    # What failed last time is the memory of the candidate, and it may live in a shared folder.
+    return shlex.join([*kept, "-p", "no:cacheprovider", *files])
 
 
 def _has_own_options(root: Path, files: Sequence[str]) -> bool:

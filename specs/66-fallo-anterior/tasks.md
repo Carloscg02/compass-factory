@@ -16,3 +16,5 @@
   - **Prueba Observada**: seis casos fallaban antes. `tests/test_base_failure.py`, 52 en verde. Suite de Python: 2.116 en verde sobre 678e0af.
 - [x] Novena auditoría de Codex, sobre 4ab9fd3. Corregido: la regla mira también la configuración de pytest que hay por encima del checkout.
   - **Prueba Observada**: el caso `above the checkout` fallaba antes. `tests/test_base_failure.py`, 53 en verde.
+- [x] Décima auditoría de Codex, sobre 8def286: spec 65 sin hallazgos y uno en esta. Corregido: la repetición no usa la caché de pytest, que podía estar en una carpeta compartida con el candidato.
+  - **Prueba Observada**: `test_the_base_leaves_the_memory_of_the_candidate_alone` fallaba antes en sus dos casos. `tests/test_base_failure.py`, 55 en verde.
