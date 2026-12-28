@@ -1,0 +1,5 @@
+# 77 · Qué se probó de mi encargo
+
+- CA-1 · new-seam-test · La respuesta de detalle de tarea proyecta los resultados por criterio usando project_criterion_evidence y la vigencia real de la revisión. Mantener el recibo persistido, la lista, PR y permisos intactos. Distinguir histórico sin datos, contrato procesado vacío, notas pendientes y problemas de validación.
+- CA-2 · new-seam-test · En Evidencia de kband, lista compacta con huecos y fallos primero. Detalle desplegable del criterio, resultado, prueba o escenario, intento, revisión y plataforma cuando consten. Sin recalcular veredictos en React. No presentar como prueba vigente lo desconocido, rechazado, omitido, ausente, caducado o un resultado parcial. Un PASS no demuestra pertinencia por sí solo.
+- CA-3 · new-seam-test · Playwright a 375x812 y 1280x800. Una interacción real muestra móvil fallido y escritorio correcto. Probar control negativo al romper su JS. Semántica, teclado, sin desbordamiento ni errores en uso normal. Sin llamadas adicionales a modelos ni cambios de autorización.

@@ -1,0 +1,1 @@
+Contrato aditivo en GET de detalle, campo criterion_evidence opcional o null si falta contrato. Proyección de lectura en adapters/web_api.py reutilizando core. Sin mutar JSON histórico. Diseño docs/brain/design.md y sección existente. Codex implementa Python y control de navegador tras el trabajo web de DeepSeek.
