@@ -253,6 +253,9 @@ def test_with_report_only_changes_a_clear_pytest_without_a_junit_report() -> Non
         "pytest -q --junit-xml report.xml",
         "pytest -q && pytest",
         "pytest -q -- tests",
+        "pytest -q --",
+        'pytest -q "--" tests',
+        "pytest -q '--rootdir=tests'",
         "pytest -q -p no:junitxml",
         "pytest -q --rootdir=tests",
         "pytest -c otro.ini",
@@ -1074,7 +1077,7 @@ def test_real_web_target_without_report_stays_pending(tmp_path, monkeypatch) -> 
 
 
 def test_non_pytest_test_cmd_is_left_unchanged(tmp_path, monkeypatch) -> None:
-    command = "python3 -c 'import test_app; test_app.test_ok()'"
+    command = "python3 -B -c 'import test_app; test_app.test_ok()'"
     evidence, seen_commands, _runs = _run_real_flow(
         tmp_path,
         monkeypatch,
@@ -1091,3 +1094,22 @@ def test_non_pytest_test_cmd_is_left_unchanged(tmp_path, monkeypatch) -> None:
     assert seen_commands == [command]
     pr = format_pr_evidence_markdown(evidence)
     assert "no hay resultados individuales registrados" in pr.lower()
+
+
+def test_pytest_end_of_options_runs_original_command_once(tmp_path, monkeypatch) -> None:
+    command = f"{REAL_PYTEST} --"
+    evidence, seen, runs = _run_real_flow(
+        tmp_path,
+        monkeypatch,
+        test_cmd=command,
+        test_body=(
+            "def test_ok() -> None:\n"
+            "    with RUNS.open('a', encoding='utf-8') as stream:\n"
+            "        stream.write('run\\n')\n"
+            "    assert ok()\n"
+        ),
+    )
+    assert seen == [command]
+    assert runs.read_text(encoding="utf-8").splitlines() == ["run"]
+    assert evidence.all_checks_passed and evidence.criterion_tests is None
+    assert evidence.checks[0].command == command

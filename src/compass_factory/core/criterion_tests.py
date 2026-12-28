@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import xml.etree.ElementTree as ET
 from collections.abc import Collection, Iterator, Sequence
 from itertools import pairwise
@@ -88,10 +89,13 @@ def with_report(command: str) -> str | None:
     """Add a JUnit report to a clear pytest command that does not choose its own report or root."""
     from compass_factory.core.base_failure import pytest_at  # It imports the evidence module.
 
-    if pytest_at(command) is None or "junit" in command:
+    start = pytest_at(command)
+    if start is None or "junit" in command:
         return None
-    if re.search(r"\s(?:--\s|--rootdir|--config-file|-c)", command):
-        return None
+    # After -- even a valid JUnit option becomes a path. Inspect the same tokens as pytest_at.
+    for arg in shlex.split(command)[start + 1:]:
+        if arg == "--" or arg.startswith(("--rootdir", "--config-file", "-c")):
+            return None
     return (
         f'{command} --junitxml="${{COMPASS_ARTIFACTS_DIR:-/tmp}}/criterion-tests.xml"'
         " -o junit_family=xunit1"
