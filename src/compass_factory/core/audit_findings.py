@@ -37,7 +37,9 @@ blockers. APPROVED requires none. ESCALATE_SPEC requires an explicit blocking re
 
 _VERDICT = re.compile(r"VERDICT:\s*(APPROVED|REQUEST_CHANGES|REJECTED|ESCALATE_SPEC)", re.I)
 _DECISION = re.compile(r"\b(?:verdict|requestchanges|changesrequested|rejected|escalatespec)\b")
-_EXPLICIT = re.compile(r"\bverdict\s*:\s*(?:approved|requestchanges|rejected|escalatespec)\b")
+_EXPLICIT = re.compile(
+    r"\bverdict\s*(?:\]\s*:?|:)\s*\[?\s*(?:approved|requestchanges|rejected|escalatespec)\b"
+)
 _BLOCKING = re.compile(
     r"\b(?:critical|high|major|blocking|blocker)\s*[:\]]"
     r"|\b(?:severity|priority)\s*[:=]\s*(?:critical|high|major)\b"

@@ -11,13 +11,14 @@ from test_audit_tolerance import OddLab
 from test_review_breaker import Lab
 
 from compass_factory.adapters.git_worktree import GitWorktreeManager
+from compass_factory.adapters.local_artifact_store import LocalArtifactStore
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.core.base_failure import (
     base_command,
     explain_base_failures,
     failures_on_base,
 )
-from compass_factory.core.models import CommandCheckResult, StageKind, TaskStatus
+from compass_factory.core.models import ArtifactsConfig, CommandCheckResult, StageKind, TaskStatus
 from compass_factory.core.verification import (
     CheckOutcome,
     check_outcome,
@@ -29,8 +30,11 @@ NOTICE = "untouched base"
 ONE, TWO = "FAILED tests/test_a.py::test_one - boom", "ERROR tests/test_a.py::test_two"
 
 
+HEADER = "=========== short test summary info ==========="
+
+
 def result(*lines: str, command="pytest -q", code=1) -> CommandCheckResult:
-    return CommandCheckResult(command, code, "\n".join(lines), "", 0.1, code == 0)
+    return CommandCheckResult(command, code, "\n".join([HEADER, *lines]), "", 0.1, code == 0)
 
 
 def contrast(tmp_path, base, *candidate):
@@ -59,9 +63,37 @@ def test_only_what_also_fails_on_the_base_is_shared(tmp_path):
     assert contrast(tmp_path, result(ONE), result(new)) == ((), [])
 
 
-@pytest.mark.parametrize("base", [None, result(code=0), result(code=124), result("no tests ran")])
+@pytest.mark.parametrize(
+    "base",
+    [
+        None, result("no tests ran"), result(code=124),
+        # A program under test may print anything.
+        result(ONE, code=0), result(ONE, code=124), result(ONE, code=3),
+        CommandCheckResult("pytest", 1, f"{ONE}\n{HEADER}\n{TWO}", "", 0.1, False),
+    ],
+)
 def test_a_base_that_says_nothing_shares_nothing(tmp_path, base):
     assert contrast(tmp_path, base, result(ONE))[0] == ()
+
+
+def test_cases_of_a_parametrized_test_are_not_mixed_up(tmp_path):
+    mine = "FAILED tests/test_a.py::test_id[1 - new] - assert [1] - 2"
+    assert contrast(tmp_path, result(mine.replace("new", "old")), result(mine))[0] == ()
+    shared = ("tests/test_a.py::test_id[1 - new]",)
+    assert contrast(tmp_path, result(mine), result(mine))[0] == shared
+
+
+def test_nothing_outside_the_base_is_run(tmp_path):
+    """The names come from what the candidate printed."""
+    (tmp_path / "task").mkdir()
+    (tmp_path / "task" / "test_x.py").touch()
+    (tmp_path / "base").mkdir()
+    (tmp_path / "base" / "test_link.py").symlink_to(tmp_path / "task" / "test_x.py")
+    outside = (str(tmp_path / "other.py"), "../task/test_x.py", "test_link.py", "-x/a.py")
+    (tmp_path / "other.py").touch()
+    for name in outside:
+        line = f"FAILED {name}::test_one"
+        assert contrast(tmp_path, result(line), result(line)) == ((), []), name
 
 
 def test_the_base_repeats_the_same_pytest_only_over_the_files(tmp_path):
@@ -173,6 +205,23 @@ def test_a_new_failing_test_does_not_hide_what_the_base_already_had(tmp_path):
 
 
 VALUE = "from app import VALUE\n\n\ndef test_value():\n    assert VALUE == 0, 'wrong value'\n"
+
+
+def test_the_base_runs_with_the_environment_of_the_check(tmp_path):
+    """Without it, a test that saves captures would fail there for no other reason."""
+    saves = (
+        "import os, pathlib\n\nfrom app import VALUE\n\n\ndef test_capture():\n"
+        "    folder = pathlib.Path(os.environ['COMPASS_ARTIFACTS_DIR'])\n"
+        "    (folder / 'a.txt').write_text(os.environ['COMPASS_EVIDENCE_LABELS'])\n"
+        "    assert VALUE == 0\n"
+    )
+    lab = real(Lab(tmp_path), {"test_capture.py": saves}, {})
+    lab.orch._artifact_store = LocalArtifactStore(
+        ArtifactsConfig(root_dir=tmp_path / "artifacts")
+    )
+    lab.start()
+    assert lab.calls.count("build") == 2
+    assert NOTICE not in lab.prompts["build"][1]
 
 
 @FLOWS

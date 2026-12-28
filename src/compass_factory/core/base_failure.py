@@ -11,7 +11,9 @@ from compass_factory.core.base_red import is_pytest_command
 from compass_factory.core.models import CommandCheckResult
 
 _MAX_SHOWN = 5
-_SUMMARY = re.compile(r"^(?:FAILED|ERROR) (\S+\.py(?:::.*?)?)(?: - .*)?$", re.M)
+_HEADER = "short test summary info"
+# The values between brackets may contain the same dash that separates the reason.
+_SUMMARY = re.compile(r"^(?:FAILED|ERROR) (\S+\.py(?:::[^\[\n]*?(?:\[.*?\])?)?)(?: - .*)?$", re.M)
 _SHELL = re.compile(r"[;&|<>$`\n*?~{}\[\]]")
 # Options of pytest whose value is the next word, and flags that never have one.
 _VALUED = frozenset({"-k", "-m", "-p", "-c", "-n", "-o", "-W", "-r"})
@@ -19,7 +21,20 @@ _FLAG = re.compile(r"-[qvxsl]+|--?[\w-]+=.*|-[kmpcnoWr].+")
 
 
 def _failing(result: CommandCheckResult) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(_SUMMARY.findall(result.stdout)))
+    """What the final summary lists. Before it, the program under test may print anything."""
+    if result.exit_code not in {1, 2}:  # Failed tests, or files that could not be collected.
+        return ()
+    _, header, summary = result.stdout.rpartition(_HEADER)
+    return tuple(dict.fromkeys(_SUMMARY.findall(summary))) if header else ()
+
+
+def _belongs(name: str, root: Path) -> bool:
+    """The candidate printed the name, so it may point anywhere."""
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts or name.startswith("-"):
+        return False
+    target = (root / path).resolve()
+    return target.is_file() and target.is_relative_to(root.resolve())
 
 
 def _pytest_at(command: str) -> int | None:
@@ -84,7 +99,7 @@ def failures_on_base(
         tests = _failing(failed)
         # Whole files: pytest runs nothing at all if one of the requested tests does not exist.
         files = dict.fromkeys(test.partition("::")[0] for test in tests)
-        command = base_command(failed.command, [f for f in files if (base_root / f).is_file()])
+        command = base_command(failed.command, [f for f in files if _belongs(f, base_root)])
         base = run(base_root, command) if command else None
         known = set(_failing(base)) if base is not None else set()
         shared += [test for test in tests if test in known]

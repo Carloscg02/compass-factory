@@ -1422,6 +1422,7 @@ class SddPipelineOrchestrator:
         base_ref: str,
         config: FactoryConfig,
         report: StageCheckReport,
+        extra_env: dict[str, str] | None,
     ) -> tuple[tuple[str, ...], float]:
         """Failing tests that the untouched base also fails, and the seconds spent on it."""
         manager = self._worktree_manager
@@ -1435,8 +1436,13 @@ class SddPipelineOrchestrator:
         spent: list[float] = []
 
         def run(workspace: Path, command: str) -> CommandCheckResult | None:
+            env = dict(extra_env or {})
+            if "COMPASS_ARTIFACTS_DIR" in env:  # Its captures are not those of the candidate.
+                captures = workspace / ".base-artifacts"
+                captures.mkdir(exist_ok=True)
+                env["COMPASS_ARTIFACTS_DIR"] = str(captures)
             again = self._run_checker_commands(
-                worktree_path=workspace, commands=(command,), config=config
+                worktree_path=workspace, commands=(command,), config=config, extra_env=env or None
             )
             spent.extend(item.duration_sec for item in again.results)
             return again.results[0] if again.results else None
@@ -4837,7 +4843,9 @@ class SddPipelineOrchestrator:
                         )
         failure = report.failure_summary
         if not report.passed:
-            shared, seconds = self._failures_on_base(task, worktree_path, base_ref, config, report)
+            shared, seconds = self._failures_on_base(
+                task, worktree_path, base_ref, config, report, extra_env
+            )
             duration += seconds
             failure = explain_base_failures(shared, failure or "")
         failed_codes = [item.exit_code for item in report.results if not item.passed]

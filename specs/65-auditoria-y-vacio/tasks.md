@@ -12,6 +12,8 @@
   - **Prueba Observada**: `test_others_changes_do_not_revive_a_receipt_that_was_already_stale` y `EvidenceTab.test.tsx`. Sobre ab86a97, 2.121 de Python y 329 de Vitest en verde.
 - [x] Tercera auditoría de Codex, sobre 9cbe609. Corregido: consolidar documentación tras la auditoría quitaba la fusión automática si alguien fusionaba algo ajeno. El recibo conserva en `checked_digest` lo que se comprobó.
   - **Prueba Observada**: `test_documenting_after_the_audit_keeps_what_the_audit_covered` fallaba antes. El control que cambia código al consolidar sigue sin fusionarse solo.
+- [x] Cuarta auditoría de Codex, sobre c7d25be. Corregido: un veredicto entre corchetes en una fila sobrante también deja el informe inconcluso.
+  - **Prueba Observada**: el caso `bracketed` de `tests/test_audit_tolerance.py` fallaba antes. El archivo completo, 54 en verde.
 
 ## Decisión conservada
 
