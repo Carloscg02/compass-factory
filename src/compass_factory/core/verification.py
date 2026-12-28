@@ -13,6 +13,11 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from compass_factory.core.acceptance import format_feedback
+from compass_factory.core.criterion_evidence import (
+    format_criterion_evidence_compact,
+    format_criterion_evidence_markdown,
+    project_criterion_evidence,
+)
 from compass_factory.core.models import (
     AcceptanceCriterion,
     AcceptanceReceipt,
@@ -892,13 +897,17 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
                     f"- `{item.id}` (`{item.vehicle_raw}`{target_suffix}, {ess_tag}): "
                     f"{safe_criterion}"
                 )
-            lines.extend(
-                [
-                    "",
-                    "Resultados por criterio: no hay resultados individuales registrados; "
-                    "el éxito de los comandos no acredita cada criterio.",
-                ]
-            )
+            projection = project_criterion_evidence(evidence)
+            if projection is not None and projection.has_invariants:
+                lines.extend(["", format_criterion_evidence_markdown(projection)])
+            else:
+                lines.extend(
+                    [
+                        "",
+                        "Resultados por criterio: no hay resultados individuales registrados; "
+                        "el éxito de los comandos no acredita cada criterio.",
+                    ]
+                )
         if contract.pending_coverage:
             lines.append("- **Pending Coverage**: " + "; ".join(contract.pending_coverage))
         if contract.auto_merge_veto_reason:
@@ -991,7 +1000,11 @@ def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> st
                 crit_part += f" (manual_veto={manual_veto_count})"
             elif contract.validation_issues:
                 crit_part += f" (issues={len(contract.validation_issues)})"
-            crit_part += " cobertura_individual=sin_acreditar"
+            projection = project_criterion_evidence(evidence)
+            if projection is not None and projection.has_invariants:
+                crit_part += " " + format_criterion_evidence_compact(projection)
+            else:
+                crit_part += " cobertura_individual=sin_acreditar"
             parts.append(crit_part)
     if evidence.base_red is not None:
         parts.append(f"base_red={evidence.base_red.status.value}")

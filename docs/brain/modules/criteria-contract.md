@@ -28,7 +28,7 @@ Definido en `VerificationVehicleKind` ([`core/models.py`](../../../src/compass_f
 
 ## Cómo leer una entrega · [Spec 68](../../../specs/68-evidencia/spec.md)
 
-Al revisar una tarea, compara el resumen de evidencia de los diagnósticos o de la CLI con la sección `Criteria Coverage` de la PR. Los comandos contestan si la suite pasó. Para saber qué parte del encargo se comprobó hace falta además relacionar cada criterio con una aserción ejecutada en esa revisión. La 68 identifica esa limitación. El enlace automático sigue en 3.4.
+Al revisar una tarea, compara el resumen de evidencia de los diagnósticos o de la CLI con la sección `Criteria Coverage` de la PR. Los comandos contestan si la suite pasó. Para saber qué parte del encargo se comprobó hace falta además relacionar cada criterio con una aserción ejecutada en esa revisión. La 68 identifica esa limitación. La 70 cubre la aceptación estructurada. Los demás vehículos siguen en 3.4.
 
 | Entrada | Qué observar | Prueba en [test_evidence_coverage_gap.py](../../../tests/test_evidence_coverage_gap.py) |
 |---|---|---|
@@ -37,6 +37,18 @@ Al revisar una tarea, compara el resumen de evidencia de los diagnósticos o de 
 | Confirmar un criterio que el plan omite | La PR conserva el criterio y su prueba prevista. Falta acreditar su resultado individual. | `test_confirmed_protected_criteria_are_not_reported_as_zero` |
 
 El orquestador conserva el contrato en el recibo de comandos. `criteria=None` indica ausencia de información. Un contrato explícito sin elementos indica cero criterios identificados. Las notas cuentan huecos registrados, no requisitos deducidos del texto. Los formateadores de `core/verification.py` explican esa diferencia sin votar en la puerta de riesgo. El aviso por sí solo no veta una fusión.
+
+## Qué escenario se ejecutó · [Spec 70](../../../specs/70-evidencia-aceptacion/spec.md)
+
+En Discovery, cuando el proyecto tenga el [escenario de la cola](../../../examples/factory-shadow/README.md) activo, usa `invariant:queue-dependencies` como prueba de un criterio sobre el orden de tareas. Una vez verificado el cambio, busca el ID del criterio en el resumen de evidencia o en los resultados por criterio de la PR nueva.
+
+- Una observación positiva en `shadow` dice que el escenario devolvió la salida prevista. La decisión de fusión conserva sus reglas. Comprueba además si el escenario cubre todo lo pedido.
+- Si otro criterio solo cita una prueba de pytest, sigue pendiente de vínculo individual aunque los comandos pasen. Si la revisión cambia o falta la huella, no uses el resultado anterior como prueba vigente. La excepción es la consolidación que solo toca documentos: el resultado sigue valiendo y la PR indica que se comprobó antes.
+- En una PR reutilizada el cuerpo conserva la revisión inicial. Contrasta el último recibo de la tarea y los comentarios de aceptación, que pueden actualizar la sección de aceptación sin repetir el desglose por criterio.
+
+La regla pura en `core/criterion_evidence.py` consulta el recibo al mostrarlo. No lanza comandos ni guarda una segunda copia. El intento identifica la verificación asociada. En `enforce` se puede volver a observar el candidato al entregar. La huella de la suite identifica la configuración registrada, sin garantizar que un ejecutable externo siga intacto.
+
+Para reproducir el recorrido, ejecutar `.venv/bin/python -m pytest -q tests/test_criterion_evidence.py tests/test_criteria_integration.py::test_sdd_pipeline_refines_propagates_and_checks_auto_merge`. Para comprobar el escenario real, seguir el [piloto local](../../../examples/factory-shadow/README.md). La secuencia esperada es `parent independent idle child`. Al cambiar la expectativa por `parent child idle independent` debe fallar la comparación.
 
 ## Pruebas TDD
 

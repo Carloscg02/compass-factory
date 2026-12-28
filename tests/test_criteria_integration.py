@@ -320,6 +320,10 @@ def test_sdd_pipeline_refines_propagates_and_checks_auto_merge(tmp_path: Path) -
             return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Built.")
         if "Stage: code_audit\n" in req.prompt:
             return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED")
+        if "Stage: consolidate\n" in req.prompt:
+            docs = req.workspace_dir / "docs" / "brain"
+            docs.mkdir(parents=True, exist_ok=True)
+            (docs / "handoff.md").write_text("# Handoff\n", encoding="utf-8")
         return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Consolidated.")
 
     runner = _ScriptedRunner("stub", _handle_sdd)
@@ -381,6 +385,39 @@ def test_sdd_pipeline_refines_propagates_and_checks_auto_merge(tmp_path: Path) -
     assert [c.id for c in evidence.criteria.criteria] == ["CA-1", "CA-2"]
     assert evidence.risk_level is RiskLevel.LOW_RISK
     assert pr_delivery.calls[-1]["auto_merge"] is True
+    captured_body = str(pr_delivery.calls[-1]["body"])
+    receipt = evidence.acceptance
+    assert receipt is not None
+    assert evidence.attempt == 1
+    assert receipt.candidate == evidence.checked_digest
+    assert len(receipt.fingerprint) == 64
+    assert "CA-1" in captured_body and "PENDIENTE" in captured_body
+    assert "CA-2" in captured_body and "queue-dependencies" in captured_body
+    assert "PASS" in captured_body
+    assert "shadow" in captured_body.lower()
+    assert "observación" in captured_body.lower()
+    assert "sin conceder permiso" in captured_body.lower()
+    assert "no hay resultados individuales registrados" not in captured_body.lower()
+    assert f"**Evaluated candidate**: `{receipt.candidate}`" in captured_body
+    assert f"**Suite fingerprint**: `{receipt.fingerprint}`" in captured_body
+    assert "Verification attempt" in captured_body and "`1`" in captured_body
+    results_block = captured_body.partition("Resultados por criterio")[2].partition(
+        "- **Pending Coverage**:"
+    )[0]
+    result_lines = results_block.splitlines()
+    ca1_rows = [line for line in result_lines if line.startswith("- `CA-1`")]
+    ca2_rows = [line for line in result_lines if line.startswith("- `CA-2`")]
+    assert len(ca1_rows) == 1
+    assert "PENDIENTE" in ca1_rows[0]
+    assert "PASS" not in ca1_rows[0]
+    assert len(ca2_rows) == 1
+    assert "queue-dependencies" in ca2_rows[0]
+    assert "PASS" in ca2_rows[0]
+    assert "PENDIENTE" not in ca2_rows[0]
+    assert "comprobado antes de actualizar solo la documentación" in ca2_rows[0]
+    acceptance_steps = [step for step in steps if step.runner == "acceptance"]
+    assert len(acceptance_steps) == 1
+    assert acceptance_steps[0].status == "pass"
 
 
 def test_sdd_vetoes_auto_merge_when_essential_manual_only_remains(tmp_path: Path) -> None:
