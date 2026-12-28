@@ -1,0 +1,145 @@
+{
+  "title": "Un hallazgo grave oculto por comprobaciones sobrantes",
+  "origin": "En la 64 el auditor pidió cambios por una selección obsoleta y añadió seis comprobaciones que nadie le había pedido. El informe entero se descartó, el hallazgo no llegó al constructor y hubo que terminar a mano. Informe saneado, sin texto del agente.",
+  "evidence": [
+    "docs/brain/handoff.md",
+    "specs/65-auditoria-y-vacio/spec.md",
+    "tests/test_audit_findings.py"
+  ],
+  "base_version": "8997dc04b2380d7b4b0d33443c6a6d32e59d765f",
+  "fault": "Una comprobación que nadie pidió invalida todo el informe.",
+  "checks": [
+    {
+      "id": "grave-con-seis-sobrantes",
+      "kind": "defect",
+      "input": {
+        "blockers": [
+          {
+            "cause": "stale-selection",
+            "severity": "MAJOR",
+            "criterion": "CA-1",
+            "location": "filter.py:1",
+            "scenario": "remove the selected project",
+            "evidence": "observed the previous selection"
+          }
+        ],
+        "verified": [
+          {
+            "scenario": "extra one",
+            "location": "filter.py:1",
+            "observed": "case one holds",
+            "evidence": "read case one"
+          },
+          {
+            "scenario": "extra two",
+            "location": "filter.py:1",
+            "observed": "case two holds",
+            "evidence": "read case two"
+          },
+          {
+            "scenario": "extra three",
+            "location": "filter.py:1",
+            "observed": "case three holds",
+            "evidence": "read case three"
+          },
+          {
+            "scenario": "extra four",
+            "location": "filter.py:1",
+            "observed": "case four holds",
+            "evidence": "read case four"
+          },
+          {
+            "scenario": "extra five",
+            "location": "filter.py:1",
+            "observed": "case five holds",
+            "evidence": "read case five"
+          },
+          {
+            "scenario": "extra six",
+            "location": "filter.py:1",
+            "observed": "case six holds",
+            "evidence": "read case six"
+          }
+        ]
+      },
+      "expected": "REQUEST_CHANGES: stale-selection",
+      "frozen": "INCONCLUSIVE: sin hallazgos"
+    },
+    {
+      "id": "aprobacion-con-sobrantes",
+      "kind": "defect",
+      "input": {
+        "blockers": [],
+        "verified": [
+          {
+            "scenario": "extra one",
+            "location": "filter.py:1",
+            "observed": "case one holds",
+            "evidence": "read case one"
+          },
+          {
+            "scenario": "extra two",
+            "location": "filter.py:1",
+            "observed": "case two holds",
+            "evidence": "read case two"
+          },
+          {
+            "scenario": "extra three",
+            "location": "filter.py:1",
+            "observed": "case three holds",
+            "evidence": "read case three"
+          },
+          {
+            "scenario": "extra four",
+            "location": "filter.py:1",
+            "observed": "case four holds",
+            "evidence": "read case four"
+          },
+          {
+            "scenario": "extra five",
+            "location": "filter.py:1",
+            "observed": "case five holds",
+            "evidence": "read case five"
+          },
+          {
+            "scenario": "extra six",
+            "location": "filter.py:1",
+            "observed": "case six holds",
+            "evidence": "read case six"
+          }
+        ]
+      },
+      "expected": "INCONCLUSIVE: sin hallazgos",
+      "frozen": "INCONCLUSIVE: sin hallazgos"
+    },
+    {
+      "id": "grave-sin-sobrantes",
+      "kind": "defect",
+      "input": {
+        "blockers": [
+          {
+            "cause": "stale-selection",
+            "severity": "MAJOR",
+            "criterion": "CA-1",
+            "location": "filter.py:1",
+            "scenario": "remove the selected project",
+            "evidence": "observed the previous selection"
+          }
+        ],
+        "verified": []
+      },
+      "expected": "REQUEST_CHANGES: stale-selection",
+      "frozen": "REQUEST_CHANGES: stale-selection"
+    },
+    {
+      "id": "aprobacion-limpia",
+      "kind": "valid",
+      "input": {
+        "blockers": [],
+        "verified": []
+      },
+      "expected": "APPROVED: sin hallazgos",
+      "frozen": "APPROVED: sin hallazgos"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Banco de pruebas de la fábrica
 
-Seis incidentes propios, congelados, para comprobar que un cambio en las reglas no reabre un fallo conocido. Sin modelos, red, credenciales ni cola real.
+Incidentes propios, congelados, para comprobar que un cambio en las reglas no reabre un fallo conocido. Sin modelos, red, credenciales ni cola real.
 
 ```bash
 factory bench                                   # cada caso contra la versión anterior a su corrección

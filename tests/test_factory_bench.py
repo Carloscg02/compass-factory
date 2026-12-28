@@ -47,6 +47,8 @@ def by_id(report: dict) -> dict:
 def test_real_cases_pass_and_every_control_is_detected(report):
     cases = by_id(report)
     assert set(cases) == {
+        "audit-with-extra-checks",
+        "failure-already-on-base",
         "frontend-checks-omitted",
         "incremental-review",
         "pwa-without-javascript",
@@ -100,6 +102,13 @@ def test_clone_without_history_uses_frozen_bases_and_says_so(clone):
 
 
 BROKEN = {
+    "audit-with-extra-checks": (
+        "core/audit_findings.py",
+        'if discarded and verdict != "REQUEST_CHANGES":', "if discarded:",
+    ),
+    "failure-already-on-base": (
+        "core/base_failure.py", "        shared += [test for test in tests if test in known]\n", "",
+    ),
     "quota-hard-vs-transient": (
         "core/quota.py", "    return bool(HARD_QUOTA_SIGNAL_RE.search(text))", "    return False",
     ),

@@ -1,0 +1,88 @@
+{
+  "title": "Una prueba que ya fallaba antes de la entrega",
+  "origin": "En la primera verificación de la 64 fallaron dos pruebas porque faltaba bwrap en la máquina, también en la versión de partida. El constructor no lo supo, cambió pruebas ajenas y repitió la suite. Nombres y salida saneados.",
+  "evidence": [
+    "docs/brain/handoff.md",
+    "specs/66-fallo-anterior/spec.md",
+    "tests/test_base_failure.py"
+  ],
+  "base_version": "8997dc04b2380d7b4b0d33443c6a6d32e59d765f",
+  "fault": "Ningún fallo se contrasta con la base.",
+  "checks": [
+    {
+      "id": "herramienta-ausente-en-los-dos",
+      "kind": "defect",
+      "input": {
+        "files": [
+          "tests/test_agents.py",
+          "tests/test_filter.py"
+        ],
+        "candidate": [
+          "tests/test_agents.py::test_closes_its_own_home",
+          "tests/test_agents.py::test_the_other_home"
+        ],
+        "base": [
+          "tests/test_agents.py::test_closes_its_own_home",
+          "tests/test_agents.py::test_the_other_home"
+        ]
+      },
+      "expected": "ya fallaba: 2; de la entrega: 0",
+      "frozen": null
+    },
+    {
+      "id": "ajeno-y-propio-a-la-vez",
+      "kind": "defect",
+      "input": {
+        "files": [
+          "tests/test_agents.py",
+          "tests/test_filter.py"
+        ],
+        "candidate": [
+          "tests/test_agents.py::test_closes_its_own_home",
+          "tests/test_agents.py::test_the_other_home",
+          "tests/test_filter.py::test_clears_selection"
+        ],
+        "base": [
+          "tests/test_agents.py::test_closes_its_own_home",
+          "tests/test_agents.py::test_the_other_home"
+        ]
+      },
+      "expected": "ya fallaba: 2; de la entrega: 1",
+      "frozen": null
+    },
+    {
+      "id": "fallo-solo-de-la-entrega",
+      "kind": "valid",
+      "input": {
+        "files": [
+          "tests/test_agents.py",
+          "tests/test_filter.py"
+        ],
+        "candidate": [
+          "tests/test_filter.py::test_clears_selection"
+        ],
+        "base": []
+      },
+      "expected": "ya fallaba: 0; de la entrega: 1",
+      "frozen": null
+    },
+    {
+      "id": "la-base-falla-en-otra-prueba",
+      "kind": "valid",
+      "input": {
+        "files": [
+          "tests/test_agents.py",
+          "tests/test_filter.py"
+        ],
+        "candidate": [
+          "tests/test_filter.py::test_clears_selection"
+        ],
+        "base": [
+          "tests/test_filter.py::test_other"
+        ]
+      },
+      "expected": "ya fallaba: 0; de la entrega: 1",
+      "frozen": null
+    }
+  ]
+}
