@@ -1,0 +1,1 @@
+Reutilizar review_breaker.rejects_candidate, ya compartido por ejecución, diagnóstico y reconstrucción. Extraer allí la regla pura mínima que también necesita delivery_usage. En operación manda la etapa configurada. En analítica usar los recibos y roles existentes. La clasificación de cuota no decide la ejecución. Verificar los casos del incidente 64 y la 74 sin modelos.
