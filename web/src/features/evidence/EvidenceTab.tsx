@@ -7,6 +7,7 @@ import { EmptyState } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
 import { AcceptanceReceipt } from "./AcceptanceReceipt";
 import { BaseRedReceipt } from "./BaseRedReceipt";
+import { CriterionEvidence } from "./CriterionEvidence";
 import { ImageViewer } from "./ImageViewer";
 import { MediaCaption } from "./MediaCaption";
 import { MediaPreview } from "./MediaPreview";
@@ -179,6 +180,14 @@ export function EvidenceTab() {
           </RowList>
         </Section>
       )}
+
+      <CriterionEvidence
+        evidence={detail.criterion_evidence}
+        hasReceipt={Boolean(verification)}
+        validEvidence={Boolean(validEvidence && verification?.candidate_digest &&
+          detail.criterion_evidence?.candidate_digest === verification.candidate_digest &&
+          detail.criterion_evidence?.attempt === verification.attempt)}
+      />
 
       {verification?.acceptance && <AcceptanceReceipt acceptance={verification.acceptance} />}
 

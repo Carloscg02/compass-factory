@@ -24,6 +24,7 @@ function tab(
   verification: VerificationEvidence | null,
   stale: boolean | "unknown" = false,
   approvalSummary?: ApprovalSummary | null,
+  criterionEvidence?: unknown,
 ) {
   const detail: Record<string, unknown> = {
     ...task,
@@ -34,6 +35,9 @@ function tab(
     delete detail.evidence_stale;
   } else {
     detail.evidence_stale = stale;
+  }
+  if (criterionEvidence !== undefined) {
+    detail.criterion_evidence = criterionEvidence;
   }
   return (
     <MemoryRouter>
@@ -306,4 +310,186 @@ it("distinguishes high_risk human review from technical check failure and shows 
   expect(screen.queryByText("Candidato aprobado por el Auditor")).toBeNull();
   expect(screen.queryByRole("region", { name: "Capturas" })).toBeNull();
   expect(screen.queryByRole("button", { name: /Ampliar/ })).toBeNull();
+});
+
+const longTestPath =
+  "web/tests/e2e/movil/flujos/una-ruta-muy-larga-para-comprobar-el-envolvente-de-texto.spec.ts";
+const revision = "cd".repeat(32);
+
+function criterionEvidence(overrides: Record<string, unknown> = {}) {
+  return {
+    attempt: 2,
+    candidate_digest: revision,
+    pending_coverage: ["Falta comprobar el caso sin conexión."],
+    validation_issues: ["El criterio CA-3 no cita una prueba."],
+    items: [
+      {
+        checked_digest: revision,
+        criterion_id: "CA-1",
+        criterion: "El botón de guardar responde en móvil.",
+        state: "fail",
+        detail: "El botón no responde tras pulsar.",
+        test: longTestPath,
+        scenario_id: null,
+        projects: [
+          ["móvil", "FAIL"],
+          ["escritorio", "PASS"],
+        ],
+        pending_coverage: "Pendiente de captura en Android.",
+        vehicle_raw: "new-seam-test",
+        essential: true,
+      },
+      {
+        checked_digest: revision,
+        criterion_id: "CA-2",
+        criterion: "El estado se conserva al recargar.",
+        state: "pass",
+        detail: "La comprobación terminó bien.",
+        test: null,
+        scenario_id: "escenario-recarga",
+        projects: [],
+        pending_coverage: "",
+        vehicle_raw: "invariant:escenario-recarga",
+        essential: false,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+it("shows criteria compactly with Spanish labels, notes apart and expandable details", () => {
+  const evidence = criterionEvidence();
+  render(tab(receipt, false, null, evidence));
+  const region = within(screen.getByRole("region", { name: "Resultados por criterio" }));
+
+  expect(region.getByText("Problemas de validación")).toBeVisible();
+  expect(region.getByText(/no todos implican un rechazo/)).toBeVisible();
+  expect(region.getByText("El criterio CA-3 no cita una prueba.")).toBeVisible();
+  expect(region.getByText("Notas pendientes")).toBeVisible();
+  expect(region.getByText("Falta comprobar el caso sin conexión.")).toBeVisible();
+  expect(region.getByText(/Un resultado superado no demuestra por sí solo/)).toBeVisible();
+  expect(region.queryByText("Sin criterios en el contrato.")).toBeNull();
+
+  const rows = within(region.getByRole("list", { name: "Criterios de la orden" })).getAllByRole(
+    "listitem",
+  );
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent("El botón de guardar responde en móvil.");
+
+  const failed = region.getByRole("button", {
+    name: /El botón de guardar responde en móvil/,
+  });
+  expect(failed).toHaveAccessibleName(/Fallo/);
+  expect(failed).toHaveAttribute("aria-expanded", "false");
+  expect(failed.className).toContain("focus-visible:outline");
+  expect(failed.querySelector("svg[data-tone]")).toHaveAttribute("data-tone", "fail");
+  expect(region.queryByText("El botón no responde tras pulsar.")).toBeNull();
+
+  fireEvent.click(failed);
+  expect(failed).toHaveAttribute("aria-expanded", "true");
+  expect(region.getByText("El botón no responde tras pulsar.")).toBeVisible();
+  expect(region.getByText(longTestPath)).toBeVisible();
+  expect(region.getByText(longTestPath).className).toContain("wrap-anywhere");
+  expect(region.getByText("Intento").closest("div")).toHaveTextContent("Intento2");
+  expect(region.getByText(revision)).toBeVisible();
+  expect(region.getByText("móvil: Fallo")).toBeVisible();
+  expect(region.getByText("escritorio: Superado")).toBeVisible();
+  expect(region.getByText("Pendiente de captura en Android.")).toBeVisible();
+  expect(region.getByText("new-seam-test")).toBeVisible();
+  expect(region.getByText("Sí")).toBeVisible();
+  expect(region.queryByRole("table")).toBeNull();
+
+  const passed = region.getByRole("button", { name: /El estado se conserva al recargar/ });
+  expect(passed).toHaveAccessibleName(/Superado/);
+  expect(passed.querySelector("svg[data-tone]")).toHaveAttribute("data-tone", "pass");
+  fireEvent.click(passed);
+  expect(region.getByText("escenario-recarga")).toBeVisible();
+  expect(region.getByText("invariant:escenario-recarga")).toBeVisible();
+  expect(region.getByText("No")).toBeVisible();
+});
+
+it("distinguishes zero criteria from notes and validation issues", () => {
+  render(
+    tab(
+      receipt,
+      false,
+      null,
+      criterionEvidence({
+        pending_coverage: ["Nota sin criterios."],
+        rejected_ids: ["CA-4"],
+        validation_issues: ["Aviso de validación, no un rechazo."],
+        items: [],
+      }),
+    ),
+  );
+  const region = within(screen.getByRole("region", { name: "Resultados por criterio" }));
+  expect(region.getByText("Sin criterios en el contrato.")).toBeVisible();
+  expect(region.getByText(/Criterios rechazados · CA-4/)).toBeVisible();
+  expect(region.getByText("Nota sin criterios.")).toBeVisible();
+  expect(region.getByText("Aviso de validación, no un rechazo.")).toBeVisible();
+  expect(region.queryByText(/Sin datos históricos/)).toBeNull();
+  expect(region.queryByRole("list", { name: "Criterios de la orden" })).toBeNull();
+});
+
+it("explains missing criterion data only when a historical receipt exists", () => {
+  const { rerender } = render(tab(receipt, false, null));
+  expect(screen.getByText(/Sin datos históricos por criterio/)).toBeVisible();
+
+  rerender(tab(receipt, false, null, null));
+  expect(screen.getByText(/Sin datos históricos por criterio/)).toBeVisible();
+
+  rerender(tab(null, false, null));
+  expect(screen.queryByRole("region", { name: "Resultados por criterio" })).toBeNull();
+  expect(screen.getByText("Esta tarea aún no tiene evidencias visuales")).toBeVisible();
+});
+
+it("never paints a passing criterion green when validity is stale, unknown or historical", () => {
+  const evidence = criterionEvidence();
+  const { rerender } = render(tab(receipt, false, null, evidence));
+  const tone = () =>
+    screen
+      .getByRole("button", { name: /El estado se conserva al recargar/ })
+      .querySelector("svg[data-tone]")
+      ?.getAttribute("data-tone");
+  expect(tone()).toBe("pass");
+  expect(screen.getByRole("button", { name: /El estado se conserva al recargar/ })).toHaveAccessibleName(
+    /Superado/,
+  );
+
+  rerender(tab(receipt, false, null, { ...evidence, candidate_digest: "af".repeat(32) }));
+  expect(screen.queryByRole("button", { name: /Superado/ })).toBeNull();
+  rerender(tab(receipt, true, null, evidence));
+  expect(tone()).toBe("idle");
+  expect(screen.queryByRole("button", { name: /Superado/ })).toBeNull();
+
+  rerender(tab(receipt, "unknown", null, evidence));
+  expect(tone()).toBe("idle");
+  expect(screen.queryByRole("button", { name: /Superado/ })).toBeNull();
+
+  rerender(tab({ ...receipt, candidate_digest: null }, false, null, evidence));
+  expect(tone()).toBe("idle");
+  expect(screen.queryByRole("button", { name: /Superado/ })).toBeNull();
+});
+
+it.each([
+  ["pass", "Superado"],
+  ["fail", "Fallo"],
+  ["error", "Error"],
+  ["skipped", "Omitido"],
+  ["absent", "Ausente"],
+  ["expired", "Caducado"],
+  ["duplicate", "Duplicado"],
+  ["incoherent", "Incoherente"],
+  ["pending", "Pendiente"],
+  ["inventado", "Desconocido"],
+] as const)("labels state %s in Spanish as %s", (state, label) => {
+  const base = criterionEvidence();
+  render(
+    tab(receipt, false, null, {
+      ...base,
+      items: [{ ...base.items[0], state }],
+    }),
+  );
+  const button = screen.getByRole("button", { name: /El botón de guardar responde en móvil/ });
+  expect(button).toHaveAccessibleName(new RegExp(label));
 });

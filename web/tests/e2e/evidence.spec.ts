@@ -234,3 +234,48 @@ test.describe("Evidence subtab", () => {
     await expectHealthyView(page, "evidence-empty", guard);
   });
 });
+
+test("criterion details distinguish a mobile failure from desktop and require a working interaction", async ({ page }) => {
+  const digest = "ae".repeat(32);
+  const target = "web/tests/e2e/" + "filtro".repeat(24) + ".spec.ts::Ocultar";
+  await mockApi(page, {
+    "GET /api/tasks/task-completed-004": {
+      body: {
+        ...taskCompleted,
+        evidence_stale: false,
+        verification_evidence: { ...taskCompleted.verification_evidence, artifacts: [], candidate_digest: digest, attempt: 2 },
+        criterion_evidence: {
+          candidate_digest: digest, attempt: 2, validation_issues: [], pending_coverage: [],
+          items: [{
+            checked_digest: digest, criterion_id: "CA-2", criterion: "Ocultar el proyecto", essential: true,
+            state: "fail", detail: "", vehicle_raw: "existing-test",
+            test: target, scenario_id: null, pending_coverage: "",
+            projects: [["desktop", "PASS"], ["mobile", "FAIL"]],
+          }],
+        },
+      },
+    },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto("/tasks/task-completed-004/evidence");
+  const button = page.getByRole("button", { name: /Ocultar el proyecto/ });
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  const result = page.getByText(target, { exact: true });
+  await expect(result).not.toBeVisible();
+  // Interrupt one click before React receives it. Static receipt text cannot pass the test.
+  await button.evaluate((node) => node.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, { capture: true, once: true }));
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await expect(result).not.toBeVisible();
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await expect(result).toBeVisible();
+  const tree = await expectHealthyView(page, "criterion-interaction", guard);
+  expect(tree).toContain("desktop: Superado · mobile: Fallo");
+  await button.press("Enter");
+  await expect(result).not.toBeVisible();
+  expect(guard.errors).toEqual([]);
+});

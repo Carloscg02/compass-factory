@@ -56,6 +56,7 @@ from compass_factory.core.contract import (
     without_block,
 )
 from compass_factory.core.criteria import active_acceptance_scenarios
+from compass_factory.core.criterion_evidence import is_sha256_digest, project_criterion_evidence
 from compass_factory.core.decision_gate import deserialize_human_decision
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
@@ -922,6 +923,73 @@ def _serialize_step_run(step: Any) -> dict[str, Any]:
     return payload
 
 
+def _criterion_detail(receipt: VerificationEvidence | None, stale: bool) -> dict | None:
+    if receipt is None or receipt.criteria is None:
+        return None
+    contract = receipt.criteria
+    projection = project_criterion_evidence(replace(receipt, evidence_stale=stale))
+    rows = []
+    results = projection.items if projection else ()
+    for criterion, result in zip(contract.criteria, results, strict=True):
+        checked = None
+        if result.linked:
+            if result.scenario_id and receipt.acceptance:
+                checked = receipt.acceptance.candidate
+            elif receipt.checked_digest is None:
+                checked = receipt.candidate_digest
+            elif is_sha256_digest(receipt.checked_digest):
+                checked = receipt.checked_digest
+            else:
+                result = replace(
+                    result,
+                    linked=False,
+                    state="incoherent",
+                    detail="Huella de verificación inválida",
+                )
+        rows.append(
+            {
+                "checked_digest": checked,
+                "criterion_id": result.criterion_id,
+                "criterion": criterion.criterion,
+                "essential": criterion.essential,
+                "pending_coverage": criterion.pending_coverage,
+                "state": result.state,
+                "vehicle_raw": result.vehicle_raw,
+                "scenario_id": result.scenario_id,
+                "test": result.test,
+                "detail": result.detail,
+                "projects": result.projects if result.linked else (),
+            }
+        )
+    # Invalid vehicles leave an issue instead of a criterion. A warning on a
+    # retained criterion (e.g. missing command configuration) is not a rejection.
+    retained = {item.id for item in contract.criteria}
+    rejected = []
+    for issue in contract.validation_issues:
+        key, _, reason = issue.partition(": ")
+        if (
+            key
+            and key not in retained
+            and reason.startswith(
+                (
+                    "Missing verification vehicle.",
+                    "Unsupported verification vehicle ",
+                    "Unknown invariant '",
+                    "Malformed invariant identifier in ",
+                )
+            )
+        ):
+            rejected.append(key)
+    return {
+        "rejected_ids": list(dict.fromkeys(rejected)),
+        "attempt": receipt.attempt,
+        "candidate_digest": receipt.candidate_digest,
+        "pending_coverage": contract.pending_coverage,
+        "validation_issues": contract.validation_issues,
+        "items": sorted(rows, key=lambda row: row["state"] == "pass"),
+    }
+
+
 def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str, Any]:
     step_runs = ctx.store.list_step_runs(task.task_id)
     receipt = deserialize_verification_evidence(task.verification_evidence_json)
@@ -957,6 +1025,7 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         "task": serialized,
         "step_runs": [_serialize_step_run(s) for s in step_runs],
         "verification_evidence": serialized["verification_evidence"],
+        "criterion_evidence": _criterion_detail(receipt, stale),
         "pending_decision": serialized["pending_decision"],
         "artifacts": artifact_items,
         "evidence_stale": stale,

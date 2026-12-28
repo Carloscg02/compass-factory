@@ -462,9 +462,33 @@ export interface CallBudget {
   resume: string;
 }
 
+export interface CriterionEvidenceItem {
+  checked_digest: string | null;
+  criterion_id: string;
+  criterion: string;
+  state: string;
+  detail: string;
+  test: string | null;
+  scenario_id: string | null;
+  projects: [string, string][];
+  pending_coverage: string;
+  vehicle_raw: string;
+  essential: boolean;
+}
+
+export interface CriterionEvidence {
+  rejected_ids?: string[];
+  attempt: number | null;
+  candidate_digest: string | null;
+  pending_coverage: string[];
+  validation_issues: string[];
+  items: CriterionEvidenceItem[];
+}
+
 export interface TaskDetailResponse {
   call_budget?: CallBudget | null;
   backlog_item_id?: string | null;
+  criterion_evidence?: CriterionEvidence | null;
   evidence_stale?: boolean;
   /** Difference between the frozen order and its item today. */
   order_change?: string | null;

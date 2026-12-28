@@ -906,3 +906,97 @@ def test_meta_uses_same_repo_workflow_as_launch(tmp_path: Path) -> None:
             "/api/tasks", headers=headers, json={"repo_alias": alias, "title": "test"}
         ).json()["task"]
         assert task["current_stage"] == expected
+
+
+def test_task_detail_projects_criterion_results_without_rewriting_receipt(tmp_path):
+    from compass_factory.core.models import (
+        AcceptanceCriterion,
+        AcceptanceReceipt,
+        AcceptanceResult,
+        CriteriaContract,
+        CriterionTest,
+        VerificationVehicleKind,
+    )
+    from compass_factory.core.verification import serialize_verification_evidence
+
+    ctx, store, orch, _, repo = _build_test_context(tmp_path)
+    tid = orch.enqueue_task(repo, "Criterios", ctx.config).task_id
+    store.transition_task(tid, TaskStatus.RUNNING)
+    store.update_task_progress(tid, worktree_path=str(repo))
+    api = TestClient(create_web_app(ctx), headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+    url = f"/api/tasks/{tid}"
+    receipt = VerificationEvidence(
+        stage_id="verify", attempt=2, candidate_digest=ctx.worktree_manager.candidate_digest(repo)
+    )
+
+    def save(value):
+        raw = serialize_verification_evidence(value)
+        store.save_verification_evidence(tid, raw)
+        data = api.get(url).json()
+        assert store.get_task(tid).verification_evidence_json == raw
+        assert "criterion_evidence" not in data["verification_evidence"]
+        return data["criterion_evidence"]
+
+    assert save(receipt) is None
+    empty = CriteriaContract(
+        pending_coverage=("Falta móvil",),
+        validation_issues=("CA-3: Missing verification vehicle.",),
+    )
+    gap = save(replace(receipt, criteria=empty))
+    assert gap["items"] == [] and gap["pending_coverage"] == ["Falta móvil"]
+    assert gap["validation_issues"] == ["CA-3: Missing verification vehicle."]
+    assert gap["rejected_ids"] == ["CA-3"]
+
+    py = "tests/test_a.py::test_two"
+    web = "web/tests/e2e/chat.spec.ts::Filtro > oculta un proyecto"
+    first = AcceptanceCriterion(
+        "CA-1", "Guardar", VerificationVehicleKind.EXISTING_TEST, "existing-test", target=py
+    )
+    second = replace(first, id="CA-2", criterion="Ocultar", target=web)
+    checked = replace(
+        receipt,
+        criteria=CriteriaContract(criteria=(first, second)),
+        criterion_tests=(
+            CriterionTest(py, "pass"),
+            CriterionTest(web, "pass", "desktop"),
+            CriterionTest(web, "fail", "mobile"),
+        ),
+    )
+    view = save(checked)
+    assert view["candidate_digest"] == receipt.candidate_digest and view["attempt"] == 2
+    failed, passed = view["items"]
+    assert (failed["criterion_id"], failed["criterion"], failed["state"]) == (
+        "CA-2",
+        "Ocultar",
+        "fail",
+    )
+    assert failed["test"] == web and failed["projects"] == [["desktop", "PASS"], ["mobile", "FAIL"]]
+    assert passed["state"] == "pass"
+    scenario = AcceptanceCriterion(
+        "CA-3", "Prueba", VerificationVehicleKind.INVARIANT, "invariant:save", invariant_id="save"
+    )
+    acceptance = AcceptanceReceipt(
+        "shadow",
+        "pass",
+        "a" * 64,
+        (AcceptanceResult("save", "Prueba", "pass", 0.1, ""),),
+        candidate=receipt.candidate_digest,
+    )
+    consolidated = replace(
+        checked,
+        checked_digest="b" * 64,
+        acceptance=acceptance,
+        criteria=CriteriaContract(criteria=(first, scenario)),
+    )
+    test_row, scenario_row = save(consolidated)["items"]
+    assert test_row["checked_digest"] == "b" * 64
+    assert scenario_row["checked_digest"] == receipt.candidate_digest
+    broken, linked = save(replace(consolidated, checked_digest={"bad": "data"}))["items"]
+    assert broken["checked_digest"] is None and broken["state"] != "pass"
+    assert linked["checked_digest"] == receipt.candidate_digest
+    save(checked)
+    (repo / "changed.py").write_text("changed")
+    stale = api.get(url).json()
+    assert stale["evidence_stale"] is True
+    assert {item["state"] for item in stale["criterion_evidence"]["items"]} == {"expired"}
+    assert all(not item["projects"] for item in stale["criterion_evidence"]["items"])

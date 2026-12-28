@@ -37,7 +37,7 @@ _STATE_LABELS = {
 }
 
 
-def _is_sha256(value: object) -> bool:
+def is_sha256_digest(value: object) -> bool:
     return isinstance(value, str) and bool(_SHA256_RE.fullmatch(value))
 
 
@@ -93,7 +93,7 @@ def _evidence_vigencia_problem(evidence: VerificationEvidence) -> tuple[str | No
         return "expired", "recibo marcado obsoleto"
     if type(evidence.attempt) is not int or evidence.attempt <= 0:
         return "expired", "intento de verificación no es un entero positivo"
-    if not _is_sha256(evidence.candidate_digest):
+    if not is_sha256_digest(evidence.candidate_digest):
         return "expired", "huella SHA256 del candidato actual inválida o ausente"
     return None, ""
 
@@ -102,15 +102,15 @@ def _vigencia_problem(evidence: VerificationEvidence, receipt: AcceptanceReceipt
     problem_kind, problem_detail = _evidence_vigencia_problem(evidence)
     if problem_kind is not None:
         return problem_kind, problem_detail, False
-    if not _is_sha256(receipt.candidate):
+    if not is_sha256_digest(receipt.candidate):
         return "expired", "huella SHA256 del candidato del recibo inválida o ausente", False
     matches_current = receipt.candidate == evidence.candidate_digest
-    matches_checked = _is_sha256(evidence.checked_digest) and (
+    matches_checked = is_sha256_digest(evidence.checked_digest) and (
         receipt.candidate == evidence.checked_digest
     )
     if not (matches_current or matches_checked):
         return "expired", "recibo de otro candidato", False
-    if not _is_sha256(receipt.fingerprint):
+    if not is_sha256_digest(receipt.fingerprint):
         return "expired", "huella SHA256 de la suite inválida", False
     return None, "", matches_checked and not matches_current
 

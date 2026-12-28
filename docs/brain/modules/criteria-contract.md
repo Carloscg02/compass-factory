@@ -84,3 +84,11 @@ La fábrica no cambia las órdenes de la web. Lee los `criterion-tests-*.json` q
 ## Pruebas TDD
 
 - [`tests/test_criteria_core.py`](../../../tests/test_criteria_core.py), [`tests/test_criteria_risk_and_verification.py`](../../../tests/test_criteria_risk_and_verification.py) y [`tests/test_criteria_integration.py`](../../../tests/test_criteria_integration.py) (verificación cruzada con `sdd`, `odd`, `compass-odd` y `odd-no-rdd`).
+
+## Leer una entrega en kband · [77](../../../specs/77-evidencia-visible/spec.md)
+
+En una tarea abre **Evidencia → Resultados por criterio**. Lee los avisos y los resultados pendientes o fallidos antes de los superados. Pulsa una fila para consultar la prueba o escenario, su intento, la huella de las fuentes comprobadas y las plataformas registradas. Si falla en móvil aunque funcione en escritorio, la fila sigue fallida. Comprueba que la prueba demuestra lo acordado. La vista no cambia permisos.
+
+El detalle de tarea añade `criterion_evidence` desde `project_criterion_evidence`. El recibo original se conserva. Si cambia el candidato, se retiran los resultados vigentes de plataforma. Una consolidación documental puede dejar pruebas y escenarios asociados a huellas diferentes. Sin vínculo comprobable no se atribuye una revisión.
+
+Un contrato vacío y un recibo histórico sin criterios se distinguen. Los vehículos rechazados aparecen si el diagnóstico guardado identifica el criterio descartado. Otros avisos se conservan sin atribuirles un rechazo. No se reconstruyen criterios a partir de prosa. Para reproducir la interacción, ejecutar `npm --prefix web run test:e2e -- evidence.spec.ts -g "criterion details"` con ambos proyectos. El caso usa una respuesta simulada. La API se verifica aparte con SQLite y un repositorio temporal.
