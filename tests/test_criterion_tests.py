@@ -22,8 +22,16 @@ from compass_factory.adapters.local_artifact_store import LocalArtifactStore
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+from compass_factory.core.contract import parse_terms
+from compass_factory.core.criteria import parse_criteria_markdown
 from compass_factory.core.criterion_evidence import project_criterion_evidence
-from compass_factory.core.criterion_tests import cited_tests, read_report, with_report
+from compass_factory.core.criterion_tests import (
+    STATUS_RANK,
+    cited_tests,
+    read_report,
+    read_web_reports,
+    with_report,
+)
 from compass_factory.core.models import (
     AcceptanceCriterion,
     AcceptanceReceipt,
@@ -124,6 +132,86 @@ def test_cited_tests_collects_existing_and_new_seam_targets_only() -> None:
     )
 
 
+def test_cited_tests_collects_web_citations_with_full_titles() -> None:
+    title = "Filtro > oculta (todo), y vuelve"
+    contract = CriteriaContract(
+        criteria=(
+            _criterion(
+                "CA-1",
+                "`./web/tests/unit/A.test.tsx::Filtro > oculta (todo), y vuelve`, "
+                "`web/tests/e2e/chat.spec.ts::Filtro > oculta un proyecto`",
+            ),
+            _criterion(
+                "CA-2",
+                f"web/tests/e2e/a.spec.ts::{title}, web/tests/e2e/b.spec.ts::Otra prueba; "
+                "web/tests/e2e/c.spec.ts::Tercera",
+            ),
+        )
+    )
+    inside = _criterion("CA-3", "`pytest tests/a.py::test_a` y tests/b.py::test_b")
+    assert cited_tests(CriteriaContract(criteria=(inside,))) == (
+        "tests/a.py::test_a", "tests/b.py::test_b",
+    )
+    assert cited_tests(contract) == (
+        f"web/tests/unit/A.test.tsx::{title}",
+        "web/tests/e2e/chat.spec.ts::Filtro > oculta un proyecto",
+        f"web/tests/e2e/a.spec.ts::{title}",
+        "web/tests/e2e/b.spec.ts::Otra prueba",
+        "web/tests/e2e/c.spec.ts::Tercera",
+    )
+
+
+def test_cited_tests_recognizes_all_web_extensions() -> None:
+    extensions = ("ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs")
+    targets = tuple(f"web/a.{ext}::prueba {ext}" for ext in extensions)
+    contract = CriteriaContract(
+        criteria=tuple(_criterion(f"CA-{i}", target) for i, target in enumerate(targets))
+    )
+    assert cited_tests(contract) == targets
+
+
+def test_markdown_and_contract_keep_web_target_title_intact() -> None:
+    title = "Filtro > oculta (todo), y vuelve"
+    expected = f"web/tests/e2e/chat.spec.ts::{title}"
+    markdown = parse_criteria_markdown(
+        "- Criterio (`CA-1`): Filtro\n"
+        f"  Vehículo: new-seam-test (`{expected}`)\n"
+        "  Esencial: sí\n"
+    )
+    assert cited_tests(markdown) == (expected,)
+
+    terms = parse_terms(
+        {
+            "resultado": "algo",
+            "criterios": [
+                {
+                    "id": "CA-2",
+                    "texto": "Filtro",
+                    "prueba": "new-seam-test",
+                    "objetivo": expected,
+                    "esencial": "sí",
+                }
+            ],
+            "alcance": {"permitir": ["web/"]},
+        }
+    )
+    row = terms.criteria[0]
+    contract = CriteriaContract(
+        criteria=(
+            AcceptanceCriterion(
+                row.id,
+                row.text,
+                VerificationVehicleKind.NEW_SEAM_TEST,
+                "new-seam-test",
+                None,
+                row.target,
+                row.essential,
+            ),
+        )
+    )
+    assert cited_tests(contract) == (expected,)
+
+
 def test_with_report_only_changes_a_clear_pytest_without_a_junit_report() -> None:
     suffix = (
         ' --junitxml="${COMPASS_ARTIFACTS_DIR:-/tmp}/criterion-tests.xml"'
@@ -221,6 +309,212 @@ def test_read_report_understands_what_pytest_really_writes(tmp_path) -> None:
     ]
 
 
+def test_read_web_report_maps_vitest_results_and_file_errors() -> None:
+    report = {
+        "testResults": [
+            {
+                "name": "/ruta/absoluta/web/tests/unit/A.test.tsx",
+                "assertionResults": [
+                    {"ancestorTitles": ["Grupo"], "title": "hace algo", "status": "passed"},
+                    {"ancestorTitles": ["Grupo"], "title": "falla", "status": "failed"},
+                    {"ancestorTitles": ["Grupo"], "title": "omite", "status": "skipped"},
+                    {"ancestorTitles": ["Grupo"], "title": "pend", "status": "pending"},
+                    {"ancestorTitles": ["Grupo"], "title": "todo", "status": "todo"},
+                    {"ancestorTitles": ["Grupo"], "title": "disabled", "status": "disabled"},
+                ],
+            },
+            {"name": "/ruta/absoluta/web/tests/unit/Broken.test.tsx", "status": "failed"},
+        ]
+    }
+    cited = (
+        "web/tests/unit/A.test.tsx::Grupo > hace algo",
+        "web/tests/unit/A.test.tsx::Grupo > falla",
+        "web/tests/unit/A.test.tsx::Grupo > omite",
+        "web/tests/unit/A.test.tsx::Grupo > pend",
+        "web/tests/unit/A.test.tsx::Grupo > todo",
+        "web/tests/unit/A.test.tsx::Grupo > disabled",
+        "web/tests/unit/A.test.tsx::hace algo",
+        "web/tests/unit/Broken.test.tsx::Cualquiera",
+        "web/tests/unit/Other.test.tsx::No está",
+    )
+    assert read_web_reports([json.dumps(report)], cited) == (
+        CriterionTest(cited[0], "pass"),
+        CriterionTest(cited[1], "fail"),
+        CriterionTest(cited[2], "skipped"),
+        CriterionTest(cited[3], "skipped"),
+        CriterionTest(cited[4], "skipped"),
+        CriterionTest(cited[5], "skipped"),
+        CriterionTest(cited[6], "pass"),
+        CriterionTest(cited[7], "error"),
+        CriterionTest(cited[8], "absent"),
+    )
+    assert read_web_reports(["no es json"], cited) is None
+    assert read_web_reports(['{"otra": []}'], cited) is None
+
+
+def test_read_web_report_rejects_ambiguous_leaf_titles() -> None:
+    report = {
+        "testResults": [
+            {
+                "name": "/ruta/absoluta/web/tests/unit/A.test.tsx",
+                "assertionResults": [
+                    {"ancestorTitles": ["Uno"], "title": "repite", "status": "passed"},
+                    {"ancestorTitles": ["Dos"], "title": "repite", "status": "failed"},
+                ],
+            }
+        ]
+    }
+    cited = (
+        "web/tests/unit/A.test.tsx::Uno > repite",
+        "web/tests/unit/A.test.tsx::repite",
+    )
+    assert read_web_reports([json.dumps(report)], cited) == (
+        CriterionTest(cited[0], "pass"),
+        CriterionTest(cited[1], "absent"),
+    )
+
+
+def _playwright_report() -> dict:
+    return {
+        "config": {"rootDir": "/ruta/absoluta/web/tests/e2e"},
+        "suites": [
+            {
+                "title": "a.spec.ts",
+                "file": "a.spec.ts",
+                "specs": [],
+                "suites": [
+                    {
+                        "title": "Grupo",
+                        "file": "a.spec.ts",
+                        "specs": [
+                            {
+                                "title": "hace algo",
+                                "tests": [
+                                    {
+                                        "projectName": "mobile",
+                                        "status": "expected",
+                                        "expectedStatus": "passed",
+                                        "results": [{"status": "passed"}],
+                                    },
+                                    {
+                                        "projectName": "desktop",
+                                        "status": "unexpected",
+                                        "expectedStatus": "passed",
+                                        "results": [{"status": "failed"}],
+                                    },
+                                ],
+                            },
+                            {
+                                "title": "solo mobile",
+                                "tests": [
+                                    {
+                                        "projectName": "mobile",
+                                        "status": "flaky",
+                                        "expectedStatus": "passed",
+                                        "results": [{"status": "passed"}],
+                                    }
+                                ],
+                            },
+                            {
+                                "title": "omitida",
+                                "tests": [
+                                    {
+                                        "projectName": "mobile",
+                                        "status": "skipped",
+                                        "expectedStatus": "skipped",
+                                        "results": [{"status": "skipped"}],
+                                    }
+                                ],
+                            },
+                            {
+                                "title": "fallo esperado",
+                                "tests": [
+                                    {
+                                        "projectName": "mobile",
+                                        "status": "expected",
+                                        "expectedStatus": "failed",
+                                        "results": [{"status": "failed"}],
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "title": "Literal",
+                        "file": "a.spec.ts",
+                        "specs": [
+                            {
+                                "title": "hace algo [mobile]",
+                                "tests": [
+                                    {
+                                        "projectName": "mobile",
+                                        "status": "unexpected",
+                                        "expectedStatus": "passed",
+                                        "results": [{"status": "failed"}],
+                                    },
+                                    {
+                                        "projectName": "desktop",
+                                        "status": "expected",
+                                        "expectedStatus": "passed",
+                                        "results": [{"status": "passed"}],
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def test_read_web_report_maps_playwright_projects_titles_and_statuses() -> None:
+    text = json.dumps(_playwright_report())
+    cited = (
+        "web/tests/e2e/a.spec.ts::Grupo > hace algo",
+        "web/tests/e2e/a.spec.ts::Grupo > hace algo [mobile]",
+        "web/tests/e2e/a.spec.ts::solo mobile",
+        "web/tests/e2e/a.spec.ts::omitida",
+        "web/tests/e2e/a.spec.ts::fallo esperado",
+        "web/tests/e2e/a.spec.ts::hace algo [mobile]",
+        "web/tests/e2e/a.spec.ts::no existe",
+    )
+    assert read_web_reports([text], cited) == (
+        CriterionTest(cited[0], "pass", "mobile"),
+        CriterionTest(cited[0], "fail", "desktop"),
+        CriterionTest(cited[1], "pass", "mobile"),
+        CriterionTest(cited[2], "pass", "mobile"),
+        CriterionTest(cited[3], "skipped", "mobile"),
+        CriterionTest(cited[4], "skipped", "mobile"),
+        CriterionTest(cited[5], "fail", "mobile"),
+        CriterionTest(cited[5], "pass", "desktop"),
+        CriterionTest(cited[6], "absent"),
+    )
+
+
+def test_several_web_reports_keep_the_worst_result_and_ignore_the_unreadable() -> None:
+    def vitest(status: str) -> str:
+        case = {"ancestorTitles": [], "title": "hace algo", "status": status}
+        file = {"name": "/r/web/a.test.ts", "assertionResults": [case]}
+        return json.dumps({"testResults": [file]})
+
+    cited = ("web/a.test.ts::hace algo", "web/tests/e2e/a.spec.ts::solo mobile")
+    playwright = json.dumps(_playwright_report())
+    mobile = CriterionTest(cited[1], "pass", "mobile")
+    passed, failed = vitest("passed"), vitest("failed")
+    assert read_web_reports([passed, playwright], cited) == (
+        CriterionTest(cited[0], "pass"), mobile,
+    )
+    assert read_web_reports([failed, passed], cited[:1]) == (CriterionTest(cited[0], "fail"),)
+    # A report cut in the middle is not read by halves.
+    broken = json.loads(passed)
+    broken["testResults"].append({"name": "/r/web/b.test.ts", "assertionResults": [{}]})
+    assert read_web_reports([json.dumps(broken)], cited) is None
+    assert read_web_reports([json.dumps(broken), playwright], cited) == (
+        CriterionTest(cited[0], "absent"), mobile,
+    )
+
+
 def test_criterion_tests_serialization_tolerates_old_and_corrupt_receipts() -> None:
     contract = CriteriaContract(criteria=(_criterion("CA-1", TARGET),))
     evidence = _evidence(contract, (CriterionTest(TARGET, "skipped"),))
@@ -238,6 +532,30 @@ def test_criterion_tests_serialization_tolerates_old_and_corrupt_receipts() -> N
     corrupt = dict(payload, criterion_tests=[{"id": TARGET, "status": "wrong"}])
     broken = deserialize_verification_evidence(json.dumps(corrupt))
     assert broken is not None and broken.criterion_tests is None
+
+
+def test_criterion_tests_serialization_keeps_project_only_when_present() -> None:
+    contract = CriteriaContract(
+        criteria=(_criterion("CA-1", "web/tests/e2e/a.spec.ts::hace algo"),)
+    )
+    mobile = CriterionTest("web/tests/e2e/a.spec.ts::hace algo", "pass", "mobile")
+    plain = CriterionTest(TARGET, "fail")
+    evidence = _evidence(contract, (mobile, plain))
+    payload = verification_evidence_to_dict(evidence)
+    assert payload["criterion_tests"] == [
+        {
+            "id": "web/tests/e2e/a.spec.ts::hace algo",
+            "status": "pass",
+            "project": "mobile",
+        },
+        {"id": TARGET, "status": "fail"},
+    ]
+    restored = deserialize_verification_evidence(json.dumps(payload))
+    assert restored is not None and restored.criterion_tests == (mobile, plain)
+    old = dict(payload, criterion_tests=[{"id": TARGET, "status": "pass"}])
+    old_restored = deserialize_verification_evidence(json.dumps(old))
+    assert old_restored is not None
+    assert old_restored.criterion_tests == (CriterionTest(TARGET, "pass"),)
 
 
 def test_test_criterion_takes_worst_cited_result_and_names_the_test() -> None:
@@ -305,6 +623,62 @@ def test_test_criterion_pending_reasons_are_short_and_distinct() -> None:
     assert "cita" in details[2].lower()
 
 
+def test_cited_test_missing_from_receipt_is_pending_not_absent() -> None:
+    target = "tests/test_a.py::test_one, tests/test_b.py::test_two"
+    contract = CriteriaContract(criteria=(_criterion("CA-1", target),))
+    missing = _evidence(contract, (CriterionTest("tests/test_a.py::test_one", "pass"),))
+    projection = project_criterion_evidence(missing)
+    assert projection is not None
+    item = projection.items[0]
+    assert item.state == "pending"
+    assert item.detail == "sin informe de pruebas"
+    assert item.linked is False
+
+    skipped_and_missing = _evidence(
+        contract, (CriterionTest("tests/test_a.py::test_one", "skipped"),)
+    )
+    assert project_criterion_evidence(skipped_and_missing).items[0].state == "pending"
+
+    absent_and_missing = _evidence(
+        contract, (CriterionTest("tests/test_a.py::test_one", "absent"),)
+    )
+    assert project_criterion_evidence(absent_and_missing).items[0].state == "absent"
+
+    no_report_contract = CriteriaContract(
+        criteria=(_criterion("CA-2", "tests/test_a.py::test_one"),)
+    )
+    no_report = _evidence(no_report_contract, None)
+    assert project_criterion_evidence(no_report).items[0].state == "pending"
+
+
+def test_criterion_state_severity_order() -> None:
+    order = ["fail", "error", "absent", "pending", "skipped", "pass"]
+    assert sorted(order, key=STATUS_RANK.__getitem__, reverse=True) == order
+
+
+def test_playwright_projects_count_worst_and_show_in_pr_row() -> None:
+    target = "web/tests/e2e/a.spec.ts::Grupo > hace algo"
+    contract = CriteriaContract(criteria=(_criterion("CA-1", target),))
+    evidence = _evidence(
+        contract,
+        (
+            CriterionTest(target, "pass", "mobile"),
+            CriterionTest(target, "fail", "desktop"),
+        ),
+    )
+    projection = project_criterion_evidence(evidence)
+    assert projection is not None
+    assert projection.items[0].state == "fail"
+    assert projection.items[0].linked is True
+    row = _result_row(format_pr_evidence_markdown(evidence), "CA-1")
+    assert "mobile: PASS, desktop: FAIL" in row
+
+    one = _evidence(contract, (CriterionTest(target, "pass", "mobile"),))
+    one_row = _result_row(format_pr_evidence_markdown(one), "CA-1")
+    assert "mobile: PASS" in one_row
+    assert "desktop" not in one_row
+
+
 def test_test_criterion_applies_same_validity_rules() -> None:
     contract = CriteriaContract(criteria=(_criterion("CA-1", TARGET),))
     tests = (CriterionTest(TARGET, "pass"),)
@@ -367,6 +741,7 @@ def _run_real_flow(
     *,
     test_body: str,
     test_cmd: str,
+    criterion_target: str = "test_app.py::test_ok",
 ):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
@@ -399,7 +774,7 @@ def _run_real_flow(
                 output=(
                     "SPEC_DECISION: PROCEED\n"
                     "- Criterio (`CA-1`): Cálculo determinista\n"
-                    "  Vehículo: new-seam-test (`test_app.py::test_ok`)\n"
+                    f"  Vehículo: new-seam-test (`{criterion_target}`)\n"
                     "  Esencial: sí\n"
                 ),
             )
@@ -511,6 +886,50 @@ def test_real_pytest_cited_test_skipped_reports_omitted_with_green_suite(
     pr = format_pr_evidence_markdown(evidence)
     row = _result_row(pr, "CA-1")
     assert "OMITIDO" in row and "test_app.py::test_ok" in row
+
+
+def test_real_web_report_shows_both_playwright_projects(tmp_path, monkeypatch) -> None:
+    target = "web/tests/e2e/a.spec.ts::Grupo > hace algo"
+    script = tmp_path / "write_web_report.py"
+    script.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['COMPASS_ARTIFACTS_DIR'], 'criterion-tests-playwright.json')"
+        f".write_text({json.dumps(json.dumps(_playwright_report()))}, encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    test_cmd = f'"{sys.executable}" "{script}"'
+    evidence, seen_commands, _runs = _run_real_flow(
+        tmp_path,
+        monkeypatch,
+        test_body="def test_ok() -> None:\n    assert ok()\n",
+        test_cmd=test_cmd,
+        criterion_target=target,
+    )
+    assert evidence.criterion_tests == (
+        CriterionTest(target, "pass", "mobile"),
+        CriterionTest(target, "fail", "desktop"),
+    )
+    assert evidence.checks[0].command == test_cmd
+    assert seen_commands == [test_cmd]
+    row = _result_row(format_pr_evidence_markdown(evidence), "CA-1")
+    assert "mobile: PASS, desktop: FAIL" in row
+
+
+def test_real_web_target_without_report_stays_pending(tmp_path, monkeypatch) -> None:
+    target = "web/tests/e2e/a.spec.ts::Grupo > hace algo"
+    command = f'"{sys.executable}" -c "pass"'
+    evidence, seen_commands, _runs = _run_real_flow(
+        tmp_path,
+        monkeypatch,
+        test_body="def test_ok() -> None:\n    assert ok()\n",
+        test_cmd=command,
+        criterion_target=target,
+    )
+    assert evidence.criterion_tests is None
+    assert seen_commands == [command]
+    pr = format_pr_evidence_markdown(evidence)
+    assert "no hay resultados individuales registrados" in pr.lower()
 
 
 def test_non_pytest_test_cmd_is_left_unchanged(tmp_path, monkeypatch) -> None:

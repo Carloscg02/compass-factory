@@ -624,6 +624,8 @@ def format_discovery_invariants_context(scenarios: Sequence[AcceptanceScenario])
         "- For pytest, `objetivo` names the exact test (`tests/test_x.py::test_name`), also when "
         "it does not exist yet: the builder creates it with that name, and its own result is "
         "reported. A file alone proves nothing.",
+        "- For Vitest and Playwright it is `web/x.test.ts::group > full title`, with the path from "
+        "the root of the repository. Quote it in the `contrato` block.",
     ]
     if not scenarios:
         lines.append(

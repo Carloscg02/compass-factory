@@ -82,5 +82,18 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./tests/unit/setup.ts'],
     include: ['tests/unit/**/*.test.{ts,tsx}'],
+    ...(process.env.COMPASS_ARTIFACTS_DIR
+      ? {
+          reporters: [
+            'default',
+            [
+              'json',
+              {
+                outputFile: `${process.env.COMPASS_ARTIFACTS_DIR}/criterion-tests-vitest.json`,
+              },
+            ],
+          ],
+        }
+      : {}),
   },
 });

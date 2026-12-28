@@ -360,7 +360,12 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
         }
     if evidence.criterion_tests is not None:
         result["criterion_tests"] = [
-            {"id": item.id, "status": item.status} for item in evidence.criterion_tests
+            {
+                "id": item.id,
+                "status": item.status,
+                **({"project": item.project} if item.project else {}),
+            }
+            for item in evidence.criterion_tests
         ]
     if evidence.base_red is not None:
         br = evidence.base_red
@@ -517,13 +522,15 @@ def _deserialize_criterion_tests(raw: Any) -> tuple[CriterionTest, ...] | None:
         if not isinstance(item, dict):
             return None
         test_id, status = item.get("id"), item.get("status")
+        project = item.get("project", "")
         if (
             not isinstance(test_id, str)
             or not test_id
             or status not in {"pass", "fail", "error", "skipped", "absent"}
+            or not isinstance(project, str)
         ):
             return None
-        entries.append(CriterionTest(test_id, status))
+        entries.append(CriterionTest(test_id, status, project))
     return tuple(entries)
 
 

@@ -28,7 +28,7 @@ Definido en `VerificationVehicleKind` ([`core/models.py`](../../../src/compass_f
 
 ## Cómo leer una entrega · [Spec 68](../../../specs/68-evidencia/spec.md)
 
-Al revisar una tarea, compara el resumen de evidencia de los diagnósticos o de la CLI con la sección `Criteria Coverage` de la PR. Los comandos contestan si la suite pasó. Para saber qué parte del encargo se comprobó hace falta además relacionar cada criterio con una aserción ejecutada en esa revisión. La 68 identifica esa limitación. La 70 cubre la aceptación estructurada y la 71 las pruebas de pytest. Vitest y Playwright siguen en 3.4.
+Al revisar una tarea, compara el resumen de evidencia de los diagnósticos o de la CLI con la sección `Criteria Coverage` de la PR. Los comandos contestan si la suite pasó. Para saber qué parte del encargo se comprobó hace falta además relacionar cada criterio con una aserción ejecutada en esa revisión. La 68 identifica esa limitación. La 70 cubre la aceptación estructurada y la 71 las pruebas de pytest y la 72 las de Vitest y Playwright.
 
 | Entrada | Qué observar | Prueba en [test_evidence_coverage_gap.py](../../../tests/test_evidence_coverage_gap.py) |
 |---|---|---|
@@ -69,6 +69,16 @@ PASS dice que la prueba pasó, no que compruebe lo pedido. Eso lo contrasta el A
 La fábrica añade `--junitxml` a la ejecución normal de `test_cmd`, sin repetir la suite, solo cuando hay pruebas citadas y la orden es un pytest claro. Una orden con `&&` u otra sintaxis de shell se queda como estaba y sin informe. Si el proyecto ya escribe su propio informe desde `addopts`, en esa ejecución se escribe el de la fábrica en su lugar. El recibo conserva la orden original y, por prueba, el identificador y el resultado. La lectura está en `core/criterion_tests.py` y las reglas en `core/criterion_evidence.py`.
 
 Para reproducirlo: `.venv/bin/python -m pytest -q tests/test_criterion_tests.py`.
+
+### Pruebas de la web · [Spec 72](../../../specs/72-web-por-criterio/spec.md)
+
+En Vitest y Playwright, `objetivo` es la ruta desde la raíz y el título: `web/tests/e2e/chat.spec.ts::Filtro > oculta un proyecto`. Basta el último título si en ese archivo no se repite. Los estados son los mismos. Con Playwright la fila dice qué pasó en cada proyecto, por ejemplo `mobile: PASS, desktop: FAIL`, y cuenta el peor. `[mobile]` al final limita la cita a ese proyecto.
+
+- Si la fila solo muestra `mobile`, la prueba no se ejecutó en escritorio.
+- Una prueba de Playwright que pasa al reintentar figura como PASS.
+- Vitest no distingue en su informe una prueba `it.fails`, que figura como PASS.
+
+La fábrica no cambia las órdenes de la web. Lee los `criterion-tests-*.json` que el proyecto deja en `COMPASS_ARTIFACTS_DIR`, la carpeta de las capturas. Para activarlo en otro proyecto, copiar el reporter `json` condicionado a esa variable de [vite.config.ts](../../../web/vite.config.ts) y [playwright.config.ts](../../../web/playwright.config.ts). Sin él, esos criterios quedan PENDIENTES y la entrega sigue igual. Un `--reporter` en la orden sustituye al de la configuración y deja la fábrica sin informe.
 
 ## Pruebas TDD
 

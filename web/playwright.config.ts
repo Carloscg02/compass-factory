@@ -16,7 +16,20 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  reporter: 'list',
+  reporter: process.env.COMPASS_ARTIFACTS_DIR
+    ? [
+        ['list'],
+        [
+          'json',
+          {
+            outputFile: path.join(
+              process.env.COMPASS_ARTIFACTS_DIR,
+              'criterion-tests-playwright.json'
+            ),
+          },
+        ],
+      ]
+    : 'list',
   globalSetup: './tests/e2e/helpers/agentEyes.ts',
   use: {
     baseURL: 'http://127.0.0.1:4173',

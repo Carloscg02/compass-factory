@@ -9,6 +9,7 @@ import re
 import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -69,7 +70,13 @@ from compass_factory.core.criteria import (
     merge_criteria_contracts,
     parse_criteria_markdown,
 )
-from compass_factory.core.criterion_tests import cited_tests, read_report, with_report
+from compass_factory.core.criterion_tests import (
+    cited_tests,
+    is_web_test,
+    read_report,
+    read_web_reports,
+    with_report,
+)
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     extract_decision_context_from_texts,
@@ -4795,6 +4802,16 @@ class SddPipelineOrchestrator:
             return stage.commands
         return tuple(cmd for cmd in stage.commands if cmd.strip().lower() != "compass check")
 
+    @staticmethod
+    def _web_reports(folder: Path | None) -> list[str]:
+        """What Vitest and Playwright left next to the captures. The candidate writes there."""
+        texts = []
+        for path in sorted(folder.glob("criterion-tests-*.json")) if folder is not None else ():
+            with suppress(OSError):
+                if path.is_file() and not path.is_symlink() and path.stat().st_size <= 20_000_000:
+                    texts.append(path.read_text(encoding="utf-8", errors="replace"))
+        return texts
+
     def _run_command_stage(
         self,
         *,
@@ -4826,6 +4843,8 @@ class SddPipelineOrchestrator:
             ):
                 command_criteria = CriteriaContract()
         cited = cited_tests(command_criteria) if command_criteria is not None else ()
+        web_cited = tuple(c for c in cited if is_web_test(c))
+        py_cited = tuple(c for c in cited if not is_web_test(c))
         staging_dir: Path | None = None
         extra_env: dict[str, str] | None = None
         if self._artifact_store is not None:
@@ -4838,7 +4857,7 @@ class SddPipelineOrchestrator:
 
         augmented: str | None = None
         run_config = config
-        if cited and staging_dir is not None:
+        if py_cited and staging_dir is not None:
             augmented = with_report(config.commands.test_cmd)
             if augmented is not None:
                 run_config = replace(
@@ -4854,6 +4873,7 @@ class SddPipelineOrchestrator:
                 config=run_config,
                 extra_env=extra_env,
             )
+            pytest_results: tuple[CriterionTest, ...] | None = None
             if augmented is not None:
                 original_cmd = config.commands.test_cmd
                 report = replace(
@@ -4876,7 +4896,10 @@ class SddPipelineOrchestrator:
                     )
                 except OSError:
                     xml = ""
-                criterion_tests = read_report(xml, cited)
+                pytest_results = read_report(xml, py_cited)
+            web_results = read_web_reports(self._web_reports(staging_dir), web_cited)
+            if pytest_results is not None or web_results is not None:
+                criterion_tests = (*(pytest_results or ()), *(web_results or ()))
         finally:
             if self._artifact_store is not None and staging_dir is not None:
                 source_dirs = [

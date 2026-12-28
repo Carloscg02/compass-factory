@@ -1435,6 +1435,7 @@ class CriterionTest:
 
     id: str
     status: str
+    project: str = ""
 
 
 @dataclass(frozen=True, slots=True)

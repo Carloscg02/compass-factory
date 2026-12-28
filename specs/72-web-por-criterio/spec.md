@@ -12,4 +12,6 @@ Por qué así: `npm run test` no dice qué herramienta hay detrás, y añadir op
 
 Fuera: pantallas, comparar con la base, vetos y otros formatos. Una prueba de Playwright que pasa al reintentar cuenta como pasada.
 
+Vitest da por pasada una prueba `it.fails` y su informe no permite distinguirla.
+
 Límite conocido: el informe lo escribe el proceso del candidato. Sirve para informar, no para autorizar.

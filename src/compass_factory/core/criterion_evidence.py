@@ -14,6 +14,7 @@ from compass_factory.core.models import (
     AcceptanceReceipt,
     AcceptanceResult,
     CriteriaContract,
+    CriterionTest,
     VerificationEvidence,
     VerificationVehicleKind,
 )
@@ -51,6 +52,7 @@ class CriterionAcceptanceEvidence:
     mode: str | None = None
     attempt: int | None = None
     test: str | None = None
+    projects: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,7 +153,7 @@ def _index_receipt(evidence: VerificationEvidence, receipt: AcceptanceReceipt) -
 def _decide_test(
     criterion: AcceptanceCriterion,
     cited: tuple[str, ...],
-    tests_index: dict[str, str] | None,
+    tests_index: dict[str, list[CriterionTest]] | None,
     evidence: VerificationEvidence,
 ) -> tuple[str, bool, str]:
     target = criterion.target.strip()
@@ -164,8 +166,14 @@ def _decide_test(
     problem_kind, problem_detail = _evidence_vigencia_problem(evidence)
     if problem_kind is not None:
         return problem_kind, False, problem_detail
-    states = [tests_index.get(test_id, "absent") for test_id in cited]
+    states = [
+        status
+        for test_id in cited
+        for status in [item.status for item in tests_index.get(test_id, ())] or ["pending"]
+    ]
     worst = max(states, key=STATUS_RANK.__getitem__)
+    if worst == "pending":
+        return "pending", False, "sin informe de pruebas"
     if worst == "absent":
         return "absent", False, "no figura en el informe de pruebas"
     return worst, True, ""
@@ -213,12 +221,15 @@ def project_criterion_evidence(
     receipt = evidence.acceptance
     receipt_index = _index_receipt(evidence, receipt) if receipt is not None else None
     tests = evidence.criterion_tests
-    tests_index = None if tests is None else {item.id: item.status for item in tests}
+    tests_index: dict[str, list[CriterionTest]] | None = None if tests is None else {}
+    for item in tests or ():
+        tests_index.setdefault(item.id, []).append(item)
     criterion_id_counts = Counter(item.id for item in criteria)
     items: list[CriterionAcceptanceEvidence] = []
     for criterion in criteria:
         invariant_id = _structured_invariant_id(criterion)
         test_name: str | None = None
+        projects: tuple[tuple[str, str], ...] = ()
         if criterion.vehicle_kind in _TEST_KINDS:
             cited = cited_tests(CriteriaContract(criteria=(criterion,)))
             test_name = ", ".join(cited) if cited else (criterion.target.strip() or None)
@@ -228,6 +239,13 @@ def project_criterion_evidence(
                 state, linked, detail = _decide_test(
                     criterion, cited, tests_index, evidence
                 )
+                if tests_index is not None:
+                    projects = tuple(
+                        (result.project, _STATE_LABELS[result.status][0].split(" ")[0])
+                        for test_id in cited
+                        for result in tests_index.get(test_id, ())
+                        if result.project
+                    )
         else:
             state, linked, detail = _decide(
                 criterion,
@@ -246,6 +264,7 @@ def project_criterion_evidence(
                 mode=receipt.mode if receipt is not None else None,
                 attempt=evidence.attempt,
                 test=test_name,
+                projects=projects,
             )
         )
     return CriterionEvidenceProjection(tuple(items), has_invariants)
@@ -271,6 +290,10 @@ def format_criterion_evidence_markdown(projection: CriterionEvidenceProjection) 
             body += f": {item.detail}"
         if item.test:
             body += f" — prueba `{item.test}`"
+            if item.projects:
+                body += " (" + ", ".join(
+                    f"{project}: {label}" for project, label in item.projects
+                ) + ")"
         if item.mode and item.scenario_id and item.state not in {"duplicate", "incoherent"}:
             body += f"; modo `{item.mode}`"
         lines.append(f"- `{item.criterion_id}` (`{item.vehicle_raw}`): {body}.")
