@@ -9,6 +9,8 @@ Ejemplo observable: el criterio CA-1 cita `tests/test_app.py::test_ok`. La suite
 - CA-3 · new-seam-test · El informe sale de la única ejecución normal de la suite. Solo se pide si algún criterio cita `archivo.py::prueba` y `test_cmd` es un pytest claro sin `--junitxml`. En otro caso la orden no cambia. El recibo guarda la orden original. No se usa PYTEST_ADDOPTS: lo heredarían los pytest que lancen las propias pruebas.
 - CA-4 · new-seam-test · Recorrido real del orquestador con SubprocessChecker y pytest de verdad, en éxito y con la prueba citada omitida. Los recibos antiguos se leen igual. La lectura de las specs 68 y 70 no cambia si no hay pruebas citadas con informe.
 
+Discovery y la plantilla del contrato piden `archivo.py::prueba`, también para pruebas por escribir. Pedían solo el archivo y casi todas las entregas habrían quedado pendientes.
+
 El recibo guarda por prueba citada solo su identificador y su resultado, sin mensajes ni salida.
 
 Fuera: Vitest y Playwright (72), juzgar si la prueba es pertinente (lo contrasta el Auditor), que el constructor cambie la prueba citada, compararla con la base, vetos de fusión y pantallas.

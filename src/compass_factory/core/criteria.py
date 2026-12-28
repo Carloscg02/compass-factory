@@ -621,6 +621,9 @@ def format_discovery_invariants_context(scenarios: Sequence[AcceptanceScenario])
         "`Registro de Cobertura Pendiente` (essential `manual-only` vetoes `auto_merge`).",
         "- Write each criterion as an entry of `criterios` in the `contrato` block: `texto` is "
         "the observable outcome, `prueba` one vehicle and `objetivo` its optional test target.",
+        "- For pytest, `objetivo` names the exact test (`tests/test_x.py::test_name`), also when "
+        "it does not exist yet: the builder creates it with that name, and its own result is "
+        "reported. A file alone proves nothing.",
     ]
     if not scenarios:
         lines.append(

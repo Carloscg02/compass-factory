@@ -27,6 +27,7 @@ from compass_factory.core.models import (
     CheckEvidenceItem,
     CommandCheckResult,
     CriteriaContract,
+    CriterionTest,
     EvidenceArtifact,
     FileDiffDetail,
     MergeGovernanceReceipt,
@@ -205,6 +206,7 @@ def build_verification_evidence(
     acceptance: AcceptanceReceipt | None = None,
     operational_context: OperationalContextReceipt | None = None,
     criteria: CriteriaContract | None = None,
+    criterion_tests: tuple[CriterionTest, ...] | None = None,
     base_red: BaseRedReceipt | None = None,
     merge_governance: MergeGovernanceReceipt | None = None,
 ) -> VerificationEvidence:
@@ -239,6 +241,7 @@ def build_verification_evidence(
         acceptance=acceptance,
         operational_context=operational_context,
         criteria=criteria,
+        criterion_tests=criterion_tests,
         base_red=base_red,
         merge_governance=merge_governance,
     )
@@ -355,6 +358,10 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
             "source_stage": contract.source_stage,
             "has_essential_manual_only": contract.has_essential_manual_only,
         }
+    if evidence.criterion_tests is not None:
+        result["criterion_tests"] = [
+            {"id": item.id, "status": item.status} for item in evidence.criterion_tests
+        ]
     if evidence.base_red is not None:
         br = evidence.base_red
         result["base_red"] = {
@@ -500,6 +507,24 @@ def _deserialize_criteria_contract(raw: Any) -> CriteriaContract | None:
         validation_issues=_as_str_tuple(raw.get("validation_issues")),
         source_stage=_safe_str(raw.get("source_stage")),
     )
+
+
+def _deserialize_criterion_tests(raw: Any) -> tuple[CriterionTest, ...] | None:
+    if not isinstance(raw, list):
+        return None
+    entries: list[CriterionTest] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        test_id, status = item.get("id"), item.get("status")
+        if (
+            not isinstance(test_id, str)
+            or not test_id
+            or status not in {"pass", "fail", "error", "skipped", "absent"}
+        ):
+            return None
+        entries.append(CriterionTest(test_id, status))
+    return tuple(entries)
 
 
 def _deserialize_base_red(raw: Any) -> BaseRedReceipt | None:
@@ -668,6 +693,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         missing_captures=_as_str_tuple(data.get("missing_captures")),
         operational_context=_deserialize_operational_context(data.get("operational_context")),
         criteria=_deserialize_criteria_contract(data.get("criteria")),
+        criterion_tests=_deserialize_criterion_tests(data.get("criterion_tests")),
         base_red=_deserialize_base_red(data.get("base_red")),
         merge_governance=_deserialize_merge_governance(data.get("merge_governance")),
         contract_revision=data.get("contract_revision"),
@@ -898,7 +924,9 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
                     f"{safe_criterion}"
                 )
             projection = project_criterion_evidence(evidence)
-            if projection is not None and projection.has_invariants:
+            if projection is not None and (
+                projection.has_invariants or evidence.criterion_tests is not None
+            ):
                 lines.extend(["", format_criterion_evidence_markdown(projection)])
             else:
                 lines.extend(
@@ -1005,7 +1033,12 @@ def format_evidence_compact_summary(
                 crit_part += f" (issues={len(contract.validation_issues)})"
             projection = project_criterion_evidence(evidence)
             hidden = for_agent and evidence.acceptance and evidence.acceptance.mode != "enforce"
-            if projection is not None and projection.has_invariants and not hidden:
+            if projection is not None and projection.has_invariants:
+                if hidden:
+                    crit_part += " cobertura_individual=sin_acreditar"
+                else:
+                    crit_part += " " + format_criterion_evidence_compact(projection)
+            elif projection is not None and evidence.criterion_tests is not None:
                 crit_part += " " + format_criterion_evidence_compact(projection)
             else:
                 crit_part += " cobertura_individual=sin_acreditar"

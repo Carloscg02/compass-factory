@@ -45,7 +45,7 @@ def _belongs(name: str, root: Path) -> bool:
     return target.is_file() and target.is_relative_to(root.resolve())
 
 
-def _pytest_at(command: str) -> int | None:
+def pytest_at(command: str) -> int | None:
     """Position of pytest when it is all the command runs. None for any other command."""
     if not is_pytest_command(command) or _SHELL.search(command):
         return None
@@ -69,7 +69,7 @@ def _pytest_at(command: str) -> int | None:
 
 def base_command(command: str, files: Sequence[str]) -> str | None:
     """The same pytest over other files. None if it is not clear what the command does."""
-    start = _pytest_at(command)
+    start = pytest_at(command)
     if start is None or not files:
         return None
     words = shlex.split(command)

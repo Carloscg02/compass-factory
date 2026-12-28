@@ -69,6 +69,7 @@ from compass_factory.core.criteria import (
     merge_criteria_contracts,
     parse_criteria_markdown,
 )
+from compass_factory.core.criterion_tests import cited_tests, read_report, with_report
 from compass_factory.core.decision_gate import (
     deserialize_human_decision,
     extract_decision_context_from_texts,
@@ -113,6 +114,7 @@ from compass_factory.core.models import (
     BaseRedStatus,
     CommandCheckResult,
     CriteriaContract,
+    CriterionTest,
     DeliveryConfig,
     DeliveryEffectsSummary,
     DiscoverySessionRecord,
@@ -4807,6 +4809,23 @@ class SddPipelineOrchestrator:
         self._invalidate_evidence(task)
         source_digest = self._worktree_manager.candidate_digest(worktree_path)
         labels = self._capture_labels(task)
+        fresh_task = self._store.get_task(task.task_id) or task
+        prior_evidence = self._load_task_evidence(fresh_task)
+        prior_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
+        active_invariant_ids = tuple(s.id for s in active_acceptance_scenarios(config.acceptance))
+        prior_contract = prior_evidence.criteria if prior_evidence is not None else None
+        if prior_contract is not None and prior_contract.has_content:
+            command_criteria = prior_contract
+        else:
+            command_criteria = (
+                self._resolve_existing_criteria_contract(fresh_task, active_invariant_ids)
+                or prior_contract
+            )
+            if command_criteria is None and (
+                (fresh_task.title or "").strip() or (fresh_task.context_brief or "").strip()
+            ):
+                command_criteria = CriteriaContract()
+        cited = cited_tests(command_criteria) if command_criteria is not None else ()
         staging_dir: Path | None = None
         extra_env: dict[str, str] | None = None
         if self._artifact_store is not None:
@@ -4817,14 +4836,47 @@ class SddPipelineOrchestrator:
                 "COMPASS_EVIDENCE_LABELS": ",".join(labels),
             }
 
+        augmented: str | None = None
+        run_config = config
+        if cited and staging_dir is not None:
+            augmented = with_report(config.commands.test_cmd)
+            if augmented is not None:
+                run_config = replace(
+                    config,
+                    commands=replace(config.commands, test_cmd=augmented),
+                )
+        criterion_tests: tuple[CriterionTest, ...] | None = None
         collected_media: tuple[EvidenceArtifact, ...] = ()
         try:
             report = self._run_checker_commands(
                 worktree_path=worktree_path,
                 commands=self._stage_commands(stage, worktree_path, base_ref),
-                config=config,
+                config=run_config,
                 extra_env=extra_env,
             )
+            if augmented is not None:
+                original_cmd = config.commands.test_cmd
+                report = replace(
+                    report,
+                    results=tuple(
+                        replace(item, command=original_cmd)
+                        if item.command == augmented
+                        else item
+                        for item in report.results
+                    ),
+                    failure_summary=(
+                        report.failure_summary.replace(augmented, original_cmd)
+                        if report.failure_summary is not None
+                        else None
+                    ),
+                )
+                try:
+                    xml = (staging_dir / "criterion-tests.xml").read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                except OSError:
+                    xml = ""
+                criterion_tests = read_report(xml, cited)
         finally:
             if self._artifact_store is not None and staging_dir is not None:
                 source_dirs = [
@@ -4871,9 +4923,6 @@ class SddPipelineOrchestrator:
         judged = [code for code in failed_codes if not is_infrastructure_exit(code)]
         exit_code = 0 if report.passed else next(iter(judged or failed_codes), 1)
         tampering = self._inspect_tampering(worktree_path, base_ref)
-        fresh_task = self._store.get_task(task.task_id) or task
-        prior_evidence = self._load_task_evidence(fresh_task)
-        prior_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
         selected = {f"{label}.png" for label in labels}
         captured = {a.path for a in collected_media if a.build_digest and not a.diagnostic}
         collected_media = tuple(
@@ -4906,19 +4955,6 @@ class SddPipelineOrchestrator:
             receipt = self._observe_acceptance(task, config, worktree_path, stage.id)
             if config.acceptance.mode == "enforce" and receipt.status != "pass":
                 passed, exit_code, failure = False, 1, format_feedback(receipt)
-        active_invariant_ids = tuple(s.id for s in active_acceptance_scenarios(config.acceptance))
-        prior_contract = prior_evidence.criteria if prior_evidence is not None else None
-        if prior_contract is not None and prior_contract.has_content:
-            command_criteria = prior_contract
-        else:
-            command_criteria = (
-                self._resolve_existing_criteria_contract(fresh_task, active_invariant_ids)
-                or prior_contract
-            )
-            if command_criteria is None and (
-                (fresh_task.title or "").strip() or (fresh_task.context_brief or "").strip()
-            ):
-                command_criteria = CriteriaContract()
         agreed = self._contract(fresh_task)
         evidence = build_verification_evidence(
             stage_id=stage.id,
@@ -4931,6 +4967,7 @@ class SddPipelineOrchestrator:
                 prior_evidence.operational_context if prior_evidence is not None else None
             ),
             criteria=command_criteria,
+            criterion_tests=criterion_tests,
             base_red=base_red_receipt,
         )
         evidence = replace(

@@ -1430,6 +1430,14 @@ class BaseRedReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class CriterionTest:
+    """Outcome of one test cited by an acceptance criterion."""
+
+    id: str
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
 class VerificationEvidence:
     """Structured verification and anti-gaming receipt for a pipeline task."""
 
@@ -1449,6 +1457,7 @@ class VerificationEvidence:
     missing_captures: tuple[str, ...] = ()
     operational_context: OperationalContextReceipt | None = None
     criteria: CriteriaContract | None = None
+    criterion_tests: tuple[CriterionTest, ...] | None = None
     base_red: BaseRedReceipt | None = None
     merge_governance: MergeGovernanceReceipt | None = None
     contract_revision: str | None = None

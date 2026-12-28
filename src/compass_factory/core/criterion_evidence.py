@@ -8,20 +8,26 @@ from collections import Counter
 from dataclasses import dataclass
 
 from compass_factory.core.criteria import CriteriaContractError, parse_verification_vehicle
+from compass_factory.core.criterion_tests import STATUS_RANK, cited_tests
 from compass_factory.core.models import (
     AcceptanceCriterion,
     AcceptanceReceipt,
     AcceptanceResult,
+    CriteriaContract,
     VerificationEvidence,
     VerificationVehicleKind,
 )
 
 _ACCEPTANCE_STATES = ("pass", "fail", "error")
+_TEST_KINDS = frozenset(
+    {VerificationVehicleKind.EXISTING_TEST, VerificationVehicleKind.NEW_SEAM_TEST}
+)
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _STATE_LABELS = {
     "pass": ("PASS", "PASS"),
     "fail": ("FAIL — fallo", "FAIL(fallo)"),
     "error": ("ERROR — error", "ERROR"),
+    "skipped": ("OMITIDO — omisión", "omitido"),
     "absent": ("AUSENTE — ausencia", "ausencia"),
     "expired": ("CADUCADO — caducidad", "caducidad"),
     "duplicate": ("DUPLICADO — ID duplicado", "duplicado"),
@@ -44,6 +50,7 @@ class CriterionAcceptanceEvidence:
     detail: str = ""
     mode: str | None = None
     attempt: int | None = None
+    test: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,13 +86,20 @@ def _structured_invariant_id(criterion: AcceptanceCriterion) -> str | None:
     return invariant_id
 
 
-def _vigencia_problem(evidence: VerificationEvidence, receipt: AcceptanceReceipt):
+def _evidence_vigencia_problem(evidence: VerificationEvidence) -> tuple[str | None, str]:
     if evidence.evidence_stale or evidence.stale_by_sync:
-        return "expired", "recibo marcado obsoleto", False
+        return "expired", "recibo marcado obsoleto"
     if type(evidence.attempt) is not int or evidence.attempt <= 0:
-        return "expired", "intento de verificación no es un entero positivo", False
+        return "expired", "intento de verificación no es un entero positivo"
     if not _is_sha256(evidence.candidate_digest):
-        return "expired", "huella SHA256 del candidato actual inválida o ausente", False
+        return "expired", "huella SHA256 del candidato actual inválida o ausente"
+    return None, ""
+
+
+def _vigencia_problem(evidence: VerificationEvidence, receipt: AcceptanceReceipt):
+    problem_kind, problem_detail = _evidence_vigencia_problem(evidence)
+    if problem_kind is not None:
+        return problem_kind, problem_detail, False
     if not _is_sha256(receipt.candidate):
         return "expired", "huella SHA256 del candidato del recibo inválida o ausente", False
     matches_current = receipt.candidate == evidence.candidate_digest
@@ -134,6 +148,29 @@ def _index_receipt(evidence: VerificationEvidence, receipt: AcceptanceReceipt) -
     return _ReceiptIndex(results_by_id, None, "", receipt.status == "error", used_checked)
 
 
+def _decide_test(
+    criterion: AcceptanceCriterion,
+    cited: tuple[str, ...],
+    tests_index: dict[str, str] | None,
+    evidence: VerificationEvidence,
+) -> tuple[str, bool, str]:
+    target = criterion.target.strip()
+    if not cited:
+        if not target:
+            return "pending", False, "sin prueba citada"
+        return "pending", False, "solo cita un archivo, no una prueba"
+    if tests_index is None:
+        return "pending", False, "sin informe de pruebas"
+    problem_kind, problem_detail = _evidence_vigencia_problem(evidence)
+    if problem_kind is not None:
+        return problem_kind, False, problem_detail
+    states = [tests_index.get(test_id, "absent") for test_id in cited]
+    worst = max(states, key=STATUS_RANK.__getitem__)
+    if worst == "absent":
+        return "absent", False, "no figura en el informe de pruebas"
+    return worst, True, ""
+
+
 def _decide(
     criterion: AcceptanceCriterion,
     duplicate_id: bool,
@@ -175,16 +212,29 @@ def project_criterion_evidence(
     )
     receipt = evidence.acceptance
     receipt_index = _index_receipt(evidence, receipt) if receipt is not None else None
+    tests = evidence.criterion_tests
+    tests_index = None if tests is None else {item.id: item.status for item in tests}
     criterion_id_counts = Counter(item.id for item in criteria)
     items: list[CriterionAcceptanceEvidence] = []
     for criterion in criteria:
         invariant_id = _structured_invariant_id(criterion)
-        state, linked, detail = _decide(
-            criterion,
-            criterion_id_counts[criterion.id] > 1,
-            invariant_id,
-            receipt_index,
-        )
+        test_name: str | None = None
+        if criterion.vehicle_kind in _TEST_KINDS:
+            cited = cited_tests(CriteriaContract(criteria=(criterion,)))
+            test_name = ", ".join(cited) if cited else (criterion.target.strip() or None)
+            if criterion_id_counts[criterion.id] > 1:
+                state, linked, detail = "duplicate", False, ""
+            else:
+                state, linked, detail = _decide_test(
+                    criterion, cited, tests_index, evidence
+                )
+        else:
+            state, linked, detail = _decide(
+                criterion,
+                criterion_id_counts[criterion.id] > 1,
+                invariant_id,
+                receipt_index,
+            )
         items.append(
             CriterionAcceptanceEvidence(
                 criterion_id=criterion.id,
@@ -195,6 +245,7 @@ def project_criterion_evidence(
                 detail=detail,
                 mode=receipt.mode if receipt is not None else None,
                 attempt=evidence.attempt,
+                test=test_name,
             )
         )
     return CriterionEvidenceProjection(tuple(items), has_invariants)
@@ -218,6 +269,8 @@ def format_criterion_evidence_markdown(projection: CriterionEvidenceProjection) 
             body += " — observación en shadow, sin conceder permiso"
         if item.detail:
             body += f": {item.detail}"
+        if item.test:
+            body += f" — prueba `{item.test}`"
         if item.mode and item.scenario_id and item.state not in {"duplicate", "incoherent"}:
             body += f"; modo `{item.mode}`"
         lines.append(f"- `{item.criterion_id}` (`{item.vehicle_raw}`): {body}.")
@@ -228,6 +281,9 @@ def format_criterion_evidence_compact(projection: CriterionEvidenceProjection) -
     tokens: list[str] = []
     for item in projection.items:
         label = _STATE_LABELS.get(item.state, (item.state.upper(), item.state))[1]
+        if item.test is not None:
+            tokens.append(f"{item.criterion_id}:{label}")
+            continue
         if not item.linked:
             scenario = f"({item.scenario_id})" if item.scenario_id else ""
             tokens.append(f"{item.criterion_id}:{label}{scenario}")

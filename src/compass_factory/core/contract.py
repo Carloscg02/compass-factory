@@ -57,7 +57,7 @@ criterios:
   - id: CA-1
     texto: <binary observable criterion>
     prueba: new-seam-test
-    objetivo: <test file, if known>
+    objetivo: <tests/test_x.py::test_name for pytest, or the test file>
     esencial: sí
 decisiones:
   - pregunta: <product choice>
