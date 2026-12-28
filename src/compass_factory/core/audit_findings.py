@@ -200,32 +200,34 @@ def _cut_blockers(raw: str, decoder: json.JSONDecoder) -> list:
 
 
 def _readable_blockers(raw: str) -> list[dict] | None:
-    """Diagnostic only. Never pass recovered rows back to the verdict parser."""
-    raw = raw.strip()
-    header = re.match(r"^AUDIT_V1:\s*", raw)
-    if not header or re.search(r"\n[ \t]*AUDIT_V1:", raw):
-        return None
-    decoder = json.JSONDecoder(object_pairs_hook=_unique)
-    complete = True
-    try:
-        data, _ = decoder.raw_decode(raw, header.end())
-    except (ValueError, RecursionError):
-        complete = False
-        rows = _cut_blockers(raw, decoder)
-        if not rows:
-            return None
-    else:
-        if not isinstance(data, dict) or not isinstance(data.get("blockers"), list):
-            return None
-        rows = data["blockers"]
+    """Well-formed blockers of a report that cannot be used. None if no report was readable."""
     found: dict[str, dict] = {}
-    for row in rows:
+    readable = False
+    raw = raw.strip()  # As when the whole report is read.
+    decoder = json.JSONDecoder(object_pairs_hook=_unique)
+    for match in re.finditer(r"^AUDIT_V1:\s*", raw, re.M):
         try:
-            finding = _check_row(row, _FIELDS)
-        except ValueError:
-            continue
-        found.setdefault(_identity(finding), finding)
-    return list(found.values()) if complete or found else None
+            data, _ = decoder.raw_decode(raw, match.end())
+        except (ValueError, RecursionError):
+            # A second header after an unfinished envelope may be quoted evidence.
+            if match.start() == 0 and not readable:
+                rows = _cut_blockers(raw, decoder)
+                if not rows:
+                    return None
+            else:
+                continue
+        else:
+            if not isinstance(data, dict) or not isinstance(data.get("blockers"), list):
+                continue
+            readable = True
+            rows = data["blockers"]
+        for row in rows:
+            try:
+                finding = _check_row(row, _FIELDS)
+            except ValueError:
+                continue
+            found.setdefault(_identity(finding), finding)
+    return list(found.values()) if readable or found else None
 
 
 def _parse(raw: str, known: set[str]) -> tuple[str, dict | None]:

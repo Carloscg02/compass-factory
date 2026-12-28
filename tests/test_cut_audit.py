@@ -170,3 +170,18 @@ def test_an_intact_report_keeps_the_spec_65_treatment():
 def test_a_second_blockers_key_does_not_make_an_ambiguous_prefix_usable():
     raw = cut_at(FIRST_ONLY, json.dumps(FIRST)) + '], "blockers": ['
     assert review(raw, tree("old"))["unconfirmed"] is None
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("He revisado el diff.\n" + FIRST_ONLY, [FIRST]),
+        (FIRST_ONLY + "\n" + report([SECOND]), [FIRST, SECOND]),
+    ],
+)
+def test_complete_reports_in_an_invalid_envelope_keep_their_diagnostics(raw, expected):
+    result = review(raw, tree("old"))
+    assert result["verdict"] == "INCONCLUSIVE"
+    assert result["open"] == [] and result["resolved"] == []
+    assert result["unconfirmed"] == expected
+    assert result["raw"] == raw
