@@ -94,6 +94,29 @@ def _has_own_options(root: Path, files: Sequence[str]) -> bool:
     return any(p.is_file() and _OPTIONS.search(p.read_text("utf-8", "replace")) for p in found)
 
 
+def _configures_pytest(folder: Path) -> bool:
+    found = [folder / name for name in _CONFIGS if (folder / name).is_file()]
+    return any("pytest" in p.name or "pytest" in p.read_text("utf-8", "replace") for p in found)
+
+
+def has_plain_report(root: Path, command: str, files: Sequence[str]) -> bool:
+    """Whether pytest would name its tests from `root`, and nobody else asked for a report.
+
+    A configuration closer to the tests, or above the project, moves the folder they are named from.
+    """
+    words = [word.partition("::")[0] for word in shlex.split(command)]
+    asked = [word for word in words if not word.startswith("-") and (root / word).is_dir()]
+    parents = {root / parent for file in files for parent in PurePosixPath(file).parents}
+    parents |= {root / part for word in asked for part in (word, *PurePosixPath(word).parents)}
+    above = root.resolve().parents
+    if any(_configures_pytest(p) or (p / "setup.py").is_file() for p in parents - {root}):
+        return False
+    configs = [folder / name for folder in (root, *above) for name in _CONFIGS]
+    if any(p.is_file() and "junit" in p.read_text("utf-8", "replace") for p in configs):
+        return False
+    return _configures_pytest(root) or not any(map(_configures_pytest, above))
+
+
 def can_contrast(result: CommandCheckResult, root: Path) -> bool:
     """Only pytest is repeated. The base shares the installed dependencies of the candidate, and
     anything else, like an installation, could change them. A command that names the candidate

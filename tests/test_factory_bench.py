@@ -101,29 +101,43 @@ def test_clone_without_history_uses_frozen_bases_and_says_so(clone):
     assert by_id(report)["quota-hard-vs-transient"]["detected"] == dict(baseline=0, candidate=2)
 
 
-BROKEN = {
-    "audit-with-extra-checks": (
+BROKEN = [
+    (
+        "audit-with-extra-checks",
         "core/audit_findings.py",
         'if discarded and verdict != "REQUEST_CHANGES":', "if discarded:",
     ),
-    "failure-already-on-base": (
+    (
+        "failure-already-on-base",
         "core/base_failure.py", "        shared += [test for test in tests if test in known]\n", "",
     ),
-    "quota-hard-vs-transient": (
+    (  # The candidate judged against itself.
+        "failure-already-on-base",
+        "core/base_failure.py", "base = run(base_root, command)", "base = run(root, command)",
+    ),
+    (  # The right number of failures, and the wrong ones.
+        "failure-already-on-base",
+        "core/base_failure.py",
+        "shared += [test for test in tests if test in known]", "shared += tests[: len(known)][::-1]"
+        "\n        shared = ([*tests[1:]] if 0 < len(known) < len(tests) else shared)",
+    ),
+    (
+        "quota-hard-vs-transient",
         "core/quota.py", "    return bool(HARD_QUOTA_SIGNAL_RE.search(text))", "    return False",
     ),
-    "review-loop-3-2": (
+    (
+        "review-loop-3-2",
         "core/review_breaker.py", "    if not reasons:\n        return None", "    return None",
     ),
-    "risk-by-size": (
+    (
+        "risk-by-size",
         "core/risk_gate.py", "if _matches_protected_path(file_path, pattern):", "if False:",
     ),
-}
+]
 
 
-@pytest.mark.parametrize("case_id", BROKEN)
-def test_regression_in_the_candidate_fails_only_its_case(clone, case_id):
-    name, old, new = BROKEN[case_id]
+@pytest.mark.parametrize(("case_id", "name", "old", "new"), BROKEN)
+def test_regression_in_the_candidate_fails_only_its_case(clone, case_id, name, old, new):
     path = clone / "src" / "compass_factory" / name
     text = path.read_text(encoding="utf-8")
     assert old in text

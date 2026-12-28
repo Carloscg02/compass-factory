@@ -173,7 +173,7 @@ def _decide_test(
     ]
     worst = max(states, key=STATUS_RANK.__getitem__)
     if worst == "pending":
-        return "pending", False, "sin informe de pruebas"
+        return "pending", False, "sin resultado concluyente en el informe"
     if worst == "absent":
         return "absent", False, "no figura en el informe de pruebas"
     return worst, True, ""

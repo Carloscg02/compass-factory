@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import re
+import stat
 import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Mapping, Sequence
@@ -31,6 +32,7 @@ from compass_factory.core.base_failure import (
     can_contrast,
     explain_base_failures,
     failures_on_base,
+    has_plain_report,
 )
 from compass_factory.core.base_red import (
     build_base_red_test_command,
@@ -73,6 +75,7 @@ from compass_factory.core.criteria import (
 from compass_factory.core.criterion_tests import (
     cited_tests,
     is_web_test,
+    ran_every_case,
     read_report,
     read_web_reports,
     with_report,
@@ -4803,14 +4806,16 @@ class SddPipelineOrchestrator:
         return tuple(cmd for cmd in stage.commands if cmd.strip().lower() != "compass check")
 
     @staticmethod
-    def _web_reports(folder: Path | None) -> list[str]:
-        """What Vitest and Playwright left next to the captures. The candidate writes there."""
-        texts = []
-        for path in sorted(folder.glob("criterion-tests-*.json")) if folder is not None else ():
-            with suppress(OSError):
-                if path.is_file() and not path.is_symlink() and path.stat().st_size <= 20_000_000:
-                    texts.append(path.read_text(encoding="utf-8", errors="replace"))
-        return texts
+    def _candidate_report(path: Path) -> str:
+        """Text of a report, or nothing. The candidate may leave a link, a pipe or a huge file."""
+        limit = 20_000_000
+        with suppress(OSError):
+            handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(handle, "rb") as stream:
+                if stat.S_ISREG(os.fstat(handle).st_mode):
+                    data = stream.read(limit + 1)
+                    return data.decode("utf-8", "replace") if len(data) <= limit else ""
+        return ""
 
     def _run_command_stage(
         self,
@@ -4858,7 +4863,10 @@ class SddPipelineOrchestrator:
         augmented: str | None = None
         run_config = config
         if py_cited and staging_dir is not None:
-            augmented = with_report(config.commands.test_cmd)
+            test_cmd = config.commands.test_cmd
+            files = [test.partition("::")[0] for test in py_cited]
+            if with_report(test_cmd) and has_plain_report(worktree_path, test_cmd, files):
+                augmented = with_report(test_cmd)
             if augmented is not None:
                 run_config = replace(
                     config,
@@ -4873,9 +4881,19 @@ class SddPipelineOrchestrator:
                 config=run_config,
                 extra_env=extra_env,
             )
+            if any(r.command == augmented and r.exit_code in {3, 4} for r in report.results):
+                # Pytest could not even start, and asking for the report may be the reason.
+                augmented = None
+                report = self._run_checker_commands(
+                    worktree_path=worktree_path,
+                    commands=self._stage_commands(stage, worktree_path, base_ref),
+                    config=config,
+                    extra_env=extra_env,
+                )
             pytest_results: tuple[CriterionTest, ...] | None = None
             if augmented is not None:
                 original_cmd = config.commands.test_cmd
+                stdout = "".join(r.stdout for r in report.results if r.command == augmented)
                 report = replace(
                     report,
                     results=tuple(
@@ -4890,14 +4908,25 @@ class SddPipelineOrchestrator:
                         else None
                     ),
                 )
-                try:
-                    xml = (staging_dir / "criterion-tests.xml").read_text(
-                        encoding="utf-8", errors="replace"
-                    )
-                except OSError:
-                    xml = ""
-                pytest_results = read_report(xml, py_cited)
-            web_results = read_web_reports(self._web_reports(staging_dir), web_cited)
+                pytest_results = read_report(
+                    self._candidate_report(staging_dir / "criterion-tests.xml"),
+                    py_cited,
+                    complete=ran_every_case(stdout),
+                )
+            web_results = None
+            if web_cited and staging_dir is not None:
+                web_results = read_web_reports(
+                    [
+                        self._candidate_report(path)
+                        for path in sorted(staging_dir.glob("criterion-tests-*.json"))
+                    ],
+                    web_cited,
+                    {
+                        str(worktree_path),
+                        str(worktree_path.resolve()),
+                        config.verify_docker.workdir_container,
+                    },
+                )
             if pytest_results is not None or web_results is not None:
                 criterion_tests = (*(pytest_results or ()), *(web_results or ()))
         finally:

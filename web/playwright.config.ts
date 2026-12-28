@@ -24,7 +24,7 @@ export default defineConfig({
           {
             outputFile: path.join(
               process.env.COMPASS_ARTIFACTS_DIR,
-              'criterion-tests-playwright.json'
+              `criterion-tests-playwright-${process.pid}-${Date.now()}.json`
             ),
           },
         ],

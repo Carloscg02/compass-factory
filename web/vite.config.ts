@@ -89,7 +89,7 @@ export default defineConfig({
             [
               'json',
               {
-                outputFile: `${process.env.COMPASS_ARTIFACTS_DIR}/criterion-tests-vitest.json`,
+                outputFile: `${process.env.COMPASS_ARTIFACTS_DIR}/criterion-tests-vitest-${process.pid}-${Date.now()}.json`,
               },
             ],
           ],

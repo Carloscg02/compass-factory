@@ -20,3 +20,8 @@ Archivos permitidos: src/compass_factory/core/criterion_tests.py (nuevo), core/c
 Ejecuta: .venv/bin/python -m pytest -q tests/test_criterion_tests.py tests/test_criterion_evidence.py tests/test_criteria_integration.py tests/test_evidence_coverage_gap.py tests/test_base_failure.py tests/test_orchestrator_verification_evidence.py, y .venv/bin/ruff check src tests. Informa de cada rojo y verde.
 
 Ahorra contexto: no leas el orquestador entero. `_run_command_stage` empieza en la línea 4796 y acaba en la 4965. Si algo no encaja, para y explica.
+
+## Tras la auditoría de Codex
+
+- [x] Cinco hallazgos corregidos en la rama de la 73: casos filtrados, citas cortadas, órdenes que rechazan o ya configuran el informe, raíz distinta y lectura segura del archivo.
+  - **Prueba Observada**: `test_a_filtered_suite_does_not_prove_every_case`, `test_citations_are_read_whole_and_in_any_order`, `test_real_pytest_that_rejects_the_report_is_verified_as_before`, `test_the_report_is_only_asked_for_when_names_start_at_the_project` y `test_a_candidate_report_is_never_followed_nor_waited_for`.

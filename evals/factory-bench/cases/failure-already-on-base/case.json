@@ -26,7 +26,7 @@
           "tests/test_agents.py::test_the_other_home"
         ]
       },
-      "expected": "ya fallaba: 2; de la entrega: 0",
+      "expected": "ya fallaba: test_closes_its_own_home, test_the_other_home; de la entrega: nada",
       "frozen": null
     },
     {
@@ -47,7 +47,7 @@
           "tests/test_agents.py::test_the_other_home"
         ]
       },
-      "expected": "ya fallaba: 2; de la entrega: 1",
+      "expected": "ya fallaba: test_closes_its_own_home, test_the_other_home; de la entrega: test_clears_selection",
       "frozen": null
     },
     {
@@ -63,7 +63,7 @@
         ],
         "base": []
       },
-      "expected": "ya fallaba: 0; de la entrega: 1",
+      "expected": "ya fallaba: nada; de la entrega: test_clears_selection",
       "frozen": null
     },
     {
@@ -81,7 +81,7 @@
           "tests/test_filter.py::test_other"
         ]
       },
-      "expected": "ya fallaba: 0; de la entrega: 1",
+      "expected": "ya fallaba: nada; de la entrega: test_clears_selection",
       "frozen": null
     }
   ]

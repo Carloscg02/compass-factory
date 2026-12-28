@@ -22,12 +22,14 @@ from compass_factory.adapters.local_artifact_store import LocalArtifactStore
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+from compass_factory.core.base_failure import has_plain_report
 from compass_factory.core.contract import parse_terms
 from compass_factory.core.criteria import parse_criteria_markdown
 from compass_factory.core.criterion_evidence import project_criterion_evidence
 from compass_factory.core.criterion_tests import (
     STATUS_RANK,
     cited_tests,
+    ran_every_case,
     read_report,
     read_web_reports,
     with_report,
@@ -60,6 +62,7 @@ CANDIDATE = hashlib.sha256(b"candidate").hexdigest()
 FINGERPRINT = hashlib.sha256(b"suite").hexdigest()
 PASS_CHECK = CheckEvidenceItem("pytest -q", True, 0, 0.1)
 TARGET = "tests/test_app.py::test_ok"
+ROOTS = {"/ruta/absoluta", "/r"}
 
 
 def _criterion(
@@ -161,6 +164,20 @@ def test_cited_tests_collects_web_citations_with_full_titles() -> None:
     )
 
 
+def test_citations_are_read_whole_and_in_any_order() -> None:
+    def cited(target: str) -> tuple[str, ...]:
+        return cited_tests(CriteriaContract(criteria=(_criterion("CA-1", target),)))
+
+    python, web = "tests/test_a.py::test_two", "web/a.test.ts::guarda, y vuelve"
+    for separator in (", ", "; "):
+        assert set(cited(f"{web}{separator}{python}")) == {web, python}
+        assert set(cited(f"{python}{separator}{web}")) == {web, python}
+    assert cited("tests/test_a.py::test_two-more") == ()
+    assert cited("tests/test_a.py::test_two[a]x") == ()
+    assert cited("tests/test_a.py::test_two[[P0]]") == ("tests/test_a.py::test_two[[P0]]",)
+    assert cited("(ver tests/test_a.py::test_two).") == (python,)
+
+
 def test_cited_tests_recognizes_all_web_extensions() -> None:
     extensions = ("ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs")
     targets = tuple(f"web/a.{ext}::prueba {ext}" for ext in extensions)
@@ -225,6 +242,9 @@ def test_with_report_only_changes_a_clear_pytest_without_a_junit_report() -> Non
         "pytest -q --junit-xml report.xml",
         "pytest -q && pytest",
         "pytest -q -- tests",
+        "pytest -q -p no:junitxml",
+        "pytest -q --rootdir=tests",
+        "pytest -c otro.ini",
     ):
         assert with_report(command) is None, command
 
@@ -309,6 +329,59 @@ def test_read_report_understands_what_pytest_really_writes(tmp_path) -> None:
     ]
 
 
+def test_a_filtered_suite_does_not_prove_every_case(tmp_path) -> None:
+    (tmp_path / "test_a.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('v', ['uno', 'dos'])\ndef test_param(v):\n    pass\n"
+        "def test_uno():\n    pass\n",
+        encoding="utf-8",
+    )
+    cited = ("test_a.py::test_param", "test_a.py::test_param[uno]", "test_a.py::test_uno")
+
+    def outcomes(options: str) -> list[str]:
+        command = f'"{sys.executable}" -m pytest {options}'
+        run = subprocess.run(
+            ["sh", "-c", with_report(command)], cwd=tmp_path, capture_output=True, text=True,
+            env={**os.environ, "COMPASS_ARTIFACTS_DIR": str(tmp_path)},
+        )
+        text = (tmp_path / "criterion-tests.xml").read_text(encoding="utf-8")
+        found = read_report(text, cited, complete=ran_every_case(run.stdout))
+        return [item.id.partition("::")[2] for item in found if item.status == "pass"]
+
+    assert outcomes("-q") == ["test_param", "test_param[uno]", "test_uno"]
+    for partial in ("-q -k uno", "-qq"):
+        assert outcomes(partial) == ["test_param[uno]", "test_uno"]
+
+
+def test_the_report_is_only_asked_for_when_names_start_at_the_project(tmp_path) -> None:
+    files = ["tests/test_a.py"]
+    (tmp_path / "tests").mkdir()
+    assert has_plain_report(tmp_path, "pytest -q", files)
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\naddopts = '-q'\n")
+    assert has_plain_report(tmp_path, "pytest tests", files)
+    nested = tmp_path / "tests/pytest.ini"
+    nested.write_text("[pytest]\n")
+    assert not has_plain_report(tmp_path, "pytest -q", files)
+    assert not has_plain_report(tmp_path, "pytest tests", ["test_b.py"])
+    nested.unlink()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\naddopts = '--junitxml=ci.xml'\n"
+    )
+    assert not has_plain_report(tmp_path, "pytest -q", files)
+
+
+def test_a_candidate_report_is_never_followed_nor_waited_for(tmp_path) -> None:
+    read = SddPipelineOrchestrator._candidate_report
+    (tmp_path / "ok").write_text("hola", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "ok")
+    os.mkfifo(tmp_path / "pipe")
+    with (tmp_path / "huge").open("wb") as stream:
+        stream.truncate(20_000_001)
+    assert [read(tmp_path / n) for n in ("ok", "link", "pipe", "huge", "none")] == [
+        "hola", "", "", "", "",
+    ]
+
+
 def test_read_web_report_maps_vitest_results_and_file_errors() -> None:
     report = {
         "testResults": [
@@ -337,7 +410,7 @@ def test_read_web_report_maps_vitest_results_and_file_errors() -> None:
         "web/tests/unit/Broken.test.tsx::Cualquiera",
         "web/tests/unit/Other.test.tsx::No está",
     )
-    assert read_web_reports([json.dumps(report)], cited) == (
+    assert read_web_reports([json.dumps(report)], cited, ROOTS) == (
         CriterionTest(cited[0], "pass"),
         CriterionTest(cited[1], "fail"),
         CriterionTest(cited[2], "skipped"),
@@ -346,10 +419,9 @@ def test_read_web_report_maps_vitest_results_and_file_errors() -> None:
         CriterionTest(cited[5], "skipped"),
         CriterionTest(cited[6], "pass"),
         CriterionTest(cited[7], "error"),
-        CriterionTest(cited[8], "absent"),
     )
-    assert read_web_reports(["no es json"], cited) is None
-    assert read_web_reports(['{"otra": []}'], cited) is None
+    assert read_web_reports(["no es json"], cited, ROOTS) is None
+    assert read_web_reports(['{"otra": []}'], cited, ROOTS) is None
 
 
 def test_read_web_report_rejects_ambiguous_leaf_titles() -> None:
@@ -368,10 +440,44 @@ def test_read_web_report_rejects_ambiguous_leaf_titles() -> None:
         "web/tests/unit/A.test.tsx::Uno > repite",
         "web/tests/unit/A.test.tsx::repite",
     )
-    assert read_web_reports([json.dumps(report)], cited) == (
+    assert read_web_reports([json.dumps(report)], cited, ROOTS) == (
         CriterionTest(cited[0], "pass"),
         CriterionTest(cited[1], "absent"),
     )
+
+
+def test_web_results_never_come_from_another_test_file_or_a_retry_that_failed() -> None:
+    def file(name: str, *titles: tuple[str, str]) -> dict:
+        rows = [
+            {"ancestorTitles": t.split(" > ")[:-1], "title": t.split(" > ")[-1], "status": s}
+            for t, s in titles
+        ]
+        return {"name": name, "assertionResults": rows}
+
+    data = {"testResults": [
+        file("/r/legacy/web/a.test.ts", ("guarda", "passed")),
+        file("/r/web/b.test.ts", ("guarda", "passed"), ("admin > guarda", "skipped")),
+    ]}
+    cited = ("web/a.test.ts::guarda", "web/b.test.ts::guarda", "web/b.test.ts::admin > guarda",
+             "web/tests/e2e/z.spec.ts::no se ejecutó")
+    # The first file and the last one are in no report of the project, so nothing is told.
+    assert read_web_reports([json.dumps(data)], cited, ROOTS) == (
+        CriterionTest(cited[1], "absent"), CriterionTest(cited[2], "skipped"),
+    )
+
+    for expected, tries, outcome in (
+        ("passed", ("failed", "passed"), "pass"),
+        ("passed", ("failed", "skipped"), "skipped"),
+        ("failed", ("timedOut", "failed"), "skipped"),
+    ):
+        report = _playwright_report()
+        spec = report["suites"][0]["suites"][0]["specs"][1]
+        spec["tests"][0].update(
+            status="flaky", expectedStatus=expected, results=[{"status": s} for s in tries]
+        )
+        target = "web/tests/e2e/a.spec.ts::solo mobile"
+        found = read_web_reports([json.dumps(report)], (target,), ROOTS)
+        assert found == (CriterionTest(target, outcome, "mobile"),)
 
 
 def _playwright_report() -> dict:
@@ -479,7 +585,7 @@ def test_read_web_report_maps_playwright_projects_titles_and_statuses() -> None:
         "web/tests/e2e/a.spec.ts::hace algo [mobile]",
         "web/tests/e2e/a.spec.ts::no existe",
     )
-    assert read_web_reports([text], cited) == (
+    assert read_web_reports([text], cited, ROOTS) == (
         CriterionTest(cited[0], "pass", "mobile"),
         CriterionTest(cited[0], "fail", "desktop"),
         CriterionTest(cited[1], "pass", "mobile"),
@@ -502,16 +608,18 @@ def test_several_web_reports_keep_the_worst_result_and_ignore_the_unreadable() -
     playwright = json.dumps(_playwright_report())
     mobile = CriterionTest(cited[1], "pass", "mobile")
     passed, failed = vitest("passed"), vitest("failed")
-    assert read_web_reports([passed, playwright], cited) == (
+    assert read_web_reports([passed, playwright], cited, ROOTS) == (
         CriterionTest(cited[0], "pass"), mobile,
     )
-    assert read_web_reports([failed, passed], cited[:1]) == (CriterionTest(cited[0], "fail"),)
+    assert read_web_reports([failed, passed], cited[:1], ROOTS) == (
+        CriterionTest(cited[0], "fail"),
+    )
     # A report cut in the middle is not read by halves.
     broken = json.loads(passed)
     broken["testResults"].append({"name": "/r/web/b.test.ts", "assertionResults": [{}]})
-    assert read_web_reports([json.dumps(broken)], cited) is None
-    assert read_web_reports([json.dumps(broken), playwright], cited) == (
-        CriterionTest(cited[0], "absent"), mobile,
+    assert read_web_reports([json.dumps(broken)], cited, ROOTS) is None
+    assert read_web_reports([json.dumps(broken), playwright], cited, ROOTS) == (
+        mobile,
     )
 
 
@@ -631,7 +739,7 @@ def test_cited_test_missing_from_receipt_is_pending_not_absent() -> None:
     assert projection is not None
     item = projection.items[0]
     assert item.state == "pending"
-    assert item.detail == "sin informe de pruebas"
+    assert item.detail == "sin resultado concluyente en el informe"
     assert item.linked is False
 
     skipped_and_missing = _evidence(
@@ -895,7 +1003,8 @@ def test_real_web_report_shows_both_playwright_projects(tmp_path, monkeypatch) -
         "import os\n"
         "from pathlib import Path\n"
         "Path(os.environ['COMPASS_ARTIFACTS_DIR'], 'criterion-tests-playwright.json')"
-        f".write_text({json.dumps(json.dumps(_playwright_report()))}, encoding='utf-8')\n",
+        f".write_text({json.dumps(json.dumps(_playwright_report()))}"
+        ".replace('/ruta/absoluta', os.getcwd()), encoding='utf-8')\n",
         encoding="utf-8",
     )
     test_cmd = f'"{sys.executable}" "{script}"'
@@ -950,3 +1059,25 @@ def test_non_pytest_test_cmd_is_left_unchanged(tmp_path, monkeypatch) -> None:
     assert seen_commands == [command]
     pr = format_pr_evidence_markdown(evidence)
     assert "no hay resultados individuales registrados" in pr.lower()
+
+
+def test_real_pytest_that_rejects_the_report_is_verified_as_before(tmp_path, monkeypatch) -> None:
+    rejected = f"{REAL_PYTEST} --opcion-que-no-existe"
+    monkeypatch.setattr(
+        "compass_factory.core.orchestrator.with_report", lambda _command: rejected
+    )
+    evidence, seen_commands, runs_file = _run_real_flow(
+        tmp_path,
+        monkeypatch,
+        test_body=(
+            "def test_ok() -> None:\n"
+            "    with RUNS.open('a', encoding='utf-8') as stream:\n"
+            "        stream.write('run\\n')\n"
+            "    assert ok()\n"
+        ),
+        test_cmd=REAL_PYTEST,
+    )
+    assert seen_commands == [rejected, REAL_PYTEST]
+    assert evidence.all_checks_passed and evidence.criterion_tests is None
+    assert evidence.checks[0].command == REAL_PYTEST
+    assert runs_file.read_text(encoding="utf-8").splitlines() == ["run"]

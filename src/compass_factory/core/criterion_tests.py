@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from itertools import pairwise
 
 from compass_factory.core.models import CriteriaContract, CriterionTest, VerificationVehicleKind
@@ -13,12 +13,16 @@ from compass_factory.core.models import CriteriaContract, CriterionTest, Verific
 _WEB_EXTENSIONS = r"(?:tsx|ts|jsx|js|mts|cts|mjs|cjs)"
 _TEST_ID_RE = re.compile(
     r"(?<![\w./-])(?:\./)*[\w.-]+(?:/[\w.-]+)*\.py::"
-    r"[^\W\d]\w*(?:::[^\W\d]\w*)*"
-    r"(?:\[[^\]\n]*\])?"
+    # Read whole or not at all: half a name could be the name of another test.
+    r"(?>[^\W\d]\w*(?:::[^\W\d]\w*)*)"
+    r"(?:\[[^\n]*?\])?(?=[\s,;)'\"]|[.:](?!\S)|$)"
 )
 _WEB_PREFIX_RE = re.compile(
     rf"(?<![\w./-])(?:\./)*[\w.-]+(?:/[\w.-]+)*\.{_WEB_EXTENSIONS}::"
 )
+_ANY_PREFIX_RE = re.compile(rf"(?<![\w./-])[\w./-]+\.(?:py|{_WEB_EXTENSIONS})::")
+_SUMMARY_RE = re.compile(r"^.*\b\d+ \w+.* in \d+[.\d]*s.*$", re.M)
+_CUT_SHORT_RE = re.compile(r"^!{3,} .* !{3,}$", re.M)
 _BACKTICK_SPAN_RE = re.compile(r"`([^`\n]+)`")
 _PROJECT_SUFFIX_RE = re.compile(r"^(.*?)\s*\[([^\[\]]+)\]\s*$")
 _CITED_KINDS = frozenset(
@@ -51,10 +55,11 @@ def _web_citations(text: str) -> list[str]:
         return [s.strip() for s in spans if _WEB_PREFIX_RE.match(s.strip())]
     starts = [
         match.start()
-        for match in _WEB_PREFIX_RE.finditer(text)
+        for match in _ANY_PREFIX_RE.finditer(text)
         if not text[: match.start()].strip() or text[: match.start()].rstrip()[-1] in ",;"
     ]
-    return [text[a:b].strip().rstrip(",;") for a, b in pairwise([*starts, len(text)])]
+    parts = [text[a:b].strip().rstrip(",;") for a, b in pairwise([*starts, len(text)])]
+    return [part for part in parts if _WEB_PREFIX_RE.match(part)]
 
 
 def cited_tests(contract: CriteriaContract) -> tuple[str, ...]:
@@ -72,12 +77,12 @@ def cited_tests(contract: CriteriaContract) -> tuple[str, ...]:
 
 
 def with_report(command: str) -> str | None:
-    """Add a JUnit report to a clear pytest command that does not already write one."""
+    """Add a JUnit report to a clear pytest command that does not choose its own report or root."""
     from compass_factory.core.base_failure import pytest_at  # It imports the evidence module.
 
-    if pytest_at(command) is None or " -- " in command:
+    if pytest_at(command) is None or "junit" in command:
         return None
-    if "--junitxml" in command or "--junit-xml" in command:
+    if re.search(r"\s(?:--\s|--rootdir|--config-file|-c)", command):
         return None
     return (
         f'{command} --junitxml="${{COMPASS_ARTIFACTS_DIR:-/tmp}}/criterion-tests.xml"'
@@ -94,6 +99,16 @@ def _matches(cited: str, classname: str, name: str) -> bool:
     return name == function or name.partition("[")[0] == function
 
 
+def ran_every_case(stdout: str) -> bool:
+    """The report leaves out the cases of a test that were deselected or never reached."""
+    summary = _SUMMARY_RE.findall(stdout)
+    return (
+        bool(summary)
+        and "deselected" not in summary[-1]
+        and not _CUT_SHORT_RE.search(stdout)
+    )
+
+
 def _node_status(node: ET.Element) -> str:
     status = "pass"
     for child in node:
@@ -104,8 +119,10 @@ def _node_status(node: ET.Element) -> str:
     return status
 
 
-def read_report(text: str, cited: Sequence[str]) -> tuple[CriterionTest, ...] | None:
-    """Read a JUnit report and return the worst outcome of each cited test."""
+def read_report(
+    text: str, cited: Sequence[str], *, complete: bool = True
+) -> tuple[CriterionTest, ...] | None:
+    """Worst outcome of each cited test. Without all its cases, a good one is not told."""
     try:
         root = ET.fromstring(text)
     except ET.ParseError:
@@ -122,13 +139,11 @@ def read_report(text: str, cited: Sequence[str]) -> tuple[CriterionTest, ...] | 
     results: list[CriterionTest] = []
     for raw_id in cited:
         test_id = _clean_identifier(raw_id)
-        worst: str | None = None
-        for classname, name, status in cases:
-            if not _matches(test_id, classname, name):
-                continue
-            if worst is None or STATUS_RANK[status] > STATUS_RANK[worst]:
-                worst = status
-        results.append(CriterionTest(test_id, worst or "absent"))
+        found = [case for case in cases if _matches(test_id, case[0], case[1])]
+        worst = max((case[2] for case in found), key=STATUS_RANK.__getitem__, default="absent")
+        partial = not complete and "[" not in test_id and any("[" in case[1] for case in found)
+        if not (partial and worst in {"pass", "skipped"}):
+            results.append(CriterionTest(test_id, worst))
     return tuple(results)
 
 
@@ -152,9 +167,10 @@ def _playwright_cases(data: dict) -> Iterator[WebCase]:
     def walk(suite: dict, chain: tuple[str, ...]) -> Iterator[WebCase]:
         for spec in suite.get("specs", ()):
             for test in spec["tests"]:
-                status = {"unexpected": "fail", "flaky": "pass"}.get(test["status"], "skipped")
-                if test["status"] == "expected" and test["expectedStatus"] == "passed":
-                    status = "pass"
+                status = "fail" if test["status"] == "unexpected" else "skipped"
+                passed = any(result["status"] == "passed" for result in test["results"])
+                if status == "skipped" and test["expectedStatus"] == "passed" and passed:
+                    status = "pass"  # Also when it needed another try.
                 path = f"{root}/{suite['file']}"
                 yield path, (*chain, str(spec["title"])), str(test["projectName"]), status
         for child in suite.get("suites", ()):
@@ -165,28 +181,30 @@ def _playwright_cases(data: dict) -> Iterator[WebCase]:
 
 
 def _titled(cases: list[WebCase], title: str) -> list[WebCase]:
-    """The full title, or the last part when only one test of the file ends with it."""
-    exact = [case for case in cases if " > ".join(case[1]) == title]
-    short = [case for case in cases if case[1][-1] == title]
-    return exact or (short if len({case[1] for case in short}) == 1 else [])
+    """The full title, or its last part. Nothing when it could be more than one test."""
+    found = [case for case in cases if " > ".join(case[1]) == title]
+    if all(len(case[1]) == 1 for case in found):
+        found = [case for case in cases if case[1][-1] == title]
+    return found if len({case[1] for case in found}) == 1 else []
 
 
-def _find(cases: list[WebCase], cited: str) -> list[WebCase]:
-    path, _, title = cited.partition("::")
-    cases = [case for case in cases if case[0].endswith(f"/{path}")]
+def _find(cases: list[WebCase], title: str) -> list[WebCase]:
     if broken := [case for case in cases if case[1] is None]:
         return broken
     project = _PROJECT_SUFFIX_RE.match(title)
-    found = _titled(cases, title)
-    if found or project is None:
-        return found
+    literal = any(title in (case[1][-1], " > ".join(case[1])) for case in cases)
+    if literal or project is None:
+        return _titled(cases, title)
     return [case for case in _titled(cases, project[1]) if case[2] == project[2]]
 
 
 def read_web_reports(
-    texts: Sequence[str], cited: Sequence[str]
+    texts: Sequence[str], cited: Sequence[str], roots: Collection[str]
 ) -> tuple[CriterionTest, ...] | None:
-    """Worst outcome of each cited test and project. None without a Vitest or Playwright report."""
+    """Worst outcome of each cited test and project. None without a Vitest or Playwright report.
+
+    Nothing is told about a file that no report includes: its tool may not have run.
+    """
     cases: list[WebCase] = []
     readable = False
     for text in texts:
@@ -201,8 +219,12 @@ def read_web_reports(
         return None
     results: list[CriterionTest] = []
     for test_id in cited:
+        path, _, title = test_id.partition("::")
+        in_file = [case for case in cases if case[0] in {f"{root}/{path}" for root in roots}]
+        if not in_file:
+            continue
         worst: dict[str, str] = {}
-        for _path, _chain, project, status in _find(cases, test_id):
+        for _path, _chain, project, status in _find(in_file, title):
             worst[project] = max(worst.get(project, "pass"), status, key=STATUS_RANK.__getitem__)
         results += [CriterionTest(test_id, status, project) for project, status in worst.items()]
         if not worst:

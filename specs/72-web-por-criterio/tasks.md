@@ -25,3 +25,8 @@ Archivos permitidos: src/compass_factory/core/criterion_tests.py, core/criterion
 Ejecuta: .venv/bin/python -m pytest -q tests/test_criterion_tests.py tests/test_criterion_evidence.py tests/test_criteria_integration.py tests/test_evidence_coverage_gap.py tests/test_orchestrator_verification_evidence.py; .venv/bin/ruff check src tests; y npm --prefix web run typecheck. Informa de cada rojo y verde.
 
 No leas el orquestador entero: `_run_command_stage` empieza hacia la línea 4797. Si algo no encaja, para y explica.
+
+## Tras la auditoría de Codex
+
+- [x] Seis hallazgos corregidos en la rama de la 73: archivo de otra aplicación, reintentos sin éxito, título repetido fuera de un grupo, informes que se pisaban, herramienta no ejecutada y orden de las citas.
+  - **Prueba Observada**: `test_web_results_never_come_from_another_test_file_or_a_retry_that_failed`, `test_citations_are_read_whole_and_in_any_order` y dos ejecuciones seguidas de Playwright, una por proyecto, con los dos resultados conservados.
