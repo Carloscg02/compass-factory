@@ -423,6 +423,62 @@ def test_report_adds_up_the_parts_and_says_what_is_unknown(tmp_path):
     assert order["risk"] == "high_risk" and order["risk_unknown"] == 0
 
 
+def test_order_usage_by_intervention_keeps_shared_discovery_apart(tmp_path):
+    cfg, store, _, backlog, item, session = split_lab(tmp_path)
+    _, parts = backlog.apply_discovery_split(session.session_id, proposals=PARTS)
+    tasks = [
+        backlog.launch_item(
+            p.item_id, config=cfg, agreement=agree(p.title, cfg, item=p, confirm=False)
+        )[1]
+        for p in parts
+    ]
+    with store._connect() as conn:
+        conn.execute("UPDATE tasks SET total_cost_usd = 1.5, total_output_tokens = 10")
+    result = CliRunner().invoke(app, ["evals-report", "--db", str(cfg.db_path), "--json"])
+    assert result.exit_code == 0, result.output
+    (order,) = json.loads(result.output)["delivery"]["orders"]
+    usage = order["usage_by_intervention"]
+    talk = order["discovery"]
+    assert set(usage) == {
+        "autonomous",
+        "assisted",
+        "rescued",
+        "unknown",
+        "undelivered",
+        "shared",
+    }
+    shared = usage["shared"]
+    assert shared["tasks"] == 0
+    assert shared["totals"]["calls"] == talk["calls"]
+    assert shared["totals"]["known_cost_usd"] == talk["known_cost_usd"]
+    assert shared["cost_complete"] is True
+    assert shared["cost_per_delivery_usd"] is None
+    undelivered = usage["undelivered"]
+    assert undelivered["tasks"] == len(tasks) == 2
+    assert undelivered["totals"]["known_cost_usd"] == order["totals"]["known_cost_usd"] - talk[
+        "known_cost_usd"
+    ]
+    assert undelivered["cost_complete"] is False
+    assert undelivered["cost_per_delivery_usd"] is None
+    for kind in ("autonomous", "assisted", "rescued", "unknown"):
+        assert usage[kind]["tasks"] == 0
+        assert usage[kind]["totals"]["calls"] == 0
+        assert usage[kind]["totals"]["known_cost_usd"] is None
+    for metric in ("calls", "input_tokens", "cached_tokens", "output_tokens", "duration_sec"):
+        assert (
+            sum(group["totals"][metric] for group in usage.values())
+            == order["totals"][metric]
+        )
+    known = [
+        group["totals"]["known_cost_usd"]
+        for group in usage.values()
+        if group["totals"]["known_cost_usd"] is not None
+    ]
+    assert sum(known) == order["totals"]["known_cost_usd"]
+    text = CliRunner().invoke(app, ["evals-report", "--db", str(cfg.db_path)]).output
+    assert "shared" in text and "undelivered" in text
+
+
 def test_the_report_counts_the_parts_that_nobody_has_launched(tmp_path):
     cfg, store, _, backlog, item, session = split_lab(tmp_path)
     _, parts = backlog.apply_discovery_split(session.session_id, proposals=PARTS)

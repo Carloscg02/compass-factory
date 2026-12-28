@@ -19,6 +19,8 @@ DeliveryRecord = tuple[TaskRecord, list[StepRunRecord], list[DiscoverySessionRec
 # Conversations that divided each (repository, order) and its parts still to launch.
 SplitOrders = dict[tuple[str, str], tuple[list[DiscoverySessionRecord], int]]
 _METRICS = ("calls", "input_tokens", "cached_tokens", "output_tokens", "duration_sec")
+_INTERVENTIONS = ("autonomous", "assisted", "rescued", "unknown")
+_USAGE_CATEGORIES = (*_INTERVENTIONS, "undelivered", "shared")
 _RISK_ORDER = (RiskLevel.HIGH_RISK.value, RiskLevel.LOW_RISK.value)
 _STATES = ("pr_opened", "merge_requested", "merged", "deployed")
 _ACTIONS = {
@@ -191,13 +193,26 @@ def _sum(rows: list[dict]) -> dict:
 def _cohort(tasks: list[dict], shared: list[dict] | None = None) -> dict:
     useful = sum(t["useful"] for t in tasks)
     rows = list(shared or [])
+    by_category = {kind: [] for kind in _USAGE_CATEGORIES}
+    by_category["shared"].extend(rows)
+    category_tasks = dict.fromkeys(_USAGE_CATEGORIES, 0)
+    missing_execution = set()
     stages = defaultdict(list)
     repeats = defaultdict(list)
     for t in tasks:
-        if t["execution"] != "QUEUED" or t["usage"]["attempts"] or t["usage"]["detail_incomplete"]:
-            rows.append(t["usage"])
+        category = t["intervention"] if t["useful"] else "undelivered"
+        category_tasks[category] += 1
+        usage = t["usage"]
+        direct = []
+        if t["execution"] != "QUEUED" or usage["attempts"] or usage["detail_incomplete"]:
+            direct.append(usage)
+        else:
+            # An external merge observation can exist without an execution receipt.
+            missing_execution.add(category)
         if t["discovery"]["sessions"]:
-            rows.append(t["discovery"])
+            direct.append(t["discovery"])
+        rows.extend(direct)
+        by_category[category].extend(direct)
         for attempt in t["usage"]["attempts"]:
             if attempt["repeat_reason"]:
                 repeats[attempt["repeat_reason"]].append(attempt)
@@ -208,10 +223,25 @@ def _cohort(tasks: list[dict], shared: list[dict] | None = None) -> dict:
     if useful:
         per_delivery = {k: totals[k] / useful for k in _METRICS}
         per_delivery["cost_usd"] = totals["known_cost_usd"] / useful if complete else None
-    interventions = {
-        kind: sum(t["useful"] and t["intervention"] == kind for t in tasks)
-        for kind in ("autonomous", "assisted", "rescued", "unknown")
-    }
+    interventions = {kind: category_tasks[kind] for kind in _INTERVENTIONS}
+    usage_by_intervention = {}
+    for kind in _USAGE_CATEGORIES:
+        group_rows = by_category[kind]
+        group_totals = _sum(group_rows)
+        group_complete = (
+            bool(group_rows)
+            and all(r["cost_kind"] == "known" for r in group_rows)
+            and kind not in missing_execution
+        )
+        price = None
+        if kind in _INTERVENTIONS and category_tasks[kind] and group_complete:
+            price = group_totals["known_cost_usd"] / category_tasks[kind]
+        usage_by_intervention[kind] = {
+            "tasks": category_tasks[kind],
+            "totals": group_totals,
+            "cost_complete": group_complete,
+            "cost_per_delivery_usd": price,
+        }
     return {
         "tasks": len(tasks),
         "useful": useful,
@@ -220,6 +250,7 @@ def _cohort(tasks: list[dict], shared: list[dict] | None = None) -> dict:
         "totals": totals,
         "cost_complete": complete,
         "per_delivery": per_delivery,
+        "usage_by_intervention": usage_by_intervention,
         "repeats": {reason: _sum(group) for reason, group in repeats.items()},
         "stages": [
             dict(stage_id=s, runner=r, model=m, **_sum(group))
@@ -258,7 +289,15 @@ def _orders(tasks: list[dict], splits: SplitOrders) -> list[dict]:
                 "discovery": talks,
                 "risk": next((r for r in _RISK_ORDER if r in risks), None),
                 "risk_unknown": risks.count(None),
-                **{key: cohort[key] for key in ("useful", "totals", "cost_complete")},
+                **{
+                    key: cohort[key]
+                    for key in (
+                        "useful",
+                        "totals",
+                        "cost_complete",
+                        "usage_by_intervention",
+                    )
+                },
             }
         )
     return result

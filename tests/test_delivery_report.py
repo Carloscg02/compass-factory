@@ -393,6 +393,204 @@ def test_text_report_prints_each_intervention_counter(intervention_db):
     assert "0 unknown" in slow_line
 
 
+def test_usage_by_intervention_reconciles_and_prices_each_category(intervention_db):
+    path = intervention_db
+    data = report(path)
+    cohorts = {cohort["preset"]: cohort for cohort in data["cohorts"]}
+    for cohort in cohorts.values():
+        usage = cohort["usage_by_intervention"]
+        assert set(usage) == {
+            "autonomous",
+            "assisted",
+            "rescued",
+            "unknown",
+            "undelivered",
+            "shared",
+        }
+        assert sum(group["tasks"] for group in usage.values()) == cohort["tasks"]
+        assert usage["shared"]["tasks"] == 0
+        assert usage["shared"]["totals"]["calls"] == 0
+        assert usage["shared"]["totals"]["known_cost_usd"] is None
+        assert usage["shared"]["cost_complete"] is False
+        assert usage["shared"]["cost_per_delivery_usd"] is None
+        for metric in (
+            "calls",
+            "input_tokens",
+            "cached_tokens",
+            "output_tokens",
+            "duration_sec",
+        ):
+            assert (
+                sum(group["totals"][metric] for group in usage.values())
+                == cohort["totals"][metric]
+            )
+        known = [
+            group["totals"]["known_cost_usd"]
+            for group in usage.values()
+            if group["totals"]["known_cost_usd"] is not None
+        ]
+        assert (sum(known) if known else None) == cohort["totals"]["known_cost_usd"]
+
+    fast = cohorts["fast"]["usage_by_intervention"]
+    assert fast["autonomous"]["tasks"] == 1
+    assert fast["autonomous"]["totals"]["calls"] == 3
+    assert fast["autonomous"]["totals"]["input_tokens"] == 4
+    assert fast["autonomous"]["totals"]["known_cost_usd"] == 3
+    assert fast["autonomous"]["cost_complete"] is True
+    assert fast["autonomous"]["cost_per_delivery_usd"] == 3
+    assert fast["assisted"]["cost_per_delivery_usd"] == 2
+    assert fast["rescued"]["cost_per_delivery_usd"] == 1
+    assert fast["unknown"]["cost_complete"] is False
+    assert fast["unknown"]["cost_per_delivery_usd"] is None
+    assert fast["undelivered"]["tasks"] == 1
+    assert fast["undelivered"]["cost_complete"] is False
+    assert fast["undelivered"]["cost_per_delivery_usd"] is None
+
+
+def test_usage_by_intervention_zero_verified_subscription_and_partial(db):
+    path, store = db
+
+    def delivered(task, preset, cost, billing=None):
+        store.create_task(task, "/repo", "private", model_preset=preset)
+        store.transition_task(task, TaskStatus.RUNNING)
+        store.record_step_run(
+            task,
+            StepRunInput(
+                stage_id="build",
+                runner="codex",
+                input_tokens=1,
+                cost_usd=cost,
+            ),
+        )
+        store.record_step_run(
+            task,
+            StepRunInput(
+                stage_id="delivery",
+                runner="pr_delivery",
+                summary=f"pr_merged: https://x/pr/{task}",
+            ),
+        )
+        store.transition_task(task, TaskStatus.COMPLETED)
+        if billing:
+            assert observe(path, task, "billing", "--value", billing).exit_code == 0
+
+    delivered("zero", "zero", 0, billing="zeros_verified")
+    delivered("sub", "sub", 2, billing="subscription")
+    store.create_task("partial", "/repo", "private", model_preset="partial")
+    store.transition_task("partial", TaskStatus.RUNNING)
+    store.record_step_run(
+        "partial",
+        StepRunInput(stage_id="build", runner="codex", input_tokens=1, cost_usd=1),
+    )
+    store.record_step_run(
+        "partial",
+        StepRunInput(stage_id="build", runner="codex", input_tokens=1, attempt=2),
+    )
+    store.record_step_run(
+        "partial",
+        StepRunInput(
+            stage_id="delivery",
+            runner="pr_delivery",
+            summary="pr_merged: https://x/pr/partial",
+        ),
+    )
+    store.transition_task("partial", TaskStatus.COMPLETED)
+
+    cohorts = {c["preset"]: c["usage_by_intervention"] for c in report(path)["cohorts"]}
+    zero = cohorts["zero"]["unknown"]
+    assert zero["cost_complete"] is True
+    assert zero["totals"]["known_cost_usd"] == 0
+    assert zero["cost_per_delivery_usd"] is not None
+    assert zero["cost_per_delivery_usd"] == 0
+    sub = cohorts["sub"]["unknown"]
+    assert sub["cost_complete"] is False
+    assert sub["totals"]["known_cost_usd"] == 2
+    assert sub["cost_per_delivery_usd"] is None
+    partial = cohorts["partial"]["unknown"]
+    assert partial["cost_complete"] is False
+    assert partial["totals"]["known_cost_usd"] == 1
+    assert partial["cost_per_delivery_usd"] is None
+
+
+def test_usage_by_intervention_mixed_category_without_receipts_is_not_free(db):
+    path, store = db
+    store.create_task("queued", "/repo", "private", model_preset="mixed")
+    assert observe(path, "queued", "merged", "--revision", "d" * 40).exit_code == 0
+    store.create_task("known", "/repo", "private", model_preset="mixed")
+    store.transition_task("known", TaskStatus.RUNNING)
+    store.record_step_run(
+        "known",
+        StepRunInput(stage_id="build", runner="codex", input_tokens=1, cost_usd=1),
+    )
+    store.record_step_run(
+        "known",
+        StepRunInput(
+            stage_id="delivery",
+            runner="pr_delivery",
+            summary="pr_merged: https://x/pr/known",
+        ),
+    )
+    store.transition_task("known", TaskStatus.COMPLETED)
+    cohorts = {c["preset"]: c for c in report(path)["cohorts"]}
+    mixed = cohorts["mixed"]["usage_by_intervention"]["unknown"]
+    assert mixed["tasks"] == 2
+    assert mixed["totals"]["calls"] == 1
+    assert mixed["totals"]["known_cost_usd"] == 1
+    assert mixed["cost_complete"] is False
+    assert mixed["cost_per_delivery_usd"] is None
+
+
+def test_usage_by_intervention_does_not_distribute_undelivered_cost(db):
+    path, store = db
+    store.create_task("delivered", "/repo", "private", model_preset="mixed")
+    store.transition_task("delivered", TaskStatus.RUNNING)
+    store.record_step_run(
+        "delivered",
+        StepRunInput(stage_id="build", runner="codex", input_tokens=1, cost_usd=2),
+    )
+    store.record_step_run(
+        "delivered",
+        StepRunInput(
+            stage_id="delivery",
+            runner="pr_delivery",
+            summary="pr_merged: https://x/pr/delivered",
+        ),
+    )
+    store.transition_task("delivered", TaskStatus.COMPLETED)
+    store.create_task("failed", "/repo", "private", model_preset="mixed")
+    store.transition_task("failed", TaskStatus.RUNNING)
+    store.record_step_run(
+        "failed",
+        StepRunInput(
+            stage_id="build",
+            runner="codex",
+            input_tokens=1,
+            cost_usd=3,
+            status="failure",
+        ),
+    )
+    store.transition_task("failed", TaskStatus.FAILED)
+    (cohort,) = report(path)["cohorts"]
+    usage = cohort["usage_by_intervention"]
+    assert cohort["per_delivery"]["cost_usd"] == 5
+    assert usage["unknown"]["totals"]["known_cost_usd"] == 2
+    assert usage["unknown"]["cost_per_delivery_usd"] == 2
+    assert usage["undelivered"]["totals"]["known_cost_usd"] == 3
+    assert usage["undelivered"]["cost_complete"] is True
+    assert usage["undelivered"]["cost_per_delivery_usd"] is None
+
+
+def test_text_report_summarizes_usage_by_intervention(intervention_db):
+    result = CliRunner().invoke(app, ["evals-report", "--db", str(intervention_db)])
+    assert result.exit_code == 0, result.output
+    fast = result.output.split("· fast ·")[1].split("/repo ·")[0]
+    assert "uso por intervención" in fast
+    assert "autonomous · tareas 1 · llamadas 3 · USD 3" in fast
+    assert "assisted · tareas 1" in fast and "undelivered · tareas 1" in fast
+    assert "llamadas" in fast and "USD" in fast
+    assert "incompleto" in fast and "pendiente" in fast
+
+
 def test_open_pr_with_feedback_is_not_an_assisted_delivery(db):
     path, store = db
     store.create_task("open", "/repo", "private")

@@ -1,5 +1,8 @@
-Lee spec y plan de la 76. TDD vertical con rojos observados. Solo src/compass_factory/core/delivery_report.py, el resumen evals-report de src/compass_factory/cli.py y pruebas nuevas en tests/test_delivery_report.py o tests/test_order_split.py (no cambiar tests previos). No leas todo cli.py, solo líneas 548–640. Sin commits ni docs. Sin red.
-- [ ] CA-1/2 · Reusar el agrupamiento 75 y las mismas filas de _cohort, sin duplicar la regla sobre QUEUED o Discovery. El desglose de cada grupo y order incluye shared (0 tareas) y undelivered. Verificar reconciliación con reintento y trabajo fallido. Probar Discovery común con los helpers de test_order_split.
-- [ ] CA-3 · Asegurar precios nulos si incompletos, suscripción, sin entrega o denominador cero. Probar cero verificado, parcial, categoría mixta. Añadir resumen breve CLI, sin comandos privados. El promedio por categoría NO distribuye el gasto de shared o undelivered. Es solo el de las tareas de la categoría.
-- [ ] Ejecuta .venv/bin/python -m pytest -q tests/test_delivery_report.py tests/test_order_split.py y .venv/bin/ruff check src tests. Informa y termina. Mantén el código sencillo y acotado.
-En _orders hay una lista explícita de claves que exportar. Añade usage_by_intervention. Cuidado con una entrega observada sin recibos de consumo (p.ej. QUEUED con evento externo mezclada con otra de coste conocido): no promediar como si fuese gratis. No modificar indicadores agregados antiguos.
+# Comprobación de la 76
+
+- [x] CA-1 · Desglose estable por cohorte y encargo.
+  - **Prueba Observada**: seis pruebas nuevas fallaron en a4cb04c. Las 62 de informe y división pasan con el cambio. test_order_usage_by_intervention_keeps_shared_discovery_apart comprueba las seis categorías y un Discovery común.
+- [x] CA-2 · Conservar consumos.
+  - **Prueba Observada**: test_usage_by_intervention_reconciles_and_prices_each_category reconcilia el reintento y el Discovery individual. En 120 ordenaciones sintéticas con caché, todos los campos previos coincidieron con a4cb04c y los subtotales sumaron los totales en ambas vistas.
+- [x] CA-3 · Mostrar lo conocido y evitar medias engañosas.
+  - **Prueba Observada**: test_usage_by_intervention_zero_verified_subscription_and_partial y test_usage_by_intervention_mixed_category_without_receipts_is_not_free separan cero, cuota y datos ausentes. test_usage_by_intervention_does_not_distribute_undelivered_cost compara 2 USD directos con 5 USD globales. test_text_report_summarizes_usage_by_intervention verifica la CLI.

@@ -545,6 +545,27 @@ def _render_bench(report: dict) -> None:
         typer.echo("Este clon no tiene alguna versión base. Se usó su resultado congelado.")
 
 
+def _usage_breakdown(group: dict) -> str:
+    entries = []
+    for name, usage in group["usage_by_intervention"].items():
+        totals = usage["totals"]
+        shared = name == "shared" and group.get("discovery", {}).get("sessions")
+        if not (usage["tasks"] or shared):
+            continue
+        cost = totals["known_cost_usd"]
+        flags = []
+        if not usage["cost_complete"]:
+            flags.append("incompleto")
+        if name == "undelivered":
+            flags.append("pendiente")
+        suffix = f" ({', '.join(flags)})" if flags else ""
+        entries.append(
+            f"{name} · tareas {usage['tasks']} · llamadas {totals['calls']}"
+            f" · USD {cost if cost is not None else 'n/a'}{suffix}"
+        )
+    return "\n    ".join(entries)
+
+
 @app.command("evals-report")
 def evals_report_command(
     db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
@@ -597,6 +618,9 @@ def evals_report_command(
             f" · USD {cost if cost is not None else 'n/a'}"
             f"{'' if order['cost_complete'] else ' (incompleto)'}"
         )
+        breakdown = _usage_breakdown(order)
+        if breakdown:
+            typer.echo(f"  uso por intervención: {breakdown}")
     for cohort in delivery["cohorts"]:
         ratio = cohort["per_delivery"]
         price = ratio["cost_usd"] if ratio else None
@@ -609,6 +633,9 @@ def evals_report_command(
             f" · {cohort['interventions']['unknown']} unknown"
             f" · USD per delivery {price if price is not None else 'n/a'}"
         )
+        breakdown = _usage_breakdown(cohort)
+        if breakdown:
+            typer.echo(f"  uso por intervención: {breakdown}")
 
 
 @app.command("evals-observe")

@@ -16,3 +16,11 @@ La consulta local `factory evals-report --db RUTA --repo CHECKOUT --json` conser
 En `factory evals-report`, lee primero la fracción de entregas útiles sobre tareas. Las cuatro cifras siguientes se reparten solo las útiles. Si ves cuatro de cinco y una de cada tipo, una salió autónoma, una necesitó ayuda, otra se rescató y de la cuarta falta información. La quinta aún no tiene fusión o despliegue observado.
 
 En JSON, `interventions` agrupa estos contadores en cada cohorte. El campo anterior `autonomous` repite la primera cifra. Una aprobación final obligatoria por sí sola no resta autonomía.
+
+## ¿Cuánto costó conseguirlas? · [76](../../../specs/76-coste-entrega/spec.md)
+
+En el mismo informe, cada grupo muestra las llamadas y los dólares conocidos por categoría. `undelivered` reúne las tareas sin entrega observada, incluidas las fallidas. En un encargo dividido, `shared` recoge el Discovery común sin repartirlo entre partes. Cohortes y encargos son dos vistas de las mismas tareas. No sumes sus importes entre sí.
+
+En JSON, consulta `usage_by_intervention`. Si una entrega costó 2 USD y una tarea fallida consumió 3 USD, la media directa de la categoría de la primera es 2 USD (`cost_per_delivery_usd`). El coste global de conseguir una entrega en la cohorte es 5 USD (`per_delivery.cost_usd`). Los reintentos de la misma tarea sí cuentan en su coste directo. Un rescate identifica qué tareas necesitaron ayuda, sin aislar el tiempo ni el precio del trabajo humano.
+
+Si `cost_complete` es falso, el gasto visible puede ser parcial. Una suscripción o una ejecución sin recibo no permiten calcular la media directa. Un cero verificado sí cuenta. El agregado histórico conserva su regla anterior y puede omitir una ejecución todavía en cola aunque exista un aviso externo de fusión. Para comparar categorías revisa su propia cobertura.
