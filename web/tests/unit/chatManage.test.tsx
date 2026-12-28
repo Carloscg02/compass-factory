@@ -10,8 +10,8 @@ import type { ChatThread } from "@/features/chat/types";
 import { AppShell } from "@/shell/AppShell";
 import { server } from "./msw/server";
 
-const thread = (letter: string, title: string): ChatThread => ({
-  id: letter.repeat(32), title, agent: "opencode", repo: "demo", status: "idle", rev: 4,
+const thread = (letter: string, title: string, repo = "demo"): ChatThread => ({
+  id: letter.repeat(32), title, agent: "opencode", repo, status: "idle", rev: 4,
   updated_at: Date.now() / 1000, about: null,
 });
 const ONE = `/api/chat/threads/${"a".repeat(32)}`;
@@ -126,11 +126,114 @@ describe("managing threads", () => {
     expect(within(await screen.findByRole("list", { name: "Hilos" })).getAllByRole("link")).toHaveLength(2);
   });
 
+  it("filters threads by project and returns to all of them", async () => {
+    threads = [
+      thread("a", "Uno", "demo"),
+      thread("b", "Dos", "pagos"),
+      thread("c", "Tres", "pagos"),
+      thread("d", "Sin proyecto", ""),
+    ];
+    open("/chat");
+    const list = await screen.findByRole("list", { name: "Hilos" });
+    expect(within(list).getAllByRole("link")).toHaveLength(4);
+    const selector = screen.getByRole("combobox", { name: "Proyecto" });
+    expect(selector).toHaveValue("");
+    expect(within(selector).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Todos los proyectos",
+      "demo",
+      "pagos",
+    ]);
+    expect(within(selector).queryByRole("option", { name: "General" })).toBeNull();
+
+    await userEvent.selectOptions(selector, "pagos");
+    const filtered = screen.getByRole("list", { name: "Hilos" });
+    expect(within(filtered).getAllByRole("link")).toHaveLength(2);
+    expect(within(filtered).getByRole("link", { name: /Dos/ })).toBeInTheDocument();
+    expect(within(filtered).getByRole("link", { name: /Tres/ })).toBeInTheDocument();
+    expect(within(filtered).queryByRole("link", { name: /Uno/ })).toBeNull();
+    expect(within(filtered).queryByRole("link", { name: /Sin proyecto/ })).toBeNull();
+
+    await userEvent.selectOptions(selector, "");
+    expect(within(screen.getByRole("list", { name: "Hilos" })).getAllByRole("link")).toHaveLength(4);
+  });
+
+  it("filters search results by the chosen project", async () => {
+    threads = [
+      thread("a", "Uno", "demo"),
+      thread("b", "Dos", "pagos"),
+      thread("c", "Sin proyecto", ""),
+    ];
+    server.use(
+      http.post("/api/chat/search", () =>
+        HttpResponse.json([
+          { ...threads[0], match: ["la de ", "pagos", " de ayer"] },
+          { ...threads[1], match: ["la de ", "pagos", " de ayer"] },
+        ]),
+      ),
+    );
+    open("/chat");
+    const selector = await screen.findByRole("combobox", { name: "Proyecto" });
+    await userEvent.selectOptions(selector, "pagos");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Buscar en los hilos" }), "pagos");
+    const results = await screen.findByRole("list", { name: "Resultados" });
+    expect(within(results).getAllByRole("link")).toHaveLength(1);
+    expect(within(results).getByRole("link", { name: /Dos/ })).toBeInTheDocument();
+
+    await userEvent.selectOptions(selector, "demo");
+    expect(within(screen.getByRole("list", { name: "Resultados" })).getByRole("link", { name: /Uno/ })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Resultados" })).queryByRole("link", { name: /Dos/ })).toBeNull();
+  });
+
+  it("keeps the search and resets a project only when its last thread disappears", async () => {
+    const demo = thread("a", "Uno", "demo");
+    const pagos = thread("b", "Dos", "pagos");
+    const other = thread("c", "Tres", "otro");
+    threads = [demo, pagos];
+    server.use(
+      http.post("/api/chat/search", () => HttpResponse.json([
+        { ...demo, match: ["la de ", "pagos", " de ayer"] },
+        { ...pagos, match: ["la de ", "pagos", " de ayer"] },
+      ])),
+      http.post(`${ONE}/seen`, () => new HttpResponse(null, { status: 204 })),
+      http.get("/api/chat/meta", () => HttpResponse.json({ agents: [], repos: [] })),
+    );
+
+    open(`/chat/${demo.id}`);
+    const selector = await screen.findByRole("combobox", { name: "Proyecto" });
+    const field = screen.getByRole("searchbox", { name: "Buscar en los hilos" });
+    const results = () => within(screen.getByRole("list", { name: "Resultados" }));
+    await userEvent.selectOptions(selector, "pagos");
+    await userEvent.type(field, "pagos");
+    await screen.findByRole("list", { name: "Resultados" });
+    expect(results().getByRole("link", { name: /Dos/ })).toBeVisible();
+    expect(results().queryByRole("link", { name: /Uno/ })).toBeNull();
+
+    threads = [demo, pagos, other];
+    FakeEventSource.last.emit("thread", { ...demo, status: "running" });
+    await within(selector).findByRole("option", { name: "otro" });
+    expect(selector).toHaveValue("pagos");
+
+    threads = [demo, other];
+    FakeEventSource.last.emit("thread", demo);
+    await waitFor(() => expect(within(selector).queryByRole("option", { name: "pagos" })).toBeNull());
+    expect(selector).toHaveValue("");
+    expect(field).toHaveValue("pagos");
+    expect(results().getByRole("link", { name: /Uno/ })).toBeVisible();
+
+    threads = [demo, pagos, other];
+    FakeEventSource.last.emit("thread", { ...demo, status: "running" });
+    await within(selector).findByRole("option", { name: "pagos" });
+    expect(selector).toHaveValue("");
+    expect(results().getByRole("link", { name: /Uno/ })).toBeVisible();
+    expect(results().getByRole("link", { name: /Dos/ })).toBeVisible();
+  });
+
   it("offers no search where there is nothing to look in", async () => {
     threads = [];
     open("/chat");
     expect(await screen.findByText("Aún no hay hilos")).toBeVisible();
     expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Proyecto" })).toBeNull();
   });
 
   it("renames, and says why when it could not", async () => {

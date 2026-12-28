@@ -24,3 +24,11 @@ Si falta el worktree y hay indicios de trabajo previo, revisa el diagnóstico an
 - `--stage delivery` solo se admite tras fallos de entrega o sincronización Git. Reanuda la finalización sin repetir el pipeline previo. El adaptador de GitHub reconoce una PR ya fusionada.
 
 Las pruebas de referencia están en [test_task_retry.py](../../../tests/test_task_retry.py), [test_web_api.py](../../../tests/test_web_api.py), [TaskRetry.test.tsx](../../../web/tests/unit/TaskRetry.test.tsx) y [smoke-real.spec.ts](../../../web/tests/e2e/smoke-real.spec.ts).
+
+## Fallo anterior al cambio ([spec 66](../../../specs/66-fallo-anterior/spec.md))
+
+Cuando falla pytest, `core/base_failure.py` repite los archivos de las pruebas fallidas sobre un checkout intacto de la base, sin copiar pruebas del candidato. Al constructor le llega qué pruebas fallan también allí, con la indicación de no tocarlas salvo que lo pida el encargo o su cambio las empeore.
+
+**Solo informa.** No detiene la tarea ni cambia el recibo, los topes o el freno. No compara causas: que la prueba falle en ambos sitios es un hecho, por qué falla es una interpretación. No usa modelos y su tiempo se suma al de la etapa.
+
+**Cuándo no avisa.** Si pytest no es toda la orden (`make`, `uv run`, órdenes encadenadas), si sus opciones no permiten separar los destinos, si la orden nombra el árbol del candidato o si una instalación editable o un paquete enlazado carga su código. El checkout comparte `.venv` y `node_modules`. Por eso solo se repiten opciones que no escriben, y nada si el proyecto o `PYTEST_ADDOPTS` cambian `addopts`, `log_file` o `cache_dir`.

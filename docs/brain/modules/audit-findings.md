@@ -17,3 +17,17 @@ El Hilo usa el resumen del paso. El informe se consulta desde la CLI local. El J
 - El cierre necesita un árbol distinto y una observación específica. Si el escenario tenía recibo de aceptación, se exige la transición de fallo a éxito con el mismo contrato y los dos candidatos correspondientes. La fábrica nunca ejecuta órdenes extraídas de los informes.
 - Sin recibo, se contrasta una observación estática en la misma ubicación. Esta comprobación conservadora puede dejar abierta una corrección que movió líneas. La revisión de código por sí sola no certifica el comportamiento en ejecución.
 - Una respuesta estructurada inválida, un timeout o una aprobación sin evidencias suficientes deja la revisión inconclusa y recuperable en su propia etapa. Se conserva el tratamiento existente de fallos de infraestructura sin salida, pausas de proveedor y disputas antiguas con aceptación obligatoria. Los límites de llamadas y las reglas de reintento de rechazos válidos siguen vigentes.
+
+## Informes defectuosos ([spec 65](../../../specs/65-auditoria-y-vacio/spec.md))
+
+En `task-a482b61388` un MAJOR legítimo se perdió porque `verified` traía seis comprobaciones generales. El campo se reserva para escenarios abiertos en una revisión anterior.
+
+| Informe | Resultado |
+|---|---|
+| Petición de cambios con bloqueos válidos y filas sobrantes, repetidas o incompletas en `verified` | `REQUEST_CHANGES`. Los bloqueos llegan al constructor. Las filas quedan en `discarded` con su motivo. La siguiente auditoría es completa |
+| Lo mismo con hallazgos anteriores abiertos | Además no se cierra ninguno, aunque una fila lo demuestre. El freno los cuenta como no verificados y puede pausar |
+| Aprobación o escalado con filas sobrantes | Inconcluso |
+| Contradicción, bloqueo defectuoso o repetido, defecto escrito en `verified`, corte o interrupción | Inconcluso. Los bloqueos legibles quedan en `unconfirmed`, visibles en el resumen y el error, sin pasar a pendientes |
+| Bloqueos válidos y filas descartadas con el refutador activo | No se refuta. Los bloqueos van al constructor |
+
+`unconfirmed` es nulo si no se pudo leer ningún informe. Un informe inconcluso recomienda repetir la auditoría y no se clasifica como fallo de cuota por palabras citadas del auditor. No se repara un JSON truncado ni se relee sin otra llamada. Queda para 3.5.

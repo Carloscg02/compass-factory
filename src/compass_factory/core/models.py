@@ -922,6 +922,17 @@ class TaskRecord:
     enable_refuter: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class StageResult:
+    """What a pipeline stage returns for the loop to decide what comes next."""
+
+    outcome: StageOutcome
+    feedback: str | None = None
+    stopped: TaskRecord | None = None  # Already paused or failed, so the loop ends here.
+    decision: HumanDecisionPrompt | None = None
+    auto_merge: bool = False
+
+
 class FailureCause(StrEnum):
     """Deterministic classification of why a FAILED task stopped."""
 
@@ -1424,7 +1435,7 @@ class VerificationEvidence:
 
     stage_id: str
     checks: tuple[CheckEvidenceItem, ...] = ()
-    all_checks_passed: bool = True
+    all_checks_passed: bool = False
     tampering: TamperingReport = field(default_factory=lambda: TamperingReport(flagged=False))
     risk_level: RiskLevel | None = None
     triggered_risk_rules: tuple[str, ...] = ()
@@ -1441,6 +1452,10 @@ class VerificationEvidence:
     base_red: BaseRedReceipt | None = None
     merge_governance: MergeGovernanceReceipt | None = None
     contract_revision: str | None = None
+    # What the checks ran on, if consolidating only documents moved `candidate_digest` since.
+    checked_digest: str | None = None
+    # It was valid until a delivery brought what others had merged. A retry needs to know it.
+    stale_by_sync: bool = False
 
 
 @dataclass(frozen=True, slots=True)

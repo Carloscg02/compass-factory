@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 import uuid
 from collections import Counter, deque
@@ -19,11 +20,17 @@ from compass_factory.core.acceptance_gate import AcceptanceGate, needs_operator,
 from compass_factory.core.audit_findings import (
     AUDIT_CONTRACT,
     builder_context,
+    inconclusive_error,
     review,
     review_summary,
     verification_targets,
 )
 from compass_factory.core.backlog_markdown import parse_backlog_markdown
+from compass_factory.core.base_failure import (
+    can_contrast,
+    explain_base_failures,
+    failures_on_base,
+)
 from compass_factory.core.base_red import (
     build_base_red_test_command,
     classify_base_red_result,
@@ -104,6 +111,7 @@ from compass_factory.core.models import (
     BacklogItemRecord,
     BaseRedReceipt,
     BaseRedStatus,
+    CommandCheckResult,
     CriteriaContract,
     DeliveryEffectsSummary,
     DiscoverySessionRecord,
@@ -130,6 +138,7 @@ from compass_factory.core.models import (
     StageCheckReport,
     StageKind,
     StageOutcome,
+    StageResult,
     StepRunInput,
     StepRunRecord,
     TamperingReport,
@@ -186,10 +195,13 @@ from compass_factory.core.risk_gate import (
     parse_odd_risk_signal,
 )
 from compass_factory.core.verification import (
+    CheckOutcome,
     analyze_test_tampering,
     build_verification_evidence,
+    check_outcome,
     deserialize_verification_evidence,
     diff_snapshot_changed_paths,
+    evidence_gap,
     explain_risk_rule,
     format_auditor_verification_context,
     format_consolidate_verification_context,
@@ -1112,6 +1124,46 @@ class SddPipelineOrchestrator:
                 return stage, reason
         return None
 
+    def _checks_cover_delivery(
+        self,
+        task: TaskRecord,
+        config: FactoryConfig,
+        worktree_path: Path,
+        base_ref: str,
+        evidence: VerificationEvidence | None,
+        *,
+        already_stale: bool,
+    ) -> bool:
+        """Whether an unattended merge rests on checks that ran on what the task delivers.
+
+        What others merged does not belong to the task. It is only told apart when the audit
+        saw the same candidate that was checked and still covers this one.
+        """
+        gap = evidence_gap(evidence)
+        if gap != "evidence:stale" or evidence is None or not evidence.candidate_digest:
+            return gap is None
+        # It was stale before bringing others' changes, the gate rejected it or nothing changed.
+        if (
+            already_stale
+            or any(rule.startswith("evidence:") for rule in evidence.triggered_risk_rules)
+            or evidence.candidate_digest == self._safe_candidate_digest(worktree_path)
+        ):
+            return False
+        reports = self._store.list_audit_reports(task.task_id)
+        audits = {
+            stage.id
+            for stage in config.stages
+            if stage.enabled and stage.kind == StageKind.AGENT and expects_audit_verdict(stage)
+        }
+        # Without an audit in force, nothing compares this candidate with the checked one.
+        return (
+            bool(reports)
+            and reports[-1]["stage_id"] in audits
+            and reports[-1]["revision"]
+            in {evidence.candidate_digest, evidence.checked_digest or evidence.candidate_digest}
+            and self._stale_review(task, config, worktree_path, base_ref, merging=True) is None
+        )
+
     def _reviewing_again(self, task: TaskRecord, stages: Sequence[PipelineStageConfig]) -> bool:
         """The candidate was sent back to its reviews and nothing has been built since."""
         by_id = {stage.id: stage for stage in stages}
@@ -1368,6 +1420,58 @@ class SddPipelineOrchestrator:
                     cleanup_fn(worktree_path, checkout_path)
                 except Exception:
                     pass
+
+    def _failures_on_base(
+        self,
+        task: TaskRecord,
+        worktree_path: Path,
+        base_ref: str,
+        config: FactoryConfig,
+        report: StageCheckReport,
+        extra_env: dict[str, str] | None,
+    ) -> tuple[tuple[str, ...], float]:
+        """Failing tests that the untouched base also fails, and the seconds spent on it."""
+        manager = self._worktree_manager
+        prepare = getattr(manager, "prepare_base_red_checkout", None)
+        cleanup = getattr(manager, "cleanup_base_red_checkout", None)
+        isolated = getattr(manager, "base_checkout_is_isolated", None)
+        if not (callable(prepare) and callable(cleanup) and callable(isolated)):
+            return (), 0.0
+        if os.environ.get("PYTEST_ADDOPTS") or not any(
+            can_contrast(item, worktree_path) for item in report.results
+        ):
+            return (), 0.0
+        spent: list[float] = []
+
+        def run(workspace: Path, command: str) -> CommandCheckResult | None:
+            env = dict(extra_env or {})
+            if "COMPASS_ARTIFACTS_DIR" in env:  # Its captures are not those of the candidate.
+                captures = workspace / ".base-artifacts"
+                captures.mkdir(exist_ok=True)
+                env["COMPASS_ARTIFACTS_DIR"] = str(captures)
+            again = self._run_checker_commands(
+                worktree_path=workspace, commands=(command,), config=config, extra_env=env or None
+            )
+            spent.extend(item.duration_sec for item in again.results)
+            return again.results[0] if again.results else None
+
+        checkout: Path | None = None
+        shared: tuple[str, ...] = ()
+        try:
+            base = self._main_base(task, base_ref)
+            # A moving reference may already be the candidate.
+            if isolated(worktree_path) and re.fullmatch(r"[0-9a-f]{40,64}", base):
+                checkout = prepare(worktree_path, base_ref=base, test_files=())
+                shared = failures_on_base(report.results, worktree_path, checkout, run)
+        except Exception:
+            shared = ()  # It only informs. The check already has its result.
+        finally:
+            if checkout is not None:
+                try:
+                    cleanup(worktree_path, checkout)
+                except Exception:
+                    pass
+        return shared, sum(spent)
 
     @staticmethod
     def _load_task_evidence(task: TaskRecord | None) -> VerificationEvidence | None:
@@ -3218,8 +3322,6 @@ class SddPipelineOrchestrator:
                 feedback = f"{prior}\n\n{feedback}" if feedback else prior
         handoff_context = _latest_handoff_summary(prior_steps, stage_map)
         while True:
-            auto_merge_allowed = False
-            pending_decision: HumanDecisionPrompt | None = None
             if is_build_stage(current_stage):
                 # Retrying the build must not skip a question. Approving resumes after `current`,
                 # so the pause belongs to the stage before the build.
@@ -3299,30 +3401,28 @@ class SddPipelineOrchestrator:
             )
 
             if current_stage.kind == StageKind.AGENT:
-                outcome, feedback, paused_task, pending_decision = (
-                    self._run_agent_stage_with_decision(
-                        task=task,
-                        stage=current_stage,
-                        attempt=attempt,
-                        worktree_path=worktree_path,
-                        config=config,
-                        feedback=feedback,
-                        base_ref=base_ref,
-                        handoff_context=(
-                            handoff_context if not current_stage.handoff_output else None
-                        ),
-                    )
+                result = self._run_agent_stage(
+                    task=task,
+                    stage=current_stage,
+                    attempt=attempt,
+                    worktree_path=worktree_path,
+                    config=config,
+                    feedback=feedback,
+                    base_ref=base_ref,
+                    handoff_context=handoff_context if not current_stage.handoff_output else None,
                 )
+                outcome, feedback = result.outcome, result.feedback
+                stopped = result.stopped
                 latest_task = self._store.get_task(task.task_id) or task
-                is_failed_stop = paused_task is not None and paused_task.status == TaskStatus.FAILED
+                is_failed_stop = stopped is not None and stopped.status == TaskStatus.FAILED
                 pause_reason = (
                     "human decision"
-                    if paused_task and paused_task.status == TaskStatus.AWAITING_APPROVAL
+                    if stopped and stopped.status == TaskStatus.AWAITING_APPROVAL
                     else "cooldown"
                 )
                 stop_msg = (
                     f"Stage '{current_stage.id}' finished ({outcome.value})."
-                    if paused_task is None or is_failed_stop
+                    if stopped is None or is_failed_stop
                     else f"Stage '{current_stage.id}' paused ({pause_reason})."
                 )
                 self._emit_notification(latest_task, "stage_completed", stop_msg)
@@ -3332,15 +3432,15 @@ class SddPipelineOrchestrator:
                     stream="stage",
                     text=stop_msg.rstrip("."),
                 )
-                if paused_task is not None:
-                    return paused_task
+                if stopped is not None:
+                    return stopped
                 if outcome == StageOutcome.SUCCESS and current_stage.handoff_output:
                     handoff_context = _latest_handoff_summary(
                         self._store.list_step_runs(task.task_id),
                         stage_map,
                     )
             elif current_stage.kind == StageKind.COMMAND:
-                outcome, feedback = self._run_command_stage(
+                result = self._run_command_stage(
                     task=task,
                     stage=current_stage,
                     attempt=attempt,
@@ -3348,6 +3448,7 @@ class SddPipelineOrchestrator:
                     config=config,
                     base_ref=base_ref,
                 )
+                outcome, feedback = result.outcome, result.feedback
                 latest_task = self._store.get_task(task.task_id) or task
                 self._emit_notification(
                     latest_task,
@@ -3361,7 +3462,7 @@ class SddPipelineOrchestrator:
                     text=f"Stage '{current_stage.id}' finished ({outcome.value})",
                 )
             elif current_stage.kind == StageKind.GATE:
-                gate_result, auto_merge_allowed = self._run_gate_stage(
+                result = self._run_gate_stage(
                     task=task,
                     stage=current_stage,
                     attempt=attempt,
@@ -3370,7 +3471,7 @@ class SddPipelineOrchestrator:
                     base_ref=base_ref,
                     auto_commit=auto_commit,
                 )
-                latest_task = gate_result or self._store.get_task(task.task_id) or task
+                latest_task = result.stopped or self._store.get_task(task.task_id) or task
                 self._emit_notification(
                     latest_task,
                     "stage_completed",
@@ -3382,10 +3483,9 @@ class SddPipelineOrchestrator:
                     stream="stage",
                     text=f"Stage '{current_stage.id}' finished (success)",
                 )
-                if gate_result is not None:
-                    return gate_result
-                outcome = StageOutcome.SUCCESS
-                feedback = None
+                if result.stopped is not None:
+                    return result.stopped
+                outcome, feedback = result.outcome, result.feedback
             else:
                 raise InvalidPipelineConfigError(f"Unsupported stage kind: {current_stage.kind}")
 
@@ -3445,7 +3545,7 @@ class SddPipelineOrchestrator:
                 )
             if (
                 is_decision_gate_stage(current_stage)
-                and pending_decision is not None
+                and result.decision is not None
                 and next_stage is not None
             ):
                 self._store.record_step_run(
@@ -3454,12 +3554,12 @@ class SddPipelineOrchestrator:
                         stage_id=current_stage.id,
                         runner="semantic_decision_gate",
                         status="awaiting_decision",
-                        summary=(asked_summary := _summarize_text(pending_decision.summary)),
-                        full_output=_output_beyond(asked_summary, pending_decision.summary),
+                        summary=(asked_summary := _summarize_text(result.decision.summary)),
+                        full_output=_output_beyond(asked_summary, result.decision.summary),
                     ),
                 )
                 asked = self._ask_open_decisions(
-                    task, current_stage, worktree_path, auto_commit, planned=pending_decision
+                    task, current_stage, worktree_path, auto_commit, planned=result.decision
                 )
                 if asked is not None:
                     return asked
@@ -3471,13 +3571,13 @@ class SddPipelineOrchestrator:
                     task.task_id,
                     TaskStatus.AWAITING_APPROVAL,
                     current_stage=current_stage.id,
-                    pending_decision_json=serialize_human_decision(pending_decision),
+                    pending_decision_json=serialize_human_decision(result.decision),
                 )
                 self._emit_notification(
                     awaiting,
                     "task_awaiting_approval",
-                    format_decision_for_notification(pending_decision),
-                    decision_options=pending_decision.options,
+                    format_decision_for_notification(result.decision),
+                    decision_options=result.decision.options,
                 )
                 return awaiting
 
@@ -3514,7 +3614,7 @@ class SddPipelineOrchestrator:
                     auto_commit,
                     final_stage=current_stage.id,
                     config=config,
-                    auto_merge=auto_merge_allowed,
+                    auto_merge=result.auto_merge,
                 )
             current_stage = next_stage
 
@@ -3747,30 +3847,13 @@ class SddPipelineOrchestrator:
         if not is_docs_only_consolidation_paths(changed):
             return
         fresh_digest = self._worktree_manager.candidate_digest(worktree_path)
-        updated = replace(prior_ev, candidate_digest=fresh_digest, evidence_stale=False)
-        self._save_task_evidence(task_id, updated)
-
-    def _run_agent_stage(
-        self,
-        *,
-        task: TaskRecord,
-        stage: PipelineStageConfig,
-        attempt: int,
-        worktree_path: Path,
-        config: FactoryConfig,
-        feedback: str | None,
-    ) -> tuple[StageOutcome, str | None, TaskRecord | None]:
-        outcome, next_feedback, paused_task, _pending_decision = (
-            self._run_agent_stage_with_decision(
-                task=task,
-                stage=stage,
-                attempt=attempt,
-                worktree_path=worktree_path,
-                config=config,
-                feedback=feedback,
-            )
+        updated = replace(
+            prior_ev,
+            candidate_digest=fresh_digest,
+            checked_digest=prior_ev.checked_digest or prior_ev.candidate_digest,
+            evidence_stale=False,
         )
-        return outcome, next_feedback, paused_task
+        self._save_task_evidence(task_id, updated)
 
     def _should_fail_fast_on_cooldown(
         self,
@@ -3810,7 +3893,7 @@ class SddPipelineOrchestrator:
             )
         return False, reason
 
-    def _run_agent_stage_with_decision(
+    def _run_agent_stage(
         self,
         *,
         task: TaskRecord,
@@ -3821,7 +3904,7 @@ class SddPipelineOrchestrator:
         feedback: str | None,
         base_ref: str = "HEAD",
         handoff_context: str | None = None,
-    ) -> tuple[StageOutcome, str | None, TaskRecord | None, HumanDecisionPrompt | None]:
+    ) -> StageResult:
         if stage.require_compass_brain and not _has_compass_brain(worktree_path):
             self._store.record_step_run(
                 task.task_id,
@@ -3836,7 +3919,7 @@ class SddPipelineOrchestrator:
                     summary="Compass brain (docs/brain/) not found; skipping stage.",
                 ),
             )
-            return StageOutcome.SUCCESS, None, None, None
+            return StageResult(StageOutcome.SUCCESS)
 
         rdd_plan: RddReviewPlan | None = None
         audit_mode = expects_audit_verdict(stage)
@@ -3883,7 +3966,7 @@ class SddPipelineOrchestrator:
                         summary=rdd_plan.reason,
                     ),
                 )
-                return StageOutcome.SUCCESS, None, None, None
+                return StageResult(StageOutcome.SUCCESS)
 
         runner, model = self._runner_registry.resolve_for_role(stage.role or "", config.roles)
         snapshot: WorktreeSnapshot | None = (
@@ -4074,7 +4157,7 @@ class SddPipelineOrchestrator:
             failed = self._stop_for_call_budget(
                 task, stage_id=stage.id, current_stage=stage.id, error=str(exc)
             )
-            return StageOutcome.FAILURE, str(exc), failed, None
+            return StageResult(StageOutcome.FAILURE, str(exc), stopped=failed)
         if self._live_log_sink is not None and streamed_lines == 0 and result.output.strip():
             for line in result.output.strip().splitlines()[:50]:
                 self._append_live_log(task.task_id, stage_id=stage.id, stream="stdout", text=line)
@@ -4094,7 +4177,7 @@ class SddPipelineOrchestrator:
                     summary=f"Reverted illegal changes: {', '.join(violations)}",
                     error=violation_msg,
                 )
-                return StageOutcome.FAILURE, violation_msg, None, None
+                return StageResult(StageOutcome.FAILURE, violation_msg)
 
         if result.status == RunStatus.COOLDOWN:
             reason = result.error or "Rate limit / cooldown"
@@ -4120,7 +4203,7 @@ class SddPipelineOrchestrator:
                 )
                 self._emit_notification(failed_task, "task_failed", cd_msg)
                 self._cascade_dependency_failure(task.task_id, cd_msg)
-                return StageOutcome.FAILURE, cd_msg, failed_task, None
+                return StageResult(StageOutcome.FAILURE, cd_msg, stopped=failed_task)
             self._record_agent_step(
                 task_id=task.task_id,
                 stage=stage,
@@ -4137,7 +4220,7 @@ class SddPipelineOrchestrator:
                 reason=reason,
             )
             self._emit_notification(paused, "task_paused_cooldown", reason)
-            return StageOutcome.FAILURE, result.error, paused, None
+            return StageResult(StageOutcome.FAILURE, result.error, stopped=paused)
 
         interrupted = result.status in {RunStatus.ERROR, RunStatus.TIMEOUT} or result.exit_code != 0
         if result.status in {RunStatus.ERROR, RunStatus.TIMEOUT} and (
@@ -4155,7 +4238,7 @@ class SddPipelineOrchestrator:
                 summary=_summarize_text(result.output),
                 error=err_msg,
             )
-            return StageOutcome.FAILURE, err_msg, None, None
+            return StageResult(StageOutcome.FAILURE, err_msg)
 
         report = None
         if audit_mode:
@@ -4190,6 +4273,8 @@ class SddPipelineOrchestrator:
             and not inconclusive
             and verdict == "REQUEST_CHANGES"
             and report.get("open")
+            # A defective report closes nothing, not even through a second opinion.
+            and not report.get("discarded")
             # The reviewer has not been recorded yet. If it spent the remaining
             # tokens, keep its rejection and pause before paying for a correction.
             and (
@@ -4273,7 +4358,7 @@ class SddPipelineOrchestrator:
                 failed = self._stop_for_call_budget(
                     task, stage_id=stage.id, current_stage=stage.id, error=str(exc)
                 )
-                return StageOutcome.FAILURE, str(exc), failed, None
+                return StageResult(StageOutcome.FAILURE, str(exc), stopped=failed)
             except Exception as exc:
                 if refuter_result is not None:
                     self._record_agent_step(
@@ -4334,7 +4419,7 @@ class SddPipelineOrchestrator:
                     )
                     self._emit_notification(failed_task, "task_failed", cd_msg)
                     self._cascade_dependency_failure(task.task_id, cd_msg)
-                    return StageOutcome.FAILURE, cd_msg, failed_task, None
+                    return StageResult(StageOutcome.FAILURE, cd_msg, stopped=failed_task)
                 self._record_agent_step(
                     task_id=task.task_id,
                     stage=refuter_stage,
@@ -4352,7 +4437,7 @@ class SddPipelineOrchestrator:
                     reason=reason,
                 )
                 self._emit_notification(paused, "task_paused_cooldown", reason)
-                return StageOutcome.FAILURE, refuter_result.error, paused, None
+                return StageResult(StageOutcome.FAILURE, refuter_result.error, stopped=paused)
             elif refuter_result.status == RunStatus.SUCCESS and refuter_result.exit_code == 0:
                 report, ref_stats = apply_refutation(report, refuter_result.output)
                 verdict = report["verdict"]
@@ -4397,7 +4482,7 @@ class SddPipelineOrchestrator:
 
         audit_error = None
         if inconclusive:
-            audit_error = f"Auditoría inconclusa: {report['reason']}. Reintente {stage.id}."
+            audit_error = hide_secrets(inconclusive_error(report, stage.id))
         step_status = "success" if outcome == StageOutcome.SUCCESS else outcome.value
         step_summary = (
             f"{review_summary(report)}\n{scope_summary(report.get('scope'))}".rstrip()
@@ -4468,10 +4553,10 @@ class SddPipelineOrchestrator:
                 self._emit_notification(
                     awaiting, "task_awaiting_approval", reason, evidence=latest_evidence
                 )
-                return outcome, None, awaiting, None
+                return StageResult(outcome, stopped=awaiting)
         if audit_error:
             failed = self._fail_task(task.task_id, current_stage=stage.id, error=audit_error)
-            return outcome, None, failed, None
+            return StageResult(outcome, stopped=failed)
         if outcome == StageOutcome.SUCCESS and criteria_role == "planner":
             output_contract = parse_criteria_markdown(
                 result.output,
@@ -4538,7 +4623,7 @@ class SddPipelineOrchestrator:
             next_feedback = f"{stage.id}: {verdict}. See factory audit-report {task.task_id}."
         if next_feedback and audit_mode and config.acceptance.mode == "enforce":
             next_feedback = next_feedback[:3000]
-        return outcome, next_feedback, None, pending_decision
+        return StageResult(outcome, next_feedback, decision=pending_decision)
 
     def _run_checker_commands(
         self,
@@ -4615,7 +4700,12 @@ class SddPipelineOrchestrator:
         evidence = self._invalidate_evidence(task, workspace)
         if config is None or config.acceptance.mode != "enforce":
             return evidence
-        if workspace is None or not evidence or not evidence.all_checks_passed:
+        # A repository without commands still has to pass its acceptance below.
+        if (
+            workspace is None
+            or not evidence
+            or check_outcome(evidence) in {CheckOutcome.PENDING, CheckOutcome.FAILED}
+        ):
             raise PrDeliveryError("Missing or failed verification before acceptance.")
         if (
             not evidence.acceptance
@@ -4675,7 +4765,7 @@ class SddPipelineOrchestrator:
         worktree_path: Path,
         config: FactoryConfig,
         base_ref: str = "HEAD",
-    ) -> tuple[StageOutcome, str | None]:
+    ) -> StageResult:
         # A crash during this attempt must not leave the previous receipt current.
         self._invalidate_evidence(task)
         source_digest = self._worktree_manager.candidate_digest(worktree_path)
@@ -4733,6 +4823,13 @@ class SddPipelineOrchestrator:
                         self._append_live_log(
                             task.task_id, stage_id=stage.id, stream="stderr", text=line
                         )
+        failure = report.failure_summary
+        if not report.passed:
+            shared, seconds = self._failures_on_base(
+                task, worktree_path, base_ref, config, report, extra_env
+            )
+            duration += seconds
+            failure = explain_base_failures(shared, failure or "")
         failed_codes = [item.exit_code for item in report.results if not item.passed]
         judged = [code for code in failed_codes if not is_infrastructure_exit(code)]
         exit_code = 0 if report.passed else next(iter(judged or failed_codes), 1)
@@ -4759,7 +4856,6 @@ class SddPipelineOrchestrator:
             else prior_artifacts
         )
         receipt = None
-        failure = report.failure_summary
         passed = report.passed
         base_red_receipt: BaseRedReceipt | None = None
         if passed and "test_cmd" in stage.commands:
@@ -4819,11 +4915,11 @@ class SddPipelineOrchestrator:
             ),
         )
         if passed:
-            return StageOutcome.SUCCESS, None
+            return StageResult(StageOutcome.SUCCESS)
         if receipt and receipt.status == "error":
             # A missing evaluator cannot be fixed by another paid builder turn.
             raise InvalidPipelineConfigError(failure or "Acceptance unavailable.")
-        return StageOutcome.FAILURE, failure
+        return StageResult(StageOutcome.FAILURE, failure)
 
     def _run_gate_stage(
         self,
@@ -4835,7 +4931,7 @@ class SddPipelineOrchestrator:
         config: FactoryConfig,
         base_ref: str,
         auto_commit: bool,
-    ) -> tuple[TaskRecord | None, bool]:
+    ) -> StageResult:
         changed_files, added_lines, deleted_lines = self._worktree_manager.inspect_diff(
             worktree_path, base_ref=base_ref
         )
@@ -4855,6 +4951,7 @@ class SddPipelineOrchestrator:
             policy=config.risk_policy,
             tampering=tampering,
             criteria=active_criteria,
+            evidence_gap=evidence_gap(prior_evidence),
             contract_rules=contract_rules(
                 self._contract(task),
                 changed_files,
@@ -5002,7 +5099,7 @@ class SddPipelineOrchestrator:
                     allow_cooldown_pause=True,
                 )
                 if paused_task is not None:
-                    return paused_task, False
+                    return StageResult(StageOutcome.SUCCESS, stopped=paused_task)
                 if not synced:
                     notify_msg = f"{notify_msg} (PR delivery warning: {sync_err})"
                 else:
@@ -5145,11 +5242,14 @@ class SddPipelineOrchestrator:
                 candidate_head_sha=gate_head_sha,
                 merge_governance_required=gov_eval.requires_explicit_merge_approval,
             )
-            return awaiting, False
-        return None, (
-            evaluation.auto_merge_allowed
-            and gov_eval.auto_merge_allowed
-            and not reviews_block_merge(self._store.list_step_runs(task.task_id), config.stages)
+            return StageResult(StageOutcome.SUCCESS, stopped=awaiting)
+        return StageResult(
+            StageOutcome.SUCCESS,
+            auto_merge=(
+                evaluation.auto_merge_allowed
+                and gov_eval.auto_merge_allowed
+                and not reviews_block_merge(self._store.list_step_runs(task.task_id), config.stages)
+            ),
         )
 
     def _run_enabled_command_checks(
@@ -5551,6 +5651,12 @@ class SddPipelineOrchestrator:
             and current_task.branch_name
         ):
             stage_id = final_stage or current_task.current_stage
+            already_stale = (
+                evidence is not None and evidence.evidence_stale and not evidence.stale_by_sync
+            )
+            was_current = evidence_gap(evidence) is None and evidence.candidate_digest == (
+                self._safe_candidate_digest(worktree_path)
+            )
             synced, paused_task, sync_err = self._sync_before_push(
                 current_task,
                 worktree_path,
@@ -5571,6 +5677,13 @@ class SddPipelineOrchestrator:
                 reviewed = evidence.acceptance if evidence else None
                 evidence = self._delivery_evidence(
                     current_task, config, worktree_path, pushing=True
+                )
+                if was_current and evidence is not None and evidence.evidence_stale:
+                    evidence = replace(evidence, stale_by_sync=True)
+                    self._save_task_evidence(task_id, evidence)
+                auto_merge = auto_merge and self._checks_cover_delivery(
+                    current_task, config, worktree_path, base_ref, evidence,
+                    already_stale=already_stale,
                 )
                 # Functional success on new content cannot confer auto-merge rights
                 # from a different reviewed candidate (e.g. after conflict resolution).

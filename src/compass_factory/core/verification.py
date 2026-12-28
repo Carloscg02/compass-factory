@@ -8,6 +8,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -218,7 +219,8 @@ def build_verification_evidence(
                 )
             )
     check_tuple = tuple(normalized_checks)
-    all_passed = all(c.passed for c in check_tuple)
+    # Nothing executed proves nothing, for example when only criteria were recorded.
+    all_passed = bool(check_tuple) and all(c.passed for c in check_tuple)
     return VerificationEvidence(
         stage_id=stage_id,
         checks=check_tuple,
@@ -235,6 +237,37 @@ def build_verification_evidence(
         base_red=base_red,
         merge_governance=merge_governance,
     )
+
+
+class CheckOutcome(StrEnum):
+    """What the deterministic checks of a receipt demonstrate."""
+
+    PENDING = "pending"  # Verification has not run yet.
+    ABSENT = "absent"  # It ran without anything to execute.
+    FAILED = "failed"
+    PASSED = "passed"
+
+
+def check_outcome(evidence: VerificationEvidence | None) -> CheckOutcome:
+    """Tell apart missing, failed and passed checks. It says nothing about their validity."""
+    if evidence is None or not evidence.checks:
+        # Only a verification stage binds its receipt to a candidate.
+        ran = evidence is not None and evidence.candidate_digest
+        return CheckOutcome.ABSENT if ran else CheckOutcome.PENDING
+    return CheckOutcome.PASSED if evidence.all_checks_passed else CheckOutcome.FAILED
+
+
+def evidence_gap(evidence: VerificationEvidence | None) -> str | None:
+    """Rule that stops an unattended delivery, or None with current and executed checks.
+
+    The caller marks as stale the evidence of another candidate before asking.
+    """
+    outcome = check_outcome(evidence)
+    if outcome is not CheckOutcome.PASSED:
+        return f"evidence:{outcome.value}"
+    if evidence is None or evidence.evidence_stale or not evidence.candidate_digest:
+        return "evidence:stale"
+    return None
 
 
 def _tampering_to_dict(tampering: TamperingReport) -> dict[str, Any]:
@@ -263,12 +296,15 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
             for item in evidence.checks
         ],
         "all_checks_passed": evidence.all_checks_passed,
+        "check_outcome": check_outcome(evidence).value,
         "tampering": _tampering_to_dict(evidence.tampering),
         "risk_level": evidence.risk_level.value if evidence.risk_level is not None else None,
         "triggered_risk_rules": list(evidence.triggered_risk_rules),
         "exception_summary": evidence.exception_summary,
         "artifacts": [asdict(art) for art in evidence.artifacts],
         "candidate_digest": evidence.candidate_digest,
+        "checked_digest": evidence.checked_digest,
+        "stale_by_sync": evidence.stale_by_sync,
         "contract_revision": evidence.contract_revision,
         "attempt": evidence.attempt,
         "evidence_stale": evidence.evidence_stale,
@@ -606,7 +642,12 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
     return VerificationEvidence(
         stage_id=str(data.get("stage_id", "")),
         checks=tuple(checks),
-        all_checks_passed=bool(data.get("all_checks_passed", all(c.passed for c in checks))),
+        # Earlier versions recorded a pass without having executed anything.
+        all_checks_passed=(
+            bool(checks)
+            and all(c.passed for c in checks)
+            and bool(data.get("all_checks_passed", True))
+        ),
         tampering=tampering,
         risk_level=risk_level,
         triggered_risk_rules=_as_str_tuple(data.get("triggered_risk_rules")),
@@ -625,6 +666,8 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         base_red=_deserialize_base_red(data.get("base_red")),
         merge_governance=_deserialize_merge_governance(data.get("merge_governance")),
         contract_revision=data.get("contract_revision"),
+        checked_digest=data.get("checked_digest"),
+        stale_by_sync=bool(data.get("stale_by_sync")),
     )
 
 
@@ -894,7 +937,9 @@ def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> st
     total = len(evidence.checks)
     passed = sum(1 for item in evidence.checks if item.passed)
     failed_cmds = [item.command for item in evidence.checks if not item.passed]
-    checks_part = f"checks={passed}/{total} PASS"
+    checks_part = (
+        f"checks={passed}/{total} PASS" if total else f"checks={check_outcome(evidence).value}"
+    )
     if failed_cmds:
         checks_part += f" (FAIL: {', '.join(failed_cmds)})"
     tampering_part = (
@@ -1109,6 +1154,14 @@ def _explain_tampering_reason(reason: str) -> str:
     return f"Cambios detectados en pruebas o verificación: {cleaned}."
 
 
+_EVIDENCE_GAPS = {
+    "evidence:pending": "Aún no se ha ejecutado ninguna comprobación sobre este cambio.",
+    "evidence:absent": "La verificación terminó sin ejecutar ninguna comprobación.",
+    "evidence:failed": "La última verificación no se superó.",
+    "evidence:stale": "Las comprobaciones son de otra versión del cambio.",
+}
+
+
 def explain_risk_rule(rule: str) -> ExplainedRiskRule:
     """Explain a persisted risk rule code deterministically without recalculating policy."""
     raw = rule.strip()
@@ -1146,6 +1199,11 @@ def explain_risk_rule(rule: str) -> ExplainedRiskRule:
             code=raw,
             label="Cambios en pruebas",
             explanation=_explain_tampering_reason(reason),
+        )
+
+    if raw in _EVIDENCE_GAPS:
+        return ExplainedRiskRule(
+            code=raw, label="Sin pruebas vigentes", explanation=_EVIDENCE_GAPS[raw]
         )
 
     if raw == "criteria:essential-manual-only":

@@ -69,7 +69,7 @@ def select_candidate_test_files(diff_details: Sequence[FileDiffDetail]) -> tuple
     return tuple(sorted(selected))
 
 
-def _is_pytest_command(cmd: str) -> bool:
+def is_pytest_command(cmd: str) -> bool:
     try:
         tokens = shlex.split(cmd)
     except ValueError:
@@ -110,7 +110,7 @@ def build_base_red_test_command(
     if not normalized_files:
         return None
 
-    if _is_pytest_command(cleaned_cmd):
+    if is_pytest_command(cleaned_cmd):
         py_targets = [f for f in normalized_files if _is_pytest_target_file(f)]
         if not py_targets:
             return None
@@ -224,7 +224,7 @@ def classify_base_red_result(
             error_excerpt=excerpt,
         )
 
-    if base_result.exit_code == 5 and _is_pytest_command(command):
+    if base_result.exit_code == 5 and is_pytest_command(command):
         return BaseRedReceipt(
             mode="shadow",
             status=BaseRedStatus.INCONCLUSIVE,

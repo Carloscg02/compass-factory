@@ -1470,6 +1470,22 @@ class GitWorktreeManager:
 
         return checkout_path
 
+    def base_checkout_is_isolated(self, worktree_path: Path) -> bool:
+        """False if the dependencies shared with a base checkout load the candidate's sources."""
+        root = worktree_path.resolve()
+        for site in root.glob(".venv/lib/python*/site-packages"):
+            # Editable installations record where the sources are.
+            for record in (*site.glob("*.pth"), *site.glob("__editable__*")):
+                if record.is_file() and str(root) in record.read_text("utf-8", "replace"):
+                    return False
+        modules = root / "node_modules"
+        for package in (*modules.glob("*"), *modules.glob("@*/*")):
+            if package.is_symlink():
+                target = package.resolve()
+                if target.is_relative_to(root) and not target.is_relative_to(modules.resolve()):
+                    return False
+        return True
+
     def cleanup_base_red_checkout(
         self,
         worktree_path: Path,

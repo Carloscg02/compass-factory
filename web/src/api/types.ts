@@ -207,6 +207,8 @@ export interface VerificationEvidence {
   stage_id: string;
   checks: CheckEvidenceItem[];
   all_checks_passed: boolean;
+  /** Absent in receipts served by earlier versions. */
+  check_outcome?: "pending" | "absent" | "failed" | "passed";
   tampering: TamperingReport;
   risk_level: string | null;
   triggered_risk_rules: string[];

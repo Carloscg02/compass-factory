@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -300,6 +301,13 @@ def test_low_risk_delivery_respects_auto_merge_policy(
         tmp_path,
         delivery=DeliveryConfig(enabled=True),
         auto_merge_low_risk=auto_merge_low_risk,
+    )
+    # An automatic merge needs a check that has really run.
+    verify = PipelineStageConfig(id="verify", kind=StageKind.COMMAND, commands=("test_cmd",))
+    cfg = replace(
+        cfg,
+        stages=(cfg.stages[0], verify, cfg.stages[1]),
+        commands=replace(cfg.commands, test_cmd=f'"{sys.executable}" -B -c "import feature"'),
     )
 
     queued = orch.enqueue_task(

@@ -43,6 +43,14 @@ Capa transversal ligera y sin fricción de *Verification Engineering* integrada 
 - `tests/test_verification_adapters.py` (3 casos: `e2e_cmd` en los 4 workflows con `N/A` y activo, `GitWorktreeManager.inspect_diff_details` en Git real, y migración SQLite pre-Spec-11 + `save_verification_evidence`).
 - `tests/test_orchestrator_verification_evidence.py` (3 casos end-to-end: tampering -> Auditor grounding + `HIGH_RISK` + Draft PR + `events.jsonl` + Telegram + CLI `--json`; fallo con *Exception Report*; adición TDD limpia con auto-merge + PR evidence + reanudación tras `COOLDOWN`).
 
+## Pruebas ausentes ([spec 65](../../../specs/65-auditoria-y-vacio/spec.md))
+
+`check_outcome` distingue `pending` (aún no se ha verificado, por ejemplo al guardar criterios en explore), `absent` (la verificación terminó sin nada que ejecutar), `failed` y `passed`. `all_checks_passed` solo es cierto con comprobaciones ejecutadas y superadas. Un recibo antiguo que lo afirme con cero comprobaciones se lee como falso.
+
+`evidence_gap` añade `evidence:pending|absent|failed|stale` a las reglas de `risk_gate`. Como los demás vetos de bajo riesgo, quita la fusión automática y deja la PR abierta, sin pausar la tarea. Se repite antes de entregar, también al reintentar solo la entrega.
+
+**Lo que otros fusionan.** Traer la rama principal cambia el contenido comprobado. La fusión automática solo sigue adelante si una auditoría habilitada vio el mismo candidato que se comprobó y todavía lo cubre, y la puerta no había marcado ya el recibo como caducado. Consolidar solo documentación mueve `candidate_digest`, así que `checked_digest` conserva lo que se comprobó. Si la entrega falla después de sincronizar, `stale_by_sync` permite que el reintento distinga esa caducidad de cualquier otra. La combinación con lo ajeno no se prueba aquí. Queda para 3.7. En un repositorio sin comandos la aceptación en modo `enforce` permite entregar, no fusionar sin intervención.
+
 ## 4. Auditoría de tests y Base-Red
 
 La [Spec 27](../../../odd/tasks/task-d2625d329a.md) amplía la verificación en SDD y ODD. En las etapas con `expects_audit_verdict`, el Auditor limpio recibe el [contrato de criterios](criteria-contract.md), el diff de tests y la señal Base-Red disponible. Debe comprobar que las aserciones observan el comportamiento solicitado en interfaces públicas. El orquestador limita la captura a 32 KiB y el fragmento de diff del prompt a 8 000 caracteres. Reutiliza la llamada al Auditor y deja `consolidate` fuera de esta inyección.
