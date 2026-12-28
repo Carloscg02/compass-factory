@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from test_audit_tolerance import OddLab
-from test_incremental_review import Delivery
+from test_incremental_review import Delivery, FullLab
 from test_order_contract import ORDER, UNAUDITED, with_delivery, with_remote
 from test_review_breaker import STAGES, Lab, permissive
 
@@ -232,6 +232,23 @@ def test_others_changes_are_only_told_apart_by_an_audit_of_the_checked_candidate
     with_remote(lab, tmp_path, "elsewhere.py")
     assert start(brief=ORDER, confirm=True).status == TaskStatus.COMPLETED
     assert [call["auto_merge"] for call in calls] == [merges]
+
+
+@pytest.mark.parametrize(
+    ("consolidated", "merges"), [("docs/brain/handoff.md", True), ("app.py", False)]
+)
+def test_documenting_after_the_audit_keeps_what_the_audit_covered(
+    tmp_path, monkeypatch, consolidated, merges
+):
+    """The receipt moves on with the documents, but the audit saw the candidate that was checked."""
+    lab = FullLab(tmp_path, writes={consolidated: "VALUE = 9\n"})
+    start = lab.start
+    permissive(lab, monkeypatch)
+    calls = with_delivery(lab)
+    with_remote(lab, tmp_path, "elsewhere.py")
+    start(brief=ORDER, confirm=True)
+    assert "consolidate" in lab.calls
+    assert (True in [call["auto_merge"] for call in calls]) is merges
 
 
 @pytest.mark.parametrize("stale", [False, True])

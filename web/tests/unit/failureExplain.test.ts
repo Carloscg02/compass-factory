@@ -38,24 +38,6 @@ describe("explainTaskFailure", () => {
     expect(explained.summary).toContain("puede contener bloqueos");
   });
 
-  it("says that the check already failed on the base", () => {
-    const explained = explainTaskFailure({
-      ...base,
-      failure_cause: "check" as const,
-      failure_reason:
-        "Fallo del entorno anterior al cambio: la base sin modificar falla igual en t.py::a. Hay que arreglar la base.\n" +
-        "Command `pytest` failed (exit_code=1):\nboom",
-    });
-    expect(explained.headline).toBe("El entorno ya fallaba antes del cambio");
-    expect(explained.summary).toContain("t.py::a");
-    const quoted = explainTaskFailure({
-      ...base,
-      failure_cause: "check" as const,
-      failure_reason: "Fallo del entorno anterior al cambio: la base falla igual.\nusage limit reached",
-    });
-    expect(quoted.headline).toBe("El entorno ya fallaba antes del cambio");
-  });
-
   it("keeps rejections and real quota stops as they were", () => {
     const rejection = explainTaskFailure({ ...base, failure_reason: "review: REQUEST_CHANGES." });
     expect(rejection.headline).toBe("El Auditor independiente pidió cambios antes de aprobar");

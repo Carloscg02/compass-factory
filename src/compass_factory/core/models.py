@@ -1441,6 +1441,8 @@ class VerificationEvidence:
     base_red: BaseRedReceipt | None = None
     merge_governance: MergeGovernanceReceipt | None = None
     contract_revision: str | None = None
+    # What the checks ran on, if consolidating only documents moved `candidate_digest` since.
+    checked_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

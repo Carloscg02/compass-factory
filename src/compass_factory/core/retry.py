@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from compass_factory.core.audit_findings import INCONCLUSIVE_PREFIX
-from compass_factory.core.base_failure import PREEXISTING_PREFIX
 from compass_factory.core.models import (
     DeliveryEffectsSummary,
     FailureCause,
@@ -116,11 +115,9 @@ def classify_failure_cause(
     err_lower = err_text.lower()
     stage_map = {stage.id: stage for stage in stages}
 
-    # They quote the reviewer or the tests, whose words must not be read as any other failure.
+    # It quotes the reviewer, whose words must not be read as any other failure.
     if err_text.startswith(INCONCLUSIVE_PREFIX):
         return FailureCause.AUDIT
-    if err_text.startswith(PREEXISTING_PREFIX):
-        return FailureCause.CHECK
 
     if "blocked by failed/cancelled dependency" in err_lower:
         return FailureCause.DEPENDENCY

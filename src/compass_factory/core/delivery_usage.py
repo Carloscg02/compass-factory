@@ -1,7 +1,6 @@
 """Summarize recorded pipeline usage without exposing free-form messages."""
 
 from compass_factory.core.audit_findings import INCONCLUSIVE_PREFIX
-from compass_factory.core.base_failure import PREEXISTING_PREFIX
 from compass_factory.core.models import StepRunRecord
 from compass_factory.core.quota import is_hard_quota_exhausted
 
@@ -30,8 +29,7 @@ _CHECK_RUNNERS = frozenset({"docker_checker", "subprocess_checker"})
 
 
 def _quota(step: StepRunRecord) -> str:
-    # Words of the reviewer or names of tests.
-    quoted = (step.error or "").startswith((INCONCLUSIVE_PREFIX, PREEXISTING_PREFIX))
+    quoted = (step.error or "").startswith(INCONCLUSIVE_PREFIX)  # Words of the reviewer.
     if not quoted and is_hard_quota_exhausted(step.error):
         return "exhausted"
     return "cooldown" if step.status == "cooldown" else "none"

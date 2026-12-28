@@ -1,11 +1,15 @@
 # 66 · Fallo anterior al cambio
 
-Primer incremento de 3.5 y caso de 4.2, en commit aparte. Reproduce la primera verificación de task-a482b61388: faltaba bwrap también en la base y se pagó otro turno de constructor.
+Primer incremento de 3.5, en commit aparte. En la primera verificación de task-a482b61388 faltaba bwrap también en la base y el constructor no lo supo.
 
-- CA-1 · new-seam-test · Al fallar pytest se repiten solo sus pruebas fallidas sobre un checkout intacto de la base. Otra orden no se repite: podría cambiar las dependencias que comparte con el candidato. No se copian pruebas del candidato.
-- CA-2 · new-seam-test · Se distinguen misma causa, causa distinta, fallo exclusivo del candidato, intermitencia e inconcluso. Una prueba que no existe en la base es del candidato. Ante la duda se actúa como hasta ahora.
-- CA-3 · new-seam-test · Si todo lo que falla ya fallaba igual en la base y la causa es del entorno (herramienta, módulo o servicio ausente), la tarea se detiene sin otro turno del constructor ni auditoría, conserva el trabajo y recomienda repetir la comprobación. El recibo sigue fallido y no autoriza entrega.
-- CA-4 · new-seam-test · Una prueba que ya estaba en rojo puede ser lo que pide el encargo. Si no es del entorno sigue el constructor, avisado de qué fallaba antes, dentro del freno y los topes de siempre.
-- CA-5 · new-seam-test · Cubre SDD y ODD. Un error al preparar la base no cambia el resultado de la verificación.
+**El contraste solo informa.** Una primera versión detenía la tarea si reconocía un fallo del entorno. Tres auditorías seguidas encontraron formas de detener una tarea válida, así que se retiró. A cambio, si falta una herramienta se paga el turno siguiente, con el aviso.
 
-Fuera: reparar la base, repetir solo por intermitencia y añadir el caso al banco de regresiones.
+- CA-1 · new-seam-test · Al fallar pytest se repiten los archivos de sus pruebas fallidas sobre un checkout intacto de la base. Otra orden no se repite, porque podría cambiar las dependencias que comparte con el candidato. Tampoco una que nombre el árbol del candidato. No se copian pruebas del candidato.
+- CA-2 · new-seam-test · Se avisa al constructor de las pruebas que también fallan en la base, sea cual sea la causa. Una prueba o un archivo que la base no tiene no oculta el resto.
+- CA-3 · new-seam-test · El aviso no cambia el resultado: el recibo sigue fallido y actúan el freno y los topes de siempre. Ante la duda no se avisa.
+- CA-4 · new-seam-test · Cubre SDD y ODD. Un error al preparar la base no cambia la verificación.
+
+Fuera: detener la tarea, reparar la base, reconocer intermitencias y añadir el caso al banco de regresiones.
+
+## Registro de Cobertura Pendiente
+Todos los criterios tienen prueba automatizada, con pytest y Git reales donde importa. No se ha probado con pytest-xdist ni se ha medido cuánto ayuda el aviso a un modelo real.

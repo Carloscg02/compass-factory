@@ -26,12 +26,9 @@ from compass_factory.core.audit_findings import (
 )
 from compass_factory.core.backlog_markdown import parse_backlog_markdown
 from compass_factory.core.base_failure import (
-    PREEXISTING_PREFIX,
-    FailureContrast,
-    FailureOrigin,
     can_contrast,
-    contrast_with_base,
-    explain_contrast,
+    explain_base_failures,
+    failures_on_base,
 )
 from compass_factory.core.base_red import (
     build_base_red_test_command,
@@ -1156,7 +1153,8 @@ class SddPipelineOrchestrator:
         return (
             bool(reports)
             and reports[-1]["stage_id"] in audits
-            and reports[-1]["revision"] == evidence.candidate_digest
+            and reports[-1]["revision"]
+            in {evidence.candidate_digest, evidence.checked_digest or evidence.candidate_digest}
             and self._stale_review(task, config, worktree_path, base_ref, merging=True) is None
         )
 
@@ -1417,23 +1415,23 @@ class SddPipelineOrchestrator:
                 except Exception:
                     pass
 
-    def _contrast_with_base(
+    def _failures_on_base(
         self,
         task: TaskRecord,
         worktree_path: Path,
         base_ref: str,
         config: FactoryConfig,
         report: StageCheckReport,
-    ) -> FailureContrast:
-        """Repeat failed checks on the untouched base. It never changes a failure into a pass."""
-        unknown = FailureContrast(FailureOrigin.INCONCLUSIVE)
-        prepare = getattr(self._worktree_manager, "prepare_base_red_checkout", None)
-        cleanup = getattr(self._worktree_manager, "cleanup_base_red_checkout", None)
-        isolated = getattr(self._worktree_manager, "base_checkout_is_isolated", None)
+    ) -> tuple[tuple[str, ...], float]:
+        """Failing tests that the untouched base also fails, and the seconds spent on it."""
+        manager = self._worktree_manager
+        prepare = getattr(manager, "prepare_base_red_checkout", None)
+        cleanup = getattr(manager, "cleanup_base_red_checkout", None)
+        isolated = getattr(manager, "base_checkout_is_isolated", None)
         if not (callable(prepare) and callable(cleanup) and callable(isolated)):
-            return unknown
-        if not any(can_contrast(item) for item in report.results):
-            return unknown
+            return (), 0.0
+        if not any(can_contrast(item, worktree_path) for item in report.results):
+            return (), 0.0
         spent: list[float] = []
 
         def run(workspace: Path, command: str) -> CommandCheckResult | None:
@@ -1444,23 +1442,22 @@ class SddPipelineOrchestrator:
             return again.results[0] if again.results else None
 
         checkout: Path | None = None
+        shared: tuple[str, ...] = ()
         try:
-            if not isolated(worktree_path):
-                return unknown
             base = self._main_base(task, base_ref)
-            if not re.fullmatch(r"[0-9a-f]{40,64}", base):
-                return unknown  # A moving reference may already be the candidate.
-            checkout = prepare(worktree_path, base_ref=base, test_files=())
-            found = contrast_with_base(report.results, worktree_path, checkout, run)
-            return replace(found, seconds=sum(spent))
+            # A moving reference may already be the candidate.
+            if isolated(worktree_path) and re.fullmatch(r"[0-9a-f]{40,64}", base):
+                checkout = prepare(worktree_path, base_ref=base, test_files=())
+                shared = failures_on_base(report.results, worktree_path, checkout, run)
         except Exception:
-            return replace(unknown, seconds=sum(spent))
+            shared = ()  # It only informs. The check already has its result.
         finally:
             if checkout is not None:
                 try:
                     cleanup(worktree_path, checkout)
                 except Exception:
                     pass
+        return shared, sum(spent)
 
     @staticmethod
     def _load_task_evidence(task: TaskRecord | None) -> VerificationEvidence | None:
@@ -3489,12 +3486,7 @@ class SddPipelineOrchestrator:
                 ):
                     # The candidate was not judged. Another build cannot fix the environment.
                     infrastructure_counts[current_stage.id] += 1
-                    # Repeating at once what also fails on the base gives the same result.
-                    preexisting = (last_step.error or "").startswith(PREEXISTING_PREFIX)
-                    if (
-                        not preexisting
-                        and infrastructure_counts[current_stage.id] <= current_stage.max_retries
-                    ):
+                    if infrastructure_counts[current_stage.id] <= current_stage.max_retries:
                         feedback = None
                         continue
                     return self._fail_task(
@@ -3845,7 +3837,12 @@ class SddPipelineOrchestrator:
         if not is_docs_only_consolidation_paths(changed):
             return
         fresh_digest = self._worktree_manager.candidate_digest(worktree_path)
-        updated = replace(prior_ev, candidate_digest=fresh_digest, evidence_stale=False)
+        updated = replace(
+            prior_ev,
+            candidate_digest=fresh_digest,
+            checked_digest=prior_ev.checked_digest or prior_ev.candidate_digest,
+            evidence_stale=False,
+        )
         self._save_task_evidence(task_id, updated)
 
     def _run_agent_stage(
@@ -4838,18 +4835,14 @@ class SddPipelineOrchestrator:
                         self._append_live_log(
                             task.task_id, stage_id=stage.id, stream="stderr", text=line
                         )
-        preexisting = False
         failure = report.failure_summary
         if not report.passed:
-            contrast = self._contrast_with_base(task, worktree_path, base_ref, config, report)
-            preexisting = contrast.stops
-            duration += contrast.seconds
-            failure = explain_contrast(contrast, failure or "")
+            shared, seconds = self._failures_on_base(task, worktree_path, base_ref, config, report)
+            duration += seconds
+            failure = explain_base_failures(shared, failure or "")
         failed_codes = [item.exit_code for item in report.results if not item.passed]
         judged = [code for code in failed_codes if not is_infrastructure_exit(code)]
         exit_code = 0 if report.passed else next(iter(judged or failed_codes), 1)
-        if preexisting:
-            exit_code = 125  # The candidate was not judged. The receipt keeps the real codes.
         tampering = self._inspect_tampering(worktree_path, base_ref)
         fresh_task = self._store.get_task(task.task_id) or task
         prior_evidence = self._load_task_evidence(fresh_task)

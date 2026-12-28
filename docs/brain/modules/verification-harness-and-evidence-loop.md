@@ -49,7 +49,7 @@ Capa transversal ligera y sin fricción de *Verification Engineering* integrada 
 
 `evidence_gap` añade `evidence:pending|absent|failed|stale` a las reglas de `risk_gate`. Como los demás vetos de bajo riesgo, quita la fusión automática y deja la PR abierta, sin pausar la tarea. Se repite antes de entregar, también al reintentar solo la entrega.
 
-**Lo que otros fusionan.** Traer la rama principal cambia el contenido comprobado. La fusión automática solo sigue adelante si una auditoría habilitada vio el mismo candidato que se comprobó y todavía lo cubre, y la puerta no había marcado ya el recibo como caducado. La combinación con lo ajeno no se prueba aquí. Queda para 3.7. En un repositorio sin comandos la aceptación en modo `enforce` permite entregar, no fusionar sin intervención.
+**Lo que otros fusionan.** Traer la rama principal cambia el contenido comprobado. La fusión automática solo sigue adelante si una auditoría habilitada vio el mismo candidato que se comprobó y todavía lo cubre, y la puerta no había marcado ya el recibo como caducado. Consolidar solo documentación mueve `candidate_digest`, así que `checked_digest` conserva lo que se comprobó. La combinación con lo ajeno no se prueba aquí. Queda para 3.7. En un repositorio sin comandos la aceptación en modo `enforce` permite entregar, no fusionar sin intervención.
 
 ## 4. Auditoría de tests y Base-Red
 

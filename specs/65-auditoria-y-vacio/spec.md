@@ -13,7 +13,7 @@ Primer incremento de 3.4 sobre e880e8b. Reproduce sin modelos ni red el informe 
 ## Pruebas ausentes
 
 - CA-6 · new-seam-test · Sin comprobaciones ejecutadas el recibo no afirma que pasaron. Se distinguen ausencia, fallo y éxito. Un recibo histórico con `all_checks_passed=true` y cero comprobaciones se lee como ausencia.
-- CA-7 · new-seam-test · Datos vacíos, caducados, de otra revisión o sin huella no habilitan la fusión automática, tampoco al reintentar solo la entrega. Unas comprobaciones de otra revisión solo valen si una auditoría habilitada cubre ambas. Cubre SDD y ODD. La revisión y la aprobación humanas siguen disponibles.
+- CA-7 · new-seam-test · Datos vacíos, caducados, de otra revisión o sin huella no habilitan la fusión automática, tampoco al reintentar solo la entrega. Unas comprobaciones de otra revisión solo valen si una auditoría habilitada cubre ambas. Consolidar solo documentación después de auditar no rompe esa cobertura. Cubre SDD y ODD. La revisión y la aprobación humanas siguen disponibles.
 - CA-8 · new-seam-test · Guardar criterios en explore no exige pruebas de producto y se presenta como pendiente, no como fallo.
 
 ## Fuera

@@ -29,7 +29,6 @@ const DEFAULT_SUMMARY_BY_CAUSE: Record<string, string> = {
 };
 
 const INCONCLUSIVE_AUDIT_PREFIX = "Auditoría inconclusa:";
-const PREEXISTING_FAILURE_PREFIX = "Fallo del entorno anterior al cambio:";
 const NUMBERED_FINDING_RE = /^\s*\d+\.\s+(.+)$/;
 const COMMAND_FAILED_RE = /Command\s+`([^`]+)`\s+failed(?:\s*\(exit_code=(-?\d+)\))?/g;
 const VERDICT_LINE_RE = /^\s*(?:FINAL\s+)?VERDICT\s*:/i;
@@ -142,10 +141,9 @@ export function explainTaskFailure(
   const cause = diagnostics.failure_cause.trim().toLowerCase();
   const rawReason = (diagnostics.failure_reason ?? "").trim();
   const isCancelled = diagnostics.task_status === "CANCELLED";
-  // Both quote the reviewer or the tests, so they can neither prove a rejection nor a quota.
+  // It quotes the reviewer, so it can neither prove a rejection nor a quota.
   const isInconclusiveAudit = cause === "audit" && rawReason.startsWith(INCONCLUSIVE_AUDIT_PREFIX);
-  const isPreexisting = cause === "check" && rawReason.startsWith(PREEXISTING_FAILURE_PREFIX);
-  const hasQuotaSignal = !isInconclusiveAudit && !isPreexisting && QUOTA_EXHAUSTED_RE.test(rawReason);
+  const hasQuotaSignal = !isInconclusiveAudit && QUOTA_EXHAUSTED_RE.test(rawReason);
   const isQuotaExhausted = !isCancelled && hasQuotaSignal;
 
   const headline = isCancelled
@@ -154,20 +152,16 @@ export function explainTaskFailure(
       ? "Se agotó la cuota del modelo"
       : isInconclusiveAudit
         ? "La auditoría no fue concluyente"
-        : isPreexisting
-          ? "El entorno ya fallaba antes del cambio"
-          : cause === "check"
-            ? `${HEADLINE_BY_CAUSE.check} en ${diagnostics.failed_stage}`
-            : (HEADLINE_BY_CAUSE[cause] ?? HEADLINE_BY_CAUSE.unknown);
+        : cause === "check"
+          ? `${HEADLINE_BY_CAUSE.check} en ${diagnostics.failed_stage}`
+          : (HEADLINE_BY_CAUSE[cause] ?? HEADLINE_BY_CAUSE.unknown);
 
   const highlights = extractHighlights(cause, rawReason);
   const summary = isCancelled
     ? "La ejecución se canceló pero conserva el trabajo, la rama y los consumos previos."
     : isInconclusiveAudit && highlights.length > 0
       ? "El informe del Auditor no se pudo validar. Señala bloqueos sin confirmar:"
-      : isPreexisting
-        ? truncateLine(rawReason.split("\n", 1)[0], 260)
-        : extractPlainSummary(cause, rawReason, highlights);
+      : extractPlainSummary(cause, rawReason, highlights);
   const nextStep = hasQuotaSignal
     ? "Reintenta la tarea cuando vuelva la cuota o cambia de modelo en el panel de reintento sin perder el trabajo hecho."
     : diagnostics.recommended_reason?.trim() ||

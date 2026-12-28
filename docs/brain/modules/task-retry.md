@@ -27,18 +27,8 @@ Las pruebas de referencia están en [test_task_retry.py](../../../tests/test_tas
 
 ## Fallo anterior al cambio ([spec 66](../../../specs/66-fallo-anterior/spec.md))
 
-Cuando falla pytest, `core/base_failure.py` repite solo las pruebas fallidas sobre un checkout intacto de la base, sin copiar pruebas del candidato. No repite ninguna otra orden, porque comparte las dependencias instaladas con el candidato y una instalación las cambiaría. El tiempo de la repetición se suma al de la etapa.
+Cuando falla pytest, `core/base_failure.py` repite los archivos de las pruebas fallidas sobre un checkout intacto de la base, sin copiar pruebas del candidato. Al constructor le llega qué pruebas fallan también allí, con la indicación de no tocarlas salvo que lo pida el encargo o su cambio las empeore.
 
-| Contraste | Qué ocurre |
-|---|---|
-| Todo falla igual en la base y falta una herramienta, un módulo o un servicio | La tarea se detiene sin otro turno de constructor ni auditoría y recomienda repetir la comprobación. El recibo sigue fallido |
-| Todo falla igual en la base por otra causa | Vuelve al constructor. Puede ser lo que pide el encargo. Se le avisa de que ya fallaba |
-| Algún fallo es solo del candidato o tiene otra causa | Vuelve al constructor. Se le avisa de los fallos que no son suyos |
-| Pasa en la base y al repetirlo en el candidato | Vuelve al constructor con la nota de intermitente. Puede depender del orden de la suite |
-| Tiempo agotado, herramienta ausente, causa sin mensaje o base imposible de preparar | Como antes de este cambio |
+**Solo informa.** No detiene la tarea ni cambia el recibo, los topes o el freno. No compara causas: que la prueba falle en ambos sitios es un hecho, por qué falla es una interpretación. No usa modelos y su tiempo se suma al de la etapa.
 
-**Coste.** Sin llamadas a modelos. Si las opciones de pytest no permiten separar los destinos, se repite entero, así que un fallo de una suite larga tarda más en llegar al constructor.
-
-Solo se detiene si pytest es toda la orden, su recuento final coincide con los fallos leídos y cada excepción es una de estas: `FileNotFoundError` con el nombre de una orden, `No module named`, el aviso de que falta bwrap o Docker sin responder. Otro servicio caído, como una base de datos, sigue en el constructor. Con órdenes encadenadas, `make`, `uv run`, un resumen recortado o una cobertura insuficiente sigue el constructor.
-
-**Límite.** Con `-x`, o si se interrumpe la recolección, pytest solo cuenta lo que ejecutó: los fallos propios que queden aparecen al repetir la comprobación. El checkout comparte `.venv` y `node_modules`. Si una instalación editable o un paquete enlazado carga el código del candidato, el contraste no sirve y se descarta. Un módulo que el encargo debía crear y no creó también se lee como entorno: la tarea se detiene y se puede volver al constructor a mano. Un candidato que agrava un fallo anterior con el mismo mensaje no se distingue, pero nunca se entrega.
+**Cuándo no avisa.** Si pytest no es toda la orden (`make`, `uv run`, órdenes encadenadas), si sus opciones no permiten separar los destinos, si la orden nombra el árbol del candidato o si una instalación editable o un paquete enlazado carga su código. El checkout comparte `.venv` y `node_modules`.
