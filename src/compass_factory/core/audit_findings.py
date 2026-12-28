@@ -359,8 +359,9 @@ def review(
         state = "persistent" if fid in prior else "regression" if fid in closed else "new"
         earlier = prior.pop(fid, None)
         receipt = _receipt(acceptance, finding["scenario"], revision)
-        if earlier and earlier["receipt"] and not receipt:
-            # Preserve the last reproducible failure until a comparable check exists.
+        if earlier and (data["discarded"] or earlier["receipt"] and not receipt):
+            # Preserve the last reproducible failure until a comparable check exists. A report with
+            # discarded rows does not change what closes it either.
             current.append(dict(earlier, state=state))
             continue
         current.append(

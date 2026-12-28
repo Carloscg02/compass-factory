@@ -102,6 +102,16 @@ def test_a_clean_report_discards_nothing():
 FIXED = check("read a", observed="VALUE = 1", evidence="read a => 1")
 
 
+def test_a_report_with_discarded_rows_does_not_move_an_open_blocker():
+    """Otherwise, a later proof somewhere else would close it."""
+    before = review(report([finding("a", "CRITICAL")]), tree("VALUE = 0"))
+    moved = dict(finding("a"), location="ui.py:1")
+    after = review(report([moved], [check("unrelated")]), tree("VALUE = 1"), before)
+    kept = {key: after["open"][0][key] for key in ("severity", "location", "line_hash", "revision")}
+    assert kept == {key: before["open"][0][key] for key in kept}
+    assert after["open"][0]["state"] == "persistent" and len(after["open"]) == 1
+
+
 @pytest.mark.parametrize(
     "rows",
     [

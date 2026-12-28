@@ -70,7 +70,8 @@ def base_command(command: str, files: Sequence[str]) -> str | None:
     if start is None or not files:
         return None
     words = shlex.split(command)
-    kept, rest = words[: start + 1], iter(words[start + 1 :])
+    # The options of the project could also write reports where the candidate left its own.
+    kept, rest = [*words[: start + 1], "-o", "addopts="], iter(words[start + 1 :])
     for word in rest:
         if word in _VALUED:
             kept += [word, next(rest, "")]

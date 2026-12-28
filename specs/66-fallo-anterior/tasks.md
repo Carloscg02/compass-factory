@@ -10,3 +10,5 @@
   - **Prueba Observada**: seis casos fallaban antes. `tests/test_base_failure.py`, 40 en verde.
 - [x] Sexta auditoría de Codex, sobre b514f7c. Corregido: solo se repiten opciones de pytest que no escriben, no se heredan las del entorno y el nombre de una prueba citada en el aviso no ofrece reintentar la entrega.
   - **Prueba Observada**: siete casos fallaban antes. `tests/test_base_failure.py`, 47 en verde.
+- [x] Séptima auditoría de Codex, sobre 6e117a2. Corregido: la repetición anula `addopts` del proyecto, que podía escribir sobre un informe del candidato.
+  - **Prueba Observada**: `test_inherited_options_do_not_reach_the_base`, caso `project`, fallaba antes. `tests/test_base_failure.py`, 48 en verde.

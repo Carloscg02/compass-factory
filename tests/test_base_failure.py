@@ -58,7 +58,7 @@ def test_only_what_also_fails_on_the_base_is_shared(tmp_path):
     new = "FAILED tests/test_new.py::test_mine - boom"
     found, ran = contrast(tmp_path, result(ONE.replace("boom", "x")), result(ONE, TWO, new))
     # Files that the base does not have are not requested: pytest would run nothing.
-    assert ran == ["pytest -q tests/test_a.py"]
+    assert ran == ["pytest -o addopts= -q tests/test_a.py"]
     assert found == ("tests/test_a.py::test_one",)
     assert contrast(tmp_path, result(ONE), result(new)) == ((), [])
 
@@ -101,12 +101,12 @@ def test_nothing_outside_the_base_is_run(tmp_path):
 
 def test_the_base_repeats_the_same_pytest_only_over_the_files(tmp_path):
     expected = {
-        "pytest -q tests": "pytest -q t.py",
-        "pytest tests/test_a.py -x tests/test_b.py::b": "pytest -x t.py",
+        "pytest -q tests": "pytest -o addopts= -q t.py",
+        "pytest tests/test_a.py -x tests/test_b.py::b": "pytest -o addopts= -x t.py",
         "python -m pytest -k 'a and b' --tb=short tests": (
-            "python -m pytest -k 'a and b' --tb=short t.py"
+            "python -m pytest -o addopts= -k 'a and b' --tb=short t.py"
         ),
-        "PYTHONPATH=src pytest": "PYTHONPATH=src pytest t.py",
+        "PYTHONPATH=src pytest": "PYTHONPATH=src pytest -o addopts= t.py",
     }
     for command, narrowed in expected.items():
         assert base_command(command, ["t.py"]) == narrowed
@@ -219,11 +219,16 @@ def test_a_new_failing_test_does_not_hide_what_the_base_already_had(tmp_path):
 VALUE = "from app import VALUE\n\n\ndef test_value():\n    assert VALUE == 0, 'wrong value'\n"
 
 
-def test_inherited_options_do_not_reach_the_base(tmp_path, monkeypatch):
+@pytest.mark.parametrize("inherited", ["environment", "project"])
+def test_inherited_options_do_not_reach_the_base(tmp_path, monkeypatch, inherited):
     """They may write over what the candidate left."""
     kept = tmp_path / "report.xml"
-    monkeypatch.setenv("PYTEST_ADDOPTS", f"--junitxml={kept}")
-    lab = real(Lab(tmp_path), {"test_tool.py": MISSING_TOOL}, {})
+    files = {"test_tool.py": MISSING_TOOL}
+    if inherited == "project":
+        files["pytest.ini"] = f"[pytest]\naddopts = --junitxml={kept}\n"
+    else:
+        monkeypatch.setenv("PYTEST_ADDOPTS", f"--junitxml={kept}")
+    lab = real(Lab(tmp_path), files, {})
     checker, seen = lab.orch._checker.run_commands, []
 
     def watched(workspace_dir, commands, *args, **kwargs):
