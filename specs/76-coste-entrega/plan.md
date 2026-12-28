@@ -1,0 +1,1 @@
+Reutilizar _cohort y _sum en core/delivery_report.py. Clasificar una vez las mismas filas que forman los totales actuales. Separar la elección de categoría de la agregación. Solo presentación en cli.py. Sin migraciones, cambios de runner, facturación, web ni modelos.
