@@ -474,6 +474,8 @@ def test_usage_by_intervention_zero_verified_subscription_and_partial(db):
         if billing:
             assert observe(path, task, "billing", "--value", billing).exit_code == 0
 
+    delivered("first", "pair", 2)
+    delivered("second", "pair", 4)
     delivered("zero", "zero", 0, billing="zeros_verified")
     delivered("sub", "sub", 2, billing="subscription")
     store.create_task("partial", "/repo", "private", model_preset="partial")
@@ -497,6 +499,10 @@ def test_usage_by_intervention_zero_verified_subscription_and_partial(db):
     store.transition_task("partial", TaskStatus.COMPLETED)
 
     cohorts = {c["preset"]: c["usage_by_intervention"] for c in report(path)["cohorts"]}
+    pair = cohorts["pair"]["unknown"]
+    assert pair["tasks"] == 2
+    assert pair["totals"]["known_cost_usd"] == 6
+    assert pair["cost_per_delivery_usd"] == 3
     zero = cohorts["zero"]["unknown"]
     assert zero["cost_complete"] is True
     assert zero["totals"]["known_cost_usd"] == 0
