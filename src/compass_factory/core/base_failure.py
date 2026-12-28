@@ -21,6 +21,9 @@ _SUMMARY = re.compile(
 )
 _SHELL = re.compile(r"[;&|<>$`\n*?~{}\[\]]")
 # The dependencies are those of the candidate, so only options that write nothing are repeated.
+_CONFIGS = ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "pyproject.toml",
+            "tox.ini", "setup.cfg")
+_OPTIONS = re.compile(r"\b(?:addopts|log_file|cache_dir)\b")
 _VALUED = frozenset({"-k", "-m", "-p", "-n", "-W", "-r"})
 _FLAG = re.compile(r"-[qvxsl]+|-[kmpnWr].+|--(?:tb|maxfail|color|import-mode|durations)=.*")
 
@@ -70,16 +73,23 @@ def base_command(command: str, files: Sequence[str]) -> str | None:
     if start is None or not files:
         return None
     words = shlex.split(command)
-    # The options of the project could also write reports where the candidate left its own.
-    kept, rest = [*words[: start + 1], "-o", "addopts="], iter(words[start + 1 :])
+    kept, rest = words[: start + 1], iter(words[start + 1 :])
     for word in rest:
         if word in _VALUED:
             kept += [word, next(rest, "")]
         elif _FLAG.fullmatch(word):
             kept.append(word)
-        elif word.startswith("-"):
-            return None  # The next word may be its value.
+        elif word.startswith("-") or "::" in word:
+            return None  # The next word may be its value, or the rest of the file is left out.
     return shlex.join([*kept, *files])
+
+
+def _has_own_options(root: Path, files: Sequence[str]) -> bool:
+    """They choose what runs and where it writes, and the base shares folders with the candidate.
+    Pytest reads the configuration that is closest to the requested files."""
+    folders = {root, *(root / parent for file in files for parent in PurePosixPath(file).parents)}
+    found = (folder / name for folder in folders for name in _CONFIGS)
+    return any(p.is_file() and _OPTIONS.search(p.read_text("utf-8", "replace")) for p in found)
 
 
 def can_contrast(result: CommandCheckResult, root: Path) -> bool:
@@ -107,7 +117,10 @@ def failures_on_base(
         tests = _failing(failed)
         # Whole files: pytest runs nothing at all if one of the requested tests does not exist.
         files = dict.fromkeys(test.partition("::")[0] for test in tests)
-        command = base_command(failed.command, [f for f in files if _belongs(f, base_root)])
+        known_files = [file for file in files if _belongs(file, base_root)]
+        if _has_own_options(base_root, known_files):
+            continue
+        command = base_command(failed.command, known_files)
         base = run(base_root, command) if command else None
         known = set(_failing(base)) if base is not None else set()
         shared += [test for test in tests if test in known]

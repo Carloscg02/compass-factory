@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 import uuid
 from collections import Counter, deque
@@ -1435,19 +1436,20 @@ class SddPipelineOrchestrator:
         isolated = getattr(manager, "base_checkout_is_isolated", None)
         if not (callable(prepare) and callable(cleanup) and callable(isolated)):
             return (), 0.0
-        if not any(can_contrast(item, worktree_path) for item in report.results):
+        if os.environ.get("PYTEST_ADDOPTS") or not any(
+            can_contrast(item, worktree_path) for item in report.results
+        ):
             return (), 0.0
         spent: list[float] = []
 
         def run(workspace: Path, command: str) -> CommandCheckResult | None:
-            # Inherited options could write over the reports of the candidate.
-            env = {**(extra_env or {}), "PYTEST_ADDOPTS": ""}
+            env = dict(extra_env or {})
             if "COMPASS_ARTIFACTS_DIR" in env:  # Its captures are not those of the candidate.
                 captures = workspace / ".base-artifacts"
                 captures.mkdir(exist_ok=True)
                 env["COMPASS_ARTIFACTS_DIR"] = str(captures)
             again = self._run_checker_commands(
-                worktree_path=workspace, commands=(command,), config=config, extra_env=env
+                worktree_path=workspace, commands=(command,), config=config, extra_env=env or None
             )
             spent.extend(item.duration_sec for item in again.results)
             return again.results[0] if again.results else None

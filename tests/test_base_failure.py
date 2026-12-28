@@ -58,7 +58,7 @@ def test_only_what_also_fails_on_the_base_is_shared(tmp_path):
     new = "FAILED tests/test_new.py::test_mine - boom"
     found, ran = contrast(tmp_path, result(ONE.replace("boom", "x")), result(ONE, TWO, new))
     # Files that the base does not have are not requested: pytest would run nothing.
-    assert ran == ["pytest -o addopts= -q tests/test_a.py"]
+    assert ran == ["pytest -q tests/test_a.py"]
     assert found == ("tests/test_a.py::test_one",)
     assert contrast(tmp_path, result(ONE), result(new)) == ((), [])
 
@@ -101,12 +101,12 @@ def test_nothing_outside_the_base_is_run(tmp_path):
 
 def test_the_base_repeats_the_same_pytest_only_over_the_files(tmp_path):
     expected = {
-        "pytest -q tests": "pytest -o addopts= -q t.py",
-        "pytest tests/test_a.py -x tests/test_b.py::b": "pytest -o addopts= -x t.py",
+        "pytest -q tests": "pytest -q t.py",
+        "pytest tests/test_a.py -x tests/test_b.py": "pytest -x t.py",
         "python -m pytest -k 'a and b' --tb=short tests": (
-            "python -m pytest -o addopts= -k 'a and b' --tb=short t.py"
+            "python -m pytest -k 'a and b' --tb=short t.py"
         ),
-        "PYTHONPATH=src pytest": "PYTHONPATH=src pytest -o addopts= t.py",
+        "PYTHONPATH=src pytest": "PYTHONPATH=src pytest t.py",
     }
     for command, narrowed in expected.items():
         assert base_command(command, ["t.py"]) == narrowed
@@ -134,6 +134,7 @@ def test_the_base_repeats_the_same_pytest_only_over_the_files(tmp_path):
         "pytest --junitxml=.venv/report.xml",  # The dependencies are those of the candidate.
         "pytest --basetemp=node_modules/tmp",
         "pytest -o cache_dir=.venv/cache",
+        "pytest tests/test_a.py::test_one",  # The rest of the file was left out on purpose.
     ],
 )
 def test_nothing_but_a_clear_pytest_is_repeated(tmp_path, command):
@@ -219,30 +220,43 @@ def test_a_new_failing_test_does_not_hide_what_the_base_already_had(tmp_path):
 VALUE = "from app import VALUE\n\n\ndef test_value():\n    assert VALUE == 0, 'wrong value'\n"
 
 
-@pytest.mark.parametrize("inherited", ["environment", "project"])
-def test_inherited_options_do_not_reach_the_base(tmp_path, monkeypatch, inherited):
-    """They may write over what the candidate left."""
-    kept = tmp_path / "report.xml"
-    files = {"test_tool.py": MISSING_TOOL}
-    if inherited == "project":
-        files["pytest.ini"] = f"[pytest]\naddopts = --junitxml={kept}\n"
+PACKAGING = "import pytest\n\n\n@pytest.mark.packaging\ndef test_install():\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("place", "options"),
+    [
+        ("environment", "--junitxml={kept}"),
+        ("pytest.ini", "[pytest]\naddopts = --junitxml={kept}\n"),
+        ("pytest.ini", "[pytest]\nlog_file = {kept}\n"),
+        ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = ['-m', 'not packaging']\n"),
+        ("sub/pytest.ini", "[pytest]\ncache_dir = {kept}\n"),
+    ],
+)
+def test_a_project_with_its_own_pytest_options_is_not_repeated(
+    tmp_path, monkeypatch, place, options
+):
+    """They choose what runs and where it writes, next to what the candidate left."""
+    options = options.format(kept=tmp_path / "kept")
+    files = {"sub/test_tool.py": MISSING_TOOL + "\n\n" + PACKAGING}
+    if place == "environment":
+        monkeypatch.setenv("PYTEST_ADDOPTS", options)
     else:
-        monkeypatch.setenv("PYTEST_ADDOPTS", f"--junitxml={kept}")
-    lab = real(Lab(tmp_path), files, {})
-    checker, seen = lab.orch._checker.run_commands, []
+        files[place] = options
+    (tmp_path / "lab").mkdir()
+    lab = Lab(tmp_path / "lab")
+    (lab.repo / "sub").mkdir()
+    real(lab, files, {})
+    ran, original = [], lab.orch._run_checker_commands
 
-    def watched(workspace_dir, commands, *args, **kwargs):
-        before = kept.read_bytes() if kept.exists() else None
-        done = checker(workspace_dir, commands, *args, **kwargs)
-        if ".basered-" in str(workspace_dir):
-            seen.append(kept.read_bytes() == before)
-        return done
+    def watched(**kwargs):
+        ran.append(str(kwargs["worktree_path"]))
+        return original(**kwargs)
 
-    monkeypatch.setattr(lab.orch, "_run_checker_commands", lambda **kw: watched(
-        kw["worktree_path"], kw["commands"], lab.cfg.commands, 60, extra_env=kw.get("extra_env")
-    ))
+    monkeypatch.setattr(lab.orch, "_run_checker_commands", watched)
     lab.start()
-    assert seen and all(seen) and NOTICE in lab.prompts["build"][1]
+    assert lab.calls.count("build") == 2
+    assert not [path for path in ran if ".basered-" in path]
 
 
 @pytest.mark.parametrize("name", ["test_deliver_pr", "test_git_sync"])

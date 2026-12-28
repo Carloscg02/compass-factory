@@ -12,3 +12,5 @@
   - **Prueba Observada**: siete casos fallaban antes. `tests/test_base_failure.py`, 47 en verde.
 - [x] Séptima auditoría de Codex, sobre 6e117a2. Corregido: la repetición anula `addopts` del proyecto, que podía escribir sobre un informe del candidato.
   - **Prueba Observada**: `test_inherited_options_do_not_reach_the_base`, caso `project`, fallaba antes. `tests/test_base_failure.py`, 48 en verde.
+- [x] Octava auditoría de Codex, sobre 678e0af. Corregido con una regla única en lugar de tapar opciones: si el proyecto o el entorno cambian `addopts`, `log_file` o `cache_dir`, no se repite nada. Tampoco si la orden pide una prueba concreta.
+  - **Prueba Observada**: seis casos fallaban antes. `tests/test_base_failure.py`, 52 en verde. Suite de Python: 2.116 en verde sobre 678e0af.
