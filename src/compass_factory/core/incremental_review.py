@@ -125,6 +125,9 @@ def plan_review(
     seen = dict(files=delta.files, lines=delta.lines, patch=delta.patch)
     if previous.get("legacy") or not previous["open"]:
         return ReviewPlan(FULL, "el rechazo anterior no dejó hallazgos que comprobar", **seen)
+    if previous.get("discarded"):
+        # They may have said something that nobody else will repeat.
+        return ReviewPlan(FULL, "el informe anterior tenía filas descartadas", **seen)
     if needs_final:
         return ReviewPlan(FULL, "automejora o cambio de alto riesgo", **seen)
     if amended:

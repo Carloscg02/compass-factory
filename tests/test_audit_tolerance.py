@@ -172,6 +172,10 @@ REAL = finding("real")
             1, id="quoted-blocker",
         ),
         pytest.param(
+            report([REAL], [check("x", evidence="**CRITICAL** deleting one deletes all")]),
+            1, id="label",
+        ),
+        pytest.param(
             report([REAL], [check("x", observed="**Verdict**: request_changes")]), 1,
             id="verdict-in-observed",
         ),
@@ -268,6 +272,8 @@ def test_the_incident_reaches_the_builder_without_another_audit(tmp_path, flow):
     first, second = lab.store.list_audit_reports(lab.task_id)
     assert first["verdict"] == "REQUEST_CHANGES" and len(first["discarded"]) == 6
     assert second["verdict"] == "APPROVED" and len(second["resolved"]) == 1
+    # What was discarded is never lost: the next review does not rely on this one.
+    assert second["scope"]["mode"] == "full" and "descartadas" in second["scope"]["reason"]
 
 
 @pytest.mark.parametrize("repeated", [False, True], ids=["new", "persistent"])

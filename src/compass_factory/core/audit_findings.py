@@ -45,6 +45,7 @@ _BLOCKING = re.compile(
     r"\b(?:critical|high|major|blocking|blocker)\s*[:\]]"
     r"|\b(?:severity|priority)\s*[:=]\s*(?:critical|high|major)\b"
 )
+_LABEL = re.compile(r"\b(?:CRITICAL|HIGH|MAJOR|BLOCKER|BLOCKING)\b")  # In capitals.
 _MARKUP = str.maketrans("", "", "*_`~\\")
 _FIELDS = {"cause", "severity", "criterion", "location", "scenario", "evidence"}
 _PROOF = {"scenario", "location", "observed", "evidence"}
@@ -134,7 +135,9 @@ def _may_hide_blocker(row: dict) -> bool:
         return True
     targets = (str(row.get(key, "")) for key in ("scenario", "location"))
     return any(any(_review_markers(text)) for text in targets) or any(
-        _review_markers(str(value))[1] or _EXPLICIT.search(_plain(str(value)))
+        _review_markers(str(value))[1]
+        or _EXPLICIT.search(_plain(str(value)))
+        or _LABEL.search(str(value))
         for value in row.values()
     )
 

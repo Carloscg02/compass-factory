@@ -86,8 +86,9 @@ def base_command(command: str, files: Sequence[str]) -> str | None:
 
 def _has_own_options(root: Path, files: Sequence[str]) -> bool:
     """They choose what runs and where it writes, and the base shares folders with the candidate.
-    Pytest reads the configuration that is closest to the requested files."""
-    folders = {root, *(root / parent for file in files for parent in PurePosixPath(file).parents)}
+    Pytest looks for its configuration from the requested files up."""
+    folders = {root, *root.resolve().parents}
+    folders |= {root / parent for file in files for parent in PurePosixPath(file).parents}
     found = (folder / name for folder in folders for name in _CONFIGS)
     return any(p.is_file() and _OPTIONS.search(p.read_text("utf-8", "replace")) for p in found)
 

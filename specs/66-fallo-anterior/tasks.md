@@ -14,3 +14,5 @@
   - **Prueba Observada**: `test_inherited_options_do_not_reach_the_base`, caso `project`, fallaba antes. `tests/test_base_failure.py`, 48 en verde.
 - [x] Octava auditoría de Codex, sobre 678e0af. Corregido con una regla única en lugar de tapar opciones: si el proyecto o el entorno cambian `addopts`, `log_file` o `cache_dir`, no se repite nada. Tampoco si la orden pide una prueba concreta.
   - **Prueba Observada**: seis casos fallaban antes. `tests/test_base_failure.py`, 52 en verde. Suite de Python: 2.116 en verde sobre 678e0af.
+- [x] Novena auditoría de Codex, sobre 4ab9fd3. Corregido: la regla mira también la configuración de pytest que hay por encima del checkout.
+  - **Prueba Observada**: el caso `above the checkout` fallaba antes. `tests/test_base_failure.py`, 53 en verde.

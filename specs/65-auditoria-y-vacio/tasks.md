@@ -20,6 +20,8 @@
   - **Prueba Observada**: `test_a_veto_of_the_gate_survives_another_failed_delivery` y el caso `quoted-blocker` fallaban antes. Sin el veto guardado, la primera vuelve a fallar.
 - [x] Séptima auditoría de Codex, sobre 6e117a2. Corregido: un informe con filas descartadas ya no cambia la gravedad ni la ubicación de un bloqueo abierto, que antes podía cerrarse arreglando otro archivo.
   - **Prueba Observada**: `test_a_report_with_discarded_rows_does_not_move_an_open_blocker` fallaba antes. Suite de Python: 2.114 en verde sobre 6e117a2.
+- [x] Novena auditoría de Codex, sobre 4ab9fd3. Corregido con una regla general: tras un informe con filas descartadas, la siguiente auditoría es completa, así que nada de lo descartado se pierde. Una etiqueta de gravedad en mayúsculas en una fila sobrante deja el informe inconcluso.
+  - **Prueba Observada**: el caso `label` y `test_the_incident_reaches_the_builder_without_another_audit`, en SDD y ODD, fallaban antes. Suite de Python: 2.120 en verde sobre 4ab9fd3.
 
 ## Decisión conservada
 

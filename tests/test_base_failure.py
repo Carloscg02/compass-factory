@@ -231,6 +231,7 @@ PACKAGING = "import pytest\n\n\n@pytest.mark.packaging\ndef test_install():\n   
         ("pytest.ini", "[pytest]\nlog_file = {kept}\n"),
         ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = ['-m', 'not packaging']\n"),
         ("sub/pytest.ini", "[pytest]\ncache_dir = {kept}\n"),
+        ("above the checkout", "[pytest]\naddopts = --junitxml={kept}\n"),
     ],
 )
 def test_a_project_with_its_own_pytest_options_is_not_repeated(
@@ -241,6 +242,8 @@ def test_a_project_with_its_own_pytest_options_is_not_repeated(
     files = {"sub/test_tool.py": MISSING_TOOL + "\n\n" + PACKAGING}
     if place == "environment":
         monkeypatch.setenv("PYTEST_ADDOPTS", options)
+    elif place == "above the checkout":  # Pytest also looks there.
+        (tmp_path / "pytest.ini").write_text(options)
     else:
         files[place] = options
     (tmp_path / "lab").mkdir()

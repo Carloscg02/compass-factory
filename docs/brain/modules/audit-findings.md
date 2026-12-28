@@ -24,7 +24,7 @@ En `task-a482b61388` un MAJOR legítimo se perdió porque `verified` traía seis
 
 | Informe | Resultado |
 |---|---|
-| Petición de cambios con bloqueos válidos y filas sobrantes, repetidas o incompletas en `verified` | `REQUEST_CHANGES`. Los bloqueos llegan al constructor. Las filas quedan en `discarded` con su motivo |
+| Petición de cambios con bloqueos válidos y filas sobrantes, repetidas o incompletas en `verified` | `REQUEST_CHANGES`. Los bloqueos llegan al constructor. Las filas quedan en `discarded` con su motivo. La siguiente auditoría es completa |
 | Lo mismo con hallazgos anteriores abiertos | Además no se cierra ninguno, aunque una fila lo demuestre. El freno los cuenta como no verificados y puede pausar |
 | Aprobación o escalado con filas sobrantes | Inconcluso |
 | Contradicción, bloqueo defectuoso o repetido, defecto escrito en `verified`, corte o interrupción | Inconcluso. Los bloqueos legibles quedan en `unconfirmed`, visibles en el resumen y el error, sin pasar a pendientes |
