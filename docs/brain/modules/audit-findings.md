@@ -30,4 +30,10 @@ En `task-a482b61388` un MAJOR legítimo se perdió porque `verified` traía seis
 | Contradicción, bloqueo defectuoso o repetido, defecto escrito en `verified`, corte o interrupción | Inconcluso. Los bloqueos legibles quedan en `unconfirmed`, visibles en el resumen y el error, sin pasar a pendientes |
 | Bloqueos válidos y filas descartadas con el refutador activo | No se refuta. Los bloqueos van al constructor |
 
-`unconfirmed` es nulo si no se pudo leer ningún informe. Un informe inconcluso recomienda repetir la auditoría y no se clasifica como fallo de cuota por palabras citadas del auditor. No se repara un JSON truncado ni se relee sin otra llamada. Queda para 3.5.
+`unconfirmed` es nulo si no se pudo leer ningún informe. Un informe inconcluso recomienda repetir la auditoría y no se clasifica como fallo de cuota por palabras citadas del auditor. La 74 aprovecha las filas completas de un informe truncado solo para diagnóstico.
+
+## Informe cortado · [Spec 74](../../../specs/74-auditoria-cortada/spec.md)
+
+Si la respuesta termina a mitad de una segunda fila, el resumen puede decir «Sin confirmar: 1». Revisa en el error la causa y la ubicación del primer bloqueo y reintenta la etapa de auditoría indicada. La tarea conserva el texto recibido y su revisión. La fila parcial se descarta del diagnóstico. El siguiente auditor necesita observar el código por sí mismo.
+
+La recuperación presupone la plantilla de una línea con `blockers` al principio. El lector avanza objeto a objeto desde ese inicio, valida cada fila y nunca completa el JSON. No interpreta citas sueltas como informes. Si no alcanza a leer una fila válida, sigue avisando de que el informe es ilegible. No se cierran hallazgos, no se activa al constructor y no se añade una llamada al mostrar el resultado. Reproducir con `.venv/bin/python -m pytest -q tests/test_cut_audit.py`.

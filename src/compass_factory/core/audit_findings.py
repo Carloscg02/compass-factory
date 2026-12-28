@@ -173,26 +173,59 @@ def _split_verified(rows: list, blockers: set[str], known: set[str]) -> tuple[li
     return usable, discarded
 
 
-def _readable_blockers(raw: str) -> list[dict] | None:
-    """Well-formed blockers of a report that cannot be used. None if no report was readable."""
-    found: dict[str, dict] = {}
-    readable = False
-    raw = raw.strip()  # As when the whole report is read.
-    for match in re.finditer(r"^AUDIT_V1:\s*", raw, re.M):
+def _cut_blockers(raw: str, decoder: json.JSONDecoder) -> list:
+    """Read complete objects only, from the first array in the canonical one-line envelope."""
+    start = re.match(r'^AUDIT_V1:\s*\{\s*"blockers"\s*:\s*\[\s*', raw)
+    if not start or len(raw.splitlines()) != 1:
+        return []
+    rows = []
+    pos = start.end()
+    space = re.compile(r"[ \t]*")
+    while raw.startswith("{", pos):
         try:
-            data, _ = json.JSONDecoder(object_pairs_hook=_unique).raw_decode(raw, match.end())
+            row, end = decoder.raw_decode(raw, pos)
         except (ValueError, RecursionError):
-            continue
+            break
+        pos = space.match(raw, end).end()
+        if pos < len(raw) and raw[pos] not in ",]":
+            break
+        rows.append(row)
+        if not raw.startswith(",", pos):
+            break
+        pos = space.match(raw, pos + 1).end()
+    # Do not choose between competing arrays in a malformed report.
+    if re.search(r'"blockers"\s*:', raw[pos:]):
+        return []
+    return rows
+
+
+def _readable_blockers(raw: str) -> list[dict] | None:
+    """Diagnostic only. Never pass recovered rows back to the verdict parser."""
+    raw = raw.strip()
+    header = re.match(r"^AUDIT_V1:\s*", raw)
+    if not header or re.search(r"\n[ \t]*AUDIT_V1:", raw):
+        return None
+    decoder = json.JSONDecoder(object_pairs_hook=_unique)
+    complete = True
+    try:
+        data, _ = decoder.raw_decode(raw, header.end())
+    except (ValueError, RecursionError):
+        complete = False
+        rows = _cut_blockers(raw, decoder)
+        if not rows:
+            return None
+    else:
         if not isinstance(data, dict) or not isinstance(data.get("blockers"), list):
+            return None
+        rows = data["blockers"]
+    found: dict[str, dict] = {}
+    for row in rows:
+        try:
+            finding = _check_row(row, _FIELDS)
+        except ValueError:
             continue
-        readable = True
-        for row in data["blockers"]:
-            try:
-                finding = _check_row(row, _FIELDS)
-            except ValueError:
-                continue
-            found.setdefault(_identity(finding), finding)
-    return list(found.values()) if readable else None
+        found.setdefault(_identity(finding), finding)
+    return list(found.values()) if complete or found else None
 
 
 def _parse(raw: str, known: set[str]) -> tuple[str, dict | None]:

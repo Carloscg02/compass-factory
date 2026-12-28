@@ -180,7 +180,7 @@ REAL = finding("real")
             id="verdict-in-observed",
         ),
         pytest.param(report([REAL], SURPLUS, "ESCALATE_SPEC"), 1, id="escalation"),
-        pytest.param(INCIDENT[: len(INCIDENT) // 2], None, id="truncated"),
+        pytest.param(INCIDENT[: len(INCIDENT) // 2], 1, id="truncated"),
         pytest.param("", None, id="empty"),
     ],
 )

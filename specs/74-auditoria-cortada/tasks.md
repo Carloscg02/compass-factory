@@ -1,5 +1,10 @@
-DeepSeek solo escribe pruebas en tests/test_cut_audit.py nuevo. No tocar producción ni otros archivos, Codex implementa después. Leer spec.md y tests/test_audit_tolerance.py solo helpers y líneas 180-235. Usa finding, report, tree y check ya existentes y las funciones públicas. Pruebas cortas y parametrizadas, sin red ni modelos ni commits. Ejecuta .venv/bin/python -m pytest -q tests/test_cut_audit.py. Es normal que falle en rojo, para y comunica resultados.
-- [ ] CA-1 · Una fila válida seguida de otra cortada, corte tras objeto o al final de verified, interrupción y corte dentro de primera fila.
-- [ ] CA-2 · Falso informe citado dentro de cadena, texto antes del informe, segunda cabecera, clave duplicada en una fila. Ningún bloqueo parcial ni inventado.
-- [ ] CA-3 · Conservación de raw y revisión, reintento, pendientes y ausencia de instrucciones al builder. Prueba que un cambio de revisión y un nuevo informe no heredan el fragmento. No depender de textos nuevos exactos.
-- [ ] CA-4 · No toques aserciones previas. Codex actualizará por separado el caso truncated de la 65 que ahora conserva un bloqueo.
+# Pruebas de la 74
+
+- [x] CA-1 · Conservar solo filas completas.
+  - **Prueba Observada**: tests/test_cut_audit.py y test_audit_tolerance.py en rojo sobre la base. En el caso de la 65 cortado por la mitad se conserva el único bloqueo completo. Al cortar después del segundo objeto aparecen ambos.
+- [x] CA-2 · Descartar ambigüedades.
+  - **Prueba Observada**: tests/test_cut_audit.py prueba comillas, texto previo, claves repetidas y segundo encabezado. Barrido local adicional de 448 posiciones de corte con comillas, salto de línea escapado y caracteres Unicode. Se observan exactamente las filas terminadas.
+- [x] CA-3 · Conservar revisión, motivo y bloqueos anteriores sin autorizar acciones.
+  - **Prueba Observada**: test_a_cut_report_preserves_context_and_retry_without_touching_previous_findings y test_a_cut_fragment_is_not_reused_in_the_next_review_with_a_new_revision pasan.
+- [x] CA-4 · Sin nuevos efectos.
+  - **Prueba Observada**: 146 pruebas de auditoría en verde, incluidas las de recuperación sin repetir el constructor. Solo cambia la lectura de diagnóstico en core/audit_findings.py.
