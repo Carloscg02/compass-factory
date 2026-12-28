@@ -15,4 +15,4 @@ La consulta local `factory evals-report --db RUTA --repo CHECKOUT --json` conser
 
 En `factory evals-report`, lee primero la fracción de entregas útiles sobre tareas. Las cuatro cifras siguientes se reparten solo las útiles. Si ves cuatro de cinco y una de cada tipo, una salió autónoma, una necesitó ayuda, otra se rescató y de la cuarta falta información. La quinta aún no tiene fusión o despliegue observado.
 
-En JSON, `interventions` agrupa estos contadores en cada cohorte y encargo dividido. El campo anterior `autonomous` repite la primera cifra. Una aprobación final obligatoria por sí sola no resta autonomía.
+En JSON, `interventions` agrupa estos contadores en cada cohorte. El campo anterior `autonomous` repite la primera cifra. Una aprobación final obligatoria por sí sola no resta autonomía.
