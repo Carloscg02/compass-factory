@@ -5,6 +5,18 @@
 
 ---
 
+## Publicación del candidato · [Spec 69](../../../specs/69-publicacion-pr/spec.md)
+
+En `core/orchestrator.py`, cada ruta decide si procede publicar y con qué permiso. El método común `_deliver_pr` llama al puerto, contrasta la URL recibida con el remoto verificado cuando lo hay y solo entonces registra el éxito. Es una comprobación de la **respuesta**. El adaptador conserva sus propios controles previos a fusionar. Rechazar una URL no deshace efectos que ya se hayan producido en GitHub.
+
+| Entrada | Si la URL devuelta apunta a otro repositorio o resulta ilegible con remoto verificado |
+|---|---|
+| Puerta de riesgo que intenta publicar el borrador | Avisa del fallo y deja la tarea pendiente de aprobación. |
+| Aprobación humana | Rechaza con 409 y conserva la PR anterior. Un fallo ordinario de publicación queda registrado como fallo de entrega. |
+| Finalización | Registra el fallo y marca la tarea como fallida. |
+
+En [las pruebas de la 69](../../../tests/test_candidate_pr.py) el puerto simulado devuelve una URL válida, una ajena o una ilegible. Comprueba los permisos, la URL conservada y la traza de cada intento. Para repetirlo, ejecuta `.venv/bin/python -m pytest -q tests/test_candidate_pr.py` desde la raíz. No requiere publicar en GitHub.
+
 ## Entrega protegida · [Spec 32](../../../specs/32-aprobacion-humana-automejoras/spec.md)
 
 Esta política prevalece sobre las opciones generales de entrega descritas en la Spec 05. Configurar `governance` solo en el YAML global del operador. Registrar los dos remotos reales normalizados (host, organización y nombre) y comprobarlos de nuevo si se renombran los repositorios. El siguiente ejemplo usa nombres ficticios.

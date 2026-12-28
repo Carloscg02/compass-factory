@@ -113,6 +113,7 @@ from compass_factory.core.models import (
     BaseRedStatus,
     CommandCheckResult,
     CriteriaContract,
+    DeliveryConfig,
     DeliveryEffectsSummary,
     DiscoverySessionRecord,
     DiscoveryStatus,
@@ -127,6 +128,7 @@ from compass_factory.core.models import (
     NotificationEvent,
     OperationalContextBundle,
     PipelineStageConfig,
+    PrDeliveryResult,
     RddReviewPlan,
     RepoIdentity,
     RiskLevel,
@@ -1755,6 +1757,62 @@ class SddPipelineOrchestrator:
             auto_commit=auto_commit,
         )
 
+    def _deliver_pr(
+        self,
+        *,
+        task: TaskRecord,
+        stage_id: str,
+        repo_identity: RepoIdentity | None,
+        worktree_path: Path,
+        title: str,
+        body: str,
+        delivery_config: DeliveryConfig,
+        draft: bool,
+        auto_merge: bool,
+        merge_authorization: MergeAuthorization | None,
+        require_explicit_merge_authorization: bool,
+    ) -> PrDeliveryResult:
+        if self._pr_delivery is None:
+            raise PrDeliveryError("PR delivery port is not configured.")
+        if task.branch_name is None:
+            raise PrDeliveryError("PR delivery requires a branch name.")
+        expected_repo_remote = (
+            repo_identity.normalized_remote if repo_identity is not None else None
+        )
+        res = self._pr_delivery.deliver_pr(
+            worktree_path=worktree_path,
+            branch_name=task.branch_name,
+            title=title,
+            body=body,
+            delivery_config=delivery_config,
+            draft=draft,
+            auto_merge=auto_merge,
+            existing_pr_url=task.pr_url,
+            merge_authorization=merge_authorization,
+            require_explicit_merge_authorization=require_explicit_merge_authorization,
+            expected_repo_remote=expected_repo_remote,
+        )
+        if expected_repo_remote:
+            delivered_slug = extract_pr_repo_slug(res.pr_url)
+            if delivered_slug != expected_repo_remote:
+                raise PrDeliveryError(
+                    f"Refusing delivery: PR '{res.pr_url}' "
+                    f"({delivered_slug or 'unparseable'}) does not match verified "
+                    f"repository '{expected_repo_remote}'.",
+                    reason_code="pr_url_remote_mismatch",
+                    status_code=409,
+                )
+        self._store.record_step_run(
+            task.task_id,
+            StepRunInput(
+                stage_id=stage_id,
+                runner="pr_delivery",
+                status="success",
+                summary=f"{res.action}: {res.pr_url}",
+            ),
+        )
+        return res
+
     def run_task(
         self,
         task_id: str,
@@ -2072,31 +2130,19 @@ class SddPipelineOrchestrator:
                     f"Task ID: {task.task_id}\n\n{headline}\n\n"
                     f"{format_pr_evidence_markdown(evidence)}"
                 )
-                res = self._pr_delivery.deliver_pr(
+                res = self._deliver_pr(
+                    task=task,
+                    stage_id=task.current_stage,
+                    repo_identity=post_identity,
                     worktree_path=Path(task.worktree_path),
-                    branch_name=task.branch_name,
                     title=task.title,
                     body=pr_body,
                     delivery_config=effective_config.delivery,
                     draft=False,
                     auto_merge=should_merge,
-                    existing_pr_url=task.pr_url,
                     merge_authorization=merge_auth if post_gov_required else None,
                     require_explicit_merge_authorization=post_gov_required,
-                    expected_repo_remote=(
-                        post_identity.normalized_remote if post_identity is not None else None
-                    ),
                 )
-                if post_identity is not None and post_identity.normalized_remote:
-                    delivered_slug = extract_pr_repo_slug(res.pr_url)
-                    if delivered_slug != post_identity.normalized_remote:
-                        raise PrDeliveryError(
-                            f"Refusing delivery: PR '{res.pr_url}' "
-                            f"({delivered_slug or 'unparseable'}) does not match verified "
-                            f"repository '{post_identity.normalized_remote}'.",
-                            reason_code="pr_url_remote_mismatch",
-                            status_code=409,
-                        )
             except MergeAuthorizationError as exc:
                 record_rejection(exc, final_gov_eval, final_head_sha)
                 raise
@@ -2125,15 +2171,6 @@ class SddPipelineOrchestrator:
                 raise exc from None
             pr_url = res.pr_url
             delivery_action = res.action
-            self._store.record_step_run(
-                task_id,
-                StepRunInput(
-                    stage_id=task.current_stage,
-                    runner="pr_delivery",
-                    status="success",
-                    summary=f"{res.action}: {res.pr_url}",
-                ),
-            )
             gov_required = post_gov_required
             if broken:
                 self._persist_governance_receipt(
@@ -5171,35 +5208,21 @@ class SddPipelineOrchestrator:
                             gov_eval.requires_explicit_merge_approval
                             and config.delivery.draft_on_high_risk
                         )
-                        res = self._pr_delivery.deliver_pr(
+                        res = self._deliver_pr(
+                            task=task,
+                            stage_id=stage.id,
+                            repo_identity=repo_identity,
                             worktree_path=worktree_path,
-                            branch_name=task.branch_name,
                             title=task.title,
                             body=pr_body,
                             delivery_config=config.delivery,
                             draft=draft_flag,
                             auto_merge=False,
-                            existing_pr_url=task.pr_url,
                             merge_authorization=None,
                             require_explicit_merge_authorization=(
                                 gov_eval.requires_explicit_merge_approval
                             ),
-                            expected_repo_remote=(
-                                repo_identity.normalized_remote
-                                if repo_identity is not None
-                                else None
-                            ),
                         )
-                        if repo_identity is not None and repo_identity.normalized_remote:
-                            delivered_slug = extract_pr_repo_slug(res.pr_url)
-                            if delivered_slug != repo_identity.normalized_remote:
-                                raise PrDeliveryError(
-                                    f"Refusing delivery: PR '{res.pr_url}' "
-                                    f"({delivered_slug or 'unparseable'}) does not match verified "
-                                    f"repository '{repo_identity.normalized_remote}'.",
-                                    reason_code="pr_url_remote_mismatch",
-                                    status_code=409,
-                                )
                     except PrDeliveryError as exc:
                         self._store.record_step_run(
                             task.task_id,
@@ -5213,15 +5236,6 @@ class SddPipelineOrchestrator:
                         notify_msg = f"{notify_msg} (PR delivery warning: {exc})"
                     else:
                         pr_url = res.pr_url
-                        self._store.record_step_run(
-                            task.task_id,
-                            StepRunInput(
-                                stage_id=stage.id,
-                                runner="pr_delivery",
-                                status="success",
-                                summary=f"{res.action}: {res.pr_url}",
-                            ),
-                        )
             gov_receipt = build_merge_governance_receipt(
                 gov_eval,
                 candidate_head_sha=gate_head_sha,
@@ -5757,9 +5771,11 @@ class SddPipelineOrchestrator:
                     f"Task ID: {task_id}\n\nCompleted via compass-factory.\n\n"
                     f"{format_pr_evidence_markdown(evidence)}"
                 )
-                res = self._pr_delivery.deliver_pr(
+                res = self._deliver_pr(
+                    task=current_task,
+                    stage_id=stage_id,
+                    repo_identity=repo_identity,
                     worktree_path=worktree_path,
-                    branch_name=current_task.branch_name,
                     title=title,
                     body=pr_body,
                     delivery_config=config.delivery,
@@ -5768,25 +5784,11 @@ class SddPipelineOrchestrator:
                         and config.delivery.draft_on_high_risk
                     ),
                     auto_merge=auto_merge,
-                    existing_pr_url=current_task.pr_url,
                     merge_authorization=None,
                     require_explicit_merge_authorization=(
                         gov_eval.requires_explicit_merge_approval
                     ),
-                    expected_repo_remote=(
-                        repo_identity.normalized_remote if repo_identity is not None else None
-                    ),
                 )
-                if repo_identity is not None and repo_identity.normalized_remote:
-                    delivered_slug = extract_pr_repo_slug(res.pr_url)
-                    if delivered_slug != repo_identity.normalized_remote:
-                        raise PrDeliveryError(
-                            f"Refusing delivery: PR '{res.pr_url}' "
-                            f"({delivered_slug or 'unparseable'}) does not match verified "
-                            f"repository '{repo_identity.normalized_remote}'.",
-                            reason_code="pr_url_remote_mismatch",
-                            status_code=409,
-                        )
             except PrDeliveryError as exc:
                 err_msg = f"PR delivery failed: {exc}"
                 self._store.record_step_run(
@@ -5800,15 +5802,6 @@ class SddPipelineOrchestrator:
                 )
                 return self._fail_task(task_id, current_stage=stage_id, error=err_msg)
             pr_url = res.pr_url
-            self._store.record_step_run(
-                task_id,
-                StepRunInput(
-                    stage_id=stage_id,
-                    runner="pr_delivery",
-                    status="success",
-                    summary=f"{res.action}: {res.pr_url}",
-                ),
-            )
             if gov_eval.requires_explicit_merge_approval or broken:
                 gov_receipt = build_merge_governance_receipt(
                     gov_eval,
