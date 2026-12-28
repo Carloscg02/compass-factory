@@ -208,10 +208,15 @@ def _cohort(tasks: list[dict], shared: list[dict] | None = None) -> dict:
     if useful:
         per_delivery = {k: totals[k] / useful for k in _METRICS}
         per_delivery["cost_usd"] = totals["known_cost_usd"] / useful if complete else None
+    interventions = {
+        kind: sum(t["useful"] and t["intervention"] == kind for t in tasks)
+        for kind in ("autonomous", "assisted", "rescued", "unknown")
+    }
     return {
         "tasks": len(tasks),
         "useful": useful,
-        "autonomous": sum(t["useful"] and t["intervention"] == "autonomous" for t in tasks),
+        "autonomous": interventions["autonomous"],
+        "interventions": interventions,
         "totals": totals,
         "cost_complete": complete,
         "per_delivery": per_delivery,

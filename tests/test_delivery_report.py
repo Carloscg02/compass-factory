@@ -248,3 +248,146 @@ def test_incomplete_legacy_discovery_is_not_evidence_of_autonomy_or_free_usage(d
     assert data["cohorts"][0]["per_delivery"]["cost_usd"] is None
     assert observe(path, "legacy", "billing", "--value", "zeros_verified").exit_code == 0
     assert report(path)["cohorts"][0]["per_delivery"]["cost_usd"] == 0
+
+
+@pytest.fixture
+def intervention_db(db):
+    path, store = db
+    for task, preset in (
+        ("auto", "fast"),
+        ("assisted", "fast"),
+        ("rescued", "fast"),
+        ("unknown", "fast"),
+        ("completed-only", "fast"),
+        ("slow-rescued", "slow"),
+        ("empty", "empty"),
+    ):
+        store.create_task(task, "/repo", "private", model_preset=preset)
+        store.transition_task(task, TaskStatus.RUNNING)
+        if task in ("auto", "assisted", "rescued"):
+            if task == "auto":
+                store.record_step_run(
+                    task,
+                    StepRunInput(
+                        stage_id="build",
+                        runner="codex",
+                        input_tokens=2,
+                        cost_usd=1,
+                        status="failure",
+                    ),
+                )
+            store.record_step_run(
+                task,
+                StepRunInput(
+                    stage_id="build",
+                    runner="codex",
+                    input_tokens=1,
+                    cost_usd=1,
+                    attempt=2 if task == "auto" else 1,
+                ),
+            )
+        if task in ("assisted", "rescued", "completed-only", "empty"):
+            store.record_step_run(
+                task,
+                StepRunInput(
+                    stage_id="spec",
+                    runner="human_governance",
+                    status="retry",
+                ),
+            )
+        if task in ("rescued", "slow-rescued"):
+            assert observe(path, task, "rescued").exit_code == 0
+        if task not in ("completed-only", "empty"):
+            store.record_step_run(
+                task,
+                StepRunInput(
+                    stage_id="delivery",
+                    runner="pr_delivery",
+                    summary=f"pr_merged: https://x/pr/{task}",
+                ),
+            )
+        if task == "auto":
+            store.record_step_run(
+                task,
+                StepRunInput(
+                    stage_id="delivery",
+                    runner="pr_delivery",
+                    summary="already_merged: https://x/pr/auto",
+                ),
+            )
+            store.record_step_run(
+                task,
+                StepRunInput(
+                    stage_id="delivery",
+                    runner="merge_governance",
+                    status="approved_merge",
+                    summary="head_sha=" + "a" * 40,
+                ),
+            )
+        if task in ("auto", "assisted"):
+            session = f"d-{task}"
+            store.create_discovery_session(session, 3, "demo", "/repo", "secret")
+            store.append_discovery_turn(session, "assistant", "secret", input_tokens=1, cost_usd=1)
+            store.complete_discovery_session(
+                session, DiscoveryStatus.CONFIRMED, created_task_id=task
+            )
+        store.transition_task(task, TaskStatus.COMPLETED)
+    return path
+
+
+def test_interventions_partition_only_useful_tasks_per_group(intervention_db):
+    path = intervention_db
+    cohorts = {cohort["preset"]: cohort for cohort in report(path)["cohorts"]}
+
+    fast = cohorts["fast"]
+    assert fast["useful"] == 4
+    assert fast["interventions"] == {
+        "autonomous": 1,
+        "assisted": 1,
+        "rescued": 1,
+        "unknown": 1,
+    }
+    assert fast["autonomous"] == fast["interventions"]["autonomous"] == 1
+    assert sum(fast["interventions"].values()) == fast["useful"]
+
+    slow = cohorts["slow"]
+    assert slow["useful"] == 1
+    assert slow["interventions"] == {
+        "autonomous": 0,
+        "assisted": 0,
+        "rescued": 1,
+        "unknown": 0,
+    }
+    assert slow["autonomous"] == 0
+    assert sum(slow["interventions"].values()) == slow["useful"]
+
+    empty = cohorts["empty"]
+    assert empty["useful"] == 0
+    assert empty["interventions"] == {
+        "autonomous": 0,
+        "assisted": 0,
+        "rescued": 0,
+        "unknown": 0,
+    }
+    assert empty["autonomous"] == 0
+    assert sum(empty["interventions"].values()) == empty["useful"]
+
+
+def test_text_report_prints_each_intervention_counter(intervention_db):
+    path = intervention_db
+    result = CliRunner().invoke(app, ["evals-report", "--db", str(path)])
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    fast_line = next(line for line in lines if "· fast ·" in line)
+    assert "4/5 useful" in fast_line
+    assert "1 autonomous" in fast_line
+    assert "1 assisted" in fast_line
+    assert "1 rescued" in fast_line
+    assert "1 unknown" in fast_line
+    assert "USD per delivery n/a" in fast_line
+    slow_line = next(line for line in lines if "· slow ·" in line)
+    assert "1/1 useful" in slow_line
+    assert "0 autonomous" in slow_line
+    assert "0 assisted" in slow_line
+    assert "1 rescued" in slow_line
+    assert "0 unknown" in slow_line

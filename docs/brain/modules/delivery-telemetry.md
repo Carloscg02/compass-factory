@@ -10,3 +10,9 @@ La consulta local `factory evals-report --db RUTA --repo CHECKOUT --json` conser
 - El consumo de ejecución usa los recibos de pasos, incluyendo fallos. Las llamadas son ejecuciones de agentes observadas, sin visibilidad de las peticiones internas de cada CLI. Los checks tienen duración y cero llamadas. Discovery aporta sus contadores y las respuestas del asistente por separado. Su duración y modelo históricos no se reconstruyen. No sumar la caché a la entrada para facturar. Las convenciones varían según el proveedor.
 - Los grupos usan ruta, workflow, versión del paquete de Factory al encolar y preset. Si se desconoce un valor permanece nulo. La versión de paquete puede ser compartida por varias revisiones. El desglose de etapas usa runner y modelo efectivo registrados. Las repeticiones atribuyen el gasto directo de la siguiente llamada repetida, sin repartirle toda la verificación posterior.
 - El numerador incorpora fallos, reintentos y Discovery vinculado. El coste conocido puede ser parcial. Sin cobertura completa, el precio por entrega queda nulo. Sin entregas útiles, todo el cociente es nulo. Ni los históricos ni el trabajo manual fuera de Factory permiten deducir automáticamente el coste de una suscripción. Los totales son contadores observados, no una factura ni el saldo para 3.5b.
+
+## ¿Cuántas entregas necesitaron mi ayuda? · [75](../../../specs/75-intervenciones/spec.md)
+
+En `factory evals-report`, lee primero la fracción de entregas útiles sobre tareas. Las cuatro cifras siguientes se reparten solo las útiles. Si ves cuatro de cinco y una de cada tipo, una salió autónoma, una necesitó ayuda, otra se rescató y de la cuarta falta información. La quinta aún no tiene fusión o despliegue observado.
+
+En JSON, `interventions` agrupa estos contadores en cada cohorte y encargo dividido. El campo anterior `autonomous` repite la primera cifra. Una aprobación final obligatoria por sí sola no resta autonomía.

@@ -604,6 +604,9 @@ def evals_report_command(
             f"{cohort['repo']} · {cohort['workflow']} · {cohort['version'] or '?'}"
             f" · {cohort['preset'] or '?'} · {cohort['useful']}/{cohort['tasks']} useful"
             f" · {cohort['autonomous']} autonomous"
+            f" · {cohort['interventions']['assisted']} assisted"
+            f" · {cohort['interventions']['rescued']} rescued"
+            f" · {cohort['interventions']['unknown']} unknown"
             f" · USD per delivery {price if price is not None else 'n/a'}"
         )
 

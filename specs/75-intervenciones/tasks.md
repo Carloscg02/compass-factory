@@ -1,4 +1,7 @@
-Implementa los CA de spec.md en vertical con test rojo previo y mínimo verde. Solo src/compass_factory/core/delivery_report.py (en _cohort), src/compass_factory/cli.py (líneas 600–610 del resumen), tests/test_delivery_report.py (solo añadir pruebas). Reusar db, report, observe. Sin cambiar clasificación ni pruebas actuales. Sin GitHub, red, commits ni docs. No leer todo cli.py. Limitar contexto a estos archivos y definiciones estrictamente necesarias.
-- [ ] CA-1 · Cuatro contadores por grupo. Evita repetir el cálculo de autonomous.
-- [ ] CA-2 · Probar por interfaz pública la partición de útiles, precedencia y ceros, varios grupos y reintentos. Si necesitas simular registros para aprobación final usa summarize_delivery y modelos reales.
-- [ ] CA-3 · Mantener texto existente y añadir tres contadores legibles. Probar texto y JSON. Ejecuta .venv/bin/python -m pytest -q tests/test_delivery_report.py tests/test_order_split.py y .venv/bin/ruff check src tests. Informa y termina.
+# Comprobación de la 75
+- [x] CA-1 · Contadores de entregas por intervención.
+  - **Prueba Observada**: test_interventions_partition_only_useful_tasks_per_group distingue tres grupos y conserva autonomous. En 120 permutaciones de cinco tareas la suma fue siempre cuatro.
+- [x] CA-2 · Aprobación, ayuda, rescate, recibos repetidos e historial incompleto.
+  - **Prueba Observada**: la misma prueba combina un fallo, un reintento, dos recibos de fusión y aprobación final. En control aparte, feedback y PR abierta dieron una asistida entre dos tareas.
+- [x] CA-3 · Texto y JSON.
+  - **Prueba Observada**: test_text_report_prints_each_intervention_counter verifica dos grupos. 55 pruebas de informe y división en verde.
