@@ -1,0 +1,1 @@
+ADR 0001 y 0002. Solo agregación determinista en core/delivery_report.py y representación CLI. Usar las tareas ya clasificadas por _task. Conservar totales, orders y per_delivery. Probar vía informe público con SQLite temporal.
