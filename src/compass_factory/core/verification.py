@@ -747,7 +747,7 @@ def format_consolidate_verification_context(
     """Format a compact verification + backlog sync context for the consolidate stage."""
     lines = [
         "Consolidation Verification Context:",
-        f"Summary: {format_evidence_compact_summary(evidence)}",
+        f"Summary: {format_evidence_compact_summary(evidence, for_agent=True)}",
     ]
     if evidence is not None and evidence.checks:
         lines.append(f"Executed Checks (stage: {evidence.stage_id}):")
@@ -953,8 +953,11 @@ def merge_evidence_artifacts(
     return tuple(by_path[path] for path in order)
 
 
-def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> str:
-    """Format a compact 1-line summary of VerificationEvidence for notifications and CLI."""
+def format_evidence_compact_summary(
+    evidence: VerificationEvidence | None, *, for_agent: bool = False
+) -> str:
+    """Format a compact 1-line summary of VerificationEvidence for notifications and CLI.
+    An agent is not told what a scenario in `shadow` observed."""
     if evidence is None:
         return "checks=none | tampering=unknown"
 
@@ -1001,7 +1004,8 @@ def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> st
             elif contract.validation_issues:
                 crit_part += f" (issues={len(contract.validation_issues)})"
             projection = project_criterion_evidence(evidence)
-            if projection is not None and projection.has_invariants:
+            hidden = for_agent and evidence.acceptance and evidence.acceptance.mode != "enforce"
+            if projection is not None and projection.has_invariants and not hidden:
                 crit_part += " " + format_criterion_evidence_compact(projection)
             else:
                 crit_part += " cobertura_individual=sin_acreditar"

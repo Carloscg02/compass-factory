@@ -6,6 +6,8 @@ import hashlib
 import json
 from dataclasses import replace
 
+import pytest
+
 from compass_factory.core.models import (
     AcceptanceCriterion,
     AcceptanceReceipt,
@@ -17,6 +19,7 @@ from compass_factory.core.models import (
 from compass_factory.core.verification import (
     build_verification_evidence,
     deserialize_verification_evidence,
+    format_consolidate_verification_context,
     format_evidence_compact_summary,
     format_pr_evidence_markdown,
     serialize_verification_evidence,
@@ -514,3 +517,23 @@ def test_checked_digest_from_docs_only_consolidation_keeps_receipt_valid() -> No
     _assert_expired(replace(evidence, checked_digest=THIRD_CANDIDATE))
     _assert_expired(replace(evidence, evidence_stale=True))
     _assert_expired(replace(evidence, stale_by_sync=True))
+
+
+@pytest.mark.parametrize("status", ["pass", "fail"])
+def test_agents_only_read_the_result_when_the_mode_is_enforce(status) -> None:
+    """`shadow` promises that agents get no feedback. People do see it."""
+    contract = _contract(
+        _criterion(
+            "CA-2",
+            kind=VerificationVehicleKind.INVARIANT,
+            invariant_id="queue-dependencies",
+        )
+    )
+    result = _result("queue-dependencies", status)
+    shadow = _evidence(contract, _receipt(result))
+    enforce = _evidence(contract, _receipt(result, mode="enforce"))
+
+    assert "vinculado" in format_evidence_compact_summary(shadow)
+    told = format_consolidate_verification_context(shadow)
+    assert "vinculado" not in told and "cobertura_individual=sin_acreditar" in told
+    assert "vinculado" in format_consolidate_verification_context(enforce)

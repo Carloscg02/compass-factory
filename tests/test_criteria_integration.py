@@ -415,6 +415,8 @@ def test_sdd_pipeline_refines_propagates_and_checks_auto_merge(tmp_path: Path) -
     assert "PASS" in ca2_rows[0]
     assert "PENDIENTE" not in ca2_rows[0]
     assert "comprobado antes de actualizar solo la documentación" in ca2_rows[0]
+    assert "cobertura_individual=sin_acreditar" in consolidate_prompt
+    assert "vinculado" not in consolidate_prompt
     acceptance_steps = [step for step in steps if step.runner == "acceptance"]
     assert len(acceptance_steps) == 1
     assert acceptance_steps[0].status == "pass"
