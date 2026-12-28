@@ -1,0 +1,8 @@
+# Encargo al constructor
+
+Lee specs/68-evidencia/spec.md y plan.md. Solo puedes editar src/compass_factory/core/verification.py, src/compass_factory/core/orchestrator.py y pruebas Python de criterios en tests/. No edites documentación ni este archivo. Codex registra las pruebas observadas y actualiza el cerebro. TDD por cortes verticales, una prueba roja ejecutada antes de cada cambio, corrección mínima y verde. Sin red ni modelos en pruebas. No cambies aserciones existentes. Usa dobles de tests/test_criteria_integration.py. No agregues dependencias, tipos ni políticas. Mensajes breves, comprensibles en español. Conserva campos y prefijos técnicos actuales.
+
+- [ ] CA-1 · Reproduce el filtro de proyectos solicitado en prosa y tres huecos de cobertura sin CA, sin servicios externos. Observa resumen y PR, prueba en ODD y SDD con comandos en verde. Para el aviso antes de verify usa el recibo de planificación sin checks.
+- [ ] CA-2 · Diferencia contrato vacío nuevo en verify con encargo en prosa de recibo histórico sin criteria. Mantén la salida histórica. No añadas un paso de planificación cuando antes no se registraba. Considera guardar CriteriaContract vacío únicamente al construir el recibo nuevo en la etapa de comandos si no hay criterios y hay encargo. No bloquear la recuperación futura de criterios válidos.
+- [ ] CA-3 · Control positivo con criterios declarados. Ningún falso aviso de cero ni promesa de cobertura. Reutiliza el contrato efectivo ya protegido. Distingue las notas de los requisitos.
+- [ ] CA-4 · Ejecuta pruebas relevantes y ruff. Informa de los rojos y verdes y de cualquier limitación. No hagas commits.
