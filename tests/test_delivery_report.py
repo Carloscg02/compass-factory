@@ -391,3 +391,22 @@ def test_text_report_prints_each_intervention_counter(intervention_db):
     assert "0 assisted" in slow_line
     assert "1 rescued" in slow_line
     assert "0 unknown" in slow_line
+
+
+def test_open_pr_with_feedback_is_not_an_assisted_delivery(db):
+    path, store = db
+    store.create_task("open", "/repo", "private")
+    store.transition_task("open", TaskStatus.RUNNING)
+    store.record_step_run(
+        "open", StepRunInput(stage_id="spec", runner="human_governance", status="feedback")
+    )
+    store.record_step_run(
+        "open",
+        StepRunInput(stage_id="delivery", runner="pr_delivery", summary="pr_created: https://x/pr/7"),
+    )
+    data = report(path)
+    assert data["tasks"][0]["intervention"] == "assisted"
+    assert data["tasks"][0]["delivery"] == "pr_opened"
+    group = data["cohorts"][0]
+    assert group["tasks"] == 1
+    assert group["useful"] == sum(group["interventions"].values()) == 0
