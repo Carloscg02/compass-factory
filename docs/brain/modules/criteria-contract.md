@@ -26,6 +26,18 @@ Definido en `VerificationVehicleKind` ([`core/models.py`](../../../src/compass_f
   - `evaluate_risk(..., criteria=...)` impide `auto_merge` (`auto_merge_allowed=False`, `requires_human_approval=True`) con `"criteria:essential-manual-only"` o `"criteria:validation-issues"` manteniendo `LOW_RISK` salvo otros disparadores; un `manual-only` con `essential=False` no bloquea `auto_merge`.
   - `VerificationEvidence.criteria` serializa/deserializa con tolerancia a recibos históricos sin `criteria` y valores JSON `null`, reflejándose en `format_pr_evidence_markdown` y `format_evidence_compact_summary`.
 
+## Cómo leer una entrega · [Spec 68](../../../specs/68-evidencia/spec.md)
+
+Al revisar una tarea, compara el resumen de evidencia de los diagnósticos o de la CLI con la sección `Criteria Coverage` de la PR. Los comandos contestan si la suite pasó. Para saber qué parte del encargo se comprobó hace falta además relacionar cada criterio con una aserción ejecutada en esa revisión. La 68 identifica esa limitación. El enlace automático sigue en 3.4.
+
+| Entrada | Qué observar | Prueba en [test_evidence_coverage_gap.py](../../../tests/test_evidence_coverage_gap.py) |
+|---|---|---|
+| Pedir un filtro en prosa, planificar tres huecos y ejecutar una suite verde | Cero criterios identificados. El resumen cuenta las tres notas y la PR conserva su contenido. Siguen pendientes aunque pase la suite. | `test_pending_notes_gap_survives_green_verify_in_sdd_and_odd` |
+| Verificar sin criterios ni notas | El recibo nuevo del encargo señala el hueco. Un recibo antiguo sin datos sobre criterios conserva su lectura original. | `test_processed_empty_contract_differs_from_historical_receipt_without_criteria` y `test_new_verify_receipt_without_criteria_or_notes_shows_the_gap` |
+| Confirmar un criterio que el plan omite | La PR conserva el criterio y su prueba prevista. Falta acreditar su resultado individual. | `test_confirmed_protected_criteria_are_not_reported_as_zero` |
+
+El orquestador conserva el contrato en el recibo de comandos. `criteria=None` indica ausencia de información. Un contrato explícito sin elementos indica cero criterios identificados. Las notas cuentan huecos registrados, no requisitos deducidos del texto. Los formateadores de `core/verification.py` explican esa diferencia sin votar en la puerta de riesgo. El aviso por sí solo no veta una fusión.
+
 ## Pruebas TDD
 
 - [`tests/test_criteria_core.py`](../../../tests/test_criteria_core.py), [`tests/test_criteria_risk_and_verification.py`](../../../tests/test_criteria_risk_and_verification.py) y [`tests/test_criteria_integration.py`](../../../tests/test_criteria_integration.py) (verificación cruzada con `sdd`, `odd`, `compass-odd` y `odd-no-rdd`).

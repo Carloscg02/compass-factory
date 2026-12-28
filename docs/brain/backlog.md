@@ -91,7 +91,7 @@ Implementado en Spec 28 (`task-3065536067`, [PR #6](https://github.com/Carloscg0
 
 ## Phase: [P0] Bloque 3 · Entrega autónoma verificable [OPEN]
 <!-- key: phase-bloque-3-automerge-y-evals-prod -->
-Tras Discovery, entregar dentro de los permisos y el presupuesto acordados. Orden entre bloques 3.4 → 3.5 → 4.2 → 3.6 → 3.7 → 4.3. Cada objetivo admite entregas pequeñas. Acordar un solo incremento en Discovery y consultar docs/brain/ejecucion-bloques-3-4.md. Factory y Harness requieren aprobación humana de la revisión exacta. Probar sin efectos en producción.
+Tras Discovery, entregar dentro de los permisos y el presupuesto acordados. Orden de referencia entre objetivos 3.4 → 3.5 → 4.2 → 3.6 → 3.7 → 4.3. Cada objetivo admite entregas pequeñas. Acordar un solo incremento en Discovery y consultar docs/brain/ejecucion-bloques-3-4.md. Factory y Harness requieren aprobación humana de la revisión exacta. Probar sin efectos en producción.
 
 ### [P0] 3.2 · Exigir autorización humana para fusionar automejoras [DONE]
 <!-- key: aprobacion-humana-automejoras -->
@@ -178,8 +178,7 @@ Tras una corrección, comprobar el diff desde la revisión rechazada, las superf
 ### [P0] 3.4 · Demostrar cada requisito con pruebas ejecutadas [OPEN]
 <!-- key: evidencia-ejecutada-por-criterio -->
 Partir de 3.3 y 3.3b. Al revisar una entrega quiero ver qué se probó, en qué versión y qué sigue sin demostrar.
-- Empezar por el caso vacío. En core/verification.py distinguir pendiente, ausente e inconcluso de aprobado. Probar el recorrido explore → verify con y sin resultados y conservar la lectura histórica. Separar la decisión pura del acceso a ficheros. No cambiar el permiso de fusión.
-- Reproducir sin modelos el incidente de la spec 64 en ODD y SDD. Separar pruebas realizadas de resoluciones: en la primera revisión `verified` solo puede estar vacío. Un escenario ajeno no debe ocultar un bloqueo válido. Conservar evidencia parcial identificada y el informe original, sin aprobar ni cerrar hallazgos con datos inválidos. Contrastar cero criterios extraídos con el encargo y presentar el hueco.
+- La spec 65 distingue pruebas ausentes de éxito y conserva bloqueos válidos aunque sobren escenarios en el informe. Mantener estas regresiones en ODD y SDD. La spec 68 aborda el caso de cero criterios y separa el resultado de comandos de la cobertura individual. Conservar lectura histórica y permisos de fusión.
 - Vincular cada criterio esencial a una aserción ejecutada con identificador, resultado, intento, origen y huellas del candidato y verificador. Reutilizar informes de pytest, aceptación, Vitest y Playwright, incluido navegador. Sin repetir la suite por criterio. El Auditor contrasta pertinencia y cobertura. Para un defecto, demostrar la misma causa en base y su corrección en candidato.
 - En kband mostrar qué funcionó y los huecos. Reutilizar rutas y pruebas para localizar la función. Demostrar una interacción móvil y su control con JavaScript roto. Una captura, otro navegador, skip, fallo de importación, prueba inexistente, suite ajena o evidencia caducada nunca bastan para autorizar. Ensayar sin llamadas extra a modelos.
 

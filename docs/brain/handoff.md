@@ -1,19 +1,17 @@
-# Relevo de kband · 27 de diciembre de 2026
+# Relevo de kband · 28 de diciembre de 2026
 
-## Siguiente cambio
-- Base 51deb6c → seis objetivos 63d7b73 → pruebas OpenCode 3c0d180 → filtro bd08af0 ([spec 64](../../specs/64-filtro-proyecto/tasks.md)). Recuperada en `codex/64-recuperar-filtro`. La auditoría independiente del código dio APPROVED. Los objetivos del [plan](ejecucion-bloques-3-4.md) siguen abiertos.
-- `task-a482b61388` quedó FAILED en review. No relanzar, editar ni limpiar el worktree de la VPS. Tras autorización e integración comprobada registrar la [resolución manual](modules/task-retry.md) con el SHA integrado y conservar el worktree. Contabilizar el rescate.
-- Las specs 64 a 67 están unidas con la 63 en `claude/integracion-64-67`. Llevarla a `master` despliega sola y necesita aprobación expresa. Comprobar en Git si ya está allí.
-- En esa unión, desde `claude/noche-3.4`: [spec 65](../../specs/65-auditoria-y-vacio/spec.md) ([auditoría con filas sobrantes](modules/audit-findings.md) y [pruebas ausentes](modules/verification-harness-and-evidence-loop.md)) y [spec 66](../../specs/66-fallo-anterior/spec.md) ([aviso de fallos anteriores](modules/task-retry.md)). 3.4, 3.5 y 4.2 siguen abiertos.
-- Y desde `claude/67-stage-result`: [spec 67](../../specs/67-stage-result/spec.md), resultado de etapa con nombres. No cambia el comportamiento.
-- Próximo incremento de **3.4** (`evidencia-ejecutada-por-criterio`): contrastar cero criterios extraídos con el encargo y presentar el hueco. Después, vincular cada criterio esencial con su aserción. En **4.2**, congelar los dos casos en el banco de regresiones.
+## Situación y siguiente paso
+
+- `063039b` integró las specs 63–67 en master y se comprobó en la web pública el 28 de diciembre según el relevo del equipo. La referencia de vuelta atrás es `kbandv0`. La [65](../../specs/65-auditoria-y-vacio/spec.md) conserva hallazgos válidos y distingue pruebas ausentes, la [66](../../specs/66-fallo-anterior/spec.md) avisa de fallos anteriores y la [67](../../specs/67-stage-result/spec.md) da nombre al resultado de etapa.
+- [Spec 68](../../specs/68-evidencia/spec.md) · Incremento local de 3.4 en `codex/68-evidencia`. Distinguir comandos en verde de cobertura demostrada del encargo. Consultar [pruebas observadas](../../specs/68-evidencia/tasks.md) y [lectura del recibo](modules/criteria-contract.md). Pendiente de aprobación para integrar. Los seis objetivos siguen abiertos.
+- Candidato posterior de arquitectura, pendiente de decisión, reunir la publicación de PR sin unificar las distintas respuestas ante un fallo. En 3.4 queda vincular cada criterio esencial a su aserción ejecutada. En 4.2 reproducir los incidentes en el banco de regresiones.
+- `task-a482b61388` falló en review y se recuperó manualmente en la [64](../../specs/64-filtro-proyecto/tasks.md). No relanzar ni limpiar el worktree de la VPS. Antes de registrar la [resolución manual](modules/task-retry.md), comprobar el estado remoto y obtener autorización. Contabilizar el rescate.
 - Borradores locales con contrato anterior. Revisar únicamente `git diff 2a0a2da..d10c253` para 3.4 (parcial) y `git diff 755658f..2a0a2da` para 3.5. Adaptar y auditar cada incremento. La 3.3b ya está integrada. La copia local está en `guides/respaldo-bloques-451a35e/borradores.bundle`.
 
-## Evidencia para el primer incremento
+## Incidente del filtro de proyectos
 - En `task-a482b61388` el registro provisional de explore indicaba `all_checks_passed=true` con cero comprobaciones, cero criterios y tres huecos. No demuestra una aprobación incorrecta. Usar como caso negativo en 3.4.
 - Primer verify fallido por falta de bwrap confirmada en el paso 317. En 51deb6c reproducir con `PATH="$PWD/.venv/bin" .venv/bin/python -m pytest -q tests/test_chat_agents.py -k 'opencode_closes_its_own or the_other_home_of_opencode'`. El worker modificó pruebas ajenas y repitió la suite. 3c0d180 limita la simulación a localizar bwrap en dos pruebas de argumentos.
 - Segundo verify correcto. En review el auditor pidió cambios por selección obsoleta. El parser descartó un MAJOR por seis escenarios extra en `verified`. El resumen inconcluso ocultó el defecto. Separar causas en 3.5 y reproducir ambas en 4.2.
-- El 27 de diciembre la API del VPS mostró seis objetivos tras archivar siete fichas. Hasta que este Markdown esté en el clon remoto, un despliegue con el anterior puede reabrirlas. Contrastar las claves después de integrar.
 
 ## Qué ya funciona
 - [Contrato](modules/order-contract.md), [presupuesto](modules/call-budget.md), [freno](modules/review-breaker.md), [hallazgos](modules/audit-findings.md), [revisión incremental](modules/incremental-review.md), [telemetría](modules/delivery-telemetry.md) y [banco de seis casos](modules/factory-bench.md). Se puede lanzar una frase. [ODD](modules/pluggable-workflows-and-remote-models.md) tiene refutador opcional y roles propios.

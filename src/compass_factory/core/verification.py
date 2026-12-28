@@ -874,15 +874,30 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
             ]
         )
 
-    if evidence.criteria is not None and evidence.criteria.has_content:
+    if evidence.criteria is not None:
         contract = evidence.criteria
         lines.extend(["", "### Criteria Coverage", ""])
-        for item in contract.criteria:
-            ess_tag = "essential" if item.essential else "optional"
-            target_suffix = f" (`{item.target}`)" if item.target else ""
-            safe_criterion = item.criterion.replace("\n", " ").strip()
+        if not contract.criteria:
             lines.append(
-                f"- `{item.id}` (`{item.vehicle_raw}`{target_suffix}, {ess_tag}): {safe_criterion}"
+                "- **No se identificaron criterios**: "
+                "la cobertura del encargo queda sin demostrar."
+            )
+        else:
+            lines.append("Declaraciones (ID, texto y prueba prevista):")
+            for item in contract.criteria:
+                ess_tag = "essential" if item.essential else "optional"
+                target_suffix = f" (`{item.target}`)" if item.target else ""
+                safe_criterion = item.criterion.replace("\n", " ").strip()
+                lines.append(
+                    f"- `{item.id}` (`{item.vehicle_raw}`{target_suffix}, {ess_tag}): "
+                    f"{safe_criterion}"
+                )
+            lines.extend(
+                [
+                    "",
+                    "Resultados por criterio: no hay resultados individuales registrados; "
+                    "el éxito de los comandos no acredita cada criterio.",
+                ]
             )
         if contract.pending_coverage:
             lines.append("- **Pending Coverage**: " + "; ".join(contract.pending_coverage))
@@ -952,19 +967,32 @@ def format_evidence_compact_summary(evidence: VerificationEvidence | None) -> st
         parts.append(f"risk={evidence.risk_level.value}")
     if evidence.artifacts:
         parts.append(f"artifacts={len(evidence.artifacts)}")
-    if evidence.criteria is not None and evidence.criteria.has_content:
+    if evidence.criteria is not None:
         contract = evidence.criteria
-        crit_part = f"criteria={len(contract.criteria)}"
-        manual_veto_count = sum(
-            1
-            for item in contract.criteria
-            if item.essential and item.vehicle_kind is VerificationVehicleKind.MANUAL_ONLY
-        )
-        if manual_veto_count:
-            crit_part += f" (manual_veto={manual_veto_count})"
-        elif contract.validation_issues:
-            crit_part += f" (issues={len(contract.validation_issues)})"
-        parts.append(crit_part)
+        if not contract.criteria:
+            crit_part = "criteria=0"
+            if contract.pending_coverage:
+                crit_part += f" notas={len(contract.pending_coverage)}"
+            if contract.validation_issues:
+                crit_part += f" issues={len(contract.validation_issues)}"
+            crit_part += (
+                " (no se identificaron criterios; "
+                "la cobertura del encargo queda sin demostrar)"
+            )
+            parts.append(crit_part)
+        else:
+            crit_part = f"criteria={len(contract.criteria)}"
+            manual_veto_count = sum(
+                1
+                for item in contract.criteria
+                if item.essential and item.vehicle_kind is VerificationVehicleKind.MANUAL_ONLY
+            )
+            if manual_veto_count:
+                crit_part += f" (manual_veto={manual_veto_count})"
+            elif contract.validation_issues:
+                crit_part += f" (issues={len(contract.validation_issues)})"
+            crit_part += " cobertura_individual=sin_acreditar"
+            parts.append(crit_part)
     if evidence.base_red is not None:
         parts.append(f"base_red={evidence.base_red.status.value}")
     if evidence.merge_governance is not None:

@@ -1,8 +1,12 @@
-# Encargo al constructor
+# Tareas y pruebas de la spec 68
 
-Lee specs/68-evidencia/spec.md y plan.md. Solo puedes editar src/compass_factory/core/verification.py, src/compass_factory/core/orchestrator.py y pruebas Python de criterios en tests/. No edites documentación ni este archivo. Codex registra las pruebas observadas y actualiza el cerebro. TDD por cortes verticales, una prueba roja ejecutada antes de cada cambio, corrección mínima y verde. Sin red ni modelos en pruebas. No cambies aserciones existentes. Usa dobles de tests/test_criteria_integration.py. No agregues dependencias, tipos ni políticas. Mensajes breves, comprensibles en español. Conserva campos y prefijos técnicos actuales.
+El encargo original al constructor se conserva en 06de5f4. Las ocho pruebas de `tests/test_evidence_coverage_gap.py` fallan con el código de 063039b y pasan con el cambio. Los recorridos usan agentes simulados y comandos locales.
 
-- [ ] CA-1 · Reproduce el filtro de proyectos solicitado en prosa y tres huecos de cobertura sin CA, sin servicios externos. Observa resumen y PR, prueba en ODD y SDD con comandos en verde. Para el aviso antes de verify usa el recibo de planificación sin checks.
-- [ ] CA-2 · Diferencia contrato vacío nuevo en verify con encargo en prosa de recibo histórico sin criteria. Mantén la salida histórica. No añadas un paso de planificación cuando antes no se registraba. Considera guardar CriteriaContract vacío únicamente al construir el recibo nuevo en la etapa de comandos si no hay criterios y hay encargo. No bloquear la recuperación futura de criterios válidos.
-- [ ] CA-3 · Control positivo con criterios declarados. Ningún falso aviso de cero ni promesa de cobertura. Reutiliza el contrato efectivo ya protegido. Distingue las notas de los requisitos.
-- [ ] CA-4 · Ejecuta pruebas relevantes y ruff. Informa de los rojos y verdes y de cualquier limitación. No hagas commits.
+- [x] CA-1 · Contrastar cero criterios y tres notas en planificación y después de verificar.
+  - **Prueba Observada**: `test_prose_order_with_pending_notes_warns_in_summary_and_pr` y `test_pending_notes_gap_survives_green_verify_in_sdd_and_odd` en ambos flujos. Tres fallos iniciales. En verde se conserva cada nota y el aviso aunque pasen los comandos.
+- [x] CA-2 · Conservar la diferencia entre contrato vacío y dato histórico ausente.
+  - **Prueba Observada**: `test_processed_empty_contract_differs_from_historical_receipt_without_criteria` y `test_new_verify_receipt_without_criteria_or_notes_shows_the_gap`. Dos fallos iniciales de integración. Tras la corrección ambos flujos guardan el contrato vacío sin crear pasos y la lectura histórica permanece intacta.
+- [x] CA-3 · Distinguir declaraciones de resultados individuales.
+  - **Prueba Observada**: `test_declared_criteria_warn_about_individual_coverage_in_summary_and_pr` y `test_confirmed_protected_criteria_are_not_reported_as_zero`. Dos fallos iniciales. Se conservan el veto manual y el criterio confirmado omitido por el plan.
+- [x] CA-4 · Comprobar compatibilidad.
+  - **Prueba Observada**: Ruff sin incidencias. 2.207 pruebas Python recogidas y 2.207 aprobadas en 48 lotes, incluidas las de criterios, riesgo y aprobación humana. Sin cambios web. No se probó en producción.

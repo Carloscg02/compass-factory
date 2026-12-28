@@ -9,6 +9,14 @@ El [backlog](backlog.md) define los criterios de cada objetivo. Este documento e
 3. **Fábrica** reserva presupuesto, prepara una copia aislada y ejecuta el flujo elegido. ODD explora, implementa, verifica y revisa. SDD detalla antes el diseño. Ambos pueden detenerse para pedir una decisión. En **Hilo** consulta la etapa y su salida antes de reintentar. Un fallo del entorno puede requerir repetir solo la verificación.
 4. **Entrega** exige contrastar comportamiento, pruebas, diff, PR y base. En Factory y Harness apruebas cada revisión exacta. Después comprueba integración, versión servida, salud y función afectada. Una tarea COMPLETED o una ficha DONE por sí solas no acreditan el despliegue.
 
+## Cómo elegir un incremento
+
+Primero fiabilidad y arquitectura. Luego autonomía, entrega comprobada y aprendizaje a partir de fallos reales. Las fases orientan la prioridad y los seis objetivos permiten medir el resultado. Se puede simplificar un punto del motor entre dos entregas de una misma ficha. Mantener ODD, RDD y el refutador opcional. Validar en encargos reales de Factory, Harness o proyectos personales. La búsqueda de un producto comercial queda en pausa.
+
+En el equipo local Codex acota un cambio y comprueba el diff y las pruebas. DeepSeek implementa con TDD. Claude audita en lectura. Como máximo dos rondas de corrección delegadas antes de acotar o resolver el problema. Registrar el coste conocido y la intervención manual. Carlos aprueba la revisión exacta antes de integrar.
+
+Para que el cambio se entienda meses después, explicar en el módulo afectado qué hace el usuario, qué debería observar, dónde se decide y qué prueba lo demuestra. Incluir un caso que debe fallar. Si el mismo error se repite, buscar una restricción o prueba automática antes de añadir instrucciones.
+
 ## Qué cambia y en qué orden
 
 | Orden | Objetivo | Pregunta que podrás contestar | Fichas anteriores en 51deb6c |

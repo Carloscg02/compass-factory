@@ -4870,11 +4870,18 @@ class SddPipelineOrchestrator:
             if config.acceptance.mode == "enforce" and receipt.status != "pass":
                 passed, exit_code, failure = False, 1, format_feedback(receipt)
         active_invariant_ids = tuple(s.id for s in active_acceptance_scenarios(config.acceptance))
-        command_criteria = (
-            prior_evidence.criteria
-            if prior_evidence is not None and prior_evidence.criteria is not None
-            else self._resolve_existing_criteria_contract(fresh_task, active_invariant_ids)
-        )
+        prior_contract = prior_evidence.criteria if prior_evidence is not None else None
+        if prior_contract is not None and prior_contract.has_content:
+            command_criteria = prior_contract
+        else:
+            command_criteria = (
+                self._resolve_existing_criteria_contract(fresh_task, active_invariant_ids)
+                or prior_contract
+            )
+            if command_criteria is None and (
+                (fresh_task.title or "").strip() or (fresh_task.context_brief or "").strip()
+            ):
+                command_criteria = CriteriaContract()
         agreed = self._contract(fresh_task)
         evidence = build_verification_evidence(
             stage_id=stage.id,
@@ -4938,11 +4945,14 @@ class SddPipelineOrchestrator:
         tampering = self._inspect_tampering(worktree_path, base_ref)
         prior_evidence = self._invalidate_evidence(task, worktree_path)
         active_invariant_ids = tuple(s.id for s in active_acceptance_scenarios(config.acceptance))
-        active_criteria = (
-            prior_evidence.criteria
-            if prior_evidence is not None and prior_evidence.criteria is not None
-            else self._resolve_existing_criteria_contract(task, active_invariant_ids)
-        )
+        prior_contract = prior_evidence.criteria if prior_evidence is not None else None
+        if prior_contract is not None and prior_contract.has_content:
+            active_criteria = prior_contract
+        else:
+            active_criteria = (
+                self._resolve_existing_criteria_contract(task, active_invariant_ids)
+                or prior_contract
+            )
         evaluation = evaluate_risk(
             changed_files=changed_files,
             added_lines=added_lines,
