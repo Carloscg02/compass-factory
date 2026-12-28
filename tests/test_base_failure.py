@@ -130,6 +130,10 @@ def test_the_base_repeats_the_same_pytest_only_over_the_files(tmp_path):
         "pytest --junitxml=../report.xml",
         "pytest --cov-report=xml:/tmp/c.xml",
         "PYTEST_ADDOPTS=--junitxml=/tmp/report.xml pytest",
+        "PYTEST_ADDOPTS=-x pytest",
+        "pytest --junitxml=.venv/report.xml",  # The dependencies are those of the candidate.
+        "pytest --basetemp=node_modules/tmp",
+        "pytest -o cache_dir=.venv/cache",
     ],
 )
 def test_nothing_but_a_clear_pytest_is_repeated(tmp_path, command):
@@ -213,6 +217,36 @@ def test_a_new_failing_test_does_not_hide_what_the_base_already_had(tmp_path):
 
 
 VALUE = "from app import VALUE\n\n\ndef test_value():\n    assert VALUE == 0, 'wrong value'\n"
+
+
+def test_inherited_options_do_not_reach_the_base(tmp_path, monkeypatch):
+    """They may write over what the candidate left."""
+    kept = tmp_path / "report.xml"
+    monkeypatch.setenv("PYTEST_ADDOPTS", f"--junitxml={kept}")
+    lab = real(Lab(tmp_path), {"test_tool.py": MISSING_TOOL}, {})
+    checker, seen = lab.orch._checker.run_commands, []
+
+    def watched(workspace_dir, commands, *args, **kwargs):
+        before = kept.read_bytes() if kept.exists() else None
+        done = checker(workspace_dir, commands, *args, **kwargs)
+        if ".basered-" in str(workspace_dir):
+            seen.append(kept.read_bytes() == before)
+        return done
+
+    monkeypatch.setattr(lab.orch, "_run_checker_commands", lambda **kw: watched(
+        kw["worktree_path"], kw["commands"], lab.cfg.commands, 60, extra_env=kw.get("extra_env")
+    ))
+    lab.start()
+    assert seen and all(seen) and NOTICE in lab.prompts["build"][1]
+
+
+@pytest.mark.parametrize("name", ["test_deliver_pr", "test_git_sync"])
+def test_the_name_of_a_test_never_offers_to_deliver(tmp_path, name):
+    lab = real(Lab(tmp_path), {"test_x.py": MISSING_TOOL.replace("test_tool", name)}, {})
+    stages = tuple(replace(s, on_failure_goto=None) for s in lab.cfg.stages)
+    lab.cfg = replace(lab.cfg, stages=stages)
+    assert NOTICE in lab.start().error
+    assert lab.diagnose().failure_cause.value == "check"
 
 
 def test_the_base_runs_with_the_environment_of_the_check(tmp_path):

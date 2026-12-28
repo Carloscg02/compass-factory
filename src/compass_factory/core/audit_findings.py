@@ -39,6 +39,7 @@ _VERDICT = re.compile(r"VERDICT:\s*(APPROVED|REQUEST_CHANGES|REJECTED|ESCALATE_S
 _DECISION = re.compile(r"\b(?:verdict|requestchanges|changesrequested|rejected|escalatespec)\b")
 _EXPLICIT = re.compile(  # Whatever decorates it: colon, brackets or quotes.
     r"\bverdict\s*[^\w\s]\W*(?:approved|requestchanges|rejected|escalatespec)\b"
+    r"|\b(?:severity|priority)\s*[^\w\s]\W*(?:critical|high|major)\b"
 )
 _BLOCKING = re.compile(
     r"\b(?:critical|high|major|blocking|blocker)\s*[:\]]"

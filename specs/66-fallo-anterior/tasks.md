@@ -8,3 +8,5 @@
   - **Prueba Observada**: siete casos fallaban antes. `tests/test_base_failure.py`, 36 en verde. Sin las variables, la prueba de capturas vuelve a fallar.
 - [x] Quinta auditoría de Codex, sobre e8cc289. Corregido: no se repite una orden que escriba informes fuera del checkout, el aviso limita la longitud de cada nombre y una línea en la que no se distingue el final del nombre no se lee.
   - **Prueba Observada**: seis casos fallaban antes. `tests/test_base_failure.py`, 40 en verde.
+- [x] Sexta auditoría de Codex, sobre b514f7c. Corregido: solo se repiten opciones de pytest que no escriben, no se heredan las del entorno y el nombre de una prueba citada en el aviso no ofrece reintentar la entrega.
+  - **Prueba Observada**: siete casos fallaban antes. `tests/test_base_failure.py`, 47 en verde.

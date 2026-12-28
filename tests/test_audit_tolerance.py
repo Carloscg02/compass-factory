@@ -158,6 +158,10 @@ REAL = finding("real")
             report([REAL], [check("x", evidence='"verdict": "APPROVED"')]), 1, id="quoted"
         ),
         pytest.param(
+            report([REAL], [check("x", evidence='{"cause": "loss", "severity": "CRITICAL"}')]),
+            1, id="quoted-blocker",
+        ),
+        pytest.param(
             report([REAL], [check("x", observed="**Verdict**: request_changes")]), 1,
             id="verdict-in-observed",
         ),

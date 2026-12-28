@@ -16,6 +16,8 @@
   - **Prueba Observada**: el caso `bracketed` de `tests/test_audit_tolerance.py` fallaba antes. El archivo completo, 54 en verde.
 - [x] Quinta auditoría de Codex, sobre e8cc289. Corregido: al reintentar solo la entrega, un recibo caducado antes de sincronizar podía fusionarse solo. `stale_by_sync` guarda que caducó únicamente por traer lo ajeno. También se reconoce un veredicto entre comillas en una fila sobrante.
   - **Prueba Observada**: `test_others_changes_do_not_revive_a_receipt_that_was_already_stale` sin repetir la puerta y el caso `quoted` fallaban antes. `test_the_retry_does_not_count_what_others_merged`, ya existente, sigue en verde.
+- [x] Sexta auditoría de Codex, sobre b514f7c. Corregido: el rechazo de la puerta por pruebas caducadas se respeta aunque la entrega falle otra vez, y un bloqueo crítico escrito como JSON en una fila sobrante deja el informe inconcluso.
+  - **Prueba Observada**: `test_a_veto_of_the_gate_survives_another_failed_delivery` y el caso `quoted-blocker` fallaban antes. Sin el veto guardado, la primera vuelve a fallar.
 
 ## Decisión conservada
 

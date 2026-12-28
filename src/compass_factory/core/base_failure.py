@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from compass_factory.core.base_red import is_pytest_command
 from compass_factory.core.models import CommandCheckResult
 
+BASE_NOTICE = "Also failing on the untouched base:"
 _MAX_SHOWN, _MAX_NAME = 5, 200
 _HEADER = "short test summary info"
 # The values between brackets may contain the same dash that separates the reason. With another
@@ -18,11 +19,10 @@ _SUMMARY = re.compile(
     r"^(?:FAILED|ERROR) (\S+\.py(?:::[^\[\n]*?(?:\[[^\]\n]*\](?=$| - [^\]\n]*$))?)?)(?: - .*)?$",
     re.M,
 )
-_OUTSIDE = re.compile(r"(?:^|[=:])/|\.\.")  # A report written there would replace another one.
 _SHELL = re.compile(r"[;&|<>$`\n*?~{}\[\]]")
-# Options of pytest whose value is the next word, and flags that never have one.
-_VALUED = frozenset({"-k", "-m", "-p", "-c", "-n", "-o", "-W", "-r"})
-_FLAG = re.compile(r"-[qvxsl]+|--?[\w-]+=.*|-[kmpcnoWr].+")
+# The dependencies are those of the candidate, so only options that write nothing are repeated.
+_VALUED = frozenset({"-k", "-m", "-p", "-n", "-W", "-r"})
+_FLAG = re.compile(r"-[qvxsl]+|-[kmpnWr].+|--(?:tb|maxfail|color|import-mode|durations)=.*")
 
 
 def _failing(result: CommandCheckResult) -> tuple[str, ...]:
@@ -54,7 +54,7 @@ def _pytest_at(command: str) -> int | None:
     # Quoting an assignment again would no longer assign a variable.
     if start == len(words) or any(shlex.quote(word) != word for word in words[:start]):
         return None
-    if any(_OUTSIDE.search(word) for i, word in enumerate(words) if i != start):
+    if any(word.startswith("PYTEST_") for word in words[:start]):
         return None
     if re.fullmatch(r"python[\d.]*", PurePosixPath(words[start]).name):
         start += 1
@@ -122,7 +122,7 @@ def explain_base_failures(shared: Sequence[str], failure: str) -> str:
     if len(shared) > _MAX_SHOWN:
         shown += f" and {len(shared) - _MAX_SHOWN} more"
     return (
-        f"Also failing on the untouched base: {shown}. Fix that only if this order asks for it "
+        f"{BASE_NOTICE} {shown}. Fix that only if this order asks for it "
         f"or your change makes it worse. Otherwise leave that code and its tests as they are.\n"
         f"{failure}"
     )

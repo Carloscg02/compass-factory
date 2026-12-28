@@ -1140,8 +1140,12 @@ class SddPipelineOrchestrator:
         gap = evidence_gap(evidence)
         if gap != "evidence:stale" or evidence is None or not evidence.candidate_digest:
             return gap is None
-        # It was stale before bringing others' changes, or nothing changed: they are not the reason.
-        if already_stale or evidence.candidate_digest == self._safe_candidate_digest(worktree_path):
+        # It was stale before bringing others' changes, the gate rejected it or nothing changed.
+        if (
+            already_stale
+            or any(rule.startswith("evidence:") for rule in evidence.triggered_risk_rules)
+            or evidence.candidate_digest == self._safe_candidate_digest(worktree_path)
+        ):
             return False
         reports = self._store.list_audit_reports(task.task_id)
         audits = {
@@ -1436,13 +1440,14 @@ class SddPipelineOrchestrator:
         spent: list[float] = []
 
         def run(workspace: Path, command: str) -> CommandCheckResult | None:
-            env = dict(extra_env or {})
+            # Inherited options could write over the reports of the candidate.
+            env = {**(extra_env or {}), "PYTEST_ADDOPTS": ""}
             if "COMPASS_ARTIFACTS_DIR" in env:  # Its captures are not those of the candidate.
                 captures = workspace / ".base-artifacts"
                 captures.mkdir(exist_ok=True)
                 env["COMPASS_ARTIFACTS_DIR"] = str(captures)
             again = self._run_checker_commands(
-                worktree_path=workspace, commands=(command,), config=config, extra_env=env or None
+                worktree_path=workspace, commands=(command,), config=config, extra_env=env
             )
             spent.extend(item.duration_sec for item in again.results)
             return again.results[0] if again.results else None

@@ -10,7 +10,13 @@ from pathlib import Path
 import pytest
 from test_audit_tolerance import OddLab
 from test_incremental_review import Delivery, FullLab
-from test_order_contract import ORDER, UNAUDITED, with_delivery, with_remote
+from test_order_contract import (
+    ORDER,
+    UNAUDITED,
+    failing_delivery,
+    with_delivery,
+    with_remote,
+)
 from test_review_breaker import STAGES, Lab, permissive
 
 from compass_factory.core.models import (
@@ -284,6 +290,21 @@ def test_others_changes_do_not_revive_a_receipt_that_was_already_stale(
     lab.orch.retry_task(lab.task_id, target_stage="delivery", config=lab.cfg)
     assert lab.go().status == TaskStatus.COMPLETED
     assert [call["auto_merge"] for call in calls] == [not stale]
+
+
+def test_a_veto_of_the_gate_survives_another_failed_delivery(tmp_path, monkeypatch):
+    """The first failure left the receipt stale by the sync. The gate then rejected it."""
+    lab = Lab(tmp_path)
+    start = lab.start
+    permissive(lab, monkeypatch)
+    calls = failing_delivery(lab, failures=2)
+    with_remote(lab, tmp_path, "feature.py")
+    assert start(brief=ORDER, confirm=True).status == TaskStatus.FAILED
+    for target in ("risk_gate", "delivery"):
+        lab.orch.retry_task(lab.task_id, target_stage=target, config=lab.cfg)
+        lab.go()
+    assert rules(lab) == ["evidence:stale"]
+    assert [call["auto_merge"] for call in calls] == [False]
 
 
 def test_acceptance_alone_can_be_delivered_but_not_merged_alone(tmp_path, monkeypatch):
