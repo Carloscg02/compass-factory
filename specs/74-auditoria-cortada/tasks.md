@@ -1,0 +1,5 @@
+DeepSeek solo escribe pruebas en tests/test_cut_audit.py nuevo. No tocar producción ni otros archivos, Codex implementa después. Leer spec.md y tests/test_audit_tolerance.py solo helpers y líneas 180-235. Usa finding, report, tree y check ya existentes y las funciones públicas. Pruebas cortas y parametrizadas, sin red ni modelos ni commits. Ejecuta .venv/bin/python -m pytest -q tests/test_cut_audit.py. Es normal que falle en rojo, para y comunica resultados.
+- [ ] CA-1 · Una fila válida seguida de otra cortada, corte tras objeto o al final de verified, interrupción y corte dentro de primera fila.
+- [ ] CA-2 · Falso informe citado dentro de cadena, texto antes del informe, segunda cabecera, clave duplicada en una fila. Ningún bloqueo parcial ni inventado.
+- [ ] CA-3 · Conservación de raw y revisión, reintento, pendientes y ausencia de instrucciones al builder. Prueba que un cambio de revisión y un nuevo informe no heredan el fragmento. No depender de textos nuevos exactos.
+- [ ] CA-4 · No toques aserciones previas. Codex actualizará por separado el caso truncated de la 65 que ahora conserva un bloqueo.

@@ -1,0 +1,1 @@
+ADR 0001 y 0002. En core/audit_findings.py mantener la decisión estricta. Solo en el diagnóstico de un informe ilegible extraer el prefijo mediante el decodificador JSON y el validador de filas existentes. Probar review, review_summary, inconclusive_error y builder_context sin modelos. Mantener salida acotada y saneada.
