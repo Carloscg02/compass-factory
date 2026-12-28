@@ -50,7 +50,7 @@ A la vez, se busca que el mismo ecosistema sirva como **Centro de Control person
 
 6. **Validación comercial de un primer encargo de pago**
    - Usar kband como herramienta personal para crear y mantener soluciones que generen ingresos. La posible adopción de Factory y Harness como software libre es un objetivo independiente.
-   - Investigar pronto cómo conectar las webs de comercios cercanos con asistentes de IA. Enseñar el valor mediante una demostración privada con su oferta pública y medir qué mejora frente a la web actual. Quedan abiertos el sector, la tecnología y la forma de cobro.
+   - En pausa desde el 27 de diciembre de 2026. Se probó la idea de conectar webs con asistentes de IA y es muy difícil meter cabeza ahí: los asistentes ya encuentran y comparan productos sin una integración propia. No hay otra idea elegida.
    - Mantener como prioridad la mejora de kband. Una ampliación temporal de cuota puede acelerar ambos frentes. El servicio y su mantenimiento deben poder continuar al retirar los planes adicionales. El operador decide sobre gasto y apertura de proyectos.
    - Buscar un primer cobro y comprobar si la entrega se puede repetir con margen antes de invertir en un producto para otros mercados.
 

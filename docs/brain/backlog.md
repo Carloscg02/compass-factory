@@ -240,8 +240,10 @@ Investigar en paralelo mientras los bloques 3 y 4 avanzan con casos propios. La 
 <!-- key: estudio-inicial-demanda-piloto -->
 Se compararon 38 encargos publicados, 16 referencias locales y 12 alternativas. Se prepararon una muestra sintética, una simulación de costes y un guion de validación. El estudio y la hoja de cálculo permanecen en local. Las referencias públicas no demuestran intención de compra.
 
-### [P2] Investigar comercio con asistentes de IA y elegir el primer experimento [OPEN]
+### [P2] Investigar comercio con asistentes de IA y elegir el primer experimento [ARCHIVED]
 <!-- key: investigar-comercio-asistentes -->
+Conclusión del 27 de diciembre de 2026: es muy difícil meter cabeza en la conexión de webs con asistentes de IA. Los asistentes ya encuentran y comparan productos sin una integración propia. Lo que sigue es la hipótesis anterior.
+
 Explorar la adopción temprana de asistentes de compra o reserva en webs existentes. La pregunta inicial es qué consigue un cliente al pegar una URL desde una cuenta gratuita en el móvil y qué aportaría una integración. Comparar con el recorrido actual del comercio.
 - Contrastar WebMCP, MCP, Agentic Commerce Protocol, enlaces de carrito o reserva y asistente integrado. Registrar fuentes vigentes, dispositivos, planes, región, permisos, límites y competencia nativa. Separar lo documentado, lo probado y lo simulado.
 - Proponer una demo privada previa al contacto con una muestra del catálogo público. Distinguir lo que se puede enseñar sin acceso de lo que exige colaboración. Identificar un resultado medible para el negocio.
