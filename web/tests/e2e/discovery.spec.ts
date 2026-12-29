@@ -1,4 +1,7 @@
 import { expect, test } from "@playwright/test";
+import contract from "../fixtures/api/contract-preview.json" with { type: "json" };
+import session from "../fixtures/api/discovery-session.json" with { type: "json" };
+import completed from "../fixtures/api/task-completed.json" with { type: "json" };
 import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
 
@@ -275,6 +278,52 @@ test.describe("Discovery space", () => {
 
     await expect(page.getByText("Sin sesiones de Discovery")).toBeVisible();
     await expectHealthyView(page, "discovery-empty", guard);
+  });
+
+  test("an incomplete Discovery contract requires an explicit assisted launch", async ({ page }) => {
+    const id = session.session.session_id;
+    const confirmUrl = `/api/discovery/sessions/${id}/confirm`;
+    const terms = {
+      ...contract.terms,
+      resultado: "",
+      criterios: [],
+      alcance: { permitir: [], prohibir: [] },
+    };
+    const controller = await mockApi(page, {
+      [`GET /api/discovery/sessions/${id}`]: {
+        body: { session: { ...session.session, status: "ACTIVE", latest_brief: null } },
+      },
+      "POST /api/contracts/preview": (request) => ({
+        body: {
+          ...contract,
+          terms: (request.bodyJson as { terms?: object }).terms ?? terms,
+          gaps: ["Falta al menos un criterio esencial."],
+          notes: ["Discovery todavía no ha preparado el contrato."],
+        },
+      }),
+      [`POST ${confirmUrl}`]: { body: { ...session, task: completed.task } },
+    });
+    const guard = attachConsoleGuard(page);
+    await page.goto(`/discovery/${id}`);
+    await page.getByRole("button", { name: "Lanzar a fábrica" }).click();
+    const dialog = page.getByRole("dialog");
+    const assisted = dialog.getByRole("button", { name: "Lanzar en modo asistido" });
+    await expect(dialog.getByText("Contrato incompleto")).toBeVisible();
+    await expect(dialog.getByText("Falta al menos un criterio esencial.")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Lanzar", exact: true })).toHaveCount(0);
+    await expect(assisted).toBeInViewport({ ratio: 1 });
+    await expectHealthyView(page, "discovery-assisted-launch", guard);
+
+    await dialog.getByRole("button", { name: "Ver y editar los detalles" }).click();
+    const resultado = "El historial avisa de las dependencias ausentes.";
+    await dialog.getByLabel("Resultado esperado").fill(resultado);
+    await dialog.getByRole("button", { name: "Revisar y lanzar" }).click();
+    await expect(assisted).toBeEnabled();
+    expect(controller.requests.some((r) => r.pathname === confirmUrl)).toBe(false);
+    await assisted.click();
+    await expect.poll(() =>
+      controller.requests.find((r) => r.pathname === confirmUrl)?.bodyJson,
+    ).toMatchObject({ contract: { terms: { ...terms, resultado }, confirm: false } });
   });
 
   test("hides launch for active phase Discovery and shows task link for historical confirmation", async ({ page }) => {

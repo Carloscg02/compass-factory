@@ -24,6 +24,7 @@ from compass_factory.core.contract import (
     contract_block,
     draft_contract,
     load_contract,
+    read_block,
     repeats,
     same_terms,
     source_revision,
@@ -104,6 +105,13 @@ def sanitize_mobile_text(text: str) -> str:
     return sanitize_mobile_links(text)
 
 
+def _after_idea(turns: Sequence[DiscoveryTurn], idea: str) -> Sequence[DiscoveryTurn]:
+    """History already includes the initial idea for most sessions. Keep later repetitions."""
+    if turns and turns[0].role == "user" and turns[0].content.strip() == idea.strip():
+        return turns[1:]
+    return turns
+
+
 def build_discovery_prompt(
     repo_path: Path,
     initial_idea: str,
@@ -135,9 +143,10 @@ def build_discovery_prompt(
             "reference files by short relative path (e.g. src/app/calculator.py)."
         ),
         (
-            "4. Keep your reply concise for a mobile screen: ask 2-4 focused clarifying questions "
-            "if key scope/edge cases are still open; when everything is clear, provide a short "
-            "2-3 bullet recap of the agreed scope before confirming readiness to launch."
+            "4. Treat one plain sentence as sufficient input. Inspect the repository to draft "
+            "the smallest observable result, concrete scope, and how to verify it. Ask a focused "
+            "question only when a product choice changes what the user would receive. Do not "
+            "ask the user to provide paths, a test plan, or YAML."
         ),
         (
             "5. End your response with an updated structured brief delimited exactly like this:\n"
@@ -148,8 +157,12 @@ def build_discovery_prompt(
             "---END_DISCOVERY_BRIEF---\n"
             "The `contrato` YAML block is a draft that the user reviews and confirms. Use exactly "
             "those fields, quote texts that contain `:` or `#`, and write them in the language of "
-            "the user, in plain words. Write only what the user has agreed. Every product choice "
-            "still open is a `pregunta` with an empty `respuesta`. Never answer it yourself. "
+            "the user, in plain words. Propose technical details as a draft for review. Every "
+            "product choice still open is a `pregunta` with an empty `respuesta`. Never answer "
+            "it yourself. Explain any missing terms in your visible reply. Do not say the order "
+            "is ready if you did not return a readable contract with outcome, criteria, proof "
+            "and scope, or if a decision is open. Leave `objetivo` empty unless you can name "
+            "the actual test. "
             "`permitir` and `prohibir` take concrete files or folders, without wildcards. Keep "
             "the ids and the wording of criteria already present in the idea."
         ),
@@ -181,11 +194,13 @@ def build_discovery_prompt(
     if live_context and live_context.strip():
         lines.extend(["", live_context.strip()])
     lines.extend(["", f"Initial Idea:\n{initial_idea.strip()}"])
-    if turns:
+    history = _after_idea(turns, initial_idea)
+    if history:
         lines.extend(["", "Conversation History:"])
-        for turn in turns:
+        for turn in history:
             lines.append(f"[{turn.role}]: {turn.content.strip()}")
-    lines.extend(["", f"Latest User Message:\n{user_message.strip()}"])
+    if turns or user_message.strip() != initial_idea.strip():
+        lines.extend(["", f"Latest User Message:\n{user_message.strip()}"])
     return "\n".join(lines)
 
 
@@ -240,6 +255,7 @@ def parse_discovery_response_full(
     raw_output: str,
 ) -> tuple[str, str | None, tuple[BacklogSplitProposal, ...] | None]:
     """Separate visible reply, optional brief block, and optional ---BACKLOG_SPLIT--- block."""
+    raw_output = raw_output.replace("\r\n", "\n")
     split_matches = list(_SPLIT_BLOCK_RE.finditer(raw_output))
     latest_split: tuple[BacklogSplitProposal, ...] | None = None
     if split_matches:
@@ -262,10 +278,17 @@ def parse_discovery_response_full(
         # The agent answered in the right format but outside the brief.
         latest_brief = f"{brief_text}\n\n{block}".strip()
     visible = sanitize_mobile_text(without_block(without_blocks))
+    terms, problem = read_block(latest_brief or "")
     if not visible:
-        visible = without_block(brief_text) or (
-            "Split proposal updated." if latest_split else "Brief updated. Ready to launch."
-        )
+        visible = without_block(brief_text)
+        if not visible and latest_split:
+            visible = "Propuesta de división actualizada."
+        elif not visible and terms:
+            visible = "Revisa la propuesta de contrato antes de lanzar."
+        elif not terms and not latest_split and not problem:
+            problem = "Discovery no devolvió un contrato. Puedes volver a pedirle que lo prepare."
+    if problem:
+        visible = f"{visible}\n\n{problem}".strip()
     return visible, latest_brief, latest_split
 
 
@@ -328,12 +351,7 @@ def _synthesize_context_brief(
     sections = [f"Initial Idea:\n{session.initial_idea.strip()}"]
     if session.latest_brief and session.latest_brief.strip():
         sections.append(f"Latest Structured Brief:\n{session.latest_brief.strip()}")
-    turns = session.turns
-    if (
-        session.backlog_item_id and turns and turns[0].role == "user"
-        and turns[0].content.strip() == session.initial_idea.strip()
-    ):
-        turns = turns[1:]
+    turns = _after_idea(session.turns, session.initial_idea)
     if turns:
         dialog_lines = [f"[{turn.role}]: {turn.content.strip()}" for turn in turns]
         sections.append("Discovery Conversation:\n" + "\n".join(dialog_lines))

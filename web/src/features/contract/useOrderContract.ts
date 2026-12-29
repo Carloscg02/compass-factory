@@ -26,6 +26,7 @@ export function useOrderContract(source: ContractSource) {
   });
   const [edited, setEdited] = useState<ContractTerms | null>(null);
   const shown = query.data;
+  const explicitAssistance = "session_id" in source;
 
   /** What to send. Edited terms are checked first. Only a complete order is confirmed. */
   async function prepare(mayConfirm: boolean): Promise<ContractSubmission> {
@@ -64,6 +65,8 @@ export function useOrderContract(source: ContractSource) {
     reload,
     /** Edits not checked yet. Until then nobody knows if the order is complete. */
     unchecked: edited !== null,
+    explicitAssistance,
+    needsAssistance: explicitAssistance && edited === null && Boolean(shown?.gaps.length),
     canLaunch: Boolean(shown) && (edited !== null || shown?.errors.length === 0),
   };
 }

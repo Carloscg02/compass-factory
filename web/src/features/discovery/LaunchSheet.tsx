@@ -34,6 +34,7 @@ function LaunchForm({ onClose, sessionId, meta }: LaunchFormProps) {
     const hasOverrides = Object.keys(roleOverrides).length > 0;
     try {
       const agreed = await contract.prepare(confirm);
+      if (confirm && !agreed.confirm) return;
       const res = await confirmMutation.mutateAsync({
         workflow_name: workflowName || defaultWorkflow || null,
         model_preset: modelPreset || null,

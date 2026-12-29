@@ -140,6 +140,70 @@ def test_conversation_is_confirmed_from_kband(lab, monkeypatch, confirm):
     assert client.post(f"{url}/confirm", json=body).json()["task"]["task_id"] == task_id
 
 
+@pytest.mark.parametrize("output", ["", "---DISCOVERY_BRIEF---\n\n---END_DISCOVERY_BRIEF---"])
+def test_empty_discovery_turn_explains_the_missing_contract(lab, monkeypatch, output):
+    ctx, store, _, client, _, _ = lab
+    runner = ctx.orchestrator._runner_registry.get("agy")
+    original = runner.run
+    monkeypatch.setattr(
+        type(runner), "run", lambda self, req: replace(original(req), output=output)
+    )
+
+    idea = "En el historial, avisa si faltan dependencias."
+    created = client.post(
+        "/api/discovery/sessions", json={"repo_alias": "alpha", "initial_idea": idea}
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert "contrato" in body["reply"].lower()
+    assert "ready" not in body["reply"].lower()
+    session = body["session"]
+    assert session["turns"][-1]["content"] == body["reply"]
+    assert not session.get("latest_brief")
+    shown = preview(client, session_id=session["session_id"]).json()
+    assert shown["gaps"] and not shown["terms"]["criterios"]
+
+    url = f"/api/discovery/sessions/{session['session_id']}/confirm"
+    response = client.post(url, json=confirmation(shown, confirm=False))
+    assert response.status_code in {200, 201}, response.text
+    task = store.get_task(response.json()["task"]["task_id"])
+    assert task.context_brief.count(idea) == 1
+    assert not load_contract(task.contract_json).confirmed
+
+
+def test_one_short_idea_freezes_the_contract_drafted_by_discovery(lab, monkeypatch):
+    ctx, store, _, client, _, _ = lab
+    runner = ctx.orchestrator._runner_registry.get("agy")
+    original = runner.run
+    calls = []
+
+    def answer(self, request):
+        calls.append(request)
+        # Windows line endings can appear in the runner output.
+        return replace(original(request), output=discovery_brief().replace("\n", "\r\n"))
+
+    monkeypatch.setattr(type(runner), "run", answer)
+    created = client.post(
+        "/api/discovery/sessions",
+        json={"repo_alias": "alpha", "initial_idea": "Guarda el nuevo valor."},
+    )
+    assert created.status_code == 201, created.text
+    session_id = created.json()["session"]["session_id"]
+    shown = preview(client, session_id=session_id).json()
+    assert not shown["errors"] and not shown["gaps"]
+    assert shown["terms"]["resultado"] == "la aplicación guarda el valor nuevo"
+    assert [c["id"] for c in shown["terms"]["criterios"]] == ["CA-1"]
+
+    response = client.post(
+        f"/api/discovery/sessions/{session_id}/confirm", json=confirmation(shown)
+    )
+    assert response.status_code in {200, 201}, response.text
+    frozen = contract_of(store, response.json()["task"]["task_id"])
+    assert frozen.confirmed and frozen.terms.criteria[0].proof == "new-seam-test"
+    assert calls[0].prompt.count("Guarda el nuevo valor.") == 1
+    assert len(calls) == 1
+
+
 def test_preview_needs_the_credential_and_something_to_show(lab):
     ctx, _, _, client, _, item = lab
     anonymous = TestClient(create_web_app(ctx))

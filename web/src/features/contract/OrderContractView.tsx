@@ -185,7 +185,7 @@ export function OrderContractView({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const { query, shown, terms, edit, unchecked } = contract;
+  const { query, shown, terms, edit, unchecked, explicitAssistance, needsAssistance } = contract;
   if (query.isError) {
     return <ErrorState error={query.error} onRetry={contract.reload} />;
   }
@@ -206,10 +206,25 @@ export function OrderContractView({
       aria-label="Contrato del encargo"
       className="flex min-w-0 flex-col gap-4 border-b border-border-subtle pb-3"
     >
-      {shown.errors.length > 0 ? (
+      {explicitAssistance && unchecked ? (
+        <div className="flex flex-col gap-1">
+          <SignalLabel tone="attention">Cambios por revisar</SignalLabel>
+          <p className="text-meta text-text-secondary">
+            Si queda algo pendiente, podrás elegir el modo asistido.
+          </p>
+        </div>
+      ) : shown.errors.length > 0 ? (
         <div className="flex flex-col gap-1">
           <SignalLabel tone="attention">Hay que corregirlo</SignalLabel>
           <Lines items={shown.errors} />
+        </div>
+      ) : needsAssistance ? (
+        <div className="flex flex-col gap-1">
+          <SignalLabel tone="attention">Contrato incompleto</SignalLabel>
+          <Lines items={shown.gaps} />
+          <p className="text-meta text-text-secondary">
+            En modo asistido la fábrica completa el encargo al planificar. La fusión requiere tu aprobación.
+          </p>
         </div>
       ) : (
         <div className="flex flex-col gap-1">
@@ -313,9 +328,10 @@ export function LaunchActions({
   onAssisted: () => void;
 }) {
   const busy = submitting !== null;
-  const { shown, unchecked } = contract;
+  const { shown, unchecked, explicitAssistance, needsAssistance } = contract;
   // An incomplete order never merges alone, so the second button would do the same.
-  const mayMerge = shown?.automatic_merge && (unchecked || shown.gaps.length === 0);
+  const mayMerge = shown?.automatic_merge &&
+    (unchecked ? !explicitAssistance : shown.gaps.length === 0);
   return (
     <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border-subtle bg-surface-elevated px-4 py-3 lg:px-6">
       {mayMerge && (
@@ -325,11 +341,13 @@ export function LaunchActions({
       )}
       <Button
         variant="primary"
-        onClick={onConfirm}
+        onClick={needsAssistance ? onAssisted : onConfirm}
         disabled={!contract.canLaunch || busy}
-        busy={submitting === "confirm"}
+        busy={submitting === (needsAssistance ? "assisted" : "confirm")}
       >
-        Lanzar
+        {needsAssistance
+          ? "Lanzar en modo asistido"
+          : explicitAssistance && unchecked ? "Revisar y lanzar" : "Lanzar"}
       </Button>
     </div>
   );
