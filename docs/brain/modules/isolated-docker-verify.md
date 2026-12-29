@@ -31,3 +31,25 @@ Aislamiento real de dependencias y ejecución para la etapa determinista `verify
 - `tests/test_docker_checker.py` (fallback nativo, override multi-repo, flags de endurecimiento, `--shm-size`, worktrees `:ro`, `COMPASS_ARTIFACTS_DIR`, denylist de secretos/montajes, `DOCKER_HOST`, limpieza `rm -f` en timeout y formato de fallos).
 - `tests/test_docker_verify_wiring.py` (`SddPipelineOrchestrator`, `cli._build_orchestrator` y `_render_config_tables`).
 - `tests/test_dockerfile_verify.py` (contrato estático multi-arch, usuario no-root y cero hardcoding personal en `docker/Dockerfile.verify`).
+
+## Comprobación previa de Factory
+
+Antes de gastar cuota tras cambiar la imagen, la versión o las dependencias, ejecuta desde el checkout de confianza de Factory `bash scripts/check_factory_verify.sh IMAGEN` con el Docker rootless del operador. Este control de operación es manual y usa HEAD. No incluye cambios locales. Canaliza el archivo de Git a un contenedor efímero sin red, sin credenciales ni montajes. Comprueba la recogida de pytest, un cliente MCP real, Compass y el arranque de Chromium. Si falla, corrige el entorno antes de encolar. Sigue siendo necesario ejecutar la suite de la revisión candidata.
+
+La imagen específica para trabajar sobre Factory requiere Harness, los paquetes web del lockfile y Chromium compatible con Playwright. La receta genérica admite instaladores opcionales. No sustituir a ciegas una imagen ya equipada por la construcción genérica. La spec 80 añade MCP y pytest-xdist a la receta y contrasta la lista con los grupos dev y web. La imagen de verificación y el servicio de kband se actualizan por vías distintas.
+
+Para reproducir la capa probada, partir del identificador inmutable de la imagen equipada del operador. Construir con una etiqueta nueva y contexto vacío. Confirmar primero que su usuario original es compass.
+
+```dockerfile
+FROM compass-factory-verify:latest
+USER root
+RUN /opt/verify-venv/bin/python -m pip install --no-cache-dir 'mcp==2.4.1' 'pytest-xdist>=3.6.0' && /opt/verify-venv/bin/python -m pip check
+USER compass
+RUN python -c "from mcp.server.mcpserver import Context, MCPServer"
+```
+
+Para activar, exigir aprobación de la revisión y de la sustitución de imagen, CI verde y cola libre. Guardar la imagen anterior por ID con una etiqueta de vuelta atrás. Comprobar la candidata por ID contra la revisión autorizada, cambiar la etiqueta de trabajo y verificar de nuevo. Si falla, restaurar la etiqueta anterior y detener los lanzamientos. Una actualización de Git por sí sola deja intacta la imagen. No cambiar topes, configuración ni reservar llamadas durante este control.
+
+### Cuando no se pueden recoger las pruebas
+
+Solo se interrumpe el retorno al constructor si el único comando fallido es pytest con salida 2, todos los errores de recogida coinciden por archivo y paquete en la base aislada y las dependencias figuran en el mismo pyproject.toml sin modificar. El contraste usa los archivos fallidos. Los módulos propios sin declarar, otros fallos y los informes ambiguos mantienen el flujo normal. El recibo nuevo conserva la salida 2, queda fallido y se identifica como entorno en el Hilo y el informe. Para una tarea nueva detenida así, corregir el entorno y reintentar desde la comprobación. La auditoría sigue siendo obligatoria. Los recibos antiguos conservan su interpretación original.
