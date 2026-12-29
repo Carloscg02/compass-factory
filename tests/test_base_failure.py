@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -18,7 +19,10 @@ from compass_factory.core.base_failure import (
     explain_base_failures,
     failures_on_base,
 )
+from compass_factory.core.delivery_usage import summarize_usage
+from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.models import ArtifactsConfig, CommandCheckResult, StageKind, TaskStatus
+from compass_factory.core.review_breaker import count_rejections, reviews_block_merge
 from compass_factory.core.verification import (
     CheckOutcome,
     check_outcome,
@@ -186,7 +190,8 @@ def test_the_notice_is_short_and_keeps_the_failure():
 
 # CA-3 to CA-5. Real pytest over a real base ---------------------------------------------------
 
-MISSING_TOOL = '''import subprocess
+MISSING_TOOL = '''import os
+import subprocess
 
 
 def test_tool():
@@ -233,6 +238,108 @@ def test_a_shared_failure_never_stops_the_task_nor_passes(tmp_path, flow):
     # Repeating on the base also takes time, and it is part of this check.
     steps = [s for s in lab.store.list_step_runs(lab.task_id) if s.runner == "subprocess_checker"]
     assert steps[-1].duration_sec > sum(check.duration_sec for check in evidence.checks)
+
+
+MISSING_PACKAGE = "kband_pytest_dependency"
+IMPORT_ERROR = f"import {MISSING_PACKAGE}\n\ndef test_present():\n    assert {MISSING_PACKAGE}"
+
+
+@FLOWS
+def test_shared_collection_blocker_preserves_the_candidate_for_retry(tmp_path, monkeypatch, flow):
+    tests = {f"test_tool_{n}.py": IMPORT_ERROR for n in range(14)}
+    tests["test_warning.py"] = "import warnings\nwarnings.warn('test warning')\n"
+    lab = real(flow(tmp_path), tests, {})
+    stages = tuple(
+        replace(s, commands=(*s.commands, "true", "true", "true", "true"))
+        if s.kind == StageKind.COMMAND else s
+        for s in lab.cfg.stages
+    )
+    lab.cfg = replace(lab.cfg, stages=stages)
+    failed = lab.start()
+    assert failed.status == TaskStatus.FAILED
+    assert lab.calls == ["spec", "build"]
+    assert MISSING_PACKAGE in failed.error and "untouched base" in failed.error
+    with pytest.raises(InvalidStateTransitionError):
+        lab.orch.approve_task(lab.task_id, config=lab.cfg)
+
+    lab.reopen()
+    raw = lab.store.get_task(lab.task_id).verification_evidence_json
+    evidence = deserialize_verification_evidence(raw)
+    assert check_outcome(evidence) is CheckOutcome.FAILED
+    assert [item.exit_code for item in evidence.checks] == [2, 0, 0, 0, 0]
+    assert evidence.exception_summary == failed.error
+    steps = lab.store.list_step_runs(lab.task_id)
+    assert count_rejections(steps, lab.cfg.stages) == 0
+    assert reviews_block_merge(steps, lab.cfg.stages)
+    usage = summarize_usage(steps)
+    assert usage["calls"] == 2
+    checks = [row for row in usage["attempts"] if row["runner"] == "subprocess_checker"]
+    assert len(checks) == 1 and checks[0]["failure_reason"] == "infrastructure"
+    assert lab.diagnose().recommended_stage == failed.current_stage
+
+    dependencies = tmp_path / "dependencies"
+    dependencies.mkdir()
+    (dependencies / f"{MISSING_PACKAGE}.py").touch()
+    monkeypatch.setenv("PYTHONPATH", str(dependencies), prepend=os.pathsep)
+    lab.orch._checker = SubprocessChecker()
+    lab.orch.retry_task(lab.task_id, config=lab.cfg)
+    done = lab.go()
+    assert done.status == TaskStatus.COMPLETED, done.error
+    assert lab.calls == ["spec", "build", "code_audit"]
+    assert lab.diagnose().retry_history[-1]["to_stage"] == failed.current_stage
+
+
+def test_restart_does_not_repeat_a_recorded_collection_blocker(tmp_path):
+    lab = real(Lab(tmp_path), {"test_tool.py": IMPORT_ERROR}, {})
+    notify = lab.notify
+
+    def interrupted(event):
+        if event.event_type == "stage_completed" and event.stage_id == "check":
+            raise KeyboardInterrupt
+        notify(event)
+
+    lab.notify = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        lab.start()
+    lab.reopen()
+    lab.notify = notify
+    assert len(lab.store.recover_stale_running_tasks()) == 1
+    stopped = lab.go()
+    assert stopped.status == TaskStatus.FAILED
+    assert stopped.current_stage == "check" and MISSING_PACKAGE in stopped.error
+    assert lab.calls == ["spec", "build"]
+    assert lab.diagnose().previous_attempts["check"] == 1
+    assert lab.diagnose().recommended_stage == "check"
+
+
+@pytest.mark.parametrize(
+    ("base", "built", "lint"),
+    [
+        ({"test_tool.py": "def test_present(): pass\n"}, {"test_tool.py": IMPORT_ERROR}, "true"),
+        ({"test_tool.py": IMPORT_ERROR}, {"test_extra.py": IMPORT_ERROR}, "true"),
+        ({"test_tool.py": IMPORT_ERROR}, {"test_extra.py": "not valid syntax\n"}, "true"),
+        ({"test_tool.py": IMPORT_ERROR}, {"test_tool.py": "import kband_regression\n"}, "true"),
+        ({"test_tool.py": IMPORT_ERROR}, {}, "false"),
+    ],
+    ids=["new-import", "new-file", "mixed-exceptions", "different-package", "lint"],
+)
+def test_collection_failure_does_not_mask_regressions(tmp_path, base, built, lint):
+    lab = real(Lab(tmp_path), base, built)
+    stages = tuple(
+        replace(s, commands=(*s.commands, lint)) if s.kind == StageKind.COMMAND else s
+        for s in lab.cfg.stages
+    )
+    lab.cfg = replace(lab.cfg, stages=stages)
+    assert lab.start().status == TaskStatus.FAILED
+    assert lab.calls == ["spec", "build", "build"]
+    steps = lab.store.list_step_runs(lab.task_id)
+    assert count_rejections(steps, lab.cfg.stages) == 2
+    assert reviews_block_merge(steps, lab.cfg.stages)
+    usage = summarize_usage(steps)
+    causes = [
+        row["failure_reason"] for row in usage["attempts"] if row["runner"] == "subprocess_checker"
+    ]
+    assert causes == ["checks", "checks"]
 
 
 def test_a_new_failing_test_does_not_hide_what_the_base_already_had(tmp_path):
@@ -378,6 +485,24 @@ def test_an_editable_installation_leaves_the_failure_to_the_builder(tmp_path):
     lab.run = installs
     lab.start()
     assert NOTICE not in lab.prompts["build"][1]
+
+
+def test_a_candidate_import_path_cannot_prove_a_base_collection_blocker(tmp_path, monkeypatch):
+    lab = real(Lab(tmp_path), {"test_tool.py": "import candidate_entry\n"}, {})
+    agent = lab.run
+
+    def expose_candidate(req):
+        done = agent(req)
+        if lab.calls[-1] == "build":
+            sources = req.workspace_dir / "shadow"
+            sources.mkdir(exist_ok=True)
+            (sources / "candidate_entry.py").write_text(IMPORT_ERROR)
+            monkeypatch.setenv("PYTHONPATH", str(sources))
+        return done
+
+    lab.run = expose_candidate
+    assert lab.start().status == TaskStatus.FAILED
+    assert lab.calls == ["spec", "build", "build"]
 
 
 def test_dependencies_that_load_the_candidate_make_the_contrast_unusable(tmp_path):

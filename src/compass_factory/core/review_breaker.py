@@ -14,6 +14,7 @@ RUNNER = "review_breaker"
 DEFAULT_REJECTIONS = 2
 MAX_CORRECTIONS = 5
 CHECK_RUNNERS = frozenset({"subprocess_checker", "docker_checker"})
+BASE_COLLECTION_BLOCKED = "Pytest collection blocked on the untouched base"
 _ACCEPTED = frozenset({"success", "skipped_passive"})
 _FAILED_CHECK = re.compile(
     r"^(?:Command `(.+)` failed \(exit_code=-?\d+\):|- \[FAIL\] (\S+) · .*)$", re.M
@@ -46,6 +47,16 @@ def is_infrastructure_exit(code: int | None) -> bool:
     return code is not None and (code < 0 or code in {125, 126, 127})
 
 
+def is_base_collection_blocked(step: StepRunRecord) -> bool:
+    """Recognize the orchestrator receipt, independent of check output or historical errors."""
+    return (
+        step.runner in CHECK_RUNNERS
+        and step.status == "failure"
+        and step.exit_code == 2
+        and step.summary == BASE_COLLECTION_BLOCKED
+    )
+
+
 def is_review_stage(stage: PipelineStageConfig | None) -> bool:
     return stage is not None and (
         stage.kind == StageKind.COMMAND
@@ -58,7 +69,8 @@ def failure_cause(step: StepRunRecord, *, command: bool, audit: bool) -> str | N
     if command:
         if step.runner not in CHECK_RUNNERS:
             return None
-        return "infrastructure" if is_infrastructure_exit(step.exit_code) else "checks"
+        blocked = is_infrastructure_exit(step.exit_code) or is_base_collection_blocked(step)
+        return "infrastructure" if blocked else "checks"
     if (step.error or "").startswith(INCONCLUSIVE_PREFIX):
         return "protocol"
     if step.exit_code != 0 or step.error:

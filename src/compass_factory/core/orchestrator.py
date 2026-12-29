@@ -29,9 +29,11 @@ from compass_factory.core.audit_findings import (
 )
 from compass_factory.core.backlog_markdown import parse_backlog_markdown
 from compass_factory.core.base_failure import (
+    BaseFailures,
     can_contrast,
+    compare_base_failures,
     explain_base_failures,
-    failures_on_base,
+    explain_collection_blocker,
     has_plain_report,
 )
 from compass_factory.core.base_red import (
@@ -186,6 +188,7 @@ from compass_factory.core.retry import (
     validate_retry_target,
 )
 from compass_factory.core.review_breaker import (
+    BASE_COLLECTION_BLOCKED,
     DEFAULT_REJECTIONS,
     awaits_correction,
     calls_to_review,
@@ -193,6 +196,7 @@ from compass_factory.core.review_breaker import (
     evaluate,
     explain_stop,
     format_stop,
+    is_base_collection_blocked,
     is_build_stage,
     is_infrastructure_exit,
     is_new_rejection,
@@ -1443,18 +1447,18 @@ class SddPipelineOrchestrator:
         config: FactoryConfig,
         report: StageCheckReport,
         extra_env: dict[str, str] | None,
-    ) -> tuple[tuple[str, ...], float]:
-        """Failing tests that the untouched base also fails, and the seconds spent on it."""
+    ) -> tuple[BaseFailures, float]:
+        """Observe failed tests on the untouched base and record the time spent there."""
         manager = self._worktree_manager
         prepare = getattr(manager, "prepare_base_red_checkout", None)
         cleanup = getattr(manager, "cleanup_base_red_checkout", None)
         isolated = getattr(manager, "base_checkout_is_isolated", None)
         if not (callable(prepare) and callable(cleanup) and callable(isolated)):
-            return (), 0.0
+            return BaseFailures(), 0.0
         if os.environ.get("PYTEST_ADDOPTS") or not any(
             can_contrast(item, worktree_path) for item in report.results
         ):
-            return (), 0.0
+            return BaseFailures(), 0.0
         spent: list[float] = []
 
         def run(workspace: Path, command: str) -> CommandCheckResult | None:
@@ -1470,22 +1474,22 @@ class SddPipelineOrchestrator:
             return again.results[0] if again.results else None
 
         checkout: Path | None = None
-        shared: tuple[str, ...] = ()
+        comparison = BaseFailures()
         try:
             base = self._main_base(task, base_ref)
             # A moving reference may already be the candidate.
             if isolated(worktree_path) and re.fullmatch(r"[0-9a-f]{40,64}", base):
                 checkout = prepare(worktree_path, base_ref=base, test_files=())
-                shared = failures_on_base(report.results, worktree_path, checkout, run)
+                comparison = compare_base_failures(report.results, worktree_path, checkout, run)
         except Exception:
-            shared = ()  # It only informs. The check already has its result.
+            pass  # The candidate is still unverified if the comparison could not run.
         finally:
             if checkout is not None:
                 try:
                     cleanup(worktree_path, checkout)
                 except Exception:
                     pass
-        return shared, sum(spent)
+        return comparison, sum(spent)
 
     @staticmethod
     def _load_task_evidence(task: TaskRecord | None) -> VerificationEvidence | None:
@@ -3309,6 +3313,24 @@ class SddPipelineOrchestrator:
             )
 
         current_stage = stage_map[task.current_stage]
+        last_execution = next(
+            (
+                step for step in reversed(steps_since_reset)
+                if step.runner not in _NON_AGENT_STEP_RUNNERS
+            ),
+            None,
+        )
+        if (
+            last_execution is not None
+            and last_execution.stage_id == current_stage.id
+            and is_base_collection_blocked(last_execution)
+        ):
+            # Recover a recorded failure if the worker stopped before transitioning the task.
+            return self._fail_task(
+                task.task_id,
+                current_stage=current_stage.id,
+                error=last_execution.error or BASE_COLLECTION_BLOCKED,
+            )
         if not current_stage.enabled:
             next_enabled = resolve_next_stage(stages, current_stage.id, StageOutcome.SUCCESS)
             if next_enabled is None:
@@ -3545,7 +3567,10 @@ class SddPipelineOrchestrator:
                 ):
                     # The candidate was not judged. Another build cannot fix the environment.
                     infrastructure_counts[current_stage.id] += 1
-                    if infrastructure_counts[current_stage.id] <= current_stage.max_retries:
+                    if (
+                        not is_base_collection_blocked(last_step)
+                        and infrastructure_counts[current_stage.id] <= current_stage.max_retries
+                    ):
                         feedback = None
                         continue
                     return self._fail_task(
@@ -4956,12 +4981,16 @@ class SddPipelineOrchestrator:
                             task.task_id, stage_id=stage.id, stream="stderr", text=line
                         )
         failure = report.failure_summary
+        comparison = BaseFailures()
         if not report.passed:
-            shared, seconds = self._failures_on_base(
+            comparison, seconds = self._failures_on_base(
                 task, worktree_path, base_ref, config, report, extra_env
             )
             duration += seconds
-            failure = explain_base_failures(shared, failure or "")
+            if comparison.missing_packages:
+                failure = explain_collection_blocker(comparison.missing_packages, failure or "")
+            else:
+                failure = explain_base_failures(comparison.shared, failure or "")
         failed_codes = [item.exit_code for item in report.results if not item.passed]
         judged = [code for code in failed_codes if not is_infrastructure_exit(code)]
         exit_code = 0 if report.passed else next(iter(judged or failed_codes), 1)
@@ -5033,7 +5062,10 @@ class SddPipelineOrchestrator:
                 exit_code=exit_code,
                 status="success" if passed else "failure",
                 duration_sec=duration,
-                summary=f"Executed {len(report.results)} command(s)",
+                summary=(
+                    BASE_COLLECTION_BLOCKED if comparison.missing_packages
+                    else f"Executed {len(report.results)} command(s)"
+                ),
                 error=failure,
                 full_output=_output_beyond(None, _format_command_stage_output(report)),
             ),
