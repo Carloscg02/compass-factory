@@ -55,3 +55,16 @@ def test_dockerfile_verify_structure_and_security_invariants() -> None:
         "GITHUB_TOKEN",
     ):
         assert forbidden not in content
+
+
+def test_verify_installs_factory_python_dependencies() -> None:
+    """A missing web extra broke collection before any criterion could run."""
+    import tomllib
+
+    project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text())["project"]
+    extras = project["optional-dependencies"]
+    install = DOCKERFILE_VERIFY_PATH.read_text().split("pip install --no-cache-dir \\\n", 1)[1]
+    install = install.split("\n\n", 1)[0].lower()
+    for requirement in project["dependencies"] + extras["dev"] + extras["web"]:
+        name = re.split("[<>~=!]", requirement)[0].lower()
+        assert re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", install), requirement

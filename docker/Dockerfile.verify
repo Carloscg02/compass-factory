@@ -54,6 +54,8 @@ RUN python3 -m venv /opt/verify-venv \
     && /opt/verify-venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/verify-venv/bin/pip install --no-cache-dir \
         pytest \
+        "pytest-xdist>=3.6.0" \
+        "mcp>=2.4,<3" \
         ruff \
         httpx \
         fastapi \

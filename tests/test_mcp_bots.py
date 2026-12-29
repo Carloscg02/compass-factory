@@ -17,6 +17,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from test_web_api_auth_and_rest import TEST_TOKEN, _build_test_context, _init_git_repo
 
 from compass_factory.adapters.sqlite_bots import SqliteBotStore
 from compass_factory.adapters.web_api import create_web_app
@@ -29,7 +30,6 @@ from compass_factory.core.models import (
     VerificationEvidence,
 )
 from compass_factory.core.verification import serialize_verification_evidence
-from tests.test_web_api_auth_and_rest import TEST_TOKEN, _build_test_context, _init_git_repo
 
 OWNER = {"Authorization": f"Bearer {TEST_TOKEN}"}
 TOOLS = {"list_projects", "list_tasks", "get_task", "list_backlog", "propose_item", "launch_item"}

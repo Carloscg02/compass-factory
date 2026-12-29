@@ -10,7 +10,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -54,8 +54,13 @@ class _Server(MCPServer):
 
 
 def build_mcp_server(desk: BotDesk) -> MCPServer:
+    try:
+        release = version("compass-factory")
+    except PackageNotFoundError:
+        # Docker verification runs the checkout via PYTHONPATH without installing the project.
+        release = "0+source"
     server = _Server(
-        "kband", instructions=_INSTRUCTIONS, version=version("compass-factory"), log_level="WARNING"
+        "kband", instructions=_INSTRUCTIONS, version=release, log_level="WARNING"
     )
     server.desk = desk
 
