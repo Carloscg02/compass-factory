@@ -6,13 +6,14 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from compass_factory.core.audit_findings import INCONCLUSIVE_PREFIX
 from compass_factory.core.models import PipelineStageConfig, StageKind, StepRunRecord
 from compass_factory.core.workflows import expects_audit_verdict, is_decision_gate_stage
 
 RUNNER = "review_breaker"
 DEFAULT_REJECTIONS = 2
 MAX_CORRECTIONS = 5
-_CHECKERS = frozenset({"subprocess_checker", "docker_checker"})
+CHECK_RUNNERS = frozenset({"subprocess_checker", "docker_checker"})
 _ACCEPTED = frozenset({"success", "skipped_passive"})
 _FAILED_CHECK = re.compile(
     r"^(?:Command `(.+)` failed \(exit_code=-?\d+\):|- \[FAIL\] (\S+) · .*)$", re.M
@@ -52,13 +53,27 @@ def is_review_stage(stage: PipelineStageConfig | None) -> bool:
     )
 
 
+def failure_cause(step: StepRunRecord, *, command: bool, audit: bool) -> str | None:
+    """Cause of a failed step. Only checks and audit judged the candidate."""
+    if command:
+        if step.runner not in CHECK_RUNNERS:
+            return None
+        return "infrastructure" if is_infrastructure_exit(step.exit_code) else "checks"
+    if (step.error or "").startswith(INCONCLUSIVE_PREFIX):
+        return "protocol"
+    if step.exit_code != 0 or step.error:
+        return "infrastructure"
+    return "audit" if audit and step.role is not None else None
+
+
 def rejects_candidate(step: StepRunRecord, stage: PipelineStageConfig | None) -> bool:
-    """Tell a verdict on the candidate from an interrupted or inconclusive review."""
+    """Use the configured stage for decisions, never a guess from the recorded role."""
     if not is_review_stage(stage) or step.status not in {"failure", "escalate"}:
         return False
-    if stage.kind == StageKind.COMMAND:
-        return step.runner in _CHECKERS and not is_infrastructure_exit(step.exit_code)
-    return step.role is not None and step.exit_code == 0 and not step.error
+    cause = failure_cause(
+        step, command=stage.kind == StageKind.COMMAND, audit=stage.kind == StageKind.AGENT
+    )
+    return cause in {"checks", "audit"}
 
 
 def is_build_stage(stage: PipelineStageConfig | None) -> bool:
@@ -273,7 +288,7 @@ def reviews_block_merge(
             index
             for index, step in enumerate(steps)
             if step.stage_id == stage.id
-            and (step.runner in _CHECKERS if stage.kind == StageKind.COMMAND else step.role)
+            and (step.runner in CHECK_RUNNERS if stage.kind == StageKind.COMMAND else step.role)
         ]
         if not runs or steps[runs[-1]].status not in _ACCEPTED:
             return True

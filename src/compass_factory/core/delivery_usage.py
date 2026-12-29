@@ -3,6 +3,7 @@
 from compass_factory.core.audit_findings import INCONCLUSIVE_PREFIX
 from compass_factory.core.models import StepRunRecord
 from compass_factory.core.quota import is_hard_quota_exhausted
+from compass_factory.core.review_breaker import CHECK_RUNNERS, failure_cause
 
 _NON_CALL_RUNNERS = frozenset(
     {
@@ -25,14 +26,15 @@ _NON_CALL_RUNNERS = frozenset(
         "acceptance_policy",
     }
 )
-_CHECK_RUNNERS = frozenset({"docker_checker", "subprocess_checker"})
 
 
 def _quota(step: StepRunRecord) -> str:
     quoted = (step.error or "").startswith(INCONCLUSIVE_PREFIX)  # Words of the reviewer.
     if not quoted and is_hard_quota_exhausted(step.error):
         return "exhausted"
-    return "cooldown" if step.status == "cooldown" else "none"
+    if step.status == "cooldown" or (step.error or "").startswith("Cooldown retry limit reached ("):
+        return "cooldown"
+    return "none"
 
 
 def summarize_usage(runs: list[StepRunRecord], billing: str | None = None) -> dict:
@@ -45,26 +47,20 @@ def summarize_usage(runs: list[StepRunRecord], billing: str | None = None) -> di
         # git_sync also labels the agent used to resolve conflicts.
         if step.runner == "git_sync" and not (step.model or step.role):
             continue
-        checker = step.runner in _CHECK_RUNNERS
+        checker = step.runner in CHECK_RUNNERS
         if not checker and not step.runner and not step.model:
             continue
-        quota = _quota(step)
+        # Checker output can quote provider errors. It is not a provider receipt.
+        quota = "none" if checker else _quota(step)
         failure = None
         if quota != "none":
             failure = "quota"
         elif step.status in {"refuter_error", "refuter_violation"}:
             failure = "infrastructure"
         elif step.status in {"failure", "escalate", "request_changes", "rejected"}:
-            if checker:
-                failure = "checks"
-            elif (
-                (step.role or "").lower() in {"auditor", "reviewer"}
-                and step.exit_code == 0
-                and not step.error
-            ):
-                failure = "audit"
-            elif step.exit_code != 0 or step.error:
-                failure = "infrastructure"
+            failure = failure_cause(
+                step, command=checker, audit=(step.role or "").lower() in {"auditor", "reviewer"}
+            )
         reason = pending if not checker and step.attempt > 1 else None
         if reason is not None:
             pending = None

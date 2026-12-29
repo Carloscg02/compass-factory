@@ -1,3 +1,6 @@
+import pytest
+
+from compass_factory.core.audit_findings import INCONCLUSIVE_PREFIX
 from compass_factory.core.delivery_usage import summarize_usage
 from compass_factory.core.models import StepRunRecord
 
@@ -130,3 +133,87 @@ def test_odd_counts_refutation_and_review_without_charging_brain_gate():
     assert usage["attempts"][1]["failure_reason"] == "infrastructure"
     assert usage["attempts"][2]["failure_reason"] == "audit"
     assert usage["attempts"][3]["repeat_reason"] == "audit"
+
+
+@pytest.mark.parametrize("runner", ["subprocess_checker", "docker_checker"])
+@pytest.mark.parametrize(
+    ("code", "cause"),
+    [
+        (1, "checks"),
+        (2, "checks"),
+        (-1, "infrastructure"),
+        (125, "infrastructure"),
+        (126, "infrastructure"),
+        (127, "infrastructure"),
+    ],
+)
+def test_checker_failure_cause_and_next_repeat(runner, code, cause):
+    result = summarize_usage(
+        [
+            run(stage_id="check", runner=runner, status="failure", exit_code=code),
+            run(stage_id="build", attempt=2),
+        ],
+        "subscription",
+    )
+    assert result["attempts"][0]["failure_reason"] == cause
+    assert result["attempts"][1]["repeat_reason"] == cause
+
+
+@pytest.mark.parametrize(
+    ("code", "error", "reason", "quota"),
+    [
+        (0, f"{INCONCLUSIVE_PREFIX} quota exhausted. Reintente code_audit.", "protocol", "none"),
+        (1, "quota exhausted", "quota", "exhausted"),
+        (1, "Cooldown retry limit reached (2/2): rate limited", "quota", "cooldown"),
+        (0, None, "audit", "none"),
+        (1, "socket closed", "infrastructure", "none"),
+    ],
+)
+def test_audit_receipt_and_next_repeat(code, error, reason, quota):
+    usage = summarize_usage(
+        [
+            run(
+                stage_id="code_audit", role="auditor", status="failure", exit_code=code, error=error
+            ),
+            run(stage_id="code_audit", role="auditor", attempt=2),
+        ],
+        "subscription",
+    )
+    failed, repeated = usage["attempts"]
+    assert failed["failure_reason"] == repeated["repeat_reason"] == reason
+    assert failed["quota"] == usage["quota"] == quota
+
+
+def test_repeat_reason_is_only_attributed_to_the_next_repeated_agent_call():
+    result = summarize_usage(
+        [
+            run(stage_id="check", runner="docker_checker", status="failure", exit_code=1),
+            run(stage_id="build", attempt=1),
+            run(stage_id="check", runner="docker_checker", attempt=2, status="success"),
+        ],
+        "subscription",
+    )
+    assert [row["repeat_reason"] for row in result["attempts"]] == [None, None, None]
+
+
+def test_checker_diagnostics_are_not_provider_receipts():
+    usage = summarize_usage(
+        [
+            run(
+                runner="docker_checker",
+                status="failure",
+                exit_code=127,
+                error="failed checking test named quota exhausted",
+            ),
+            run(
+                runner="subprocess_checker", status="failure", exit_code=1, error="quota exhausted"
+            ),
+        ]
+    )
+    assert usage["quota"] == "none"
+    assert [a["failure_reason"] for a in usage["attempts"]] == ["infrastructure", "checks"]
+
+
+def test_protocol_receipt_on_a_custom_review_role():
+    step = run(role="quality", status="failure", error=f"{INCONCLUSIVE_PREFIX} sin veredicto")
+    assert summarize_usage([step])["attempts"][0]["failure_reason"] == "protocol"

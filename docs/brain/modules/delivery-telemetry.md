@@ -24,3 +24,17 @@ En el mismo informe, cada grupo muestra las llamadas y los dólares conocidos po
 En JSON, consulta `usage_by_intervention`. Si una entrega costó 2 USD y una tarea fallida consumió 3 USD, la media directa de la categoría de la primera es 2 USD (`cost_per_delivery_usd`). El coste global de conseguir una entrega en la cohorte es 5 USD (`per_delivery.cost_usd`). Los reintentos de la misma tarea sí cuentan en su coste directo. Un rescate identifica qué tareas necesitaron ayuda, sin aislar el tiempo ni el precio del trabajo humano.
 
 Si `cost_complete` es falso, el gasto visible puede ser parcial. Una suscripción o una ejecución sin recibo no permiten calcular la media directa. Un cero verificado sí cuenta. El agregado histórico conserva su regla anterior y puede omitir una ejecución todavía en cola aunque exista un aviso externo de fusión. Para comparar categorías revisa su propia cobertura.
+
+## ¿Por qué se repitió? · [78](../../../specs/78-causa-reintento/spec.md)
+
+En `factory evals-report --json`, abre `delivery.tasks[].usage.attempts`. Mira `failure_reason` en el intento fallido y `repeat_reason` en la siguiente llamada de agente repetida. Las verificaciones locales aportan duración y cero llamadas. La atribución histórica no demuestra que esa llamada fuera evitable.
+
+| Motivo | Lectura |
+|---|---|
+| `checks` | La comprobación rechazó el candidato. Si además hay una salida de infraestructura, prevalece la comprobación que sí lo evaluó. |
+| `infrastructure` | Fallo técnico. En los verificadores se incluyen los códigos negativos, 125, 126 y 127. |
+| `audit` | El auditor emitió un rechazo o escaló la decisión. |
+| `protocol` | La fábrica registró una auditoría inconclusa. Que cite un error de cuota no significa que se agotase la cuota. |
+| `quota` | El agente encontró una limitación de uso. Revisar también el campo `quota`. |
+
+La clasificación compartida está en `core/review_breaker.py`. Ejecución y recuperación conocen el flujo configurado. El informe histórico usa los recibos disponibles, reconoce los roles auditor y reviewer y puede carecer de causa en roles personalizados. No reconstruye datos ausentes ni concede permisos. Un nuevo cálculo puede reclasificar datos anteriores sin editar la base. Una pausa sigue requiriendo la reanudación que indique el diagnóstico.

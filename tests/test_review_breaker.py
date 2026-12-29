@@ -14,6 +14,7 @@ from order_contract_support import TERMS, agree
 from compass_factory.adapters.git_worktree import GitWorktreeManager
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+from compass_factory.core.delivery_usage import summarize_usage
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, InvalidStateTransitionError
 from compass_factory.core.models import (
     AcceptanceConfig,
@@ -710,3 +711,139 @@ def test_unrelated_steps_never_count_as_rejections(tmp_path):
             lab.task_id, StepRunInput(stage_id="code_audit", runner=runner, status=status)
         )
     assert count_rejections(lab.store.list_step_runs(lab.task_id), STAGES) == 0
+
+
+class OddLab(Lab):
+    """Lab running the built-in odd workflow with scripted explore, implement and review."""
+
+    def reopen(self) -> None:
+        super().reopen()
+        self.orch._workflow_loader = FileWorkflowLoader()
+
+    def run(self, req) -> RunResult:
+        stage = req.prompt.split("Stage: ", 1)[1].split()[0]
+        self.calls.append(stage)
+        self.prompts.setdefault(stage, []).append(req.prompt)
+        if stage == "explore":
+            output = "SPEC_DECISION: PROCEED"
+        elif stage == "review":
+            output = self.audits.pop(0) if self.audits else "VERDICT: APPROVED"
+        else:
+            output = "done"
+        if stage == "implement":
+            (req.workspace_dir / "app.py").write_text(f"VALUE = {self.calls.count('implement')}\n")
+        if isinstance(output, RunResult):
+            return output
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output=output, input_tokens=5)
+
+
+def _add_brain(lab: Lab) -> None:
+    brain = lab.repo / "docs" / "brain"
+    brain.mkdir(parents=True)
+    (brain / "handoff.md").write_text("# Handoff\n")
+    subprocess.run(["git", "add", "."], cwd=lab.repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "brain"], cwd=lab.repo, check=True, capture_output=True)
+
+
+def _recovery_scenario(tmp_path: Path, workflow: str, *, reopen: bool) -> dict:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    lab = (OddLab if workflow == "odd" else Lab)(
+        tmp_path,
+        checks=[127],
+        audits=[rejected(finding("a"))] * 3,
+    )
+    if workflow == "odd":
+        _add_brain(lab)
+        lab.task_id = lab.orch.enqueue_task(
+            lab.repo, "encargo", lab.cfg, workflow_name="odd"
+        ).task_id
+        paused = lab.go()
+    else:
+        paused = lab.start()
+    final_stage = "review" if workflow == "odd" else "code_audit"
+    builder = "implement" if workflow == "odd" else "build"
+    assert paused.status == TaskStatus.FAILED
+    pause = lab.diagnose().pause
+    assert "limit" in pause["reasons"]
+    steps = lab.store.list_step_runs(lab.task_id)
+    failures = [r for r in summarize_usage(steps)["attempts"] if r["failure_reason"]]
+    assert [r["failure_reason"] for r in failures] == ["infrastructure", "audit", "audit"]
+    check = "verify" if workflow == "odd" else "check"
+    assert [(s.attempt, s.exit_code) for s in steps if s.stage_id == check] == [
+        (1, 127),
+        (2, 0),
+        (3, 0),
+    ]
+    assert lab.calls.count(builder) == lab.calls.count(final_stage) == 2
+    source = Path(paused.worktree_path) / "app.py"
+    assert source.read_text() == "VALUE = 2\n"
+    if reopen:
+        lab.reopen()
+    assert lab.diagnose().pause["id"] == pause["id"]
+    calls = len(lab.calls)
+    done = lab.resume(target_stage=final_stage)
+    assert done.status == TaskStatus.FAILED
+    assert lab.diagnose().pause["rejections"] == 2
+    assert lab.calls[calls:] == [final_stage]
+    assert source.read_text() == "VALUE = 2\n"
+    after = lab.store.list_step_runs(lab.task_id)
+    assert after[: len(steps)] == steps
+    reports = lab.store.list_audit_reports(lab.task_id)
+    assert reports[-1]["revision"] == reports[-2]["revision"]
+    return dict(
+        calls=lab.calls,
+        attempts=[(s.stage_id, s.role, s.runner, s.attempt, s.status) for s in after],
+    )
+
+
+@pytest.mark.parametrize("workflow", ["sdd", "odd"])
+def test_reopen_preserves_candidate_and_attempts_to_final_review(tmp_path, workflow):
+    without = _recovery_scenario(tmp_path / "without", workflow, reopen=False)
+    assert _recovery_scenario(tmp_path / "with", workflow, reopen=True) == without
+
+
+@pytest.mark.parametrize("order", [(125, 1), (1, 125)])
+def test_mixed_check_failure_still_judges_the_candidate(tmp_path, order):
+    lab = Lab(tmp_path)
+    original = lab.run_commands
+    mixed = list(order)
+
+    def verify(workspace_dir, commands, command_config, timeout_sec, extra_env=None):
+        if not mixed or "test_cmd" not in commands:
+            return original(workspace_dir, commands, command_config, timeout_sec, extra_env)
+        items = tuple(
+            CommandCheckResult(f"cmd-{code}", code, "", "boom", 0.1, False) for code in mixed
+        )
+        mixed.clear()
+        return StageCheckReport(False, items, "Command `cmd-1` failed (exit_code=1): boom")
+
+    lab.run_commands = verify
+    done = lab.start()
+    assert done.status == TaskStatus.COMPLETED
+    assert lab.calls == ["spec", "build", "build", "code_audit"]
+    steps = lab.store.list_step_runs(lab.task_id)
+    assert count_rejections(steps, STAGES) == 1
+    failures = [r for r in summarize_usage(steps)["attempts"] if r["failure_reason"]]
+    assert [r["failure_reason"] for r in failures] == ["checks"]
+
+
+def test_cut_audit_quotes_quota_but_repeats_only_the_auditor(tmp_path):
+    fragment = 'AUDIT_V1: {"blockers": [' + json.dumps(finding("quota exhausted")) + ","
+    approval = 'AUDIT_V1: {"blockers":[],"suggestions":[],"verified":[]}\nVERDICT: APPROVED'
+    lab = Lab(tmp_path, audits=[fragment, approval])
+    assert lab.start().status == TaskStatus.FAILED
+    lab.reopen()
+    assert lab.diagnose().recommended_stage == "code_audit"
+    lab.orch.retry_task(lab.task_id, target_stage="code_audit", config=lab.cfg)
+    done = lab.go()
+    assert done.status == TaskStatus.COMPLETED
+    assert lab.calls == ["spec", "build", "code_audit", "code_audit"]
+    steps = lab.store.list_step_runs(lab.task_id)
+    assert count_rejections(steps, STAGES) == 0
+    reviews = [r for r in summarize_usage(steps)["attempts"] if r["stage_id"] == "code_audit"]
+    first, last = reviews
+    assert first["failure_reason"] == "protocol" and first["quota"] == "none"
+    assert last["repeat_reason"] == "protocol" and last["status"] == "success"
+    interrupted, final = lab.store.list_audit_reports(lab.task_id)
+    assert interrupted["revision"] == final["revision"]
+    assert interrupted["verdict"] == "INCONCLUSIVE" and final["verdict"] == "APPROVED"
