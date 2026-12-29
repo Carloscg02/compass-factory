@@ -21,6 +21,7 @@ from rich.table import Table
 from rich.text import Text
 
 from compass_factory import __version__
+from compass_factory.adapters.check_preview import preview_checks
 from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLoadError
 from compass_factory.adapters.docker_checker import DockerChecker
 from compass_factory.adapters.factory_bench_runner import BenchError, run_bench
@@ -672,8 +673,37 @@ def config_command(
         bool,
         typer.Option("--json", help="Emit configuration as JSON."),
     ] = False,
+    checks: Annotated[
+        bool, typer.Option("--checks", help="Preview command stages without executing them.")
+    ] = False,
 ) -> None:
     """Resolve and display the effective configuration for a repository."""
+    if checks:
+        try:
+            if global_config is not None and not global_config.is_file():
+                raise ConfigLoadError("Missing global config")
+            cfg = CascadeConfigLoader().load(repo_path=repo, global_config_path=global_config)
+            plan = preview_checks(repo, cfg)
+        except (ConfigLoadError, ValueError, OSError, TypeError) as exc:
+            # YAML diagnostics can contain whole lines including credentials.
+            typer.echo("Error de configuración. No se pudo obtener el plan.", err=True)
+            raise typer.Exit(code=1) from exc
+        if json_output:
+            typer.echo(json.dumps(plan, indent=2))
+        else:
+            typer.echo("Plan estático. Ninguna comprobación ejecutada.")
+            for stage in plan["stages"]:
+                typer.echo(f"{stage['stage']}: {', '.join(stage['checks']) or '—'}")
+            typer.echo("Sin configurar o N/A: " + (", ".join(plan["inactive"]) or "—"))
+            if plan["undeclared"]:
+                typer.echo(
+                    "Ausente o no reconocida en architecture.md: " + ", ".join(plan["undeclared"])
+                )
+            if plan["replaced"]:
+                typer.echo("Aviso · Difiere de architecture.md: " + ", ".join(plan["replaced"]))
+            if plan["unused"]:
+                typer.echo("Aviso · Fuera del plan (total o parcial): " + ", ".join(plan["unused"]))
+        return
     cfg = _load_effective_config(repo=repo, global_config=global_config)
     if json_output:
         typer.echo(json.dumps(_to_jsonable(cfg), indent=2))

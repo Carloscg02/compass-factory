@@ -1,0 +1,1 @@
+ADR 0001 y 0002. Reutilizar la carga en cascada y la expansión de alias del adaptador de comprobación, sin cambiar el orquestador. Vista bajo demanda en CLI. Contrastar controles por comando completo, no inferir equivalencias de shell. Pruebas mediante CliRunner y proyectos temporales, después muestras reales copiadas y auditoría independiente.

@@ -1,7 +1,7 @@
 # Relevo de kband · 29 de diciembre de 2026
 
 ## Situación y siguiente paso
-- Prioridad de Factory tras la 80: probar encargos reales desde una frase en Discovery y medir intervenciones, repeticiones y consumo antes de ampliar el motor. Carlos decide el siguiente encargo. Mostrar el saldo antes del lanzamiento es una propuesta pendiente, sin tarea autorizada.
+- Entrega A local, Factory 81 y Harness 11. [Cómo comprobar un proyecto](modules/project-preparation.md). Pendiente de aprobación por revisión, sin cambios de producción. B y C quedan en backlog. La pantalla de saldo se descarta como siguiente encargo. Sin cambiar topes ni lanzar tareas.
 - `063039b` integró las specs 63–67 en master y se comprobó en la web pública el 28 de diciembre según el relevo del equipo. La referencia de vuelta atrás es `kbandv0`. La [65](../../specs/65-auditoria-y-vacio/spec.md) conserva hallazgos válidos y distingue pruebas ausentes, la [66](../../specs/66-fallo-anterior/spec.md) avisa de fallos anteriores y la [67](../../specs/67-stage-result/spec.md) da nombre al resultado de etapa.
 - [Spec 68](../../specs/68-evidencia/spec.md) integrada y desplegada en `1927d72` el 28 de diciembre. [CI verde](https://github.com/Carloscg02/compass-factory/actions/runs/52264811459), revisión pública, salud, JS, CSS y servicios comprobados. Backlog actualizado sin conflictos. [Cómo leer la evidencia](modules/criteria-contract.md). Quedan abiertos los seis objetivos.
 - [Spec 69](../../specs/69-publicacion-pr/spec.md) (`1fd1d53`). [Publicación del candidato](modules/remote-delivery-and-telegram-bot.md) compartida entre puerta, aprobación y final. No se ha abierto una PR real con este cambio.

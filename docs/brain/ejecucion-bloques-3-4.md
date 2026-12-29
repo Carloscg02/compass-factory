@@ -17,6 +17,14 @@ En el equipo local Codex acota un cambio y comprueba el diff y las pruebas. Deep
 
 Para que el cambio se entienda meses después, explicar en el módulo afectado qué hace el usuario, qué debería observar, dónde se decide y qué prueba lo demuestra. Incluir un caso que debe fallar. Si el mismo error se repite, buscar una restricción o prueba automática antes de añadir instrucciones.
 
+## Preparación y aprendizaje sin nuevas fases
+
+- A · [Comprobar la preparación](modules/project-preparation.md) dentro de 3.4. Cada proyecto elige sus herramientas. Harness revisa coherencia y Factory muestra qué controles selecciona. Contrastar el plan con la ejecución antes de declarar cobertura.
+- B · Proteger los controles dentro de 3.5. Empezar por una regresión concreta y un cambio legítimo. No bloquear dependencias normales por tocar un manifiesto.
+- C · En 4.2 recuperar un incidente real bajo demanda. Primero simplificar el diseño, luego valorar comprobación estática, prueba de ejecución o ayuda de contexto. Medir reincidencias, falsos positivos e intervención. Sin otro agente obligatorio. Retirar restricciones que ya no aporten valor.
+
+La protección pertenece al proyecto que sufrió el fallo. Generalizar en Harness solo si se demuestra utilidad en otro proyecto compatible y sin transferir código o datos privados. Factory conserva las garantías del proceso común. Carlos aprueba cada cambio en ambos repositorios.
+
 ## Qué cambia y en qué orden
 
 | Orden | Objetivo | Pregunta que podrás contestar | Fichas anteriores en 51deb6c |
