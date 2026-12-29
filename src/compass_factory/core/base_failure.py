@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -195,6 +196,30 @@ def _imports_candidate(command: str, root: Path, base_root: Path) -> bool:
     )
 
 
+def _declared_packages(root: Path, base_root: Path) -> set[str]:
+    """Only blame the environment for external imports declared in an unchanged manifest."""
+    source = base_root / "pyproject.toml"
+    candidate = root / "pyproject.toml"
+    if any(p.is_symlink() or not p.is_file() or p.stat().st_size > 512_000
+           for p in (source, candidate)):
+        return set()
+    raw = source.read_bytes()
+    if raw != candidate.read_bytes():
+        return set()
+    try:
+        project = tomllib.loads(raw.decode())["project"]
+        groups = [project.get("dependencies", [])]
+        groups.extend(project.get("optional-dependencies", {}).values())
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return set()
+    return {
+        match[0].lower().replace("-", "_")
+        for group in groups if isinstance(group, list)
+        for requirement in group if isinstance(requirement, str)
+        if (match := re.match(r"[a-zA-Z0-9._-]+", requirement))
+    }
+
+
 def failures_on_base(
     results: Sequence[CommandCheckResult],
     root: Path,
@@ -232,7 +257,11 @@ def compare_base_failures(
         shared += [test for test in tests if test in known]
         if failed_count == 1 and base is not None:
             blocker = _collection_blocker(failed)
-            if blocker and blocker.keys() == files.keys() and blocker == _collection_blocker(base):
+            if (
+                blocker and blocker.keys() == files.keys()
+                and blocker == _collection_blocker(base)
+                and set(blocker.values()) <= _declared_packages(root, base_root)
+            ):
                 missing_packages = tuple(sorted(set(blocker.values())))
     return BaseFailures(tuple(dict.fromkeys(shared)), missing_packages)
 

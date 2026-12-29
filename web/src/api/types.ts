@@ -585,6 +585,7 @@ export interface DiscoverySessionRecord {
   status: DiscoveryStatus;
   turns: DiscoveryTurn[];
   latest_brief: string | null;
+  has_contract_draft?: boolean;
   created_task_id: string | null;
   backlog_item_id: string | null;
   backlog_item_kind?: BacklogItemKind | null;

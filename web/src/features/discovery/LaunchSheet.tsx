@@ -33,15 +33,15 @@ function LaunchForm({ onClose, sessionId, meta }: LaunchFormProps) {
     setSubmitting(confirm ? "confirm" : "assisted");
     const hasOverrides = Object.keys(roleOverrides).length > 0;
     try {
-      const agreed = await contract.prepare(confirm);
-      if (confirm && !agreed.confirm) return;
+      const { submission, gaps } = await contract.prepare(confirm);
+      if (gaps.length > 0 && !contract.needsAssistance) return;
       const res = await confirmMutation.mutateAsync({
         workflow_name: workflowName || defaultWorkflow || null,
         model_preset: modelPreset || null,
         role_overrides: hasOverrides ? roleOverrides : null,
         pause_after_spec: pauseAfterSpec,
         ...(enableRefuter ? { enable_refuter: true } : {}),
-        contract: agreed,
+        contract: submission,
       });
       onClose();
       navigate(`/tasks/${encodeURIComponent(res.task.task_id)}/thread`);

@@ -210,7 +210,7 @@ export function OrderContractView({
         <div className="flex flex-col gap-1">
           <SignalLabel tone="attention">Cambios por revisar</SignalLabel>
           <p className="text-meta text-text-secondary">
-            Si queda algo pendiente, podrás elegir el modo asistido.
+            Si queda algo por completar, podrás elegir el modo asistido.
           </p>
         </div>
       ) : shown.errors.length > 0 ? (
@@ -223,7 +223,7 @@ export function OrderContractView({
           <SignalLabel tone="attention">Contrato incompleto</SignalLabel>
           <Lines items={shown.gaps} />
           <p className="text-meta text-text-secondary">
-            En modo asistido la fábrica completa el encargo al planificar. La fusión requiere tu aprobación.
+            La fábrica completa lo que falta al planificar. La fusión requiere tu aprobación.
           </p>
         </div>
       ) : (
@@ -328,10 +328,9 @@ export function LaunchActions({
   onAssisted: () => void;
 }) {
   const busy = submitting !== null;
-  const { shown, unchecked, explicitAssistance, needsAssistance } = contract;
+  const { shown, unchecked, needsAssistance } = contract;
   // An incomplete order never merges alone, so the second button would do the same.
-  const mayMerge = shown?.automatic_merge &&
-    (unchecked ? !explicitAssistance : shown.gaps.length === 0);
+  const mayMerge = shown?.automatic_merge && (unchecked || shown.gaps.length === 0);
   return (
     <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border-subtle bg-surface-elevated px-4 py-3 lg:px-6">
       {mayMerge && (
@@ -345,9 +344,7 @@ export function LaunchActions({
         disabled={!contract.canLaunch || busy}
         busy={submitting === (needsAssistance ? "assisted" : "confirm")}
       >
-        {needsAssistance
-          ? "Lanzar en modo asistido"
-          : explicitAssistance && unchecked ? "Revisar y lanzar" : "Lanzar"}
+        {needsAssistance ? "Lanzar en modo asistido" : "Lanzar"}
       </Button>
     </div>
   );

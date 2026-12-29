@@ -160,6 +160,7 @@ def test_empty_discovery_turn_explains_the_missing_contract(lab, monkeypatch, ou
     session = body["session"]
     assert session["turns"][-1]["content"] == body["reply"]
     assert not session.get("latest_brief")
+    assert session["has_contract_draft"] is False
     shown = preview(client, session_id=session["session_id"]).json()
     assert shown["gaps"] and not shown["terms"]["criterios"]
 
@@ -200,6 +201,7 @@ def test_one_short_idea_freezes_the_contract_drafted_by_discovery(lab, monkeypat
     assert response.status_code in {200, 201}, response.text
     frozen = contract_of(store, response.json()["task"]["task_id"])
     assert frozen.confirmed and frozen.terms.criteria[0].proof == "new-seam-test"
+    assert created.json()["session"]["has_contract_draft"] is True
     assert calls[0].prompt.count("Guarda el nuevo valor.") == 1
     assert len(calls) == 1
 

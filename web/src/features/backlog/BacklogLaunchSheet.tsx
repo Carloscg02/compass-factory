@@ -91,7 +91,7 @@ function BacklogLaunchForm({
     setSubmitting(confirm ? "confirm" : "assisted");
     const hasOverrides = Object.keys(roleOverrides).length > 0;
     try {
-      const agreed = await contract.prepare(confirm);
+      const { submission } = await contract.prepare(confirm);
       const res = await launchMutation.mutateAsync({
         itemId: item.item_id,
         body: {
@@ -101,7 +101,7 @@ function BacklogLaunchForm({
           pause_after_spec: pauseAfterSpec,
           ...(enableRefuter ? { enable_refuter: true } : {}),
           depends_on_task_id: dependsOnTaskId || null,
-          contract: agreed,
+          contract: submission,
         },
       });
       onClose();

@@ -241,6 +241,13 @@ export function SessionChat({
               )
             )}
 
+            {session.status === "ACTIVE" && !isThinking && !isPhaseSession &&
+              !session.latest_split?.length && session.has_contract_draft === false && (
+                <p role="status" className="text-dense text-signal-attention">
+                  Discovery aún no ha preparado un contrato. Puedes pedírselo en este hilo.
+                </p>
+              )}
+
             {isThinking && (
               <div role="status" aria-live="polite" className="py-1">
                 <SignalLabel tone="running" active>

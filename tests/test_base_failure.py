@@ -190,8 +190,7 @@ def test_the_notice_is_short_and_keeps_the_failure():
 
 # CA-3 to CA-5. Real pytest over a real base ---------------------------------------------------
 
-MISSING_TOOL = '''import os
-import subprocess
+MISSING_TOOL = '''import subprocess
 
 
 def test_tool():
@@ -241,6 +240,9 @@ def test_a_shared_failure_never_stops_the_task_nor_passes(tmp_path, flow):
 
 
 MISSING_PACKAGE = "kband_pytest_dependency"
+DECLARED = {
+    "pyproject.toml": f'[project.optional-dependencies]\nweb = ["{MISSING_PACKAGE}>=2.4,<3"]\n'
+}
 IMPORT_ERROR = f"import {MISSING_PACKAGE}\n\ndef test_present():\n    assert {MISSING_PACKAGE}"
 
 
@@ -248,7 +250,7 @@ IMPORT_ERROR = f"import {MISSING_PACKAGE}\n\ndef test_present():\n    assert {MI
 def test_shared_collection_blocker_preserves_the_candidate_for_retry(tmp_path, monkeypatch, flow):
     tests = {f"test_tool_{n}.py": IMPORT_ERROR for n in range(14)}
     tests["test_warning.py"] = "import warnings\nwarnings.warn('test warning')\n"
-    lab = real(flow(tmp_path), tests, {})
+    lab = real(flow(tmp_path), {**DECLARED, **tests}, {})
     stages = tuple(
         replace(s, commands=(*s.commands, "true", "true", "true", "true"))
         if s.kind == StageKind.COMMAND else s
@@ -290,7 +292,7 @@ def test_shared_collection_blocker_preserves_the_candidate_for_retry(tmp_path, m
 
 
 def test_restart_does_not_repeat_a_recorded_collection_blocker(tmp_path):
-    lab = real(Lab(tmp_path), {"test_tool.py": IMPORT_ERROR}, {})
+    lab = real(Lab(tmp_path), {**DECLARED, "test_tool.py": IMPORT_ERROR}, {})
     notify = lab.notify
 
     def interrupted(event):
@@ -320,11 +322,16 @@ def test_restart_does_not_repeat_a_recorded_collection_blocker(tmp_path):
         ({"test_tool.py": IMPORT_ERROR}, {"test_extra.py": "not valid syntax\n"}, "true"),
         ({"test_tool.py": IMPORT_ERROR}, {"test_tool.py": "import kband_regression\n"}, "true"),
         ({"test_tool.py": IMPORT_ERROR}, {}, "false"),
+        ({"test_tool.py": IMPORT_ERROR, "pyproject.toml": ""}, {}, "true"),
+        ({"test_tool.py": IMPORT_ERROR}, {"pyproject.toml": ""}, "true"),
     ],
-    ids=["new-import", "new-file", "mixed-exceptions", "different-package", "lint"],
+    ids=[
+        "new-import", "new-file", "mixed-exceptions", "different-package", "lint",
+        "internal", "removed",
+    ],
 )
 def test_collection_failure_does_not_mask_regressions(tmp_path, base, built, lint):
-    lab = real(Lab(tmp_path), base, built)
+    lab = real(Lab(tmp_path), {**DECLARED, **base}, built)
     stages = tuple(
         replace(s, commands=(*s.commands, lint)) if s.kind == StageKind.COMMAND else s
         for s in lab.cfg.stages
@@ -488,7 +495,7 @@ def test_an_editable_installation_leaves_the_failure_to_the_builder(tmp_path):
 
 
 def test_a_candidate_import_path_cannot_prove_a_base_collection_blocker(tmp_path, monkeypatch):
-    lab = real(Lab(tmp_path), {"test_tool.py": "import candidate_entry\n"}, {})
+    lab = real(Lab(tmp_path), {**DECLARED, "test_tool.py": "import candidate_entry\n"}, {})
     agent = lab.run
 
     def expose_candidate(req):

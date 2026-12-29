@@ -52,6 +52,7 @@ from compass_factory.core.contract import (
     find_gaps,
     load_contract,
     parse_terms,
+    read_block,
     within_agreement,
     without_block,
 )
@@ -493,6 +494,7 @@ def _serialize_session(
     item_kinds: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     payload = dict(_to_jsonable(session))
+    payload["has_contract_draft"] = read_block(session.latest_brief or "")[0] is not None
     if session.latest_brief:
         payload["latest_brief"] = without_block(session.latest_brief)
     kind: str | None = None

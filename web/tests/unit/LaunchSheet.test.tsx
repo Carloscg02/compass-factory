@@ -152,7 +152,7 @@ describe("LaunchSheet", () => {
     expect(bodies).toEqual([]);
   });
 
-  it("launches a plain idea without asking for paths, criteria or proofs", async () => {
+  it("offers an explicit assisted launch for a plain idea without requiring a form", async () => {
     const empty = {
       ...terms, resultado: "", criterios: [], decisiones: [],
       alcance: { permitir: [], prohibir: [] },
@@ -165,9 +165,12 @@ describe("LaunchSheet", () => {
     const user = userEvent.setup();
     renderLaunchSheet();
     expect(await screen.findByText(/La fábrica completa lo que falta/)).toBeInTheDocument();
-    expect(screen.queryByText(/Falta /)).not.toBeInTheDocument();
+    expect(screen.getByText("Falta al menos un criterio esencial.")).toBeInTheDocument();
+    expect(screen.getByText("Falta decir qué partes del proyecto se pueden cambiar.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /sin fusión/ })).not.toBeInTheDocument();
-    await user.click(launchButton());
+    expect(screen.queryByRole("button", { name: "Lanzar" })).not.toBeInTheDocument();
+    expect(bodies).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Lanzar en modo asistido" }));
     // Nobody agreed to a complete order, so it never merges alone.
     await waitFor(() => expect(bodies[0]?.contract).toMatchObject({ terms: empty, confirm: false }));
   });
@@ -192,6 +195,34 @@ describe("LaunchSheet", () => {
     renderLaunchSheet();
     await user.click(await screen.findByRole("button", { name: "Lanzar sin fusión automática" }));
     await waitFor(() => expect(bodies[0]?.contract?.confirm).toBe(false));
+  });
+
+  it("checks a modified order before launching it without automatic merge", async () => {
+    serveContract({ ...OPEN, automatic_merge: true }, { automatic_merge: true });
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await user.type(await screen.findByLabelText("¿Qué moneda se usa?"), "Euros");
+    await user.click(screen.getByRole("button", { name: "Lanzar sin fusión automática" }));
+    await waitFor(() => expect(bodies[0]?.contract).toMatchObject({
+      confirm: false,
+      digest: "d2",
+      terms: { decisiones: [{ pregunta: "¿Qué moneda se usa?", respuesta: "Euros" }] },
+    }));
+  });
+
+  it("asks for assisted launch when an edited order still has gaps after choosing no merge", async () => {
+    serveContract({ ...OPEN, automatic_merge: true }, { gaps: OPEN.gaps, automatic_merge: true });
+    const bodies = captureLaunch();
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    await user.click(await screen.findByRole("button", { name: "Ver y editar los detalles" }));
+    await user.type(screen.getByLabelText("Resultado esperado"), " y el tiempo de ejecución");
+    await user.click(screen.getByRole("button", { name: "Lanzar sin fusión automática" }));
+    const assisted = await screen.findByRole("button", { name: "Lanzar en modo asistido" });
+    expect(bodies).toEqual([]);
+    await user.click(assisted);
+    await waitFor(() => expect(bodies[0]?.contract).toMatchObject({ confirm: false, digest: "d2" }));
   });
 
   it("offers a retry when the contract cannot be loaded", async () => {

@@ -291,7 +291,18 @@ test.describe("Discovery space", () => {
     };
     const controller = await mockApi(page, {
       [`GET /api/discovery/sessions/${id}`]: {
-        body: { session: { ...session.session, status: "ACTIVE", latest_brief: null } },
+        body: {
+          session: {
+            ...session.session,
+            status: "ACTIVE",
+            latest_brief: null,
+            has_contract_draft: false,
+            turns: [
+              session.session.turns[0],
+              { ...session.session.turns[1], content: "Listo para lanzar" },
+            ],
+          },
+        },
       },
       "POST /api/contracts/preview": (request) => ({
         body: {
@@ -305,6 +316,7 @@ test.describe("Discovery space", () => {
     });
     const guard = attachConsoleGuard(page);
     await page.goto(`/discovery/${id}`);
+    await expect(page.getByText("Discovery aún no ha preparado un contrato.")).toBeVisible();
     await page.getByRole("button", { name: "Lanzar a fábrica" }).click();
     const dialog = page.getByRole("dialog");
     const assisted = dialog.getByRole("button", { name: "Lanzar en modo asistido" });
@@ -317,7 +329,7 @@ test.describe("Discovery space", () => {
     await dialog.getByRole("button", { name: "Ver y editar los detalles" }).click();
     const resultado = "El historial avisa de las dependencias ausentes.";
     await dialog.getByLabel("Resultado esperado").fill(resultado);
-    await dialog.getByRole("button", { name: "Revisar y lanzar" }).click();
+    await dialog.getByRole("button", { name: "Lanzar", exact: true }).click();
     await expect(assisted).toBeEnabled();
     expect(controller.requests.some((r) => r.pathname === confirmUrl)).toBe(false);
     await assisted.click();

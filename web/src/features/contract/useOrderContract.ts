@@ -28,8 +28,8 @@ export function useOrderContract(source: ContractSource) {
   const shown = query.data;
   const explicitAssistance = "session_id" in source;
 
-  /** What to send. Edited terms are checked first. Only a complete order is confirmed. */
-  async function prepare(mayConfirm: boolean): Promise<ContractSubmission> {
+  /** Check edits before assembling the agreement and reporting any remaining gaps. */
+  async function prepare(mayConfirm: boolean) {
     if (!shown) throw new Error("El contrato todavía no está listo.");
     let current: ContractPreview = shown;
     if (edited) {
@@ -47,8 +47,11 @@ export function useOrderContract(source: ContractSource) {
       setEdited(null);
     }
     if (current.errors.length > 0) throw new Error(current.errors.join(" "));
-    const { terms, digest, source_rev } = current;
-    return { terms, digest, source_rev, confirm: mayConfirm && current.gaps.length === 0 };
+    const { terms, digest, source_rev, gaps } = current;
+    const submission: ContractSubmission = {
+      terms, digest, source_rev, confirm: mayConfirm && gaps.length === 0,
+    };
+    return { submission, gaps };
   }
 
   function reload() {
