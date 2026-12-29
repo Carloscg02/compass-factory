@@ -396,3 +396,136 @@ def test_task_detail_handles_historical_and_missing_receipts_and_successive_audi
     assert summary["tampering_audit"]["status"] == "changes_requested"
     assert summary["tampering_audit"]["stage_id"] == "review"
     assert runner.calls == 0
+
+
+def test_task_detail_classifies_check_failures_per_step_run(tmp_path: Path) -> None:
+    ctx, client, repo_path, _runner = _build_context(tmp_path)
+    task = ctx.store.create_task(
+        task_id="task-causes-1",
+        repo_path=str(repo_path),
+        title="Causas por etapa fallida",
+        workflow_name="odd",
+    )
+    records = (
+        # Interleaved unrelated stage with a failing exit must keep no cause.
+        StepRunInput(
+            stage_id="build",
+            role="builder",
+            runner="opencode",
+            model="m1",
+            attempt=1,
+            exit_code=1,
+            status="failure",
+            error="exit 127 connection refused",
+        ),
+        StepRunInput(
+            stage_id="check",
+            runner="subprocess_checker",
+            attempt=1,
+            exit_code=127,
+            status="failure",
+            error="bash: pytest: command not found",
+        ),
+        StepRunInput(
+            stage_id="verify",
+            runner="docker_checker",
+            attempt=1,
+            exit_code=-1,
+            status="failure",
+            error="killed by signal",
+        ),
+        StepRunInput(
+            stage_id="check",
+            runner="subprocess_checker",
+            attempt=2,
+            exit_code=1,
+            status="failure",
+            error="1 failed",
+        ),
+        StepRunInput(
+            stage_id="verify",
+            runner="docker_checker",
+            attempt=2,
+            exit_code=0,
+            status="success",
+            summary="pytest y ruff en verde.",
+        ),
+    )
+    created = [ctx.store.record_step_run(task.task_id, item) for item in records]
+
+    response = client.get(f"/api/tasks/{task.task_id}", headers=_headers())
+    assert response.status_code == 200
+    rows = {row["id"]: row for row in response.json()["step_runs"]}
+
+    assert rows[created[0].id].get("failure_cause") is None
+    assert rows[created[1].id].get("failure_cause") == "infrastructure"
+    assert rows[created[2].id].get("failure_cause") == "infrastructure"
+    assert rows[created[3].id].get("failure_cause") == "checks"
+    assert rows[created[4].id].get("failure_cause") is None
+    assert [rows[item.id]["attempt"] for item in created] == [1, 1, 1, 2, 2]
+    assert [rows[item.id]["exit_code"] for item in created] == [1, 127, -1, 1, 0]
+
+
+def test_task_detail_leaves_audit_unknown_runner_and_incomplete_records_without_cause(
+    tmp_path: Path,
+) -> None:
+    ctx, client, repo_path, _runner = _build_context(tmp_path)
+    task = ctx.store.create_task(
+        task_id="task-causes-2",
+        repo_path=str(repo_path),
+        title="Registros sin causa nueva",
+        workflow_name="sdd",
+    )
+    records = (
+        # An audit quoting infrastructure words or 127 is still not a command check.
+        StepRunInput(
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            model="m1",
+            attempt=1,
+            exit_code=127,
+            status="failure",
+            error="exit 127 connection refused",
+        ),
+        StepRunInput(
+            stage_id="check",
+            runner="unknown_checker",
+            attempt=1,
+            exit_code=127,
+            status="failure",
+            error="exit 127",
+        ),
+        StepRunInput(
+            stage_id="verify",
+            runner="subprocess_checker",
+            attempt=1,
+            exit_code=0,
+            status="failure",
+            error="exit 127 without exit code",
+        ),
+        StepRunInput(
+            stage_id="check",
+            runner=None,
+            attempt=1,
+            exit_code=1,
+            status="failure",
+            error="legacy record without runner",
+        ),
+        StepRunInput(
+            stage_id="verify",
+            runner="docker_checker",
+            attempt=1,
+            exit_code=1,
+            status="success",
+            error="quoted failure text must not classify a success",
+        ),
+    )
+    created = [ctx.store.record_step_run(task.task_id, item) for item in records]
+
+    response = client.get(f"/api/tasks/{task.task_id}", headers=_headers())
+    assert response.status_code == 200
+    rows = {row["id"]: row for row in response.json()["step_runs"]}
+
+    assert [rows[item.id].get("failure_cause") for item in created] == [None] * len(created)
+    assert [rows[item.id]["exit_code"] for item in created] == [127, 127, 0, 1, 1]

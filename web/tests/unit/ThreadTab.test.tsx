@@ -377,4 +377,113 @@ describe("ThreadTab legible output review", () => {
     );
     expect(await screen.findByText(/Sin salida completa/i)).toBeVisible();
   });
+
+  it("labels each failed check cause from the server without inferring it from errors or position", async () => {
+    const task = makeTask();
+    const output = "$ pytest -q\nFAILED tests/test_a.py";
+    server.use(
+      http.get(`/api/tasks/${task.task_id}/steps/34/output`, () =>
+        HttpResponse.json({
+          step_id: 34,
+          stage_id: "verify",
+          output,
+          char_count: output.length,
+        }),
+      ),
+    );
+    renderThread(
+      makeDetail(task, [
+        makeStep({
+          id: 31,
+          stage_id: "build",
+          runner: "opencode",
+          model: "m1",
+          attempt: 1,
+          exit_code: 127,
+          status: "failure",
+          error: "exit 127 connection refused",
+        }),
+        makeStep({
+          id: 32,
+          stage_id: "check",
+          runner: "subprocess_checker",
+          model: null,
+          attempt: 1,
+          exit_code: 127,
+          status: "failure",
+          failure_cause: "infrastructure",
+          error: "bash: pytest: command not found",
+        }),
+        makeStep({
+          id: 33,
+          stage_id: "check",
+          runner: "subprocess_checker",
+          model: null,
+          attempt: 2,
+          exit_code: 0,
+          status: "success",
+          failure_cause: null,
+          summary: "pytest y ruff en verde.",
+        }),
+        makeStep({
+          id: 34,
+          stage_id: "verify",
+          runner: "docker_checker",
+          model: null,
+          attempt: 2,
+          exit_code: 1,
+          status: "failure",
+          failure_cause: "checks",
+          error: "1 failed",
+          has_full_output: true,
+          output_char_count: output.length,
+        }),
+        makeStep({
+          id: 35,
+          stage_id: "code_audit",
+          role: "auditor",
+          runner: "opencode",
+          attempt: 1,
+          exit_code: 1,
+          status: "failure",
+          failure_cause: null,
+          error: "exit 127 checks failed",
+        }),
+      ]),
+    );
+
+    const infrastructureRow = (await screen.findByText("bash: pytest: command not found")).closest(
+      "li",
+    );
+    const checksRow = screen.getByText("1 failed").closest("li");
+    const successRow = screen.getByText("pytest y ruff en verde.").closest("li");
+    const unrelatedRow = screen.getByText("exit 127 connection refused").closest("li");
+    const auditRow = screen.getByText("exit 127 checks failed").closest("li");
+    expect(infrastructureRow).not.toBeNull();
+    expect(checksRow).not.toBeNull();
+    expect(successRow).not.toBeNull();
+    expect(unrelatedRow).not.toBeNull();
+    expect(auditRow).not.toBeNull();
+
+    expect(
+      within(infrastructureRow as HTMLElement).getByText("Fallo del entorno"),
+    ).toBeVisible();
+    expect(
+      within(infrastructureRow as HTMLElement).queryByText("Comprobación fallida"),
+    ).toBeNull();
+    expect(within(checksRow as HTMLElement).getByText("Comprobación fallida")).toBeVisible();
+    expect(within(checksRow as HTMLElement).queryByText("Fallo del entorno")).toBeNull();
+    expect(within(successRow as HTMLElement).queryByText(/Fallo del entorno|Comprobación fallida/)).toBeNull();
+    expect(within(unrelatedRow as HTMLElement).queryByText(/Fallo del entorno|Comprobación fallida/)).toBeNull();
+    expect(within(auditRow as HTMLElement).queryByText(/Fallo del entorno|Comprobación fallida/)).toBeNull();
+
+    expect(within(infrastructureRow as HTMLElement).getByText("exit 127")).toBeVisible();
+    expect(within(checksRow as HTMLElement).getByText(/intento 2/)).toBeVisible();
+    expect(within(checksRow as HTMLElement).getByText("exit 1")).toBeVisible();
+
+    await userEvent.setup().click(
+      within(checksRow as HTMLElement).getByRole("button", { name: "Ver detalle completo" }),
+    );
+    expect(await screen.findByText(/FAILED tests\/test_a.py/)).toBeVisible();
+  });
 });

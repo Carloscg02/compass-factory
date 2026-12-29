@@ -73,6 +73,7 @@ from compass_factory.core.models import (
     FactoryConfig,
     MergeAuthorizationError,
     RoleRoutingConfig,
+    StepRunRecord,
     TaskRecord,
     TaskStatus,
     VerificationEvidence,
@@ -80,6 +81,7 @@ from compass_factory.core.models import (
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import UnknownRoleError, UnknownRunnerError
 from compass_factory.core.retry import RetryIntegrityError
+from compass_factory.core.review_breaker import CHECK_RUNNERS, failure_cause
 from compass_factory.core.verification import (
     approval_summary_to_dict,
     build_approval_summary,
@@ -917,9 +919,26 @@ def _receipt_files(
     return result, stale
 
 
+_CHECK_FAILURE_STAGES = frozenset({"check", "verify"})
+_CHECK_FAILURE_STATUSES = frozenset({"failure", "failed"})
+
+
+def _step_failure_cause(step: StepRunRecord) -> str | None:
+    if step.stage_id not in _CHECK_FAILURE_STAGES:
+        return None
+    if step.status not in _CHECK_FAILURE_STATUSES:
+        return None
+    if step.runner not in CHECK_RUNNERS:
+        return None
+    if step.exit_code is None or step.exit_code == 0:
+        return None
+    return failure_cause(step, command=True, audit=False)
+
+
 def _serialize_step_run(step: Any) -> dict[str, Any]:
     payload = _to_jsonable(step)
     payload.pop("handoff_text", None)
+    payload["failure_cause"] = _step_failure_cause(step)
     return payload
 
 

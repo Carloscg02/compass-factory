@@ -403,6 +403,7 @@ export interface StepRunRecord {
   has_full_output?: boolean;
   output_char_count?: number | null;
   summary_truncated?: boolean;
+  failure_cause?: "infrastructure" | "checks" | null;
 }
 
 export interface StepRunOutputResponse {

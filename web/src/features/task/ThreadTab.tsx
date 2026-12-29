@@ -48,6 +48,18 @@ function stepTone(run: StepRunRecord): SignalTone {
   return "idle";
 }
 
+function failureCauseLabel(
+  cause: StepRunRecord["failure_cause"],
+): { tone: SignalTone; label: string } | null {
+  if (cause === "infrastructure") {
+    return { tone: "attention", label: "Fallo del entorno" };
+  }
+  if (cause === "checks") {
+    return { tone: "fail", label: "Comprobación fallida" };
+  }
+  return null;
+}
+
 function LiveThreadSection() {
   const { detail, meta } = useTaskDetailContext();
   const task = detail.task;
@@ -380,6 +392,7 @@ export function ThreadTab() {
                     run.summary_truncated,
                 );
                 const modelTag = [run.runner, run.model].filter(Boolean).join(" / ");
+                const failureCause = failureCauseLabel(run.failure_cause);
                 return (
                   <li key={run.id} className="min-w-0 border-b border-border-subtle">
                     <Row
@@ -395,6 +408,14 @@ export function ThreadTab() {
                           {modelTag && <span className="font-mono">{modelTag}</span>}
                           {(run.role || modelTag) && <MetaSep />}
                           <span className="num font-mono">exit {run.exit_code}</span>
+                          {failureCause && (
+                            <>
+                              <MetaSep />
+                              <SignalLabel tone={failureCause.tone}>
+                                {failureCause.label}
+                              </SignalLabel>
+                            </>
+                          )}
                           {run.cost_usd > 0 && (
                             <>
                               <MetaSep />

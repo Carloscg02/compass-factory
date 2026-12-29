@@ -100,3 +100,131 @@ test("Hilo shows Markdown, on-demand long detail and historical warning without 
   expect(snapshot).toContain("CRITERIO_FINAL_VISIBLE_AL_FINAL");
   await captureMobileEvidence(page, "thread-summary");
 });
+
+test("Hilo explains failed check causes per row without overflow and keeps detail reachable", async ({
+  page,
+}) => {
+  const taskId = completed.task.task_id;
+  const output = "$ pytest -q\nexit_code: 1\nPRUEBA_DETALLE_VISIBLE";
+  const baseStep = completed.step_runs[0];
+  const detailBody = {
+    ...completed,
+    step_runs: [
+      {
+        ...baseStep,
+        id: 61,
+        stage_id: "check",
+        role: null,
+        runner: "subprocess_checker",
+        model: null,
+        attempt: 1,
+        exit_code: 127,
+        status: "failure",
+        failure_cause: "infrastructure",
+        summary: "Sin herramientas del entorno",
+        error: "bash: pytest: command not found",
+        has_full_output: false,
+        output_char_count: null,
+        summary_truncated: false,
+      },
+      {
+        ...baseStep,
+        id: 62,
+        stage_id: "build",
+        role: "builder",
+        runner: "opencode",
+        model: "sonnet",
+        attempt: 1,
+        exit_code: 0,
+        status: "success",
+        failure_cause: null,
+        summary: "Etapa ajena intercalada",
+        error: "exit 127 checks failed",
+        has_full_output: false,
+        output_char_count: null,
+        summary_truncated: false,
+      },
+      {
+        ...baseStep,
+        id: 63,
+        stage_id: "verify",
+        role: null,
+        runner: "docker_checker",
+        model: null,
+        attempt: 2,
+        exit_code: 1,
+        status: "failure",
+        failure_cause: "checks",
+        summary: "Comprobación del candidato",
+        error: "1 failed",
+        has_full_output: true,
+        output_char_count: output.length,
+        summary_truncated: false,
+      },
+      {
+        ...baseStep,
+        id: 64,
+        stage_id: "check",
+        role: null,
+        runner: "subprocess_checker",
+        model: null,
+        attempt: 3,
+        exit_code: 0,
+        status: "success",
+        failure_cause: null,
+        summary: "pytest y ruff en verde.",
+        error: null,
+        has_full_output: false,
+        output_char_count: null,
+        summary_truncated: false,
+      },
+    ],
+  };
+  await mockApi(page, {
+    [`GET /api/tasks/${taskId}`]: { body: detailBody },
+    [`GET /api/tasks/${taskId}/steps/63/output`]: {
+      body: {
+        step_id: 63,
+        stage_id: "verify",
+        output,
+        char_count: output.length,
+      },
+    },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto(`/tasks/${taskId}/thread`);
+
+  const rows = page.getByRole("list", { name: "Historial de etapas" }).locator("li");
+  await expect(rows).toHaveCount(4);
+  const infrastructureRow = rows.filter({ hasText: "bash: pytest: command not found" });
+  const checksRow = rows.filter({ hasText: "Comprobación del candidato" });
+  const successRow = rows.filter({ hasText: "pytest y ruff en verde." });
+  const unrelatedRow = rows.filter({ hasText: "Etapa ajena intercalada" });
+
+  const infrastructureLabel = infrastructureRow.getByText("Fallo del entorno");
+  const checksLabel = checksRow.getByText("Comprobación fallida");
+  await expect(infrastructureLabel).toBeVisible();
+  await expect(checksLabel).toBeVisible();
+  await expect(infrastructureRow.getByText("Comprobación fallida")).toHaveCount(0);
+  await expect(checksRow.getByText("Fallo del entorno")).toHaveCount(0);
+  await expect(successRow.getByText(/Fallo del entorno|Comprobación fallida/)).toHaveCount(0);
+  await expect(unrelatedRow.getByText(/Fallo del entorno|Comprobación fallida/)).toHaveCount(0);
+
+  await expect(infrastructureRow.getByText("exit 127")).toBeVisible();
+  await expect(checksRow.getByText("exit 1")).toBeVisible();
+  await expect(checksRow.getByText(/intento 2/)).toBeVisible();
+
+  for (const label of [infrastructureLabel, checksLabel]) {
+    expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+
+  const snapshot = await expectHealthyView(page, "thread-failure-cause", guard);
+  expect(snapshot).toContain("Fallo del entorno");
+  expect(snapshot).toContain("Comprobación fallida");
+
+  await checksRow.getByRole("button", { name: "Ver detalle completo" }).click();
+  await expect(page.getByText("PRUEBA_DETALLE_VISIBLE")).toBeVisible();
+  await expect(checksLabel).toBeVisible();
+  await expectHealthyView(page, "thread-failure-cause-detail", guard);
+  await captureMobileEvidence(page, "thread-failure-cause");
+});
