@@ -206,7 +206,7 @@ export function OrderContractView({
       aria-label="Contrato del encargo"
       className="flex min-w-0 flex-col gap-4 border-b border-border-subtle pb-3"
     >
-      {explicitAssistance && unchecked ? (
+      {explicitAssistance && unchecked && shown.errors.length === 0 ? (
         <div className="flex flex-col gap-1">
           <SignalLabel tone="attention">Cambios por revisar</SignalLabel>
           <p className="text-meta text-text-secondary">

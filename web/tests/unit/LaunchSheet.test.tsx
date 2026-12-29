@@ -127,6 +127,18 @@ describe("LaunchSheet", () => {
     expect(bodies[0].contract).toEqual({ terms: sent.at(-1), digest: "d2", source_rev, confirm: true });
   });
 
+  it("keeps the validation errors visible while correcting a draft", async () => {
+    const errors = ["La ruta «../x» tiene que ser relativa al proyecto."];
+    serveContract({ errors, gaps: errors });
+    const user = userEvent.setup();
+    renderLaunchSheet();
+    expect(await screen.findByText(errors[0])).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Ver y editar los detalles" }));
+    await user.type(screen.getByLabelText("Rutas prohibidas"), "src/");
+    expect(screen.getByText(errors[0])).toBeVisible();
+    expect(launchButton()).toBeEnabled();
+  });
+
   it("launches nothing when the edited terms cannot be used", async () => {
     const errors = ["La ruta «../x» tiene que ser relativa al proyecto."];
     serveContract({}, { gaps: errors, errors });
