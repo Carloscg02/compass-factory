@@ -720,6 +720,13 @@ class OddLab(Lab):
         super().reopen()
         self.orch._workflow_loader = FileWorkflowLoader()
 
+    def start(self):
+        _add_brain(self)
+        self.task_id = self.orch.enqueue_task(
+            self.repo, "encargo", self.cfg, workflow_name="odd"
+        ).task_id
+        return self.go()
+
     def run(self, req) -> RunResult:
         stage = req.prompt.split("Stage: ", 1)[1].split()[0]
         self.calls.append(stage)
@@ -752,14 +759,7 @@ def _recovery_scenario(tmp_path: Path, workflow: str, *, reopen: bool) -> dict:
         checks=[127],
         audits=[rejected(finding("a"))] * 3,
     )
-    if workflow == "odd":
-        _add_brain(lab)
-        lab.task_id = lab.orch.enqueue_task(
-            lab.repo, "encargo", lab.cfg, workflow_name="odd"
-        ).task_id
-        paused = lab.go()
-    else:
-        paused = lab.start()
+    paused = lab.start()
     final_stage = "review" if workflow == "odd" else "code_audit"
     builder = "implement" if workflow == "odd" else "build"
     assert paused.status == TaskStatus.FAILED
@@ -827,23 +827,56 @@ def test_mixed_check_failure_still_judges_the_candidate(tmp_path, order):
     assert [r["failure_reason"] for r in failures] == ["checks"]
 
 
-def test_cut_audit_quotes_quota_but_repeats_only_the_auditor(tmp_path):
+@pytest.mark.parametrize("reopen", [False, True])
+@pytest.mark.parametrize(
+    "lab_type, stages",
+    [(Lab, ["spec", "build", "code_audit"]), (OddLab, ["explore", "implement", "review"])],
+)
+def test_cut_audit_quotes_quota_but_repeats_only_the_auditor(tmp_path, lab_type, stages, reopen):
     fragment = 'AUDIT_V1: {"blockers": [' + json.dumps(finding("quota exhausted")) + ","
     approval = 'AUDIT_V1: {"blockers":[],"suggestions":[],"verified":[]}\nVERDICT: APPROVED'
-    lab = Lab(tmp_path, audits=[fragment, approval])
+    stage = stages[-1]
+    lab = lab_type(tmp_path, audits=[fragment, approval])
     assert lab.start().status == TaskStatus.FAILED
-    lab.reopen()
-    assert lab.diagnose().recommended_stage == "code_audit"
-    lab.orch.retry_task(lab.task_id, target_stage="code_audit", config=lab.cfg)
+    if reopen:
+        lab.reopen()
+    assert lab.diagnose().recommended_stage == stage
+    lab.orch.retry_task(lab.task_id, target_stage=stage, config=lab.cfg)
     done = lab.go()
     assert done.status == TaskStatus.COMPLETED
-    assert lab.calls == ["spec", "build", "code_audit", "code_audit"]
+    assert lab.calls == [*stages, stage] + (["consolidate"] if lab_type is OddLab else [])
     steps = lab.store.list_step_runs(lab.task_id)
-    assert count_rejections(steps, STAGES) == 0
-    reviews = [r for r in summarize_usage(steps)["attempts"] if r["stage_id"] == "code_audit"]
+    assert (
+        count_rejections(
+            steps, STAGES if lab_type is Lab else FileWorkflowLoader().load("odd").stages
+        )
+        == 0
+    )
+    reviews = [r for r in summarize_usage(steps)["attempts"] if r["stage_id"] == stage]
     first, last = reviews
     assert first["failure_reason"] == "protocol" and first["quota"] == "none"
     assert last["repeat_reason"] == "protocol" and last["status"] == "success"
     interrupted, final = lab.store.list_audit_reports(lab.task_id)
     assert interrupted["revision"] == final["revision"]
     assert interrupted["verdict"] == "INCONCLUSIVE" and final["verdict"] == "APPROVED"
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+@pytest.mark.parametrize("lab_type", [Lab, OddLab])
+def test_exhausted_balance_survives_retry_without_a_new_call(tmp_path, lab_type, reopen):
+    lab = lab_type(
+        tmp_path,
+        audits=[rejected(finding("a"))],
+        budget=BudgetConfig(max_order_calls=3, max_month_calls=50, require_call_limits=True),
+    )
+    paused = lab.start()
+    assert paused.status == TaskStatus.FAILED
+    calls = list(lab.calls)
+    assert len(calls) == 3
+    if reopen:
+        lab.reopen()
+    pause = lab.diagnose().pause
+    assert "balance" in pause["reasons"] and pause["calls_left"] == 0
+    assert lab.resume(1).status == TaskStatus.FAILED
+    assert lab.calls == calls
+    assert (Path(paused.worktree_path) / "app.py").read_text() == "VALUE = 1\n"
