@@ -2,9 +2,11 @@
 
 kband permite encargar software, comprobar qué ha construido la fábrica y decidir qué se publica. La meta es reducir intervenciones y coste por entrega útil sin perder calidad. Factory coordina el trabajo. Harness aporta convenciones y herramientas reutilizables para cada repositorio.
 
+**Empieza aquí** · [Estado operativo y próximo ensayo](handoff.md) · [Dirección conjunta de Harness y Factory](ejecucion-bloques-3-4.md#preparación-y-aprendizaje-sin-nuevas-fases)
+
 ## Por dónde entrar
 
-- **Mientras el agente edita** → [Avisos de Ruff en el turno del constructor](modules/early-feedback.md).
+- **Mientras el agente edita** → [Avisos de Ruff en el turno del constructor y su registro en el Hilo](modules/early-feedback.md).
 
 - **Antes de delegar en otro proyecto** → [Comprobar el plan y sus avisos](modules/project-preparation.md).
 

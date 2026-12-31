@@ -30,8 +30,23 @@ Sembrar un nombre inexistente, comprobar que el modelo recibe F821 tras editar y
 
 Un diagnóstico solo informa. Un fallo de infraestructura o una edición no cubierta pueden dejar al agente sin aviso. Una regla modificada por el candidato o una supresión local pueden ocultar un error. Proteger los controles pertenece a C. No ampliar a otros proveedores antes de comparar los defectos corregidos a tiempo, avisos inútiles y fallos aún detectados por Verify en encargos reales.
 
-## Ver los avisos de una tarea con OpenCode
+## Ver los avisos de una tarea
 
-El aviso va dentro de la respuesta de la herramienta, así que queda en el registro en vivo de la tarea. Buscar «Corrige solo los defectos introducidos por esta edicion» y comparar con la edición siguiente del mismo archivo y con el lint de Verify. Si aparece «No se pudo ejecutar la comprobacion temprana», el agente trabajó sin aviso en esa edición.
+El Hilo muestra una línea por cada turno del constructor con el piloto activo, justo antes de su resultado. Por ejemplo: «Avisos durante la edición: 14 comprobaciones en 3 archivos. 3 defectos distintos: 2 desaparecidos en una comprobación posterior y 1 por confirmar». Al abrir la salida completa aparece cada defecto y la lista de comprobaciones en orden.
 
-Solo se cubren las herramientas `write` y `edit`. Los modelos que editan con `apply_patch` o desde la consola no reciben aviso. Probado con OpenCode 1.19.6: al actualizarlo, repetir el ensayo de la spec 84. Su carpeta de configuración debe tener instalado `@opencode-ai/plugin`, o el primer uso intentará descargarlo.
+- **Un defecto se cuenta una vez**: es una regla y su mensaje en un archivo, aunque se repita o cambie de línea. Dos usos del mismo nombre inexistente en un archivo cuentan como uno.
+- **Desaparecido** significa que una comprobación completa posterior del mismo archivo ya no lo encontró. No demuestra que el aviso fuera la causa.
+- **Por confirmar** significa que seguía en la última comprobación completa, o que no hubo otra. Verify lo dirá.
+- **Sin comprobaciones registradas** significa que el agente no editó archivos cubiertos, los editó por consola o no admite avisos.
+
+La comprobación deja una línea `KBAND_CHECK` en la salida de error del agente. `runner_common.py` la aparta antes de buscar errores o cuotas, `core/early_feedback.py` la resume y el orquestador la guarda como `early_feedback`. Ese paso no cuenta como llamada, intento ni evidencia. Si falla cualquier parte solo se pierde el registro. Un proveedor nuevo solo tiene que emitir la misma línea. El agente podría falsificarla: sirve para observar, nunca para decidir.
+
+## Límites de OpenCode
+
+Solo se cubren las herramientas `write` y `edit`. Los modelos que editan con `apply_patch` o desde la consola no reciben aviso. Probado con OpenCode 1.19.6: al actualizarlo, repetir el ensayo de la [spec 84](../../../specs/84-feedback-opencode/spec.md). Su carpeta de configuración debe tener instalado `@opencode-ai/plugin`, o el primer uso intentará descargarlo.
+
+## Ensayo de Claude en la VPS
+
+El 31 de diciembre de 2026 se ejecutó Claude Code 2.1.358 en la imagen runner de Harness a031a41. Se montó solo el binario en lectura durante la prueba. El contenedor usó un directorio temporal, sin red externa ni credenciales. Un servidor local simuló dos ediciones consecutivas. Con B1 activo, Ruff señaló F821 después de escribir `print(missing)` y dejó de avisar tras escribir `print(42)`. Con B1 apagado no hubo aviso en ninguna edición.
+
+Esto valida el transporte. No demuestra que un modelo decida corregir el defecto, que la cuenta esté conectada ni que se ahorren tokens. En el siguiente encargo registrar herramienta usada, diagnóstico, corrección dentro del turno, resultado de Verify y reintentos. Si no hubo edición cubierta o defecto observable, declarar el ensayo inconcluso.

@@ -21,8 +21,12 @@ Para que el cambio se entienda meses después, explicar en el módulo afectado q
 
 Harness debería conseguir que cualquier repositorio sea progresivamente más fácil de desarrollar correctamente por una IA. Factory debería ser capaz de aprovechar ese entorno para producir software autónomamente.
 
+Nuestra interpretación de la [charla de Lauren Tan](https://ai.engineer/talks/O_zcc6Xl12g-all-code-is-slop-except-mine) guía dónde invertir al repetirse un fallo. Empezar por simplificar la arquitectura. Después restringir operaciones inválidas mediante la API. Si el error aún se puede expresar, buscar un tipo, regla estática, prueba o invariante que lo detecte. Comprobar el producto funcionando y reservar la auditoría independiente para lo que requiera juicio. Documentar la decisión y su prueba. Este orden orienta el diseño y mantiene las puertas de revisión vigentes.
+
+Por ejemplo, si el dominio importa almacenamiento directamente, revisar primero el límite entre módulos. Si el problema se repite, el proyecto puede prohibir esa dependencia en su linter. Harness ayuda a comprobar que el control esté declarado. Factory puede mostrar el fallo durante la edición y debe verificarlo independientemente si forma parte del plan. Un proveedor sin hook conserva Verify. La regla concreta pertenece al producto.
+
 - A · [Comprobar la preparación](modules/project-preparation.md) dentro de 3.4. Cada proyecto elige sus herramientas. Harness revisa coherencia y Factory muestra qué controles selecciona. Contrastar el plan con la ejecución antes de declarar cobertura.
-- B · [Devolver errores cuanto antes](modules/early-feedback.md) dentro de 3.5. Probar primero un proveedor y un linter existente. Las reglas las elige el producto. Mantener la verificación independiente para todos los agentes. Evitar interfaces comunes hasta comparar dos integraciones reales.
+- B · [Devolver errores cuanto antes](modules/early-feedback.md) dentro de 3.5. Claude y OpenCode comparten la comprobación de Ruff y su registro en el Hilo. Falta medirlo en un encargo real. Las reglas las elige el producto. Mantener la verificación independiente para todos los agentes.
 - C · Proteger los controles dentro de 3.5. Empezar por una regresión concreta y un cambio legítimo. No bloquear dependencias normales por tocar un manifiesto.
 - D · En 4.2 recuperar un incidente real bajo demanda. Primero simplificar el diseño, luego valorar comprobación estática, prueba de ejecución o ayuda de contexto. Medir reincidencias, falsos positivos e intervención. Sin otro agente obligatorio. Retirar restricciones que ya no aporten valor.
 
