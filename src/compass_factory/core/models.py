@@ -1528,6 +1528,7 @@ class RunResult:
     error: str | None = None
     runner: str = ""
     model: str = ""
+    check_events: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

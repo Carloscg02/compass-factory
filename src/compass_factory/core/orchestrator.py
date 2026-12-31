@@ -89,6 +89,8 @@ from compass_factory.core.decision_gate import (
     parse_spec_decision,
     serialize_human_decision,
 )
+from compass_factory.core.early_feedback import RUNNER as EARLY_FEEDBACK
+from compass_factory.core.early_feedback import summarize_checks
 from compass_factory.core.fsm import (
     DEFAULT_PIPELINE_STAGES,
     DependencyNotMetError,
@@ -261,6 +263,7 @@ _CONTRACT_LIMITS = "contract_limits"
 _NON_AGENT_STEP_RUNNERS: frozenset[str] = frozenset(
     {
         "human_governance",
+        "early_feedback",
         "operational_context",
         "criteria_contract",
         "dependency_gate",
@@ -3777,6 +3780,26 @@ class SddPipelineOrchestrator:
             ),
         )
 
+    def _record_early_feedback(self, task_id: str, attempt: int, result: RunResult) -> None:
+        """Leave in the thread what the checks of this turn found. It decides nothing.
+
+        It goes before the step of the agent, which is still the last one of the stage.
+        """
+        try:
+            summary, detail = summarize_checks(result.check_events)
+            self._store.record_step_run(
+                task_id,
+                StepRunInput(
+                    stage_id=EARLY_FEEDBACK,
+                    runner=EARLY_FEEDBACK,
+                    attempt=attempt,
+                    summary=summary,
+                    full_output=hide_secrets(detail) if detail else None,
+                ),
+            )
+        except Exception:
+            pass  # Only the record is lost.
+
     def _record_operational_context_evidence(
         self,
         task: TaskRecord,
@@ -4211,6 +4234,14 @@ class SddPipelineOrchestrator:
             streamed_lines += 1
             self._append_live_log(task.task_id, stage_id=stage.id, stream=stream, text=line)
 
+        post_edit_check = (
+            config.post_edit_check
+            if stage.role in BUILD_ROLES
+            and not stage.read_only
+            and not audit_mode
+            and ops_role == "builder"
+            else None
+        )
         consolidate_guard = self._capture_consolidate_guard(task.task_id, worktree_path, stage)
         try:
             result: RunResult = run_budgeted(
@@ -4225,14 +4256,7 @@ class SddPipelineOrchestrator:
                     timeout_sec=config.timeouts.agent_timeout_sec,
                     read_only=stage.read_only,
                     on_output_line=_on_agent_line if self._live_log_sink is not None else None,
-                    post_edit_check=(
-                        config.post_edit_check
-                        if stage.role in BUILD_ROLES
-                        and not stage.read_only
-                        and not audit_mode
-                        and ops_role == "builder"
-                        else None
-                    ),
+                    post_edit_check=post_edit_check,
                 ),
             )
         except BudgetStop as exc:
@@ -4240,6 +4264,8 @@ class SddPipelineOrchestrator:
                 task, stage_id=stage.id, current_stage=stage.id, error=str(exc)
             )
             return StageResult(StageOutcome.FAILURE, str(exc), stopped=failed)
+        if post_edit_check is not None:
+            self._record_early_feedback(task.task_id, attempt, result)
         if self._live_log_sink is not None and streamed_lines == 0 and result.output.strip():
             for line in result.output.strip().splitlines()[:50]:
                 self._append_live_log(task.task_id, stage_id=stage.id, stream="stdout", text=line)

@@ -49,6 +49,7 @@ RECOVERABLE_TASK_STATUSES: frozenset[TaskStatus] = frozenset(
 _NON_EXEC_RUNNERS: frozenset[str] = frozenset(
     {
         "human_governance",
+        "early_feedback",
         "operational_context",
         "criteria_contract",
         "dependency_gate",

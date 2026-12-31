@@ -1141,6 +1141,7 @@ _BUILD_ROLES: frozenset[str] = frozenset({"builder", "worker"})
 _NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
     {
         "human_governance",
+        "early_feedback",
         "operational_context",
         "criteria_contract",
         "dependency_gate",

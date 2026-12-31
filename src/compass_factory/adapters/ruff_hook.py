@@ -3,14 +3,41 @@
 from __future__ import annotations
 
 import shlex
+from collections.abc import Sequence
 
 PYTHON_INTERPRETER = "/usr/bin/python3"
 HOOK_TIMEOUT_SEC = 10
 
+# Tells the check where to leave its events, and becomes the agent. Only its error output is sure
+# to reach Factory while it runs. The plugin, if any, is a file out of the project: OpenCode loads
+# them from its configuration. Whatever fails here, the agent starts all the same.
+_LAUNCHER = """import json, os, sys, tempfile
+plugin, *cmd = sys.argv[1:]
+try:
+    os.environ["KBAND_CHECKS"] = f"/proc/{os.getpid()}/fd/2"
+    if plugin:
+        path = os.path.join(tempfile.mkdtemp(prefix="kband-opencode-"), "ruff.mjs")
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(plugin)
+        config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}")
+        config["plugin"] = [*config.get("plugin", []), "file://" + path]
+        os.environ["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+except Exception:
+    sys.stderr.write("No se pudo preparar la comprobacion temprana.\\n")
+    sys.stderr.flush()
+try:
+    os.execvp(cmd[0], cmd)
+except OSError as error:
+    sys.stderr.write(f"{cmd[0]}: {error.strerror}\\n")
+    sys.exit(127)
+"""
+
 HOOK_SOURCE = r'''import json
 import os
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 TIMEOUT_SEC = 5
@@ -18,8 +45,43 @@ MAX_CONTEXT = 4000
 GENERIC_ERROR = "No se pudo ejecutar la comprobacion temprana.\n"
 
 
-def fail():
+FINDING = re.compile(r"^.+?:(\d+):\d+: ([\w-]+):? (?:\[\*\] )?(.*)$")
+# A pipe takes up to 4096 bytes at once, without mixing them with what others write.
+MAX_EVENT = 3800
+
+
+def emit(status, file=None, output=""):
+    # Only for the record: never waits, never fails.
+    try:
+        sink = os.environ.get("KBAND_CHECKS")
+        if not sink:
+            return
+        found = [m for m in map(FINDING.match, output.splitlines()) if m]
+        event = {
+            "v": 1, "check": "ruff", "at": round(time.time(), 1), "file": file, "status": status,
+            "total": max(len(found), status == "findings"),
+            "findings": [
+                {"rule": m[2], "line": int(m[1]), "message": m[3][:200]} for m in found
+            ],
+        }
+        line = json.dumps(event)
+        while len(line) > MAX_EVENT and event["findings"]:
+            event["findings"].pop()
+            line = json.dumps(event)
+        if len(line) > MAX_EVENT:
+            return
+        fd = os.open(sink, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK)
+        try:
+            os.write(fd, ("KBAND_CHECK " + line + "\n").encode())
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
+def fail(file=None):
     sys.stderr.write(GENERIC_ERROR)
+    emit("failed", file)
     return 1
 
 
@@ -67,6 +129,7 @@ def main():
             return 0
     except OSError:
         return fail()
+    file = target.relative_to(root).as_posix()
     cmd = [
         str(binary_path),
         "check",
@@ -94,11 +157,12 @@ def main():
             check=False,
         )
     except Exception:
-        return fail()
+        return fail(file)
     if proc.returncode == 0:
+        emit("clean", file)
         return 0
     if proc.returncode != 1:
-        return fail()
+        return fail(file)
     output = (proc.stdout or "").strip()
     if not output:
         output = "Ruff detecto defectos."
@@ -110,6 +174,7 @@ def main():
         }
     }
     sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    emit("findings", file, output)
     return 0
 
 
@@ -125,3 +190,8 @@ if __name__ == "__main__":
 def build_hook_command(root: str, binary: str) -> str:
     """Return a shell-quoted command invoking the isolated stdlib hook."""
     return shlex.join([PYTHON_INTERPRETER, "-I", "-c", HOOK_SOURCE, str(root), str(binary)])
+
+
+def with_events(cmd: Sequence[str], plugin: str = "") -> list[str]:
+    """Wrap the command of an agent so that its checks leave a record."""
+    return [PYTHON_INTERPRETER, "-I", "-c", _LAUNCHER, plugin, *cmd]

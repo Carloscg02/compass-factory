@@ -8,6 +8,7 @@ from compass_factory.core.review_breaker import CHECK_RUNNERS, failure_cause
 _NON_CALL_RUNNERS = frozenset(
     {
         "human_governance",
+        "early_feedback",
         "operational_context",
         "criteria_contract",
         "dependency_gate",

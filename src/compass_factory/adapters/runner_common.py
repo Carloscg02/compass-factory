@@ -11,10 +11,11 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any, Protocol, runtime_checkable
 
+from compass_factory.core.early_feedback import EVENT_MARK
 from compass_factory.core.models import RunRequest, RunResult, RunStatus
 from compass_factory.core.quota import COOLDOWN_SIGNAL_RE, is_hard_quota_exhausted
 
@@ -111,6 +112,7 @@ class SubprocessOutcome:
     not_found: bool
     error: str | None
     aborted_early: bool = False
+    check_events: tuple[str, ...] = ()
 
 
 def _build_execution_env(
@@ -143,12 +145,20 @@ def _drain_stream_lines(
     chunks: list[str],
     on_output_line: Callable[[str, str], None] | None,
     on_watch_line: Callable[[str, str], None] | None = None,
+    events: list[str] | None = None,
 ) -> None:
     """Read lines from a child process pipe until EOF without crashing on callback errors."""
     if stream is None:
         return
     try:
         for raw_line in iter(stream.readline, ""):
+            if events is not None and EVENT_MARK in raw_line:
+                # Set apart before anyone looks for errors or quotas in the text of a defect.
+                before, _, event = raw_line.partition(EVENT_MARK)
+                events.append(event)
+                if not before:
+                    continue
+                raw_line = before + "\n"
             chunks.append(raw_line)
             clean_line = raw_line.rstrip("\r\n")
             if on_watch_line is not None:
@@ -345,6 +355,7 @@ def execute_subprocess(
     )
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
+    events: list[str] = []
     stdout_reader = threading.Thread(
         target=_drain_stream_lines,
         args=(proc.stdout, "stdout", stdout_chunks, on_output_line, watcher),
@@ -352,7 +363,7 @@ def execute_subprocess(
     )
     stderr_reader = threading.Thread(
         target=_drain_stream_lines,
-        args=(proc.stderr, "stderr", stderr_chunks, on_output_line, watcher),
+        args=(proc.stderr, "stderr", stderr_chunks, on_output_line, watcher, events),
         daemon=True,
     )
     stdout_reader.start()
@@ -391,6 +402,7 @@ def execute_subprocess(
                 exit_code=-9,
                 stdout="".join(stdout_chunks),
                 stderr="".join(stderr_chunks),
+                check_events=tuple(events),
                 duration_sec=time.monotonic() - start,
                 timed_out=False,
                 not_found=False,
@@ -401,6 +413,7 @@ def execute_subprocess(
             exit_code=-1,
             stdout="".join(stdout_chunks),
             stderr="".join(stderr_chunks),
+            check_events=tuple(events),
             duration_sec=time.monotonic() - start,
             timed_out=True,
             not_found=False,
@@ -413,6 +426,7 @@ def execute_subprocess(
         exit_code=proc.returncode,
         stdout="".join(stdout_chunks),
         stderr="".join(stderr_chunks),
+        check_events=tuple(events),
         duration_sec=time.monotonic() - start,
         timed_out=False,
         not_found=False,
@@ -617,6 +631,26 @@ def normalize_subprocess_outcome(
     default_cooldown_sec: int = DEFAULT_COOLDOWN_SEC,
 ) -> RunResult:
     """Normalize a raw SubprocessOutcome into RunResult with cooldown and payload parsing."""
+    result = _judge_outcome(
+        outcome=outcome,
+        runner_name=runner_name,
+        binary=binary,
+        request=request,
+        parser=parser,
+        default_cooldown_sec=default_cooldown_sec,
+    )
+    return replace(result, check_events=outcome.check_events) if outcome.check_events else result
+
+
+def _judge_outcome(
+    *,
+    outcome: SubprocessOutcome,
+    runner_name: str,
+    binary: str,
+    request: RunRequest,
+    parser: Callable[[str], ParsedCliPayload],
+    default_cooldown_sec: int,
+) -> RunResult:
     if outcome.not_found:
         return RunResult(
             status=RunStatus.ERROR,

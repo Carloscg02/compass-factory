@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from compass_factory.adapters.opencode_ruff_plugin import with_ruff_feedback
+from compass_factory.adapters.opencode_ruff_plugin import build_plugin
+from compass_factory.adapters.ruff_hook import with_events
 from compass_factory.adapters.runner_common import (
     DEFAULT_COOLDOWN_SEC,
     ParsedCliPayload,
@@ -135,7 +136,8 @@ class OpenCodeCliRunner:
         cmd.append(request.prompt)
         check = request.post_edit_check
         if check is not None and check.check == "ruff" and not request.read_only:
-            return with_ruff_feedback(cmd, str(request.workspace_dir.absolute()), check.binary)
+            plugin = build_plugin(str(request.workspace_dir.absolute()), check.binary)
+            return with_events(cmd, plugin)
         return cmd
 
     def run(self, request: RunRequest) -> RunResult:

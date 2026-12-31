@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from compass_factory.adapters.ruff_hook import HOOK_TIMEOUT_SEC, build_hook_command
+from compass_factory.adapters.ruff_hook import HOOK_TIMEOUT_SEC, build_hook_command, with_events
 from compass_factory.adapters.runner_common import (
     DEFAULT_COOLDOWN_SEC,
     ParsedCliPayload,
@@ -170,6 +170,7 @@ class ClaudeCliRunner:
                 }
             }
             cmd.extend(["--settings", json.dumps(settings, separators=(",", ":"))])
+            return with_events(cmd)
         return cmd
 
     def run(self, request: RunRequest) -> RunResult:
