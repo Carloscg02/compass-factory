@@ -14,7 +14,8 @@ from compass_factory.core.models import AcceptanceReceipt, WorktreeSnapshot
 from compass_factory.core.project_state import clip, hide_secrets
 
 AUDIT_CONTRACT = (
-    "Return one AUDIT_V1: JSON line and a final VERDICT line. Example rejection:\n"
+    "Your whole answer is two lines: one AUDIT_V1: JSON line and a final VERDICT line. Write no "
+    "summary, heading or code fence around them. Example rejection:\n"
     'AUDIT_V1: {"blockers":[{"cause":"missing-validation","severity":"MAJOR",'
     '"criterion":"CA-1","location":"src/parser.py:42","scenario":"parse([])",'
     '"evidence":"observed exception instead of []"}],"suggestions":[],"verified":[]}\n'
@@ -46,6 +47,27 @@ _BLOCKING = re.compile(
     r"|\b(?:severity|priority)\s*[:=]\s*(?:critical|high|major)\b"
 )
 _LABEL = re.compile(r"\b(?:CRITICAL|HIGH|MAJOR|BLOCKER|BLOCKING)\b")  # In capitals.
+# Before an approval, any of these words makes it unusable. A list of words is never complete: it
+# helps against a careless reviewer and does not replace what the approval has to prove.
+_DEFECT = re.compile(
+    r"\b(?:critical|high(?!-level)|major|severe|block\w*|severity|defect\w*|bugs?|vulnerab\w*"
+    r"|critic[oa]s?|graves?|bloque\w*|severidad|defecto\w*|fallos?"
+    r"|not approved|no aprobad[oa]|request ?changes|changes ?requested|rejected|rechazad[oa]"
+    r"|escalate ?spec)\b"
+)
+# «No critical or major defects found», «Blockers: none». The sentence can say nothing else.
+_ALL_CLEAR = re.compile(
+    r"\W*(?:(?:(?:there (?:are|were) |i found )?(?:no|zero|0|without|sin|ningun[oa]?)"
+    r"|no hay|no se han encontrado) (?:{0})(?:[ ,/]+(?:or|and|nor|o|y|ni|{0}))*"
+    r"(?: (?:were |was )?(?:found|detected|identified|remain|remaining|encontrad[oa]s?))?"
+    r"(?: in (?:the|this) (?:diff|code|change|changes|candidate|patch))?"
+    r"|(?:{0})(?:[ ,/(]+(?:or|and|o|y|{0}))*\W+(?:none|0|n/a|ningun[oa]?))\W*".format(
+        "critical|high|major|severity|severe|blocking|blockers?|defects?|bugs?|issues?|findings?"
+        "|problems?|vulnerabilities|criticos?|graves?|bloqueos?|bloqueantes?|defectos?|fallos?"
+        "|hallazgos?|problemas?"
+    )
+)
+_FENCE = re.compile(r"\s*(?:```\w*)?\s*")
 _MARKUP = str.maketrans("", "", "*_`~\\")
 _FIELDS = {"cause", "severity", "criterion", "location", "scenario", "evidence"}
 _PROOF = {"scenario", "location", "observed", "evidence"}
@@ -77,6 +99,24 @@ def _review_markers(text: str) -> tuple[bool, bool]:
     """Recognize control words in untrusted prose without accepting decorated verdicts."""
     plain = _plain(text)
     return bool(_DECISION.search(plain)), bool(_BLOCKING.search(plain))
+
+
+def _contradicts_approval(prose: list[str]) -> bool:
+    """When in doubt, yes: the review is repeated instead of approving a defect."""
+    text = "\n".join(prose)
+    if re.search(r"(?m)^\s*[{\[]", text):
+        return True
+    # Accents apart, a letter of another alphabet may be drawing one of ours.
+    plain = unicodedata.normalize("NFKD", _plain(text))
+    plain = "".join(c for c in plain if unicodedata.category(c) not in {"Mn", "Cf"})
+    if any(c.isalpha() and not c.isascii() for c in plain):
+        return True
+    plain = re.sub(r"\bnon-blocking\b", "", plain)
+    plain = re.sub(r":\s+(?=(?:none|ningun[oa]?)\b)", ": ", plain)  # A heading and its answer.
+    return any(
+        _DEFECT.search(sentence) and not _ALL_CLEAR.fullmatch(sentence)
+        for sentence in re.split(r"[.;!?](?:\s|$)|\n", plain)
+    )
 
 
 def _neutral(value: str) -> bool:
@@ -234,7 +274,10 @@ def _parse(raw: str, known: set[str]) -> tuple[str, dict | None]:
     lines = raw.strip().splitlines()
     verdicts = [_VERDICT.fullmatch(line.strip()) for line in lines]
     matches = [match for match in verdicts if match]
-    if len(matches) != 1:
+    # A report may be announced with its own verdict, never with another.
+    if len({match[1].upper() for match in matches}) != 1 or (
+        len(matches) > 1 and "AUDIT_V1" not in raw
+    ):
         raise ValueError("missing or ambiguous verdict")
     verdict = matches[0][1].upper()
     if verdict == "REJECTED":
@@ -255,9 +298,20 @@ def _parse(raw: str, known: set[str]) -> tuple[str, dict | None]:
             ):
                 raise ValueError("unfinished legacy review")
         return verdict, None
-    if len(lines) != 2 or not lines[0].startswith("AUDIT_V1:") or not verdicts[-1]:
+    # Some reviewers explain themselves before the report, or fence it. The report is still the
+    # last two lines, and there is only one.
+    *prose, report, last = ["", "", *(line for line in lines if not _FENCE.fullmatch(line))]
+    if (
+        not report.startswith("AUDIT_V1:")
+        or not _VERDICT.fullmatch(last.strip())
+        or any("AUDIT_V" in line.upper() for line in prose)
+    ):
         raise ValueError("incomplete audit envelope")
-    data = json.loads(lines[0].removeprefix("AUDIT_V1:"), object_pairs_hook=_unique)
+    if verdict == "APPROVED" and any(line.strip() for line in prose):
+        # Fenced after some text, it may be quoting an example instead of approving.
+        if "```" in raw or _contradicts_approval(prose):
+            raise ValueError("contradictory approval")
+    data = json.loads(report.removeprefix("AUDIT_V1:"), object_pairs_hook=_unique)
     if not isinstance(data, dict) or set(data) != {"blockers", "suggestions", "verified"}:
         raise ValueError("invalid audit fields")
     if not all(isinstance(value, list) for value in data.values()):
@@ -376,7 +430,7 @@ def review(
     try:
         verdict, data = _parse(raw, set(scenarios))
     except (ValueError, RecursionError) as exc:
-        return dict(unusable, reason=str(exc))
+        return dict(unusable, reason=str(exc), unread=True)
     if data is None:
         if prior or previous.get("structured"):
             unread = None if verdict != "APPROVED" else []
@@ -453,7 +507,13 @@ def review_summary(report: dict) -> str:
 
 def inconclusive_error(report: dict, stage_id: str) -> str:
     """Say what the unusable report pointed at, without presenting it as established."""
-    text = f"{INCONCLUSIVE_PREFIX} {report['reason']}. Reintente {stage_id}."
+    reason = report["reason"]
+    if report.get("unread"):
+        who = "kband no pudo leer el informe del revisor"
+        if "AUDIT_V" not in report["raw"].upper():
+            who = "el revisor no entregó un informe completo"
+        reason = f"{who} ({reason})"
+    text = f"{INCONCLUSIVE_PREFIX} {reason}. Reintente {stage_id}."
     unconfirmed = report.get("unconfirmed", [])
     if unconfirmed is None:
         return f"{text}\n{_UNREADABLE}"

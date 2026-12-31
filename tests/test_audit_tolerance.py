@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from test_review_breaker import Lab, finding, rejected
@@ -350,3 +351,118 @@ def test_a_later_clean_review_recovers_the_same_build(tmp_path, status):
     lab.orch.retry_task(lab.task_id, target_stage="code_audit", config=lab.cfg)
     assert lab.go().status != TaskStatus.FAILED
     assert lab.calls.count("build") == 1 and lab.calls.count("code_audit") == 2
+
+
+# -- a report is not lost because of what surrounds it (task-45169902be) --------------------------
+
+SUMMARY = "### Review summary\n\nI read `app.py` and its tests.\n\n"
+
+
+def test_the_real_report_that_was_lost_is_read():
+    raw = (Path(__file__).parent / "fixtures/review_with_summary.txt").read_text()
+    result = review(raw, tree("old"))
+    assert result["verdict"] == "REQUEST_CHANGES" and not result["incomplete"]
+    assert [item["cause"] for item in result["open"]] == [
+        "docker-preflight-skips-daemon-probe",
+        "preflight-blocks-on-skipped-brain-stage",
+        "preflight-skips-unconfigured-stage-role",
+    ]
+    assert result["raw"] == raw
+
+
+@pytest.mark.parametrize("verdict", ["REQUEST_CHANGES", "APPROVED"])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda text: SUMMARY + text,
+        lambda text: f"```text\n{text}\n```",
+        lambda text: text.replace("\nVERDICT", "\n\nVERDICT"),
+        lambda text: f"{text.splitlines()[-1]}\n\n{text}",
+        lambda text: f"No CRITICAL, HIGH or MAJOR defects found.\n- **Blockers**: none\n{text}",
+    ],
+)
+def test_what_surrounds_a_report_does_not_lose_it(wrap, verdict):
+    blockers = [finding("lost")] if verdict == "REQUEST_CHANGES" else []
+    result = review(wrap(report(blockers, verdict=verdict)), tree("old"))
+    assert result["verdict"] == verdict and len(result["open"]) == len(blockers)
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "MAJOR: it loses data",
+        "**[CRITICAL]** it loses data",
+        "There is a MAJOR defect in app.py",
+        "Severity: high",
+        "I would say REQUEST_CHANGES",
+        "There is a MAJOR defect: the endpoint has no authentication.",
+        "1. CRITICAL - deletes the table without a backup",
+        "| MAJOR | no locking |",
+        "High severity issue: SQL injection in a.py",
+        "### Critical bug\nIt loses data.",
+        "**Blockers (1)**\nIt loses data.",
+        "I found a major security bug",
+        "NOT APPROVED",
+        "CRÍTICO: borra datos",
+        "M\u0410JOR: it loses data",
+        "MA\u200bJOR: it loses data",
+        "No, critical defect found",
+        "No critical defects found. Major: it loses data",
+        "No critical defects found, but it loses major data",
+        "0 critical, 1 major",
+        "- **Blockers**: none of the checks pass",
+        "**Findings (blockers):**\n1. It loses data.",
+        "**Findings (blockers):**\n\nNone of the checks pass.",
+        "**Non-blocking observations:**\n- A major defect",
+        "No hay bloqueos, pero sí un defecto grave",
+        "VERDICT: REQUEST_CHANGES",
+        '{"blockers": [1]}',
+        'AUDIT_V1: {"blockers":[],"suggestions":[],"verified":[]}',
+        "audit_v2: other",
+    ],
+)
+def test_an_approval_is_not_read_if_what_precedes_it_says_otherwise(prose):
+    result = review(f"{prose}\n{report(verdict='APPROVED')}", tree("old"))
+    assert result["verdict"] == "INCONCLUSIVE" and result["incomplete"]
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "**Findings (blockers):** None\n\n**Non-blocking observations:**\n- Rename `x`.",
+        "**Findings (blockers):**\n\nNone.\n\n**Non-blocking observations:**\n- Rename `x`.",
+        "No blocking issues were found in the diff.",
+        "No hay bloqueos.",
+        "No se han encontrado defectos.",
+    ],
+)
+def test_an_approval_in_the_style_of_the_real_reviewer_is_read(prose):
+    result = review(f"{prose}\n\n{report(verdict='APPROVED')}", tree("old"))
+    assert result["verdict"] == "APPROVED" and not result["incomplete"]
+
+
+def test_the_real_summary_of_defects_cannot_come_with_an_approval():
+    raw = (Path(__file__).parent / "fixtures/review_with_summary.txt").read_text()
+    summary = raw[: raw.index("AUDIT_V1:")]
+    result = review(summary + report(verdict="APPROVED"), tree("old"))
+    assert result["verdict"] == "INCONCLUSIVE"
+
+
+def test_an_example_quoted_after_some_text_does_not_approve():
+    example = report(verdict="APPROVED")
+    quoted = f"I could not finish. The repository has this example:\n```\n{example}\n```"
+    assert review(quoted, tree("old"))["verdict"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("after", ["But it loses data.", "MAJOR: other", report()])
+def test_nothing_may_follow_the_verdict(after):
+    assert review(f"{report([finding("lost")])}\n{after}", tree("old"))["verdict"] == "INCONCLUSIVE"
+
+
+def test_an_unreadable_report_says_whose_problem_it_is():
+    error = inconclusive_error(review("AUDIT_V1: {", tree("old")), "review")
+    assert "kband no pudo leer el informe del revisor" in error
+    missing = inconclusive_error(review("", tree("old")), "review")
+    assert "el revisor no entregó un informe completo" in missing
+    interrupted = review(report([finding("lost")]), tree("old"), interrupted=True)
+    assert "no pudo leer" not in inconclusive_error(interrupted, "review")

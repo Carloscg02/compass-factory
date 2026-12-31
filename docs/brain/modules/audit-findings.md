@@ -37,3 +37,9 @@ En `task-a482b61388` un MAJOR legítimo se perdió porque `verified` traía seis
 Si la respuesta termina a mitad de una segunda fila, el resumen puede decir «Sin confirmar: 1». Revisa en el error la causa y la ubicación del primer bloqueo y reintenta la etapa de auditoría indicada. La tarea conserva el texto recibido y su revisión. La fila parcial se descarta del diagnóstico. El siguiente auditor necesita observar el código por sí mismo.
 
 La recuperación presupone la plantilla de una línea con `blockers` al principio. El lector avanza objeto a objeto desde ese inicio, valida cada fila y nunca completa el JSON. No interpreta citas sueltas como informes. Si no alcanza a leer una fila válida, sigue avisando de que el informe es ilegible. No se cierran hallazgos, no se activa al constructor y no se añade una llamada al mostrar el resultado. Reproducir con `.venv/bin/python -m pytest -q tests/test_cut_audit.py`.
+
+## Texto alrededor del informe
+
+El informe son las dos últimas líneas de la respuesta, `AUDIT_V1:` y `VERDICT:`. Se pide que no haya nada más, pero algunos revisores escriben antes un resumen o lo encierran en un bloque de código. Eso ya no invalida el informe. Un rechazo se acepta con cualquier texto previo. Una aprobación se descarta ante cualquier palabra de defecto, otro veredicto u otro informe, salvo que la frase entera lo niegue, como «No major defects found». También si el informe va en un bloque de código tras un texto, porque podría ser una cita. Es una lista de palabras: ayuda, pero no garantiza que una aprobación sea coherente. Sin `AUDIT_V1` se mantiene el tratamiento anterior, menos estricto. Nada puede seguir al veredicto. Dos informes o dos veredictos distintos siguen siendo inconclusos.
+
+El caso real es `tests/fixtures/review_with_summary.txt`: una revisión con tres bloqueos se perdió el 31 de diciembre de 2026 por llevar un resumen delante.

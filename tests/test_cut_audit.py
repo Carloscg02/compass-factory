@@ -175,7 +175,7 @@ def test_a_second_blockers_key_does_not_make_an_ambiguous_prefix_usable():
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        ("He revisado el diff.\n" + FIRST_ONLY, [FIRST]),
+        (FIRST_ONLY + "\nHe revisado el diff.", [FIRST]),
         (FIRST_ONLY + "\n" + report([SECOND]), [FIRST, SECOND]),
     ],
 )
