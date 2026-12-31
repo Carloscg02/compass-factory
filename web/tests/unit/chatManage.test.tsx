@@ -208,13 +208,17 @@ describe("managing threads", () => {
     expect(results().getByRole("link", { name: /Dos/ })).toBeVisible();
     expect(results().queryByRole("link", { name: /Uno/ })).toBeNull();
 
+    // Events of the same frame count as one: each has to be on the screen before the next.
+    const stop = () => screen.queryByRole("button", { name: "Detener" });
     threads = [demo, pagos, other];
     FakeEventSource.last.emit("thread", { ...demo, status: "running" });
+    await waitFor(() => expect(stop()).not.toBeNull());
     await within(selector).findByRole("option", { name: "otro" });
     expect(selector).toHaveValue("pagos");
 
     threads = [demo, other];
     FakeEventSource.last.emit("thread", demo);
+    await waitFor(() => expect(stop()).toBeNull());
     await waitFor(() => expect(within(selector).queryByRole("option", { name: "pagos" })).toBeNull());
     expect(selector).toHaveValue("");
     expect(field).toHaveValue("pagos");
