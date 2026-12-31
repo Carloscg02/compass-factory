@@ -11,11 +11,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from compass_factory.adapters.claude_ruff_hook import HOOK_SOURCE
 from compass_factory.adapters.claude_runner import ClaudeCliRunner
 from compass_factory.adapters.config_loader import ConfigLoadError, load_factory_config
 from compass_factory.adapters.docker_runner import DockerAgentRunner
 from compass_factory.adapters.git_worktree import GitWorktreeManager
+from compass_factory.adapters.ruff_hook import HOOK_SOURCE
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.core.models import (

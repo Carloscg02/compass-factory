@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from compass_factory.adapters.claude_ruff_hook import HOOK_TIMEOUT_SEC, build_hook_command
+from compass_factory.adapters.ruff_hook import HOOK_TIMEOUT_SEC, build_hook_command
 from compass_factory.adapters.runner_common import (
     DEFAULT_COOLDOWN_SEC,
     ParsedCliPayload,

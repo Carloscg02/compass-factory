@@ -1,4 +1,4 @@
-"""Self-contained stdlib PostToolUse hook that runs Ruff on edited Python files."""
+"""Self-contained stdlib check that runs Ruff on an edited Python file, for any agent."""
 
 from __future__ import annotations
 
