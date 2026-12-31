@@ -11,13 +11,13 @@ Carlos construye con DeepSeek a través de OpenCode. El 31 de diciembre de 2026 
 - CA-7 · new-seam-test · Claude y OpenCode dejan los mismos eventos, sin añadir llamadas ni texto a la respuesta del agente.
 - CA-8 · new-seam-test · El Hilo muestra por turno las comprobaciones y los defectos. Cada defecto se cuenta una vez y solo figura como desaparecido si falta en una comprobación completa posterior del mismo archivo. Si no, queda por confirmar.
 - CA-9 · new-seam-test · Un fallo al preparar, emitir, leer o guardar eventos no interrumpe al agente. Con eventos, sin ellos o ilegibles, Verify, los intentos, las llamadas y el resultado son los mismos.
-- CA-10 · new-seam-test · Un aviso cuyo texto parece un error de cuota no pausa la tarea.
+- CA-10 · new-seam-test · Un aviso cuyo texto parece un error de cuota no pausa la tarea. Un error real del proveedor que cita la marca sí se detecta.
 
 ## Diseño
 
 La activación y la comprobación son las de la 82, ahora en `adapters/ruff_hook.py`. Solo cambia la entrega. OpenCode carga plugins desde archivos, así que un lanzador de la biblioteca estándar escribe el plugin en una carpeta temporal del contenedor, lo declara en `OPENCODE_CONFIG_CONTENT` y se convierte en OpenCode. Se descartó su integración con servidores de lenguaje porque solo muestra al modelo los errores más graves y puede activar otros servidores. No se crea una interfaz común de hooks: dos adaptadores comparten una función.
 
-El registro viaja por la salida de error del agente, que ya llega a Factory en local y en Docker, incluso si el turno agota su tiempo. Se descartaron un archivo compartido, que exigía otro montaje, y extraerlo del formato de cada proveedor, que ataba el registro a ellos. La comprobación escribe sin esperar: si nadie lee, el evento se pierde. Las líneas se apartan antes de buscar errores de cuota. No se siguen los defectos línea a línea ni se atribuye la corrección al aviso.
+El registro viaja por la salida de error del agente, que ya llega a Factory en local y en Docker, incluso si el turno agota su tiempo. Se descartaron un archivo compartido, que exigía otro montaje, y extraerlo del formato de cada proveedor, que ataba el registro a ellos. La comprobación escribe sin esperar: si nadie lee, el evento se pierde. Con el piloto activo, los eventos válidos se apartan antes de buscar errores de cuota. Cualquier otra línea se deja intacta, aunque cite la marca. No se siguen los defectos línea a línea ni se atribuye la corrección al aviso.
 
 ## Resultado de los ensayos
 

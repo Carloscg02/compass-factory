@@ -11,7 +11,7 @@ HOOK_TIMEOUT_SEC = 10
 # Tells the check where to leave its events, and becomes the agent. Only its error output is sure
 # to reach Factory while it runs. The plugin, if any, is a file out of the project: OpenCode loads
 # them from its configuration. Whatever fails here, the agent starts all the same.
-_LAUNCHER = """import json, os, sys, tempfile
+_LAUNCHER = """import json, os, signal, sys, tempfile
 plugin, *cmd = sys.argv[1:]
 try:
     os.environ["KBAND_CHECKS"] = f"/proc/{os.getpid()}/fd/2"
@@ -25,6 +25,8 @@ try:
 except Exception:
     sys.stderr.write("No se pudo preparar la comprobacion temprana.\\n")
     sys.stderr.flush()
+for name in ("SIGPIPE", "SIGXFSZ"):  # Python ignores them, and the agent would inherit it.
+    signal.signal(getattr(signal, name), signal.SIG_DFL)
 try:
     os.execvp(cmd[0], cmd)
 except OSError as error:
@@ -57,9 +59,12 @@ def emit(status, file=None, output=""):
         if not sink:
             return
         found = [m for m in map(FINDING.match, output.splitlines()) if m]
+        # With a syntax error Ruff does not look for the rest.
+        broken = any(m[2] in {"invalid-syntax", "SyntaxError", "E999"} for m in found)
         event = {
             "v": 1, "check": "ruff", "at": round(time.time(), 1), "file": file, "status": status,
-            "total": max(len(found), status == "findings"),
+            "total": len(found),
+            "complete": status == "clean" or bool(found) and not broken,
             "findings": [
                 {"rule": m[2], "line": int(m[1]), "message": m[3][:200]} for m in found
             ],
@@ -67,6 +72,7 @@ def emit(status, file=None, output=""):
         line = json.dumps(event)
         while len(line) > MAX_EVENT and event["findings"]:
             event["findings"].pop()
+            event["complete"] = False
             line = json.dumps(event)
         if len(line) > MAX_EVENT:
             return

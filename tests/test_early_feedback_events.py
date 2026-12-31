@@ -67,13 +67,12 @@ console.log(JSON.stringify({ type: "text", part: { text: "Listo." } }));
 """
 
 
-def event(file="a.py", *found, status=None, total=None, at=1.0) -> str:
+def event(file="a.py", *found, status=None, complete=True, at=1.0) -> str:
     findings = [{"rule": rule, "line": line, "message": text} for rule, line, text in found]
     status = status or ("findings" if findings else "clean")
-    total = len(findings) if total is None else total
     return json.dumps(
-        {"v": 1, "check": "ruff", "at": at, "file": file, "status": status, "total": total,
-         "findings": findings}
+        {"v": 1, "check": "ruff", "at": at, "file": file, "status": status,
+         "total": len(findings), "complete": complete, "findings": findings}
     )
 
 
@@ -135,11 +134,52 @@ def test_a_check_that_cannot_run_is_recorded_as_such(turn):
     assert [json.loads(line)["status"] for line in result.check_events] == ["failed"]
 
 
+def test_a_syntax_error_does_not_make_the_other_defects_disappear(turn):
+    result = turn("print(missing)\n", "print(missing)\ndef f(:\n")
+    states = {rule: state for rule, state, *_ in defects(*result.check_events)}
+    assert states["F821"] == "pendiente_de_confirmar"
+
+
+@pytest.mark.parametrize("check", [None, CHECK])
+def test_an_error_of_the_provider_that_quotes_the_mark_is_still_read_whole(tmp_path, check):
+    error = 'AI_APICallError {"body":"grep KBAND_CHECK {src}","message":"429 rate limit exceeded"}'
+    agent = tmp_path / "claude"
+    agent.write_text(f"#!/bin/sh\necho '{error}' >&2\nexit 1\n")
+    agent.chmod(0o755)
+    result = ClaudeCliRunner(str(agent)).run(
+        RunRequest(workspace_dir=tmp_path, prompt="go", timeout_sec=20, post_edit_check=check)
+    )
+    assert result.status == RunStatus.COOLDOWN and error in result.raw_stderr
+
+
+def test_without_the_check_nothing_is_set_apart(tmp_path):
+    agent = tmp_path / "claude"
+    agent.write_text(f"#!/bin/sh\necho 'KBAND_CHECK {event()}' >&2\n")
+    agent.chmod(0o755)
+    result = ClaudeCliRunner(str(agent)).run(
+        RunRequest(workspace_dir=tmp_path, prompt="go", timeout_sec=20)
+    )
+    assert "KBAND_CHECK" in result.raw_stderr and result.check_events == ()
+
+
+def test_the_agent_keeps_the_usual_signals(tmp_path):
+    agent = tmp_path / "claude"
+    agent.write_text('#!/bin/bash\nyes | head -1 >/dev/null\necho "${PIPESTATUS[0]}"\n')
+    agent.chmod(0o755)
+    request = RunRequest(workspace_dir=tmp_path, prompt="go", post_edit_check=CHECK)
+    done = subprocess.run(
+        ClaudeCliRunner(str(agent)).build_command(request),
+        capture_output=True, text=True, timeout=20,
+    )
+    assert done.stdout == "141\n"
+
+
 def test_a_very_long_list_is_cut_and_says_so(turn):
     text = "".join(f"print(missing_name_number_{n})\n" for n in range(200))
     [line] = turn(text).check_events
     cut = json.loads(line)
-    assert cut["total"] == 200 and 0 < len(cut["findings"]) < 200 and len(line) < 4096
+    assert cut["total"] == 200 and cut["complete"] is False
+    assert 0 < len(cut["findings"]) < 200 and len(line) < 4096
 
 
 def test_what_was_recorded_survives_a_turn_that_runs_out_of_time(tmp_path, monkeypatch):
@@ -226,7 +266,7 @@ def test_only_a_later_whole_check_of_the_same_file_says_that_it_is_gone():
     pending = [("F821", "pendiente_de_confirmar", 1, None)]
     assert defects(seen, event("b.py")) == pending
     assert defects(seen, event("a.py", status="failed")) == pending
-    assert defects(seen, event("a.py", total=3, status="findings")) == pending
+    assert defects(seen, event("a.py", complete=False, status="findings")) == pending
     assert defects(seen, event("a.py")) == [("F821", "desaparecido", 1, 2)]
     assert defects(seen, event("a.py"), seen) == pending
 
@@ -234,12 +274,12 @@ def test_only_a_later_whole_check_of_the_same_file_says_that_it_is_gone():
 def test_the_sentence_and_the_detail():
     other = ("B006", 3, "Mutable default")
     lines = [event("a.py", MISSING, other), event("a.py", other), event("b.py"),
-             event(None, status="failed"), "not json", '{"v": 9}', event(total=float("inf"))]
+             event(None, status="failed"), "not json", '{"v": 9}', event(at="soon")]
     text, detail = summarize_checks(lines)
     assert text == (
         "Avisos durante la edición: 3 comprobaciones en 2 archivos. 2 defectos distintos: "
         "1 desaparecido en una comprobación posterior y 1 por confirmar. "
-        "1 comprobación no pudo ejecutarse. 3 registros ilegibles."
+        "1 comprobación no pudo ejecutarse."
     )
     assert [check["found"] for check in json.loads(detail)["checks"]] == [
         ["F821:1", "B006:3"], ["B006:3"], [], [],

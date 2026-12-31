@@ -479,6 +479,7 @@ class DockerAgentRunner:
                 model=request.model,
             )
         host_env = self._host_docker_env()
+        collect = {"collect_checks": True} if request.post_edit_check is not None else {}
         if request.on_output_line is not None:
             outcome = execute_subprocess(
                 cmd=cmd,
@@ -487,6 +488,7 @@ class DockerAgentRunner:
                 env_overrides=host_env,
                 on_output_line=request.on_output_line,
                 abort_on_quota_loop=True,
+                **collect,
             )
         else:
             outcome = execute_subprocess(
@@ -495,6 +497,7 @@ class DockerAgentRunner:
                 timeout_sec=request.timeout_sec,
                 env_overrides=host_env,
                 abort_on_quota_loop=True,
+                **collect,
             )
         if outcome.timed_out or outcome.aborted_early:
             self._cleanup_container(container_name, cwd=request.workspace_dir)

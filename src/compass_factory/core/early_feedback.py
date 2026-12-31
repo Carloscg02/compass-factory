@@ -34,10 +34,16 @@ def _parse(line: str) -> dict[str, Any] | None:
             "at": float(event["at"]),
             "status": event["status"],
             "total": int(event["total"]),
+            "complete": event["complete"] is True,
             "findings": findings,
         }
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return None
+
+
+def is_event(text: str) -> bool:
+    """Only a whole event. An error that quotes the mark has to stay where it is."""
+    return text.startswith("{") and _parse(text) is not None
 
 
 def _amount(number: int, one: str, many: str) -> str:
@@ -50,9 +56,7 @@ def summarize_checks(lines: Sequence[str]) -> tuple[str, str | None]:
     A defect is a rule and its message in a file, however many checks repeat it or lines it moves.
     It is gone if a later check of the file, complete, does not have it. Otherwise it is pending.
     """
-    parsed = [_parse(line) for line in lines]
-    events = [event for event in parsed if event is not None]
-    unreadable = len(parsed) - len(events)
+    events = [event for event in map(_parse, lines) if event is not None]
     defects: dict[tuple[str, str, str], dict[str, Any]] = {}
     history = []
     for number, event in enumerate(events, 1):
@@ -65,6 +69,7 @@ def summarize_checks(lines: Sequence[str]) -> tuple[str, str | None]:
                 "file": file,
                 "status": event["status"],
                 "total": event["total"],
+                "complete": event["complete"],
                 "found": [f"{item['rule']}:{item['line']}" for item in found],
             }
         )
@@ -76,8 +81,8 @@ def summarize_checks(lines: Sequence[str]) -> tuple[str, str | None]:
             present.add(key)
             defect = defects.setdefault(key, {"file": file, **item, "first_check": number})
             defect.update(item, last_check=number, state=PENDING, gone_check=None)
-        if len(found) < event["total"]:
-            continue  # Part of the list is missing: what is not here may still be there.
+        if not event["complete"]:
+            continue  # What is not in the list may still be in the file.
         for key, defect in defects.items():
             if key[0] == file and key not in present and defect["state"] == PENDING:
                 defect.update(state=GONE, gone_check=number)
@@ -107,14 +112,7 @@ def summarize_checks(lines: Sequence[str]) -> tuple[str, str | None]:
     if failed:
         broken = _amount(failed, "comprobación no pudo", "comprobaciones no pudieron")
         text += f" {broken} ejecutarse."
-    if unreadable:
-        text += f" {_amount(unreadable, 'registro ilegible', 'registros ilegibles')}."
     if not events:
         return text.strip(), None
-    detail = {
-        "version": 1,
-        "defects": list(defects.values()),
-        "checks": history,
-        "unreadable": unreadable,
-    }
+    detail = {"version": 1, "defects": list(defects.values()), "checks": history}
     return text.strip(), json.dumps(detail, ensure_ascii=False, indent=1)

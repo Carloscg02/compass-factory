@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any, Protocol, runtime_checkable
 
-from compass_factory.core.early_feedback import EVENT_MARK
+from compass_factory.core.early_feedback import EVENT_MARK, is_event
 from compass_factory.core.models import RunRequest, RunResult, RunStatus
 from compass_factory.core.quota import COOLDOWN_SIGNAL_RE, is_hard_quota_exhausted
 
@@ -152,9 +152,9 @@ def _drain_stream_lines(
         return
     try:
         for raw_line in iter(stream.readline, ""):
-            if events is not None and EVENT_MARK in raw_line:
+            before, _, event = raw_line.partition(EVENT_MARK)
+            if events is not None and is_event(event):
                 # Set apart before anyone looks for errors or quotas in the text of a defect.
-                before, _, event = raw_line.partition(EVENT_MARK)
                 events.append(event)
                 if not before:
                     continue
@@ -288,10 +288,14 @@ def execute_subprocess(
     *,
     abort_on_quota_loop: bool = False,
     max_quota_stream_hits: int = DEFAULT_MAX_QUOTA_STREAM_HITS,
+    collect_checks: bool = False,
 ) -> SubprocessOutcome:
-    """Run a CLI command in an isolated process group with strict timeout cleanup."""
+    """Run a CLI command in an isolated process group with strict timeout cleanup.
+
+    With collect_checks, the events of the checks made while it edits are set apart from its errors.
+    """
     env = _build_execution_env(cwd=cwd, env_overrides=env_overrides)
-    use_stream_threads = on_output_line is not None or abort_on_quota_loop
+    use_stream_threads = on_output_line is not None or abort_on_quota_loop or collect_checks
 
     start = time.monotonic()
     try:
@@ -356,6 +360,7 @@ def execute_subprocess(
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
     events: list[str] = []
+    collected = events if collect_checks else None
     stdout_reader = threading.Thread(
         target=_drain_stream_lines,
         args=(proc.stdout, "stdout", stdout_chunks, on_output_line, watcher),
@@ -363,7 +368,7 @@ def execute_subprocess(
     )
     stderr_reader = threading.Thread(
         target=_drain_stream_lines,
-        args=(proc.stderr, "stderr", stderr_chunks, on_output_line, watcher, events),
+        args=(proc.stderr, "stderr", stderr_chunks, on_output_line, watcher, collected),
         daemon=True,
     )
     stdout_reader.start()
@@ -797,6 +802,8 @@ def run_cli_command(
     }
     if request.on_output_line is not None:
         kwargs["on_output_line"] = request.on_output_line
+    if request.post_edit_check is not None:
+        kwargs["collect_checks"] = True
     outcome = execute_subprocess(**kwargs)
     return normalize_subprocess_outcome(
         outcome=outcome,

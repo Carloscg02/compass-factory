@@ -21,7 +21,7 @@ early_feedback:
 ```
 
 - El alias identifica la entrada. La selección usa la ruta del repositorio registrado, no la copia temporal de la tarea. Para desactivarlo retirar la entrada global. No se admiten declaraciones en el factory.yaml del producto.
-- Usar únicamente herramientas de confianza. En local indicar la ruta absoluta de Ruff del host. En Docker indicar su ruta dentro de la imagen. Se necesita /usr/bin/python3. Antes de activar en otro entorno comprobar el ejecutable, la versión y los ajustes con una copia desechable.
+- Usar únicamente herramientas de confianza. En local indicar la ruta absoluta de Ruff del host. En Docker indicar su ruta dentro de la imagen. Se necesita /usr/bin/python3: con el piloto activo, sin él el agente no arranca. La imagen runner lo incluye. Antes de activar en otro entorno comprobar el ejecutable, la versión y los ajustes con una copia desechable.
 - El piloto es optativo, únicamente en el constructor con escritura. No cambia el chat, los permisos ni los presupuestos. Antigravity y Codex siguen sin aviso. No se evalúan los comandos de shell declarados en la documentación para generar el aviso.
 
 ## Qué probar y qué queda fuera
@@ -36,10 +36,10 @@ El Hilo muestra una línea por cada turno del constructor con el piloto activo, 
 
 - **Un defecto se cuenta una vez**: es una regla y su mensaje en un archivo, aunque se repita o cambie de línea. Dos usos del mismo nombre inexistente en un archivo cuentan como uno.
 - **Desaparecido** significa que una comprobación completa posterior del mismo archivo ya no lo encontró. No demuestra que el aviso fuera la causa.
-- **Por confirmar** significa que seguía en la última comprobación completa, o que no hubo otra. Verify lo dirá.
+- **Por confirmar** significa que seguía en la última comprobación completa, o que no hubo otra. Una comprobación con errores de sintaxis no es completa, porque Ruff deja de buscar lo demás. Verify lo dirá.
 - **Sin comprobaciones registradas** significa que el agente no editó archivos cubiertos, los editó por consola o no admite avisos.
 
-La comprobación deja una línea `KBAND_CHECK` en la salida de error del agente. `runner_common.py` la aparta antes de buscar errores o cuotas, `core/early_feedback.py` la resume y el orquestador la guarda como `early_feedback`. Ese paso no cuenta como llamada, intento ni evidencia. Si falla cualquier parte solo se pierde el registro. Un proveedor nuevo solo tiene que emitir la misma línea. El agente podría falsificarla: sirve para observar, nunca para decidir.
+La comprobación deja una línea `KBAND_CHECK` en la salida de error del agente. Con el piloto activo, `runner_common.py` aparta las que son eventos válidos antes de buscar errores o cuotas, `core/early_feedback.py` la resume y el orquestador la guarda como `early_feedback`. Ese paso no cuenta como llamada, intento ni evidencia, aunque sí suma en «pasos» y en su media. Si falla cualquier parte solo se pierde el registro. Un proveedor nuevo solo tiene que emitir la misma línea. El agente podría falsificarla: sirve para observar, nunca para decidir.
 
 ## Límites de OpenCode
 
