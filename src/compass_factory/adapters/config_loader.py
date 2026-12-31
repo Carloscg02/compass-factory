@@ -43,6 +43,7 @@ from compass_factory.core.models import (
     OperationalFactLevel,
     OperationalProbeConfig,
     PipelineStageConfig,
+    PostEditCheck,
     ProjectOperationalConfig,
     RiskPolicyConfig,
     RoleRoutingConfig,
@@ -159,7 +160,38 @@ class _ConfigYamlLoader(yaml.SafeLoader):
                 raise ConfigLoadError("Duplicate 'acceptance' section.")
             if sections:
                 self._validate_acceptance_nodes(sections[0], allow_sequences=True)
+            early = [
+                value for key, value in node.value if key.value == "early_feedback"
+            ]
+            if len(early) > 1:
+                raise ConfigLoadError("Duplicate 'early_feedback' section.")
+            if early:
+                self._validate_unique_mapping_nodes(early[0], "early_feedback")
         return self.construct_document(node) if node is not None else None
+
+    @classmethod
+    def _validate_unique_mapping_nodes(cls, node: yaml.Node, path: str) -> None:
+        if not isinstance(node, yaml.MappingNode):
+            return
+        cls._validate_mapping_keys(node, path)
+        for key, value in node.value:
+            if isinstance(value, yaml.MappingNode):
+                cls._validate_mapping_keys(value, f"{path}.{key.value.strip()}")
+
+    @staticmethod
+    def _validate_mapping_keys(node: yaml.MappingNode, path: str) -> None:
+        keys: set[str] = set()
+        for key, _value in node.value:
+            if (
+                not isinstance(key, yaml.ScalarNode)
+                or key.tag != "tag:yaml.org,2002:str"
+                or key.value == "<<"
+            ):
+                raise ConfigLoadError(f"Invalid key in '{path}'.")
+            stripped = key.value.strip()
+            if stripped in keys:
+                raise ConfigLoadError(f"Duplicate key in '{path}'.")
+            keys.add(stripped)
 
     @classmethod
     def _validate_acceptance_nodes(cls, node: yaml.Node, *, allow_sequences: bool) -> None:
@@ -1629,6 +1661,73 @@ def _parse_governance(
     )
 
 
+_EARLY_FEEDBACK_KEYS = frozenset({"repo_path", "check", "binary"})
+
+
+def _parse_early_feedback(raw: Any, repo_path: Path | None) -> PostEditCheck | None:
+    if not isinstance(raw, dict):
+        raise ConfigLoadError("'early_feedback' must be a mapping of alias -> settings.")
+    selected: PostEditCheck | None = None
+    target = repo_path.resolve() if repo_path is not None else None
+    seen_paths: dict[Path, str] = {}
+    for raw_alias, entry in raw.items():
+        if not isinstance(raw_alias, str) or not raw_alias.strip():
+            raise ConfigLoadError("'early_feedback' aliases must be non-empty strings.")
+        alias = raw_alias.strip()
+        if not isinstance(entry, dict):
+            raise ConfigLoadError(f"'early_feedback.{alias}' must be a mapping.")
+        unknown = {key for key in entry if key not in _EARLY_FEEDBACK_KEYS}
+        if unknown:
+            names = ", ".join(sorted(str(key) for key in unknown))
+            raise ConfigLoadError(f"Unknown keys in 'early_feedback.{alias}': {names}.")
+        missing = _EARLY_FEEDBACK_KEYS - set(entry.keys())
+        if missing:
+            raise ConfigLoadError(
+                f"Missing keys in 'early_feedback.{alias}': {', '.join(sorted(missing))}."
+            )
+        values: dict[str, str] = {}
+        for field_name in _EARLY_FEEDBACK_KEYS:
+            raw_value = entry[field_name]
+            if isinstance(raw_value, bool) or not isinstance(raw_value, str):
+                raise ConfigLoadError(
+                    f"'early_feedback.{alias}.{field_name}' must be a non-empty string."
+                )
+            value = raw_value.strip()
+            if not value:
+                raise ConfigLoadError(
+                    f"'early_feedback.{alias}.{field_name}' must be a non-empty string."
+                )
+            values[field_name] = value
+        repo_candidate = Path(values["repo_path"])
+        if not repo_candidate.is_absolute():
+            raise ConfigLoadError(
+                f"'early_feedback.{alias}.repo_path' must be an absolute path."
+            )
+        repo_resolved = repo_candidate.resolve()
+        if repo_resolved in seen_paths:
+            raise ConfigLoadError(
+                f"Duplicate repo_path in 'early_feedback' between '{seen_paths[repo_resolved]}' "
+                f"and '{alias}'."
+            )
+        seen_paths[repo_resolved] = alias
+        if values["check"] != "ruff":
+            raise ConfigLoadError(
+                f"'early_feedback.{alias}.check' only supports 'ruff'."
+            )
+        binary_candidate = Path(values["binary"])
+        if not binary_candidate.is_absolute():
+            raise ConfigLoadError(
+                f"'early_feedback.{alias}.binary' must be an absolute path."
+            )
+        if binary_candidate.resolve().is_relative_to(repo_resolved):
+            raise ConfigLoadError(
+                f"'early_feedback.{alias}.binary' must be outside the project."
+            )
+        if target is not None and repo_resolved == target:
+            selected = PostEditCheck(check=values["check"], binary=values["binary"])
+    return selected
+
+
 def _apply_yaml_layer(
     config: FactoryConfig,
     data: dict[str, Any],
@@ -1636,6 +1735,7 @@ def _apply_yaml_layer(
     yaml_dir: Path | None = None,
     defer_stages: bool = False,
     global_layer: bool = False,
+    repo_path: Path | None = None,
 ) -> (
     tuple[FactoryConfig, tuple[PipelineStageConfig, ...] | None, list[dict[str, Any]]]
     | FactoryConfig
@@ -1838,6 +1938,18 @@ def _apply_yaml_layer(
                 data["governance"],
                 global_layer=global_layer,
             )
+    post_edit_check = config.post_edit_check
+    if "early_feedback" in data:
+        if not global_layer:
+            raise ConfigLoadError(
+                "'early_feedback' is trusted global configuration and cannot be defined in repo "
+                "factory.yaml."
+            )
+        post_edit_check = (
+            _parse_early_feedback(data["early_feedback"], repo_path)
+            if data["early_feedback"] is not None
+            else None
+        )
     updated_config = FactoryConfig(
         db_path=db_path,
         worktree_base_dir=worktree_base_dir,
@@ -1864,6 +1976,7 @@ def _apply_yaml_layer(
         operational_context=operational_context,
         budget=budget,
         governance=governance,
+        post_edit_check=post_edit_check,
     )
     if defer_stages:
         return updated_config, explicit_stages, override_patches
@@ -1910,6 +2023,7 @@ def load_factory_config(
             yaml_dir=global_config_path.parent,
             global_layer=True,
             defer_stages=True,
+            repo_path=repo_path,
         )
         assert isinstance(layer_result, tuple)
         config, layer_stages, layer_overrides = layer_result
@@ -1945,6 +2059,7 @@ def load_factory_config(
             repo_data,
             yaml_dir=repo_yaml.parent,
             defer_stages=True,
+            repo_path=repo_path,
         )
         assert isinstance(layer_result, tuple)
         config, layer_stages, layer_overrides = layer_result

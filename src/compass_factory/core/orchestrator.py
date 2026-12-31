@@ -4225,6 +4225,14 @@ class SddPipelineOrchestrator:
                     timeout_sec=config.timeouts.agent_timeout_sec,
                     read_only=stage.read_only,
                     on_output_line=_on_agent_line if self._live_log_sink is not None else None,
+                    post_edit_check=(
+                        config.post_edit_check
+                        if stage.role in BUILD_ROLES
+                        and not stage.read_only
+                        and not audit_mode
+                        and ops_role == "builder"
+                        else None
+                    ),
                 ),
             )
         except BudgetStop as exc:

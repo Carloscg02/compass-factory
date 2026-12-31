@@ -4,6 +4,8 @@ kband permite encargar software, comprobar qué ha construido la fábrica y deci
 
 ## Por dónde entrar
 
+- **Mientras el agente edita** → [Avisos de Ruff en el turno del constructor](modules/early-feedback.md).
+
 - **Antes de delegar en otro proyecto** → [Comprobar el plan y sus avisos](modules/project-preparation.md).
 
 - **Antes de probar Factory con la propia fábrica** → [Comprobación de la imagen y recuperación](modules/isolated-docker-verify.md#comprobación-previa-de-factory) · [Qué ocurrió en el Hilo](../../specs/80-estabilizar/incident.md).

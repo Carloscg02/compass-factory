@@ -19,9 +19,12 @@ Para que el cambio se entienda meses después, explicar en el módulo afectado q
 
 ## Preparación y aprendizaje sin nuevas fases
 
+Harness debería conseguir que cualquier repositorio sea progresivamente más fácil de desarrollar correctamente por una IA. Factory debería ser capaz de aprovechar ese entorno para producir software autónomamente.
+
 - A · [Comprobar la preparación](modules/project-preparation.md) dentro de 3.4. Cada proyecto elige sus herramientas. Harness revisa coherencia y Factory muestra qué controles selecciona. Contrastar el plan con la ejecución antes de declarar cobertura.
-- B · Proteger los controles dentro de 3.5. Empezar por una regresión concreta y un cambio legítimo. No bloquear dependencias normales por tocar un manifiesto.
-- C · En 4.2 recuperar un incidente real bajo demanda. Primero simplificar el diseño, luego valorar comprobación estática, prueba de ejecución o ayuda de contexto. Medir reincidencias, falsos positivos e intervención. Sin otro agente obligatorio. Retirar restricciones que ya no aporten valor.
+- B · [Devolver errores cuanto antes](modules/early-feedback.md) dentro de 3.5. Probar primero un proveedor y un linter existente. Las reglas las elige el producto. Mantener la verificación independiente para todos los agentes. Evitar interfaces comunes hasta comparar dos integraciones reales.
+- C · Proteger los controles dentro de 3.5. Empezar por una regresión concreta y un cambio legítimo. No bloquear dependencias normales por tocar un manifiesto.
+- D · En 4.2 recuperar un incidente real bajo demanda. Primero simplificar el diseño, luego valorar comprobación estática, prueba de ejecución o ayuda de contexto. Medir reincidencias, falsos positivos e intervención. Sin otro agente obligatorio. Retirar restricciones que ya no aporten valor.
 
 La protección pertenece al proyecto que sufrió el fallo. Generalizar en Harness solo si se demuestra utilidad en otro proyecto compatible y sin transferir código o datos privados. Factory conserva las garantías del proceso común. Carlos aprueba cada cambio en ambos repositorios.
 

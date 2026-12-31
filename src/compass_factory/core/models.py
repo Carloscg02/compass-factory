@@ -62,6 +62,14 @@ class RoleRoutingConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class PostEditCheck:
+    """Optional post-edit check provided by configuration to capable runners."""
+
+    check: str
+    binary: str
+
+
+@dataclass(frozen=True, slots=True)
 class VerificationCommands:
     """Deterministic shell commands resolved for a target repository."""
 
@@ -881,6 +889,7 @@ class FactoryConfig:
     operational_context: OperationalContextConfig = field(default_factory=OperationalContextConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     governance: GovernanceConfig = field(default_factory=GovernanceConfig)
+    post_edit_check: PostEditCheck | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1483,6 +1492,7 @@ class RunRequest:
         compare=False,
         repr=False,
     )
+    post_edit_check: PostEditCheck | None = None
 
 
 @dataclass(frozen=True, slots=True)

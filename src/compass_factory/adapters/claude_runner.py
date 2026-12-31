@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from compass_factory.adapters.claude_ruff_hook import HOOK_TIMEOUT_SEC, build_hook_command
 from compass_factory.adapters.runner_common import (
     DEFAULT_COOLDOWN_SEC,
     ParsedCliPayload,
@@ -148,6 +149,27 @@ class ClaudeCliRunner:
             cmd.extend(["--permission-mode", "plan"])
         else:
             cmd.append("--dangerously-skip-permissions")
+        check = request.post_edit_check
+        if check is not None and check.check == "ruff" and not request.read_only:
+            settings = {
+                "hooks": {
+                    "PostToolUse": [
+                        {
+                            "matcher": "^(Write|Edit)$",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": build_hook_command(
+                                        str(request.workspace_dir.absolute()), check.binary
+                                    ),
+                                    "timeout": HOOK_TIMEOUT_SEC,
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+            cmd.extend(["--settings", json.dumps(settings, separators=(",", ":"))])
         return cmd
 
     def run(self, request: RunRequest) -> RunResult:
