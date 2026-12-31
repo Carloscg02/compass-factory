@@ -107,6 +107,8 @@ def summarize_checks(lines: Sequence[str]) -> tuple[str, str | None]:
                 f"{_amount(gone, 'desaparecido', 'desaparecidos')} en una comprobación posterior y "
                 f"{len(defects) - gone} por confirmar."
             )
+        elif any(event["status"] == "findings" for event in events):
+            text += "Hubo avisos que no se pudieron leer."
         elif done:
             text += "Sin defectos."
     if failed:

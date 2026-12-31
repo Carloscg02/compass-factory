@@ -23,4 +23,4 @@ El registro viaja por la salida de error del agente, que ya llega a Factory en l
 
 OpenCode 1.19.6, imagen de Harness a031a41. Encendido, el modelo recibió F821 tras `write` y nada tras corregir con `edit`. Apagado, ningún aviso. El turno duró unos 6 segundos en ambos casos con `@opencode-ai/plugin` instalado en la carpeta de configuración, como en la VPS. Sin él y sin red, OpenCode esperó más de un minuto intentando instalarlo.
 
-Con el registro, el mismo ensayo pasó por el código de Factory y su contenedor con OpenCode y con Claude Code 2.1.358. En ambos: 2 comprobaciones, 1 defecto, desaparecido en la segunda. Apagado, ningún evento. Ningún archivo añadido al proyecto. El modelo era simulado: esto valida el transporte, no que un modelo real corrija.
+Con el registro, y tras corregir la auditoría, el mismo ensayo pasó por el código de Factory y su contenedor con OpenCode y con Claude Code 2.1.358. En ambos: 2 comprobaciones, 1 defecto, desaparecido en la segunda. Apagado, ningún evento. Ningún archivo añadido al proyecto. El modelo era simulado: esto valida el transporte, no que un modelo real corrija.

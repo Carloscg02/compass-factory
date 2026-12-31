@@ -287,6 +287,8 @@ def test_the_sentence_and_the_detail():
     assert summarize_checks([event()])[0] == (
         "Avisos durante la edición: 1 comprobación en 1 archivo. Sin defectos."
     )
+    unread = summarize_checks([event(status="findings", complete=False)])[0]
+    assert "no se pudieron leer" in unread and "Sin defectos" not in unread
     text, detail = summarize_checks([])
     assert "sin comprobaciones registradas" in text and detail is None
 
