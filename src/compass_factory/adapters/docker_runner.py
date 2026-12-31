@@ -447,6 +447,7 @@ class DockerAgentRunner:
         container_request = replace(
             request,
             workspace_dir=Path(self._config.workdir_container),
+            write_protected=request.read_only,
         )
         cmd.append(self._config.image)
         cmd.extend(self._inner.build_command(container_request))

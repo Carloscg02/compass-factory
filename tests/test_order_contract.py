@@ -1567,3 +1567,10 @@ def test_contract_notes_are_not_counted_as_paid_calls(tmp_path):
             lab.task_id, StepRunInput(stage_id="spec", runner="order_contract", status=status)
         )
     assert summarize_usage(lab.store.list_step_runs(lab.task_id))["calls"] == paid
+
+
+def test_an_empty_answer_is_not_told_as_a_missing_contract() -> None:
+    for raw in ("", " \n"):
+        visible, brief, split = parse_discovery_response_full(raw)
+        assert visible.startswith("El agente terminó sin responder, así que no hay contrato.")
+        assert brief is None and split is None

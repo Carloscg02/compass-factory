@@ -1493,6 +1493,8 @@ class RunRequest:
         repr=False,
     )
     post_edit_check: PostEditCheck | None = None
+    # The project is mounted without write access: a read-only turn cannot change it.
+    write_protected: bool = False
 
 
 @dataclass(frozen=True, slots=True)

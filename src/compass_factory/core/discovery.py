@@ -287,6 +287,11 @@ def parse_discovery_response_full(
             visible = "Revisa la propuesta de contrato antes de lanzar."
         elif not terms and not latest_split and not problem:
             problem = "Discovery no devolvió un contrato. Puedes volver a pedirle que lo prepare."
+    if not raw_output.strip():
+        problem = (
+            "El agente terminó sin responder, así que no hay contrato. "
+            "Si se repite, revisa el agente de Discovery."
+        )
     if problem:
         visible = f"{visible}\n\n{problem}".strip()
     return visible, latest_brief, latest_split

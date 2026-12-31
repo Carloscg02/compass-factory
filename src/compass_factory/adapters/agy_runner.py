@@ -99,7 +99,9 @@ class AgyCliRunner:
         if model and model != "default":
             cmd.extend(["--model", model])
         cmd.extend(["--output-format", "json", "--print-timeout", f"{request.timeout_sec}s"])
-        if request.read_only:
+        # Its sandbox cannot start in the container. Then it asks before each command and, as
+        # nobody answers, it cancels the turn. There the mount already protects the project.
+        if request.read_only and not request.write_protected:
             cmd.append("--sandbox")
         else:
             cmd.append("--dangerously-skip-permissions")

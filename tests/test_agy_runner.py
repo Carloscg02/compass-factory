@@ -173,3 +173,15 @@ time.sleep(5)
     assert missing_result.exit_code == 127
     assert missing_result.error is not None
     assert "nonexistent-agy-cli-xyz" in missing_result.error
+
+
+def test_a_read_only_turn_in_the_container_relies_on_the_mount(tmp_path: Path) -> None:
+    from compass_factory.adapters.docker_runner import DockerAgentRunner
+    from compass_factory.core.models import DockerRunnerConfig
+
+    docker = DockerAgentRunner(AgyCliRunner(), DockerRunnerConfig(enabled=True, image="runner"))
+    for read_only, mode in ((True, "ro"), (False, "rw")):
+        request = RunRequest(workspace_dir=tmp_path, prompt="look", read_only=read_only)
+        cmd = docker.build_docker_command(request, container_name="c")
+        assert f"{tmp_path}:/workspace:{mode}" in cmd
+        assert "--dangerously-skip-permissions" in cmd and "--sandbox" not in cmd
