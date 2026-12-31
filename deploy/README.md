@@ -27,6 +27,16 @@ git -C /home/factory/repos/compass-factory rev-parse HEAD
 
 Para comprobar un despliegue comparar el SHA de `/revision.txt` con el commit de GitHub, revisar `/api/health` y verificar las tres unidades. Revisar espacio periódicamente. La limpieza de versiones, preparaciones incompletas y snapshots es manual. Conservar al menos la versión activa, la anterior, cualquier transición pendiente y los respaldos necesarios.
 
+### Renovar el acceso a GitHub
+
+La entrega, las ramas y las PR usan `GH_TOKEN` de `/home/factory/.env`, un token *fine-grained* que caduca. En [GitHub](https://github.com/settings/personal-access-tokens), «Regenerate token» conserva los permisos y anula el anterior en ese momento. Uno nuevo necesita, en los repositorios de kband, *Contents* y *Pull requests* en escritura y *Actions* en lectura; *Issues* en escritura si se encarga desde issues. Después, desde el ordenador del operador:
+
+```bash
+python3 scripts/renew_github_token.py ubuntu@servidor -i ~/.ssh/clave
+```
+
+Pide el token sin mostrarlo, prueba en el servidor lo que hace kband con él, dice cuándo caduca y solo lo guarda si todo funciona. No crea ramas ni PR, no reinicia servicios y no toca el temporizador. La entrega lee el token nuevo en su siguiente ciclo; worker, web y Telegram, al reiniciarse, y cada entrega los reinicia. Un ciclo correcto del temporizador no demuestra que el token valga: sin una revisión nueva no lo usa.
+
 ## Recuperación
 
 La preparación fallida deja el servicio actual intacto. Durante un cambio, el controlador registra `pending` en `/var/lib/kband-delivery`. Si falla la validación intenta recuperar la versión anterior, verifica su servicio y bloquea ese SHA en `blocked`. Si se interrumpe el proceso, la siguiente ejecución intenta la recuperación pendiente. Revisar el diario y publicar una corrección con otro SHA.
