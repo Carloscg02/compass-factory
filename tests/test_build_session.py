@@ -139,7 +139,7 @@ def test_the_answer_of_each_agent_to_a_lost_conversation_is_recognized(error):
             return RunResult(RunStatus.SUCCESS, 0, "ok")
 
     lost = request(session_id="x")
-    done = run_budgeted(NoLimits(), "t", BudgetConfig(), Agent(), lost)
+    done = run_budgeted(NoLimits(), "t", BudgetConfig(max_order_calls=0), Agent(), lost)
     assert sessions == ["x", None] and done.output == "ok"
 
 

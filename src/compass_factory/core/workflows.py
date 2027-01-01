@@ -22,6 +22,7 @@ from compass_factory.ports.workflow_loader import WorkflowLoaderPort, WorkflowLo
 RUNTIME_SCOPE_GLOBAL = "global"
 RUNTIME_KEY_ACTIVE_PRESET = "active_preset"
 RUNTIME_KEY_ROLE_OVERRIDES = "role_overrides"
+RUNTIME_KEY_MAX_ORDER_CALLS = "max_order_calls"
 
 AUDIT_ROLES: frozenset[str] = frozenset({"auditor", "reviewer"})
 BUILD_ROLES: frozenset[str] = frozenset({"builder", "worker"})
@@ -353,10 +354,24 @@ def resolve_effective_task_config(
         )
         effective_stages = validate_pipeline_stages(profile.stages)
 
+    budget = base_config.budget
+    raw_calls = (runtime_settings or {}).get(
+        (RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_MAX_ORDER_CALLS)
+    )
+    if raw_calls is not None:
+        try:
+            limit = json.loads(raw_calls)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid max_order_calls runtime setting.") from exc
+        if type(limit) is not int or limit < 1:
+            raise ValueError("max_order_calls runtime setting must be a positive integer.")
+        budget = replace(budget, max_order_calls=limit)
+
     return replace(
         base_config,
         workflow=requested_workflow,
         active_preset=effective_preset,
         roles=effective_roles,
         stages=effective_stages,
+        budget=budget,
     )

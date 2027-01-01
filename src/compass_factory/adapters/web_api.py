@@ -24,7 +24,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictInt, StringConstraints
+from pydantic import BaseModel, Field, StrictInt, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 
@@ -91,6 +91,7 @@ from compass_factory.core.verification import (
 )
 from compass_factory.core.workflows import (
     RUNTIME_KEY_ACTIVE_PRESET,
+    RUNTIME_KEY_MAX_ORDER_CALLS,
     RUNTIME_KEY_ROLE_OVERRIDES,
     RUNTIME_SCOPE_GLOBAL,
     describe_effective_roles,
@@ -215,6 +216,15 @@ class _RetryBody(BaseModel):
     worktree_recovery: str | None = None
     pause_id: StrictInt | None = None
     max_corrections: StrictInt | None = None
+
+
+class _ContinueBody(BaseModel):
+    note: str | None = None
+    requested_by: str | None = None
+
+
+class _BudgetSettingsPatchBody(BaseModel):
+    max_order_calls: StrictInt = Field(ge=1, le=1000)
 
 
 class _ParkBody(BaseModel):
@@ -533,17 +543,30 @@ def _resolve_repo_alias(ctx: WebAppContext, alias: str) -> Path:
     return target.resolve()
 
 
+def _apply_runtime_budget(ctx: WebAppContext, config: FactoryConfig) -> FactoryConfig:
+    raw = ctx.store.get_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_MAX_ORDER_CALLS)
+    if raw is None:
+        return config
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return config
+    if type(parsed) is not int or parsed < 1:
+        return config
+    return replace(config, budget=replace(config.budget, max_order_calls=parsed))
+
+
 def _resolve_repo_config(ctx: WebAppContext, repo_path: Path | None) -> FactoryConfig:
     if repo_path is None or not repo_path.is_dir():
-        return ctx.config
+        return _apply_runtime_budget(ctx, ctx.config)
     try:
         loaded = ctx.config_loader.load(
             repo_path=repo_path,
             global_config_path=ctx.global_config_path,
         )
     except (ConfigLoadError, InvalidPipelineConfigError):
-        return ctx.config
-    return replace(
+        return _apply_runtime_budget(ctx, ctx.config)
+    resolved = replace(
         loaded,
         db_path=ctx.config.db_path,
         artifacts=ctx.config.artifacts,
@@ -551,6 +574,27 @@ def _resolve_repo_config(ctx: WebAppContext, repo_path: Path | None) -> FactoryC
         presets=loaded.presets or ctx.config.presets,
         model_catalog=loaded.model_catalog or ctx.config.model_catalog,
     )
+    return _apply_runtime_budget(ctx, resolved)
+
+
+DEFAULT_MAX_CALLS_PER_TASK = 10
+
+
+def _budget_settings(ctx: WebAppContext, repo_path: Path | None) -> dict[str, int]:
+    config = _resolve_repo_config(ctx, repo_path)
+    value = config.budget.max_order_calls or DEFAULT_MAX_CALLS_PER_TASK
+    raw = ctx.store.get_runtime_setting(RUNTIME_SCOPE_GLOBAL, RUNTIME_KEY_MAX_ORDER_CALLS)
+    if raw is not None:
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            parsed = None
+        if type(parsed) is int and parsed > 0:
+            value = parsed
+    return {
+        "max_order_calls": value,
+        "default_max_order_calls": DEFAULT_MAX_CALLS_PER_TASK,
+    }
 
 
 def _workflow_metadata(ctx: WebAppContext, repo: Path | None) -> dict[str, Any]:
@@ -1035,14 +1079,13 @@ def _build_task_detail_payload(ctx: WebAppContext, task: TaskRecord) -> dict[str
         except Exception:
             retry_diagnostics = None
     find_item = getattr(ctx.store, "find_backlog_item_for_task", None)
+    repo_cfg = _resolve_repo_config(ctx, Path(task.repo_path) if task.repo_path else None)
+    try:
+        task_budget = ctx.orchestrator._settings_of(task, repo_cfg).budget
+    except Exception:
+        task_budget = within_agreement(repo_cfg, load_contract(task.contract_json)).budget
     return {
-        "call_budget": balance(
-            ctx.store,
-            task.task_id,
-            within_agreement(
-                _resolve_repo_config(ctx, Path(task.repo_path)), load_contract(task.contract_json)
-            ).budget,
-        ),
+        "call_budget": balance(ctx.store, task.task_id, task_budget),
         "backlog_item_id": find_item(task) if callable(find_item) else None,
         "task": serialized,
         "step_runs": [_serialize_step_run(s) for s in step_runs],
@@ -1357,6 +1400,7 @@ def create_web_app(
                     for role, routing in sorted(eff_roles.items())
                 },
             },
+            "budget": _budget_settings(ctx, first_repo),
         }
 
     @app.patch("/api/settings/models", dependencies=[Depends(_authenticate)])
@@ -1447,6 +1491,18 @@ def create_web_app(
                 for role, routing in sorted(eff_roles.items())
             },
         }
+
+    @app.patch("/api/settings/budget", dependencies=[Depends(_authenticate)])
+    def patch_budget_settings(body: _BudgetSettingsPatchBody) -> dict[str, Any]:
+        try:
+            ctx.store.set_runtime_setting(
+                RUNTIME_SCOPE_GLOBAL,
+                RUNTIME_KEY_MAX_ORDER_CALLS,
+                json.dumps(body.max_order_calls),
+            )
+        except Exception as exc:
+            raise _map_domain_error(exc) from exc
+        return _budget_settings(ctx, None)
 
     @app.get("/api/metrics", dependencies=[Depends(_authenticate)])
     def get_metrics(
@@ -1659,12 +1715,32 @@ def create_web_app(
                     task_id,
                     target_stage=payload.target_stage,
                     note=payload.note,
-                    requested_by=payload.requested_by or "web",
+                    requested_by=payload.requested_by or "web:operator",
                     role_overrides=overrides,
                     worktree_recovery=payload.worktree_recovery,
                     config=repo_cfg,
                     pause_id=payload.pause_id,
                     max_corrections=payload.max_corrections,
+                )
+            except Exception as exc:
+                raise _map_domain_error(exc) from exc
+            if hasattr(ctx.store, "list_backlog_items"):
+                backlog_service.sync_task_status(updated.task_id)
+            return _build_task_detail_payload(ctx, updated)
+
+    @app.post("/api/tasks/{task_id}/continue", dependencies=[Depends(_authenticate)])
+    def continue_task(task_id: str, body: _ContinueBody | None = None) -> dict[str, Any]:
+        payload = body or _ContinueBody()
+        with task_guard.acquire_or_conflict(
+            task_id, f"Task '{task_id}' already has an operation in flight."
+        ):
+            _, repo_cfg = _require_task_and_cfg(task_id)
+            try:
+                updated = ctx.orchestrator.retry_task(
+                    task_id,
+                    note=payload.note,
+                    requested_by=payload.requested_by or "web:operator",
+                    config=repo_cfg,
                 )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc

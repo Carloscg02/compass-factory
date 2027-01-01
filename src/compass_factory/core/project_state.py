@@ -178,13 +178,14 @@ def _item_line(item: BacklogItemRecord, needs: list[str]) -> str:
 
 def _calls(month: Mapping[str, object] | None) -> str:
     if month is None:
-        return "No se sabe cuántas llamadas a agentes quedan este mes."
+        return "No se sabe cuántas llamadas a agentes quedan."
     if month.get("reason"):
         return (
             "La fábrica no puede hacer ninguna llamada a agentes."
             f" {clip(str(month['reason']), 160)} {clip(str(month.get('resume') or ''), 160)}"
         ).strip()
-    return f"Este mes quedan {month['month_remaining']} llamadas a agentes."
+    remaining = month.get("remaining", month.get("month_remaining", month.get("order_remaining")))
+    return f"quedan {remaining} llamadas a agentes por tarea."
 
 
 def project_state(

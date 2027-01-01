@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -630,7 +631,17 @@ def build_retry_diagnostics(
     if pause is not None:
         reachable = resumable_stages(stages, str(pause["stage"]))
         options = tuple(option for option in options if option.stage_id in reachable)
-        if rec_stage not in reachable:
+        pending = str(pause["stage"])
+        if pause.get("kind") == "call_budget" and any(
+            option.stage_id == pending for option in options
+        ):
+            rec_stage = pending
+            rec_reason = "Reanuda desde la etapa pendiente con las llamadas ampliadas."
+            options = tuple(
+                replace(option, recommended=(option.stage_id == pending))
+                for option in options
+            )
+        elif rec_stage not in reachable:
             rec_stage = options[0].stage_id if options else None
             rec_reason = "La etapa que rechazó el trabajo ya no está en el workflow."
 

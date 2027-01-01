@@ -90,6 +90,7 @@ export function makeDiagnostics(overrides: Partial<TaskRetryDiagnostics> = {}): 
 export function makePause(overrides: Partial<ReviewPause> = {}): ReviewPause {
   return {
     id: 57,
+    kind: "review",
     stage: "code_audit",
     reasons: ["limit", "no_progress"],
     explanation:
@@ -102,10 +103,10 @@ export function makePause(overrides: Partial<ReviewPause> = {}): ReviewPause {
     detail: "VERDICT: REQUEST_CHANGES\nPendientes: 2 · Resueltos: 0 · Sugerencias: 1",
     max_corrections: 5,
     options: [
-      { id: "continue", label: "Continuar con tope", description: "Autoriza un número limitado de correcciones." },
+      { id: "continue", label: "Continuar con tope", description: "Autoriza una corrección más y añade las llamadas que falten." },
       { id: "split", label: "Dividir", description: "Aparca el trabajo para repartir el encargo en Discovery." },
       { id: "change_model", label: "Cambiar modelo", description: "Continúa con tope y otro modelo para el rol elegido." },
-      { id: "park", label: "Aparcar", description: "Conserva todo y deja la decisión para más tarde." },
+      { id: "park", label: "Dejarla aquí", description: "Conserva todo y deja la decisión para más tarde." },
       { id: "rescue", label: "Rescatar", description: "Vincula un commit que ya resolvió el encargo fuera de la fábrica." },
     ],
     ...overrides,

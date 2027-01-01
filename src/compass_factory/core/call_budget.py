@@ -21,31 +21,47 @@ class CallLedger(Protocol):
     def call_balance(self, owner: str, config: BudgetConfig) -> dict: ...
 
 
+def _has_limit(store: CallLedger, owner: str, config: BudgetConfig) -> bool:
+    return bool(config.max_order_calls) or store.has_call_limits(owner)
+
+
+def _missing_limit(require: bool) -> dict:
+    return {
+        "used": 0,
+        "limit": 0,
+        "remaining": 0,
+        "order_remaining": 0,
+        "uncertain": 0,
+        "reason": "Sin límite de llamadas configurado." if require else None,
+        "resume": "Configura el límite de llamadas por tarea en los ajustes de la fábrica.",
+    }
+
+
 def balance(store: CallLedger, owner: str, config: BudgetConfig) -> dict:
-    if not config.max_order_calls or not config.max_month_calls:
-        return {
-            "order_remaining": 0,
-            "month_remaining": 0,
-            "uncertain": 0,
-            "pool": "regular",
-            "reason": "Worker sin límites configurados.",
-            "resume": "Configura max_order_calls y max_month_calls globales y reintenta.",
-        }
-    return store.call_balance(owner, config)
+    if not _has_limit(store, owner, config):
+        return _missing_limit(config.require_call_limits)
+    state = store.call_balance(owner, config)
+    result = {
+        "used": int(state.get("used", 0)),
+        "limit": int(state.get("limit", state.get("order_remaining", 0))),
+        "remaining": int(state.get("remaining", state.get("order_remaining", 0))),
+        "order_remaining": int(state.get("order_remaining", 0)),
+        "uncertain": int(state.get("uncertain", 0)),
+        "reason": state.get("reason"),
+        "resume": state.get("resume", ""),
+    }
+    if config.chat_calls and owner.startswith("chat-"):
+        # Chat keeps its current monthly account and message.
+        result["month_remaining"] = int(state.get("month_remaining", 0))
+    return result
 
 
 def calls_left(store: CallLedger, owner: str, config: BudgetConfig) -> int | None:
     """Read-only estimate. None means unlimited. Only a reservation authorizes a call."""
-    if not config.max_order_calls or not config.max_month_calls:
-        limited = (
-            config.require_call_limits
-            or config.max_order_calls
-            or config.max_month_calls
-            or store.has_call_limits(owner)
-        )
-        return 0 if limited else None
+    if not _has_limit(store, owner, config):
+        return 0 if config.require_call_limits else None
     state = store.call_balance(owner, config)
-    return min(state["order_remaining"], state["month_remaining"])
+    return int(state.get("remaining", state.get("order_remaining", 0)))
 
 
 def _run(runner: AgentRunnerPort, request: RunRequest) -> RunResult:
@@ -72,13 +88,8 @@ def run_budgeted(
     runner: AgentRunnerPort,
     request: RunRequest,
 ) -> RunResult:
-    if not config.max_order_calls or not config.max_month_calls:
-        if (
-            config.require_call_limits
-            or config.max_order_calls
-            or config.max_month_calls
-            or store.has_call_limits(owner)
-        ):
+    if not _has_limit(store, owner, config):
+        if config.require_call_limits:
             raise BudgetStop("Sin saldo autónomo. " + balance(store, owner, config)["resume"])
         return _run(runner, request)
     reservation = store.reserve_call(owner, config)

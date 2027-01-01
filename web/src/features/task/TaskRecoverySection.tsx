@@ -1,7 +1,12 @@
 import { useState } from "react";
-import type { MetaResponse, TaskRecord, TaskRetryDiagnostics } from "@/api/types";
+import type {
+  CallBudget,
+  MetaResponse,
+  TaskRecord,
+  TaskRetryDiagnostics,
+} from "@/api/types";
 import { formatCostUsd } from "@/features/attention/time";
-import { useParkTask, useTaskRetryPlan } from "@/hooks/useTaskDetail";
+import { useContinueTask, useParkTask, useTaskRetryPlan } from "@/hooks/useTaskDetail";
 import { Button } from "@/ui/Button";
 import { Disclosure } from "@/ui/Disclosure";
 import { MetaSep, Section } from "@/ui/Layout";
@@ -21,19 +26,23 @@ export function TaskRecoverySection({
   task,
   initialDiagnostics,
   meta,
+  budget,
 }: {
   task: TaskRecord;
   initialDiagnostics?: TaskRetryDiagnostics | null;
   meta?: MetaResponse;
+  budget?: CallBudget | null;
 }) {
   const [retryOpen, setRetryOpen] = useState(false);
   const [resolveOpen, setResolveOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [parkError, setParkError] = useState<string | null>(null);
+  const [continueError, setContinueError] = useState<string | null>(null);
   const isRecoverable = task.status === "FAILED" || task.status === "CANCELLED";
   const isCancelled = task.status === "CANCELLED";
   const planQuery = useTaskRetryPlan(task.task_id, isRecoverable);
   const parkMutation = useParkTask(task.task_id);
+  const continueMutation = useContinueTask(task.task_id);
 
   if (!isRecoverable) {
     return null;
@@ -60,6 +69,15 @@ export function TaskRecoverySection({
       });
     } catch (err) {
       setParkError(errorMessage(err));
+    }
+  }
+
+  async function handleContinue() {
+    setContinueError(null);
+    try {
+      await continueMutation.mutateAsync({ requested_by: "web:operator" });
+    } catch (err) {
+      setContinueError(errorMessage(err));
     }
   }
 
@@ -181,35 +199,67 @@ export function TaskRecoverySection({
         )}
 
         {pause && (
-          <dl className="space-y-1.5 text-meta text-text-secondary">
-            {pause.options.map((option) => (
-              <div key={option.id}>
-                <dt className="inline font-medium text-text-primary">{option.label}: </dt>
-                <dd className="inline">{option.description}</dd>
-              </div>
-            ))}
-          </dl>
+          <div className="space-y-2">
+            <p className="text-dense wrap-anywhere text-text-secondary">
+              {pause.kind === "call_budget"
+                ? "Se agotó el límite de llamadas de la tarea. Conserva todo el trabajo."
+                : pause.explanation}
+            </p>
+            {(budget || pause.calls_used != null || pause.calls_remaining != null) && (
+              <p className="num font-mono text-meta text-text-primary">
+                Usadas: {budget?.used ?? pause.calls_used ?? 0} de{" "}
+                {budget?.limit ?? pause.calls_limit ?? 0} llamadas · Faltan:{" "}
+                {budget?.remaining ?? pause.calls_remaining ?? 0}
+              </p>
+            )}
+            <dl className="space-y-1.5 text-meta text-text-secondary">
+              {pause.options.map((option) => (
+                <div key={option.id}>
+                  <dt className="inline font-medium text-text-primary">{option.label}: </dt>
+                  <dd className="inline">{option.description}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
+
+        {continueError && (
+          <p role="alert" className="text-meta text-signal-fail">
+            {continueError}
+          </p>
         )}
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => setRetryOpen(true)}
-          >
-            {pause ? "Continuar o cambiar modelo" : "Reintentar tarea"}
-          </Button>
+          {pause ? (
+            <Button
+              variant="primary"
+              size="sm"
+              busy={continueMutation.isPending}
+              disabled={!diagnostics.can_retry}
+              onClick={() => void handleContinue()}
+            >
+              {pause.kind === "call_budget" ? "Continuar con 5 más" : "Continuar"}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setRetryOpen(true)}
+            >
+              Reintentar tarea
+            </Button>
+          )}
           {pause && !diagnostics.parked && (
             <Button
               variant="secondary"
               size="sm"
-              disabled={parkMutation.isPending}
-              onClick={() => void handlePark("Dividir el encargo en Discovery")}
+              busy={parkMutation.isPending}
+              onClick={() => void handlePark("Dejarla aquí desde kband")}
             >
-              Dividir
+              Dejarla aquí
             </Button>
           )}
-          {!diagnostics.parked && (
+          {!pause && !diagnostics.parked && (
             <Button
               variant="secondary"
               size="sm"

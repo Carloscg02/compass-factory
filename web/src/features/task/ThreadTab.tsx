@@ -311,6 +311,7 @@ export function ThreadTab() {
           task={task}
           initialDiagnostics={detail.retry_diagnostics}
           meta={meta}
+          budget={detail.call_budget}
         />
 
         {task.error && !acceptanceDisagreement && (

@@ -4,7 +4,7 @@ import { makeDiagnostics, makePause } from "../fixtures/retryDiagnostics";
 import { attachConsoleGuard, captureMobileEvidence, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
 
-test("a paused review explains itself and offers a bounded decision", async ({ page }) => {
+test("a paused review uses the unified screen without asking for a number", async ({ page }) => {
   const id = completed.task.task_id;
   const pause = makePause();
   const diagnostics = makeDiagnostics({ task_id: id, pause });
@@ -13,6 +13,7 @@ test("a paused review explains itself and offers a bounded decision", async ({ p
       body: {
         ...completed,
         task: { ...completed.task, status: "FAILED", current_stage: "code_audit" },
+        call_budget: { used: 5, limit: 5, remaining: 0, uncertain: 0, reason: null, resume: "" },
         retry_diagnostics: diagnostics,
       },
     },
@@ -26,14 +27,14 @@ test("a paused review explains itself and offers a bounded decision", async ({ p
   for (const option of pause.options) {
     await expect(recovery.getByText(option.description)).toBeVisible();
   }
+  await expect(recovery.getByRole("button", { name: "Continuar" })).toBeEnabled();
+  await expect(recovery.getByRole("button", { name: "Dejarla aquí" })).toBeVisible();
+  await expect(page.getByLabel("Correcciones permitidas")).toHaveCount(0);
+  await expect(page.getByText(/Mes:/)).toHaveCount(0);
+  await expect(page.getByText(/Experimentos/)).toHaveCount(0);
   await recovery.scrollIntoViewIfNeeded();
   await captureMobileEvidence(page, "review-pause");
   await expectHealthyView(page, "review-pause", guard);
-
-  await recovery.getByRole("button", { name: "Continuar o cambiar modelo" }).click();
-  const sheet = page.getByRole("dialog", { name: "Continuar tras la pausa" });
-  await expect(sheet.getByLabel("Correcciones permitidas")).toHaveValue("1");
-  await expect(sheet.getByRole("button", { name: "Continuar con tope" })).toBeEnabled();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,

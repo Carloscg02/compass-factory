@@ -75,6 +75,11 @@ export interface RepositoryWorkflows {
   default_workflow: string;
 }
 
+export interface BudgetSettings {
+  max_order_calls: number;
+  default_max_order_calls: number;
+}
+
 export interface MetaResponse extends RepositoryWorkflows {
   repos: RepoEntry[];
   repo_workflows?: Record<string, RepositoryWorkflows>;
@@ -82,6 +87,11 @@ export interface MetaResponse extends RepositoryWorkflows {
   model_catalog: Record<string, string[]>;
   registered_runners: string[];
   effective_settings: EffectiveModelSettings;
+  budget?: BudgetSettings;
+}
+
+export interface PatchBudgetSettingsBody {
+  max_order_calls: number;
 }
 
 export interface PatchModelSettingsBody {
@@ -312,6 +322,7 @@ export interface RecoverableChangesSummary {
 
 export interface ReviewPause {
   id: number;
+  kind?: "review" | "call_budget";
   stage: string;
   reasons: string[];
   explanation: string;
@@ -319,6 +330,9 @@ export interface ReviewPause {
   limit: number;
   revision: string;
   calls_left: number | null;
+  calls_used?: number | null;
+  calls_limit?: number | null;
+  calls_remaining?: number | null;
   audit_step: number | null;
   detail: string | null;
   max_corrections: number;
@@ -366,6 +380,11 @@ export interface RetryTaskBody {
   worktree_recovery?: string | null;
   pause_id?: number | null;
   max_corrections?: number | null;
+}
+
+export interface ContinueTaskBody {
+  note?: string | null;
+  requested_by?: string | null;
 }
 
 export interface ParkTaskBody {
@@ -455,10 +474,12 @@ export interface ApprovalSummary {
 }
 
 export interface CallBudget {
-  order_remaining: number;
-  month_remaining: number;
+  used: number;
+  limit: number;
+  remaining: number;
+  /** Legacy alias kept for API compatibility. */
+  order_remaining?: number;
   uncertain: number;
-  pool: "regular" | "experiment";
   reason: string | null;
   resume: string;
 }

@@ -191,17 +191,18 @@ describe("Task retry & backlog decoupling UI", () => {
     expect(screen.queryByLabelText("Runner (refuter)")).not.toBeInTheDocument();
   });
 
-  it("explains a review pause, offers its five ways out and sends one numbered decision", async () => {
+  it("explains a review pause on the unified screen without asking for a number", async () => {
     const pause = makePause();
     let diag = makeDiagnostics({ pause });
     const parkReasons: unknown[] = [];
-    const retries: RetryTaskBody[] = [];
+    const continues: unknown[] = [];
     const detail = () => ({
       task: makeFailedTask({ error: "Revisión en pausa" }),
       step_runs: [],
       verification_evidence: null,
       pending_decision: null,
       artifacts: [],
+      call_budget: { used: 5, limit: 5, remaining: 0, uncertain: 0, reason: null, resume: "" },
       retry_diagnostics: diag,
     });
     server.use(
@@ -214,8 +215,8 @@ describe("Task retry & backlog decoupling UI", () => {
         diag = makeDiagnostics({ pause, parked: true, parked_reason: body.reason });
         return HttpResponse.json(detail());
       }),
-      http.post("/api/tasks/task-retry-ui-1/retry", async ({ request }) => {
-        retries.push((await request.json()) as RetryTaskBody);
+      http.post("/api/tasks/task-retry-ui-1/continue", async ({ request }) => {
+        continues.push(await request.json());
         return HttpResponse.json({ detail: "La pausa 57 ya se resolvió." }, { status: 409 });
       }),
     );
@@ -224,25 +225,75 @@ describe("Task retry & backlog decoupling UI", () => {
     renderTaskThread();
     const recovery = await screen.findByRole("region", { name: "Recuperación" });
     expect(within(recovery).getByText("En pausa en code_audit")).toBeVisible();
-    expect(within(recovery).getByText(/Construcciones rechazadas: 2 \(límite 2\)/)).toBeVisible();
+    expect(within(recovery).getByText(/Usadas: 5 de 5 llamadas/)).toBeVisible();
+    expect(within(recovery).getByText(/Faltan: 0/)).toBeVisible();
+    expect(screen.queryByLabelText("Correcciones permitidas")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continuar o cambiar modelo/ })).not.toBeInTheDocument();
     for (const option of pause.options) {
       expect(within(recovery).getByText(option.description)).toBeVisible();
     }
     expect(screen.queryByRole("button", { name: /Aprobar/ })).not.toBeInTheDocument();
 
-    await user.click(within(recovery).getByRole("button", { name: "Dividir" }));
-    await waitFor(() => expect(parkReasons).toEqual(["Dividir el encargo en Discovery"]));
-    await waitFor(() =>
-      expect(within(recovery).queryByRole("button", { name: "Dividir" })).not.toBeInTheDocument(),
-    );
+    await user.click(within(recovery).getByRole("button", { name: "Dejarla aquí" }));
+    await waitFor(() => expect(parkReasons).toEqual(["Dejarla aquí desde kband"]));
 
-    await user.click(within(recovery).getByRole("button", { name: "Continuar o cambiar modelo" }));
-    const dialog = screen.getByRole("dialog", { name: "Continuar tras la pausa" });
-    await user.selectOptions(within(dialog).getByLabelText("Correcciones permitidas"), "2");
-    await user.click(within(dialog).getByRole("button", { name: "Continuar con tope" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("ya se resolvió");
-    expect(retries).toHaveLength(1);
-    expect(retries[0]).toMatchObject({ pause_id: 57, max_corrections: 2, target_stage: "build" });
+    await user.click(within(recovery).getByRole("button", { name: "Continuar" }));
+    expect(await within(recovery).findByRole("alert")).toHaveTextContent("ya se resolvió");
+    expect(continues).toEqual([{ requested_by: "web:operator" }]);
+  });
+
+  it("uses the same pause screen for call budget and offers five more calls", async () => {
+    const pause = makePause({
+      kind: "call_budget",
+      stage: "build",
+      reasons: ["balance"],
+      explanation: "Se agotó el límite de llamadas de la tarea.",
+      rejections: 0,
+      limit: 0,
+      calls_used: 10,
+      calls_limit: 10,
+      calls_remaining: 0,
+      calls_left: 0,
+      options: [
+        { id: "continue", label: "Continuar con 5 más", description: "Añade 5 llamadas y reanuda desde la etapa pendiente." },
+        { id: "park", label: "Dejarla aquí", description: "Conserva el trabajo y deja la tarea en pausa." },
+      ],
+    });
+    const diag = makeDiagnostics({ pause });
+    const continues: unknown[] = [];
+    server.use(
+      http.get("/api/meta", () => HttpResponse.json(META)),
+      http.get("/api/tasks/task-retry-ui-1", () =>
+        HttpResponse.json({
+          task: makeFailedTask({ current_stage: "build", error: "Límite agotado" }),
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          call_budget: { used: 10, limit: 10, remaining: 0, uncertain: 0, reason: "agotado", resume: "Continúa" },
+          retry_diagnostics: diag,
+        }),
+      ),
+      http.get("/api/tasks/task-retry-ui-1/retry-plan", () => HttpResponse.json(diag)),
+      http.post("/api/tasks/task-retry-ui-1/continue", async ({ request }) => {
+        continues.push(await request.json());
+        return HttpResponse.json({
+          task: makeFailedTask({ status: "QUEUED", current_stage: "build", error: null }),
+          step_runs: [],
+          verification_evidence: null,
+          pending_decision: null,
+          artifacts: [],
+          retry_diagnostics: null,
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderTaskThread();
+    const recovery = await screen.findByRole("region", { name: "Recuperación" });
+    expect(within(recovery).getByRole("button", { name: "Continuar con 5 más" })).toBeVisible();
+    expect(within(recovery).getByRole("button", { name: "Dejarla aquí" })).toBeVisible();
+    await user.click(within(recovery).getByRole("button", { name: "Continuar con 5 más" }));
+    await waitFor(() => expect(continues).toEqual([{ requested_by: "web:operator" }]));
   });
 
   it("distinguishes QUEUED backlog item vs FAILED linked task and retries without duplicate task", async () => {

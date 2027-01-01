@@ -12,8 +12,8 @@ passive-review: COMPLETED at risk_gate, 1 builds, 0 audits
 
 no-calls-left: FAILED at build, 0 builds, 0 audits
   spec success > build failure feedback FAILED
-  notify stage_started, step budget_breaker failure, to FAILED, notify task_failed, return, notify stage_completed
-  build feedback: Presupuesto del encargo agotado. Registre la ampliación con factory budget-grant y reintente.
+  notify stage_started, step budget_breaker paused, to FAILED, notify task_review_paused, return, notify stage_completed
+  build feedback: Presupuesto de llamadas de la tarea agotado: límite alcanzado. Continúa desde la web con 5 más o déjala aquí.
   live: build stage Stage 'build' started (attempt 1)
   live: build stage Stage 'build' finished (failure)
 
@@ -54,8 +54,8 @@ crashed-audit: FAILED at code_audit, 1 builds, 3 audits
 
 refuter-no-calls-left: FAILED at review, 1 builds, 1 audits
   explore success > implement success > verify success > review failure feedback FAILED
-  notify stage_started, run review, step fake pending_refutation, step budget_breaker failure, to FAILED, notify task_failed, return, notify stage_completed
-  review feedback: Presupuesto del encargo agotado. Registre la ampliación con factory budget-grant y reintente.
+  notify stage_started, run review, step fake pending_refutation, step budget_breaker paused, to FAILED, notify task_review_paused, return, notify stage_completed
+  review feedback: Presupuesto de llamadas de la tarea agotado: límite alcanzado. Continúa desde la web con 5 más o déjala aquí.
   live: review stdout VERDICT: REQUEST_CHANGES
   live: review stage Stage 'review' finished (failure)
 

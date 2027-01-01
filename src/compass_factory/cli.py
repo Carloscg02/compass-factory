@@ -787,8 +787,10 @@ def budget_command(
     if json_output:
         typer.echo(json.dumps(state))
         return
-    typer.echo("Llamadas · {pool} · encargo {order_remaining} · mes {month_remaining}"
-               " · uso incierto {uncertain}".format(**state))
+    typer.echo(
+        "Llamadas · usadas {used} de {limit} · faltan {remaining}"
+        " · uso incierto {uncertain}".format(**state)
+    )
     typer.echo("El proveedor no garantiza un máximo de tokens por llamada.")
     if state["reason"]:
         typer.echo(state["reason"])
@@ -802,7 +804,7 @@ def budget_grant_command(
     decision: Annotated[str, typer.Option("--decision", help="Unique operator decision ID.")],
     db: Annotated[Path, typer.Option("--db", exists=True, dir_okay=False)] = Path("factory.db"),
 ) -> None:
-    """Record an explicit order extension. Never changes the monthly pool or runs a task."""
+    """Record an explicit task extension. Never runs a task."""
     store, _ = _budget_owner(db, owner)
     try:
         granted = store.grant_calls(owner, extra, decision)

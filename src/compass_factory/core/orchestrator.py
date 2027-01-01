@@ -42,7 +42,7 @@ from compass_factory.core.base_red import (
     format_auditor_test_diff_context,
     select_candidate_test_files,
 )
-from compass_factory.core.call_budget import BudgetStop, calls_left, run_budgeted
+from compass_factory.core.call_budget import BudgetStop, balance, calls_left, run_budgeted
 from compass_factory.core.contract import (
     ASKED,
     PATH_RULES,
@@ -117,6 +117,7 @@ from compass_factory.core.merge_governance import (
     build_merge_governance_receipt,
     evaluate_merge_governance,
     extract_pr_repo_slug,
+    is_valid_human_actor,
     revisions_match,
     validate_merge_authorization,
 )
@@ -199,9 +200,11 @@ from compass_factory.core.review_breaker import (
     current_pause,
     evaluate,
     explain_stop,
+    format_budget_pause,
     format_stop,
     is_base_collection_blocked,
     is_build_stage,
+    is_call_budget_pause,
     is_infrastructure_exit,
     is_new_rejection,
     is_review_stage,
@@ -368,7 +371,13 @@ def _compute_budget_effective_limit(
     max_task_tokens: int,
 ) -> int:
     """Compute the active token budget limit honoring prior approved budget pauses."""
-    pauses = [s for s in step_runs if s.runner == "budget_breaker" and s.status == "paused"]
+    pauses = [
+        s
+        for s in step_runs
+        if s.runner == "budget_breaker"
+        and s.status == "paused"
+        and not is_call_budget_pause(s)
+    ]
     if not pauses:
         return max_task_tokens
     match = _BUDGET_NEXT_LIMIT_RE.search(pauses[-1].summary or "")
@@ -1627,7 +1636,7 @@ class SddPipelineOrchestrator:
         contract = draft_contract(
             title,
             context_brief,
-            config,
+            effective_config,
             item=origin_item,
             session=origin_session,
             from_issue=source_issue_number is not None,
@@ -1735,18 +1744,44 @@ class SddPipelineOrchestrator:
         return failed
 
     def _stop_for_call_budget(
-        self, task: TaskRecord, *, stage_id: str, current_stage: str, error: str
+        self,
+        task: TaskRecord,
+        *,
+        stage_id: str,
+        current_stage: str,
+        error: str,
+        config: FactoryConfig | None = None,
     ) -> TaskRecord:
+        state = None
+        if config is not None:
+            try:
+                task_budget = self._settings_of(task, config).budget
+            except Exception:
+                task_budget = config.budget
+            state = balance(self._store, task.task_id, task_budget)
+        summary = (
+            format_budget_pause(
+                used=int(state.get("used", 0)),
+                limit=int(state.get("limit", 0)),
+                remaining=int(state.get("remaining", 0)),
+            )
+            if state is not None
+            else None
+        )
         self._store.record_step_run(
             task.task_id,
             StepRunInput(
-                stage_id=stage_id, runner="budget_breaker", status="failure", error=error
+                stage_id=stage_id,
+                runner="budget_breaker",
+                status="paused",
+                summary=summary,
+                error=error,
             ),
         )
         failed = self._store.transition_task(
             task.task_id, TaskStatus.FAILED, current_stage=current_stage, error=error
         )
-        self._emit_notification(failed, "task_failed", error)
+        self._emit_notification(failed, "task_review_paused", error)
         return failed
 
     def _stop_repeated_review(
@@ -2830,6 +2865,15 @@ class SddPipelineOrchestrator:
             contract, self._store.get_backlog_item(item_id) if item_id is not None else None
         )
 
+    @staticmethod
+    def _can_extend_calls(actor: str) -> bool:
+        cleaned = (actor or "").strip()
+        if not cleaned:
+            return False
+        if cleaned in {"operator", "cli"}:
+            return True
+        return is_valid_human_actor(cleaned)
+
     def retry_task(
         self,
         task_id: str,
@@ -2863,17 +2907,18 @@ class SddPipelineOrchestrator:
             )
 
         pause = diag.pause
-        if pause_id != (pause["id"] if pause else None):
-            raise InvalidStateTransitionError(
-                f"La tarea está en la pausa {pause['id']}. Revisa sus opciones e indica ese número."
-                if pause
-                else f"La pausa {pause_id} ya se resolvió."
-            )
+        if pause:
+            if pause_id is not None and pause_id != pause["id"]:
+                raise InvalidStateTransitionError(
+                    f"La tarea está en la pausa {pause['id']}. Revisa sus opciones."
+                )
+        elif pause_id is not None:
+            raise InvalidStateTransitionError(f"La pausa {pause_id} ya se resolvió.")
         corrections: int | None = None
-        if max_corrections is not None or pause:
-            if not pause:
-                raise ValueError("Solo se puede fijar un tope de correcciones durante una pausa.")
+        if pause:
             corrections = validate_corrections(1 if max_corrections is None else max_corrections)
+        elif max_corrections is not None:
+            raise ValueError("Solo se puede fijar un tope de correcciones durante una pausa.")
 
         stages, _ = self._resolve_stages_for_diagnostics(task, config)
         stage_map = {s.id: s for s in stages}
@@ -2889,6 +2934,35 @@ class SddPipelineOrchestrator:
         )
         if pause and resolved_target not in {option.stage_id for option in diag.target_options}:
             raise ValueError("Una pausa no permite saltarse la revisión que rechazó el trabajo.")
+
+        pause_extra = 0
+        if pause and config is not None:
+            try:
+                budget = self._settings_of(task, config).budget
+            except Exception:
+                budget = config.budget
+            state = balance(self._store, task.task_id, budget)
+            used = int(state.get("used", 0))
+            limit = int(state.get("limit", 0))
+            if pause.get("kind") == "call_budget":
+                extra = max(0, used + 5 - limit)
+            else:
+                rejecting = str(pause.get("stage") or "")
+                start = stage_map.get(resolved_target)
+                needed = (
+                    calls_to_review(stages, start, rejecting)
+                    if start is not None and rejecting in stage_map
+                    else 1
+                )
+                left = calls_left(self._store, task.task_id, budget)
+                extra = 0 if left is None else max(0, used + needed - limit)
+            if extra > 0:
+                actor = requested_by.strip() if requested_by else "operator"
+                if not self._can_extend_calls(actor):
+                    raise InvalidStateTransitionError(
+                        "Solo una persona operadora puede ampliar las llamadas de la tarea."
+                    )
+                pause_extra = extra
 
         merged_overrides = merge_role_overrides(
             task.role_overrides_json,
@@ -3034,6 +3108,7 @@ class SddPipelineOrchestrator:
         next_retry_count = int(prior_state.get("retry_count", 0)) + 1
         cleaned_note = note.strip() if note and note.strip() else None
         cleaned_req = requested_by.strip() if requested_by and requested_by.strip() else "operator"
+        effective_pause_id = int(pause["id"]) if pause else pause_id
         next_retry_state = serialize_retry_state(
             requested_by=cleaned_req,
             from_stage=task.current_stage,
@@ -3044,7 +3119,7 @@ class SddPipelineOrchestrator:
             note=cleaned_note,
             overrides=role_overrides,
             existing_json=task.retry_state_json,
-            pause_id=pause_id,
+            pause_id=effective_pause_id,
             review_limit=int(pause["rejections"]) + corrections if pause else None,
             corrections=corrections,
         )
@@ -3053,7 +3128,7 @@ class SddPipelineOrchestrator:
             f"Retry #{next_retry_count} by {cleaned_req}: {task.current_stage} -> {resolved_target}"
         ]
         if corrections is not None:
-            summary_parts.append(f"pausa={pause_id} tope={corrections}")
+            summary_parts.append(f"pausa={effective_pause_id} tope={corrections}")
         if role_overrides:
             ov_text = ", ".join(
                 f"{r}={cfg.runner}:{cfg.model}" for r, cfg in sorted(role_overrides.items())
@@ -3068,6 +3143,8 @@ class SddPipelineOrchestrator:
             summary=" | ".join(summary_parts),
         )
 
+        if pause_extra > 0 and pause:
+            self._store.grant_calls(task.task_id, pause_extra, f"continue:{pause['id']}")
         updated = self._store.retry_task(
             task_id,
             target_stage=db_target_stage,
@@ -4348,7 +4425,11 @@ class SddPipelineOrchestrator:
             )
         except BudgetStop as exc:
             failed = self._stop_for_call_budget(
-                task, stage_id=stage.id, current_stage=stage.id, error=str(exc)
+                task,
+                stage_id=stage.id,
+                current_stage=stage.id,
+                error=str(exc),
+                config=config,
             )
             return StageResult(StageOutcome.FAILURE, str(exc), stopped=failed)
         if post_edit_check is not None:
@@ -4551,7 +4632,11 @@ class SddPipelineOrchestrator:
             except BudgetStop as exc:
                 record_pending_review()
                 failed = self._stop_for_call_budget(
-                    task, stage_id=stage.id, current_stage=stage.id, error=str(exc)
+                    task,
+                    stage_id=stage.id,
+                    current_stage=stage.id,
+                    error=str(exc),
+                    config=config,
                 )
                 return StageResult(StageOutcome.FAILURE, str(exc), stopped=failed)
             except Exception as exc:
@@ -5663,7 +5748,11 @@ class SddPipelineOrchestrator:
             except BudgetStop as exc:
                 self._worktree_manager.abort_merge(worktree_path)
                 failed = self._stop_for_call_budget(
-                    task, stage_id="git_sync", current_stage=task.current_stage, error=str(exc)
+                    task,
+                    stage_id="git_sync",
+                    current_stage=task.current_stage,
+                    error=str(exc),
+                    config=config,
                 )
                 return False, failed, str(exc)
             if result.status == RunStatus.COOLDOWN:

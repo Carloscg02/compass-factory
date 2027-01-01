@@ -49,3 +49,36 @@ describe("explainTaskFailure", () => {
     expect(quota.headline).toBe("Se agotó la cuota del modelo");
   });
 });
+
+describe("explainTaskFailure · call budget pause", () => {
+  it("uses the call budget copy without reporting zero rejected builds", () => {
+    const explained = explainTaskFailure({
+      ...base,
+      failure_reason: "Presupuesto de llamadas de la tarea agotado: límite alcanzado.",
+      pause: {
+        id: 58,
+        kind: "call_budget",
+        stage: "code_audit",
+        reasons: ["balance"],
+        explanation: "Se agotó el límite de llamadas de la tarea.",
+        rejections: 0,
+        limit: 0,
+        revision: "abc",
+        calls_left: 0,
+        calls_used: 10,
+        calls_limit: 10,
+        calls_remaining: 0,
+        audit_step: null,
+        detail: null,
+        max_corrections: 1,
+        options: [
+          { id: "continue", label: "Continuar con 5 más", description: "Añade 5 llamadas." },
+        ],
+      },
+    });
+    expect(explained.headline).not.toBe("Revisión en pausa antes de otra construcción");
+    expect(explained.headline).toContain("Llamadas");
+    expect(explained.summary).toContain("Se agotó el límite de llamadas de la tarea");
+    expect(explained.summary).not.toContain("Construcciones rechazadas");
+  });
+});

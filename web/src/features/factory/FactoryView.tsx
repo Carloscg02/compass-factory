@@ -6,6 +6,7 @@ import { Button } from "@/ui/Button";
 import { Section } from "@/ui/Layout";
 import { errorMessage } from "@/ui/States";
 import { BotsPanel } from "./BotsPanel";
+import { BudgetPanel } from "./BudgetPanel";
 import { MetricsTable } from "./MetricsTable";
 import { PresetPanel } from "./PresetPanel";
 
@@ -30,6 +31,10 @@ export function FactoryView() {
 
       <Section id="factory-models" title="Modelos y presets">
         <PresetPanel />
+      </Section>
+
+      <Section id="factory-budget" title="Límite de llamadas">
+        <BudgetPanel />
       </Section>
 
       <Section id="factory-bots" title="Bots conectados">
