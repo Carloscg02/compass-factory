@@ -5,10 +5,9 @@
 ## Para retomarla
 
 - La VPS activó `aef83ed` a las 13:50 UTC. Incluye `fa0d2ee` y la corrección de formato de la [88](../../specs/88-cerrar-fallos-corregidos/spec.md). Web y worker activos.
-- `task-45169902be` comprueba si los agentes pueden arrancar. El proceso local relanzó solo review (358). Gemini cerró dos fallos y aprobó (359). Consolidación correcta (360). No repetir la revisión.
-- La entrega se bloqueó al combinar el relevo con master (50 líneas, máximo 30). Esta rama integra la base actual con un relevo breve. La [comprobación de agentes](modules/worktree-and-agent-runners.md#comprobación-previa-de-agentes) conserva el código revisado.
-- Confirmar en la PWA que Carlos aprobó y fusionó la tarea, y en la VPS que la revisión publicada está activa, antes de lanzar la siguiente.
-- La prueba de CLI fuera del alcance solo simula `--version`. Falta comprobar el refutador opcional si usa otro agente y probar Docker con agentes reales. La comprobación de arranque no garantiza acceso al modelo.
+- **Comprobación previa de agentes entregada** en `task-45169902be`, integrada con la base actual de master. Antes de crear la copia de trabajo, Factory comprueba que arrancan los agentes de las etapas pendientes, sin gastar llamadas al modelo ([ficha](modules/worktree-and-agent-runners.md#comprobación-previa-de-agentes)). Gemini cerró dos fallos y aprobó (359). No repetir la revisión.
+- Las seis comprobaciones de Verify pasan sobre esta revisión: pytest, `ruff`, pruebas web, tipos y lint, E2E y `compass check`.
+- Límites: las pruebas usan ejecutables simulados y falta probarla en la VPS con los agentes reales y con Docker. No comprueba el refutador opcional si usa otro agente. Que el ejecutable arranque no garantiza acceso al modelo.
 
 ## Operación y cola
 
