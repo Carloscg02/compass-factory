@@ -286,6 +286,7 @@ def _build_criterion(
         essential=_parse_bool_flag(raw_essential, default=True),
         pending_coverage=pending,
         source_stage=source_stage,
+        target_literal=literal_fields,
     )
 
 
@@ -696,6 +697,20 @@ def _note_targets_criterion_id(note: str, crit_id: str) -> bool:
     return bool(pattern.match(note.strip()))
 
 
+_ISSUE_ID_PREFIX_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]{0,39}):")
+_ISSUE_ID_LABEL_RE = re.compile(r"^El criterio ([A-Za-z0-9][A-Za-z0-9._-]{0,39})\b")
+
+
+def criterion_ids_from_issues(issues: Sequence[str]) -> tuple[str, ...]:
+    """Criterion IDs named by validation issues of an earlier contract."""
+    found: list[str] = []
+    for issue in issues:
+        match = _ISSUE_ID_PREFIX_RE.match(issue) or _ISSUE_ID_LABEL_RE.match(issue)
+        if match is not None and match.group(1) not in found:
+            found.append(match.group(1))
+    return tuple(found)
+
+
 def _same_criterion_content(left: AcceptanceCriterion, right: AcceptanceCriterion) -> bool:
     return (
         left.criterion == right.criterion
@@ -766,7 +781,8 @@ def merge_criteria_contracts(
                     "se conserva el criterio Markdown."
                 )
             continue
-        resolved_ids.add(crit.id)
+        if not crit.auto_id:
+            resolved_ids.add(crit.id)
         old = merged_by_id.get(crit.id)
         if old is not None:
             if old.pending_coverage.strip():

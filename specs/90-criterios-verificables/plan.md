@@ -30,3 +30,9 @@ contrato:
 La reacción del modelo se observa en otro encargo.
 
 El nombre propuesto para pytest no llegó a existir en la entrega. Conservarlo como ausente si el constructor escribe otro test. No sustituirlo por coincidencias parciales. La prueba positiva necesita un test que coincida exactamente.
+
+## Ajuste tras la auditoría 7
+
+El objetivo YAML de una prueba identifica una sola prueba. Conservar su origen al guardar y recuperar evidencia para usar el identificador completo hasta el recibo. Reservar la extracción de citas desde prosa para Markdown y evidencia histórica. Si el identificador no se puede interpretar entero, impedir que se acredite otra prueba. No ampliar listas de signos de puntuación. Mantener el formato anterior legible sin migrar la base de datos.
+
+Un ID generado nunca acredita que se haya resuelto una incidencia anterior. Solo una corrección explícita en una etapa posterior puede retirarla.

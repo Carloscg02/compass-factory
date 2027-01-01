@@ -156,14 +156,14 @@ def _decide_test(
     tests_index: dict[str, list[CriterionTest]] | None,
     evidence: VerificationEvidence,
 ) -> tuple[str, bool, str]:
-    target = criterion.target.strip()
+    target = criterion.target if criterion.target_literal else criterion.target.strip()
     if not cited:
         if not target:
             return "pending", False, "sin prueba citada"
         return "pending", False, "solo cita un archivo, no una prueba"
     if tests_index is None:
         return "pending", False, "sin informe de pruebas"
-    if has_unread_citation(target):
+    if not criterion.target_literal and has_unread_citation(target):
         return "pending", False, "una de las pruebas citadas no se entiende"
     problem_kind, problem_detail = _evidence_vigencia_problem(evidence)
     if problem_kind is not None:

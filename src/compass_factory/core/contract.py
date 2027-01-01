@@ -351,14 +351,24 @@ def _planner_declarations(text: str) -> list[tuple[str, FencedBlock | None, str]
     by_start = {block.start: block for block in blocks}
     declarations: list[tuple[str, FencedBlock | None, str]] = []
     canonical_starts: set[int] = set()
-    for block in blocks:
-        if block.info == "contrato" and block.marker.startswith("`"):
-            problem = (
-                "" if block.closed else "La declaración de criterios no tiene cierre de cerca."
-            )
-            declarations.append(("canonical", block if block.closed else None, problem))
-            canonical_starts.add(block.start)
     lines = text.splitlines()
+    for block in blocks:
+        if not _OPENING.match(lines[block.start]):
+            continue
+        if block.info != "contrato":
+            declarations.append(
+                (
+                    "malformed",
+                    None,
+                    "La apertura de la declaración de criterios no es válida; no se usa.",
+                )
+            )
+            continue
+        problem = (
+            "" if block.closed else "La declaración de criterios no tiene cierre de cerca."
+        )
+        declarations.append(("canonical", block if block.closed else None, problem))
+        canonical_starts.add(block.start)
     for index, line in enumerate(lines):
         if inside[index] or not _PLANNER_CONTRACT_HEADING.match(line):
             continue

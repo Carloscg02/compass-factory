@@ -23,7 +23,6 @@ _WEB_PREFIX_RE = re.compile(
     rf"(?<![\w./-])(?:\./)*[\w.-]+(?:/[\w.-]+)*\.{_WEB_EXTENSIONS}::"
 )
 _ANY_PREFIX_RE = re.compile(rf"(?<![\w./-])[\w./-]+\.(?:py|{_WEB_EXTENSIONS})::")
-_TRAILING_ID_PUNCT_RE = re.compile(r"[,;.:]+(?=\s*\Z)")
 _SUMMARY_RE = re.compile(r"^.*\b\d+ \w+.* in \d+[.\d]*s.*$", re.M)
 _CUT_SHORT_RE = re.compile(r"^!{3,} .* !{3,}$", re.M)
 _BACKTICK_SPAN_RE = re.compile(r"`([^`\n]+)`")
@@ -61,30 +60,12 @@ def _web_citations(text: str) -> list[str]:
         for match in _ANY_PREFIX_RE.finditer(text)
         if not text[: match.start()].strip() or text[: match.start()].rstrip()[-1] in ",;"
     ]
-    parts: list[str] = []
-    for index, (start, end) in enumerate(pairwise([*starts, len(text)])):
-        part = text[start:end].strip()
-        if index < len(starts) - 1 and part.endswith((",", ";")):
-            part = part[:-1].rstrip()
-        if _WEB_PREFIX_RE.match(part):
-            parts.append(part)
-    return parts
-
-
-def _pytest_citations(text: str) -> list[str]:
-    clean = text.replace("`", " ")
-    found: list[str] = []
-    for match in _TEST_ID_RE.finditer(clean):
-        identifier = match.group()
-        trailer = _TRAILING_ID_PUNCT_RE.match(clean, match.end())
-        if trailer is not None:
-            identifier += trailer.group()
-        found.append(identifier)
-    return found
+    parts = [text[a:b].strip().rstrip(",;") for a, b in pairwise([*starts, len(text)])]
+    return [part for part in parts if _WEB_PREFIX_RE.match(part)]
 
 
 def _citations(text: str) -> list[str]:
-    return [*_pytest_citations(text), *_web_citations(text)]
+    return [*_TEST_ID_RE.findall(text.replace("`", " ")), *_web_citations(text)]
 
 
 def cited_tests(contract: CriteriaContract) -> tuple[str, ...]:
@@ -92,6 +73,10 @@ def cited_tests(contract: CriteriaContract) -> tuple[str, ...]:
     found: list[str] = []
     for criterion in contract.criteria:
         if criterion.vehicle_kind not in _CITED_KINDS:
+            continue
+        if criterion.target_literal:
+            if "::" in criterion.target and criterion.target not in found:
+                found.append(criterion.target)
             continue
         for cleaned in map(_clean_identifier, _citations(criterion.target)):
             if cleaned not in found:
@@ -168,8 +153,7 @@ def read_report(
         if node.tag.rsplit("}", 1)[-1].lower() == "testcase"
     ]
     results: list[CriterionTest] = []
-    for raw_id in cited:
-        test_id = _clean_identifier(raw_id)
+    for test_id in cited:
         found = [case for case in cases if _matches(test_id, case[0], case[1])]
         worst = max((case[2] for case in found), key=STATUS_RANK.__getitem__, default="absent")
         partial = not complete and "[" not in test_id and any("[" in case[1] for case in found)

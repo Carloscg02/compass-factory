@@ -44,7 +44,12 @@ from compass_factory.core.models import (
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import RunnerRegistry
 from compass_factory.core.risk_gate import evaluate_risk
-from compass_factory.core.verification import deserialize_verification_evidence
+from compass_factory.core.verification import (
+    build_verification_evidence,
+    deserialize_verification_evidence,
+    serialize_verification_evidence,
+    verification_evidence_to_dict,
+)
 
 REAL_PYTEST = f'"{sys.executable}" -B -m pytest -q -p no:cacheprovider'
 
@@ -1504,7 +1509,7 @@ def test_yaml_identifiers_keep_literal_punctuation_and_quotes(
 
 @pytest.mark.parametrize("canonical", [False, True])
 @pytest.mark.parametrize("field", ["prueba", "objetivo"])
-@pytest.mark.parametrize("suffix", [".", ",", ";"])
+@pytest.mark.parametrize("suffix", [".", ",", ";", ")"])
 def test_vitest_receipt_credits_literal_yaml_identifier_exactly(
     canonical: bool,
     field: str,
@@ -1558,7 +1563,7 @@ def test_vitest_receipt_credits_literal_yaml_identifier_exactly(
 
 @pytest.mark.parametrize("canonical", [False, True])
 @pytest.mark.parametrize("field", ["prueba", "objetivo"])
-@pytest.mark.parametrize("suffix", [".", ",", ";"])
+@pytest.mark.parametrize("suffix", [".", ",", ";", ")"])
 def test_junit_receipt_credits_literal_yaml_pytest_identifier_exactly(
     canonical: bool,
     field: str,
@@ -1668,3 +1673,369 @@ def test_markdown_identifiers_keep_prose_cleanup(target_text: str) -> None:
     assert [criterion.target for criterion in contract.criteria] == [
         "tests/test_a.py::test_a"
     ]
+
+@pytest.mark.parametrize("canonical", [False, True])
+@pytest.mark.parametrize("field", ["prueba", "objetivo"])
+def test_structured_pytest_target_with_internal_backtick_is_literal(
+    canonical: bool,
+    field: str,
+) -> None:
+    target = "tests/test_a.py::test_case[a`b]"
+    fields = (
+        [
+            ("texto", '"Criterio con backtick literal."'),
+            ("prueba", f'"new-seam-test ({target})"'),
+        ]
+        if field == "prueba"
+        else [
+            ("texto", '"Criterio con backtick literal."'),
+            ("prueba", "new-seam-test"),
+            ("objetivo", f'"{target}"'),
+        ]
+    )
+    contract = parse_planned_criteria(
+        _planned_declaration(
+            canonical=canonical,
+            rows=_criterion_row(canonical=canonical, fields=fields),
+        ),
+        source_stage="explore",
+    )
+    assert contract.validation_issues == ()
+    assert cited_tests(contract) == (target,)
+
+    def report(name: str) -> str:
+        return (
+            "<testsuite>"
+            f'<testcase classname="tests.test_a" name="{name}"/>'
+            "</testsuite>"
+        )
+
+    assert read_report(report("test_case[a b]"), cited_tests(contract)) == (
+        CriterionTest(target, "absent"),
+    )
+    assert read_report(report("test_case[a`b]"), cited_tests(contract)) == (
+        CriterionTest(target, "pass"),
+    )
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+@pytest.mark.parametrize("field", ["prueba", "objetivo"])
+def test_structured_vitest_target_with_internal_backtick_keeps_full_path(
+    canonical: bool,
+    field: str,
+) -> None:
+    target = "web/tests/unit/A.test.ts::Works `here`"
+    fields = (
+        [
+            ("texto", '"Criterio Vitest con backtick literal."'),
+            ("prueba", f'"new-seam-test ({target})"'),
+        ]
+        if field == "prueba"
+        else [
+            ("texto", '"Criterio Vitest con backtick literal."'),
+            ("prueba", "new-seam-test"),
+            ("objetivo", f'"{target}"'),
+        ]
+    )
+    contract = parse_planned_criteria(
+        _planned_declaration(
+            canonical=canonical,
+            rows=_criterion_row(canonical=canonical, fields=fields),
+        ),
+        source_stage="explore",
+    )
+    assert contract.validation_issues == ()
+    assert cited_tests(contract) == (target,)
+
+    def receipt(title: str) -> str:
+        return json.dumps(
+            {
+                "testResults": [
+                    {
+                        "name": "/r/web/tests/unit/A.test.ts",
+                        "status": "passed",
+                        "assertionResults": [
+                            {"ancestorTitles": [], "title": title, "status": "passed"}
+                        ],
+                    }
+                ]
+            }
+        )
+
+    assert read_web_reports([receipt("Works")], cited_tests(contract), ["/r"]) == (
+        CriterionTest(target, "absent"),
+    )
+    assert read_web_reports(
+        [receipt("Works `here`")], cited_tests(contract), ["/r"]
+    ) == (CriterionTest(target, "pass"),)
+
+
+def test_literal_target_origin_persists_through_evidence_roundtrip() -> None:
+    target = "tests/test_a.py::test_case[a`b]"
+    contract = parse_planned_criteria(
+        _planned_declaration(
+            canonical=False,
+            rows=_criterion_row(
+                canonical=False,
+                fields=[
+                    ("texto", '"Criterio literal."'),
+                    ("prueba", "new-seam-test"),
+                    ("objetivo", f'"{target}"'),
+                ],
+            ),
+        ),
+        source_stage="explore",
+    )
+    merged = merge_criteria_contracts(None, contract)
+    kept, _restored = protect_criteria(None, merged)
+    assert kept.criteria[0].target_literal is True
+    assert cited_tests(kept) == (target,)
+
+    wrong_id = "tests/test_a.py::test_case[a b]"
+    wrong = replace(
+        build_verification_evidence(
+            stage_id="verify",
+            criteria=kept,
+            criterion_tests=(CriterionTest(wrong_id, "pass"),),
+        ),
+        candidate_digest="0" * 64,
+        attempt=1,
+    )
+    restored_wrong = deserialize_verification_evidence(
+        serialize_verification_evidence(wrong)
+    )
+    assert restored_wrong is not None
+    assert restored_wrong.criteria is not None
+    assert restored_wrong.criteria.criteria[0].target_literal is True
+    assert cited_tests(restored_wrong.criteria) == (target,)
+    assert project_criterion_evidence(restored_wrong).items[0].state != "pass"
+
+    exact = replace(
+        build_verification_evidence(
+            stage_id="verify",
+            criteria=kept,
+            criterion_tests=(CriterionTest(target, "pass"),),
+        ),
+        candidate_digest="0" * 64,
+        attempt=1,
+    )
+    restored_exact = deserialize_verification_evidence(
+        serialize_verification_evidence(exact)
+    )
+    assert restored_exact is not None
+    assert project_criterion_evidence(restored_exact).items[0].state == "pass"
+
+
+def test_historical_evidence_without_origin_still_uses_prose_extraction() -> None:
+    contract = parse_criteria_markdown(
+        "- [CA-1] Prosa | vehículo: existing-test "
+        "(`./tests/test_a.py::test_a`) | esencial: sí\n",
+        source_stage="spec",
+    )
+    assert contract.criteria[0].target_literal is False
+    evidence = replace(
+        build_verification_evidence(
+            stage_id="verify",
+            criteria=contract,
+            criterion_tests=(CriterionTest("tests/test_a.py::test_a", "pass"),),
+        ),
+        candidate_digest="0" * 64,
+        attempt=1,
+    )
+    payload = verification_evidence_to_dict(evidence)
+    for item in payload["criteria"]["criteria"]:
+        item.pop("target_literal", None)
+    restored = deserialize_verification_evidence(json.dumps(payload))
+    assert restored is not None
+    assert restored.criteria is not None
+    assert restored.criteria.criteria[0].target_literal is False
+    assert cited_tests(restored.criteria) == ("tests/test_a.py::test_a",)
+    assert project_criterion_evidence(restored).items[0].state == "pass"
+
+
+def test_odd_verify_persists_literal_yaml_backtick_target_exactly(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    exact = "test_app.py::test_case[a`b]"
+    wrong = "test_app.py::test_case[a b]"
+    explorer_output = f"""SPEC_DECISION: PROCEED
+## Allowed edit surfaces
+- app.py
+- test_app.py
+
+### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "El backtick interno forma parte del identificador."
+      esencial: sí
+      prueba: new-seam-test
+      objetivo: "{exact}"
+    - texto: "El identificador con espacio no acredita el backtick."
+      esencial: sí
+      prueba: new-seam-test
+      objetivo: "{wrong}"
+```
+"""
+    implement_output = (
+        "from app import ok\n"
+        "import pytest\n\n"
+        "@pytest.mark.parametrize('value', [1], ids=['a`b'])\n"
+        "def test_case(value: int) -> None:\n"
+        "    assert ok() and value == 1\n"
+    )
+    final, runner, evidence = _run_odd(
+        tmp_path,
+        monkeypatch,
+        explorer_output=explorer_output,
+        implement_output=implement_output,
+        real_pytest=True,
+    )
+    assert final.status in (TaskStatus.AWAITING_APPROVAL, TaskStatus.COMPLETED)
+    assert len(runner.requests) == 3
+    assert evidence is not None
+    assert evidence.stage_id == "verify"
+    assert evidence.criteria is not None
+    assert [criterion.target_literal for criterion in evidence.criteria.criteria] == [
+        True,
+        True,
+    ]
+    assert [criterion.target for criterion in evidence.criteria.criteria] == [exact, wrong]
+    assert evidence.criterion_tests == (
+        CriterionTest(exact, "pass"),
+        CriterionTest(wrong, "absent"),
+    )
+    projection = project_criterion_evidence(evidence)
+    assert projection is not None
+    by_id = {item.criterion_id: item for item in projection.items}
+    assert by_id["CA-1"].state == "pass"
+    assert by_id["CA-2"].state == "absent"
+
+
+def test_generated_id_does_not_resolve_previous_issue_in_merge() -> None:
+    previous = parse_criteria_markdown(
+        "- [CA-1] A | vehículo: bogus | esencial: sí\n",
+        source_stage="explore",
+    )
+    incoming = parse_planned_criteria(
+        _planned_declaration(
+            canonical=False,
+            rows=_criterion_row(
+                canonical=False,
+                fields=[
+                    ("texto", '"Criterio B."'),
+                    ("prueba", "new-seam-test"),
+                    ("objetivo", '"tests/test_b.py::test_b"'),
+                ],
+            ),
+        ),
+        source_stage="explore",
+    )
+    assert incoming.criteria[0].id == "CA-1"
+    assert incoming.criteria[0].auto_id is True
+    merged = merge_criteria_contracts(previous, incoming)
+    assert [criterion.id for criterion in merged.criteria] == ["CA-1"]
+    assert merged.criteria[0].criterion == "Criterio B."
+    assert any("bogus" in issue for issue in merged.validation_issues)
+    assert merged.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+def test_odd_discovery_invalid_id_is_reserved_and_keeps_veto(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    explorer_output = """SPEC_DECISION: PROCEED
+## Allowed edit surfaces
+- app.py
+- test_app.py
+
+### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Criterio B."
+      prueba: new-seam-test
+      objetivo: "test_app.py::test_nuevo"
+```
+"""
+    final, runner, evidence = _run_odd(
+        tmp_path,
+        monkeypatch,
+        explorer_output=explorer_output,
+        implement_output=BASE_TEST_APP,
+        context_brief="- [CA-1] A | vehículo: bogus | esencial: sí",
+        real_pytest=True,
+    )
+    assert final.status in (TaskStatus.AWAITING_APPROVAL, TaskStatus.COMPLETED)
+    assert len(runner.requests) == 3
+    assert evidence is not None
+    assert evidence.stage_id == "verify"
+    assert evidence.criteria is not None
+    assert [criterion.id for criterion in evidence.criteria.criteria] == ["CA-2"]
+    assert evidence.criteria.criteria[0].criterion == "Criterio B."
+    assert evidence.criteria.criteria[0].target == "test_app.py::test_nuevo"
+    assert any("bogus" in issue for issue in evidence.criteria.validation_issues)
+    assert "criteria:validation-issues" in evidence.triggered_risk_rules
+    assert evidence.criterion_tests == (
+        CriterionTest("test_app.py::test_nuevo", "pass"),
+    )
+    projection = project_criterion_evidence(evidence)
+    assert projection is not None
+    by_id = {item.criterion_id: item for item in projection.items}
+    assert "CA-1" not in by_id
+    assert by_id["CA-2"].state == "pass"
+
+
+@pytest.mark.parametrize("opening", ["```contrato:", "```contrato yaml"])
+def test_malformed_canonical_opening_is_diagnosed_without_accepting_block(
+    opening: str,
+) -> None:
+    body = (
+        f"{opening}\n"
+        "version: 2\n"
+        "criterios:\n"
+        "  - id: CA-9\n"
+        '    texto: "Criterio no aceptado."\n'
+        "    prueba: existing-test\n"
+        '    objetivo: "tests/test_a.py::test_a"\n'
+        "```\n"
+    )
+    contract = parse_planned_criteria(
+        MARKDOWN_PREVIOUS + body,
+        source_stage="explore",
+    )
+    assert [criterion.id for criterion in contract.criteria] == ["CA-1"]
+    assert contract.criteria[0].criterion == "Criterio markdown vigente"
+    assert all(criterion.criterion != "Criterio no aceptado." for criterion in contract.criteria)
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+    only = parse_planned_criteria(body, source_stage="explore")
+    assert only.criteria == ()
+    assert only.validation_issues
+    assert only.auto_merge_veto_reason == "criteria:validation-issues"
+
+    terms, note = read_block(body)
+    assert terms is None
+    assert note
+
+
+def test_malformed_canonical_opening_inside_examples_is_ignored() -> None:
+    text = (
+        "~~~markdown\n"
+        "```contrato:\n"
+        "version: 2\n"
+        "criterios: []\n"
+        "```\n"
+        "~~~\n\n"
+        "````markdown\n"
+        "```contrato yaml\n"
+        "version: 2\n"
+        "criterios: []\n"
+        "```\n"
+        "````\n"
+    )
+    contract = parse_planned_criteria(text, source_stage="explore")
+    assert contract.has_content is False
+    assert contract.validation_issues == ()

@@ -828,6 +828,8 @@ class AcceptanceCriterion:
     essential: bool = True
     pending_coverage: str = ""
     source_stage: str = ""
+    # Structured YAML objectives are literal test identifiers, never prose citations.
+    target_literal: bool = False
     # Planner rows without an explicit id get a stable generated id; merge uses this to
     # recognize a repeated unnamed plan instead of duplicating its criteria.
     auto_id: bool = field(default=False, compare=False, repr=False)

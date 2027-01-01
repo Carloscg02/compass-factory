@@ -68,6 +68,7 @@ from compass_factory.core.contract import RUNNER as CONTRACT_RUNNER
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
     audit_criteria_command_coverage,
+    criterion_ids_from_issues,
     extract_criteria_from_context_brief,
     extract_criteria_from_worktree,
     format_criteria_prompt_context,
@@ -4844,6 +4845,9 @@ class SddPipelineOrchestrator:
             reserved_ids = set()
             if existing_criteria is not None:
                 reserved_ids.update(criterion.id for criterion in existing_criteria.criteria)
+                reserved_ids.update(
+                    criterion_ids_from_issues(existing_criteria.validation_issues)
+                )
             if agreed is not None:
                 reserved_ids.update(criterion.id for criterion in agreed.criteria)
             output_contract = parse_planned_criteria(

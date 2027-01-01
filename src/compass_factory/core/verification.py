@@ -350,6 +350,7 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
                     "essential": item.essential,
                     "pending_coverage": item.pending_coverage,
                     "source_stage": item.source_stage,
+                    **({"target_literal": True} if item.target_literal else {}),
                 }
                 for item in contract.criteria
             ],
@@ -504,6 +505,7 @@ def _deserialize_criteria_contract(raw: Any) -> CriteriaContract | None:
                     essential=True if raw_essential is None else bool(raw_essential),
                     pending_coverage=_safe_str(entry.get("pending_coverage")),
                     source_stage=_safe_str(entry.get("source_stage")),
+                    target_literal=entry.get("target_literal") is True,
                 )
             )
     return CriteriaContract(
