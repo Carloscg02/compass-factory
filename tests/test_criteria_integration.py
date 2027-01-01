@@ -509,7 +509,22 @@ def test_sdd_extracts_from_changed_worktree_spec_and_odd_explore(tmp_path: Path)
                 "- [CA-1] Extraído de spec.md | vehículo: new-seam-test | esencial: sí\n",
                 encoding="utf-8",
             )
-            return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="SPEC_DECISION: PROCEED")
+            return RunResult(
+                status=RunStatus.SUCCESS,
+                exit_code=0,
+                output=(
+                    "SPEC_DECISION: PROCEED\n"
+                    "```contrato\n"
+                    "version: 2\n"
+                    "resultado: contrato del planificador\n"
+                    "criterios:\n"
+                    "  - id: CA-1\n"
+                    '    texto: "Criterio A de la salida."\n'
+                    "    prueba: bogus\n"
+                    '    objetivo: "a.py::test_a"\n'
+                    "```\n"
+                ),
+            )
         if "Stage: code_audit\n" in req.prompt:
             return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED")
         return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="OK")
@@ -532,7 +547,12 @@ def test_sdd_extracts_from_changed_worktree_spec_and_odd_explore(tmp_path: Path)
         (sdd_store.get_task(t1.task_id) or res1).verification_evidence_json
     )
     assert ev1 is not None and ev1.criteria is not None
-    assert ev1.criteria.criteria[0].id == "CA-1"
+    assert [(criterion.id, criterion.criterion) for criterion in ev1.criteria.criteria] == [
+        ("CA-1", "Extraído de spec.md")
+    ]
+    assert any("bogus" in issue for issue in ev1.criteria.validation_issues)
+    assert ev1.criteria.auto_merge_veto_reason == "criteria:validation-issues"
+    assert "criteria:validation-issues" in ev1.triggered_risk_rules
 
     # 2) ODD explore -> implement -> verify -> review -> risk_gate
     odd_cfg = _make_config(tmp_path / "odd_wt", repo, workflow="odd")

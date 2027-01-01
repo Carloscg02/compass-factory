@@ -4870,7 +4870,9 @@ class SddPipelineOrchestrator:
                     stage_id=stage.id,
                     available_invariants=available_invariant_ids,
                 )
-            planner_contract = merge_criteria_contracts(output_contract, worktree_contract)
+            planner_contract = merge_criteria_contracts(
+                output_contract, worktree_contract, same_stage=True
+            )
             merged_contract, _ = protect_criteria(
                 agreed, merge_criteria_contracts(existing_criteria, planner_contract)
             )

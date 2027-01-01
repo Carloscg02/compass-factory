@@ -99,7 +99,10 @@ def scan_fenced_blocks(text: str) -> tuple[list[FencedBlock], list[bool]]:
         end = cursor + 1 if closed else cursor
         for line_index in range(index, min(end, len(lines))):
             inside[line_index] = True
-        blocks.append(FencedBlock(marker, info, "\n".join(content_lines), closed, index, end))
+        content = "\n".join(content_lines)
+        if closed and content_lines:
+            content += "\n"
+        blocks.append(FencedBlock(marker, info, content, closed, index, end))
         index = end
     return blocks, inside
 
@@ -738,18 +741,40 @@ def merge_criteria_contracts(
     base: CriteriaContract | None,
     incoming: CriteriaContract | None,
     *,
-    conflict_keeps_base: bool = False,
-    preserve_base_issues: bool = False,
+    same_stage: bool = False,
 ) -> CriteriaContract:
-    """Merge Discovery and planner criteria contracts preserving refinements by criterion ID."""
+    """Merge criteria contracts, refining between stages or uniting simultaneous sources."""
     if base is None or not base.has_content:
         return incoming if incoming is not None else CriteriaContract()
     if incoming is None or not incoming.has_content:
         return base
 
-    base_original = {c.id: c for c in base.criteria}
-    merged_by_id: dict[str, AcceptanceCriterion] = {c.id: c for c in base.criteria}
-    order: list[str] = [c.id for c in base.criteria]
+    base_criteria = list(base.criteria)
+    used_ids = {c.id for c in base_criteria} | {c.id for c in incoming.criteria}
+    explicit_ids = {
+        c.id for c in base_criteria if not c.auto_id
+    } | {c.id for c in incoming.criteria if not c.auto_id}
+
+    def _next_free_id() -> str:
+        seq = 1
+        while f"CA-{seq}" in used_ids:
+            seq += 1
+        new_id = f"CA-{seq}"
+        used_ids.add(new_id)
+        return new_id
+
+    if same_stage:
+        incoming_explicit = {c.id: c for c in incoming.criteria if not c.auto_id}
+        for index, crit in enumerate(base_criteria):
+            if not crit.auto_id or crit.id not in incoming_explicit:
+                continue
+            if _same_criterion_content(crit, incoming_explicit[crit.id]):
+                continue
+            base_criteria[index] = replace(crit, id=_next_free_id())
+
+    base_original = {c.id: c for c in base_criteria}
+    merged_by_id: dict[str, AcceptanceCriterion] = {c.id: c for c in base_criteria}
+    order: list[str] = [c.id for c in base_criteria]
     resolved_ids: set[str] = set()
     replaced_old_pending: set[str] = set()
     superseded_pending_ids: set[str] = set()
@@ -760,31 +785,31 @@ def merge_criteria_contracts(
     for crit in incoming.criteria:
         if not crit.auto_id:
             continue
-        for old in base.criteria:
+        for old in base_criteria:
             if _same_criterion_content(old, crit):
                 auto_matches.add(old.id)
                 break
 
     for crit in incoming.criteria:
-        if (
-            crit.auto_id
-            and crit.id not in merged_by_id
-            and any(_same_criterion_content(old, crit) for old in base.criteria)
-        ):
+        if crit.auto_id:
             matching_old = next(
-                old for old in base.criteria if _same_criterion_content(old, crit)
+                (old for old in base_criteria if _same_criterion_content(old, crit)),
+                None,
             )
-            if matching_old.id in merged_by_id:
-                merged_by_id[matching_old.id] = _with_literal_target_required(
-                    merged_by_id[matching_old.id], crit
-                )
-            dropped_auto_ids.add(crit.id)
-            continue
+            if matching_old is not None:
+                if matching_old.id in merged_by_id:
+                    merged_by_id[matching_old.id] = _with_literal_target_required(
+                        merged_by_id[matching_old.id], crit
+                    )
+                dropped_auto_ids.add(crit.id)
+                continue
+            if same_stage and (crit.id in merged_by_id or crit.id in explicit_ids):
+                crit = replace(crit, id=_next_free_id())
         old_original = base_original.get(crit.id)
         if (
             not crit.auto_id
             and old_original is not None
-            and (crit.id in auto_matches or conflict_keeps_base)
+            and (crit.id in auto_matches or same_stage)
             and not _same_criterion_content(old_original, crit)
         ):
             conflict_skipped_ids.add(crit.id)
@@ -798,9 +823,10 @@ def merge_criteria_contracts(
                     "identificador junto al criterio sin identificador; se conserva el anterior."
                 )
             else:
+                stage_label = f" de la etapa {base.source_stage}" if base.source_stage else ""
                 conflict_issues.append(
-                    f"{crit.id}: hay un conflicto entre Markdown y la declaración de criterios; "
-                    "se conserva el criterio Markdown."
+                    f"{crit.id}: hay un conflicto entre fuentes simultáneas{stage_label}; "
+                    "se conserva el criterio anterior."
                 )
             continue
         if not crit.auto_id:
@@ -828,7 +854,7 @@ def merge_criteria_contracts(
 
     surviving_base_issues = (
         list(base.validation_issues)
-        if preserve_base_issues
+        if same_stage
         else [
             issue
             for issue in base.validation_issues
@@ -897,7 +923,7 @@ def extract_criteria_from_worktree(
             available_invariants=available_invariants,
         )
         if parsed.has_content:
-            combined = merge_criteria_contracts(combined, parsed)
+            combined = merge_criteria_contracts(combined, parsed, same_stage=True)
     return combined
 
 

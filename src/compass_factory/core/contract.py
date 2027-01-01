@@ -442,8 +442,8 @@ def _planned_terms(
                 for char in raw_value
             ):
                 issues.append(
-                    f"{label} tiene un «{field}» con tabuladores o espacios no separables; "
-                    "no se usa."
+                    f"{label} tiene un «{field}» con tabuladores, saltos de línea o "
+                    "espacios no separables; no se usa."
                 )
                 rejected = True
                 break
@@ -563,12 +563,7 @@ def parse_planned_criteria(
     )
     if not structured.has_content:
         return markdown
-    return merge_criteria_contracts(
-        markdown,
-        structured,
-        conflict_keeps_base=True,
-        preserve_base_issues=True,
-    )
+    return merge_criteria_contracts(markdown, structured, same_stage=True)
 
 
 def _terms_of(text: str) -> tuple[Terms, str]:

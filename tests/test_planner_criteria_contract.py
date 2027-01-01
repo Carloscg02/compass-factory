@@ -24,6 +24,7 @@ from compass_factory.core.contract import (
     read_block,
 )
 from compass_factory.core.criteria import (
+    extract_criteria_from_worktree,
     format_criteria_prompt_context,
     format_discovery_invariants_context,
     merge_criteria_contracts,
@@ -2353,3 +2354,157 @@ def test_malformed_canonical_opening_inside_examples_is_ignored() -> None:
     contract = parse_planned_criteria(text, source_stage="explore")
     assert contract.has_content is False
     assert contract.validation_issues == ()
+
+
+@pytest.mark.parametrize(
+    "base_vehicle",
+    ["bogus", "existing-test (a.py::test_a)"],
+)
+def test_same_stage_sources_preserve_issues_and_keep_previous(base_vehicle: str) -> None:
+    base = parse_criteria_markdown(
+        f"- [CA-1] Criterio A | vehículo: {base_vehicle} | esencial: sí\n",
+        source_stage="spec",
+    )
+    incoming = parse_criteria_markdown(
+        "- [CA-1] Criterio B | vehículo: new-seam-test (`b.py::test_b`) | esencial: sí\n",
+        source_stage="spec",
+    )
+    merged = merge_criteria_contracts(base, incoming, same_stage=True)
+    assert [criterion.id for criterion in merged.criteria] == ["CA-1"]
+    criterion = merged.criteria[0]
+    if base_vehicle == "bogus":
+        assert criterion.criterion == "Criterio B"
+        assert any("bogus" in issue for issue in merged.validation_issues)
+    else:
+        assert criterion.criterion == "Criterio A"
+        assert criterion.target == "a.py::test_a"
+        assert any(
+            "conflicto" in issue and "anterior" in issue
+            for issue in merged.validation_issues
+        )
+        assert not any("Markdown" in issue for issue in merged.validation_issues)
+    assert merged.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+@pytest.mark.parametrize("base_auto", [False, True])
+def test_same_stage_generated_id_is_not_an_explicit_conflict(base_auto: bool) -> None:
+    auto_contract = parse_planned_criteria(
+        _planned_declaration(
+            canonical=False,
+            rows=_criterion_row(
+                canonical=False,
+                fields=[
+                    ("texto", '"Criterio A."'),
+                    ("prueba", "existing-test"),
+                    ("objetivo", '"a.py::test_a"'),
+                ],
+            ),
+        ),
+        source_stage="spec",
+    )
+    explicit_contract = parse_criteria_markdown(
+        "- [CA-1] Criterio B | vehículo: new-seam-test (`b.py::test_b`) | esencial: sí\n",
+        source_stage="spec",
+    )
+    assert auto_contract.criteria[0].auto_id is True
+    base, incoming = (
+        (auto_contract, explicit_contract) if base_auto else (explicit_contract, auto_contract)
+    )
+    merged = merge_criteria_contracts(base, incoming, same_stage=True)
+    assert merged.validation_issues == ()
+    assert merged.auto_merge_veto_reason is None
+    by_id = {criterion.id: criterion for criterion in merged.criteria}
+    assert set(by_id) == {"CA-1", "CA-2"}
+    assert {(criterion.criterion, criterion.target) for criterion in by_id.values()} == {
+        ("Criterio A.", "a.py::test_a"),
+        ("Criterio B", "b.py::test_b"),
+    }
+
+
+@pytest.mark.parametrize("scenario", ["conflict", "invalid", "identical"])
+def test_same_stage_worktree_files_use_shared_rule(
+    tmp_path: Path,
+    scenario: str,
+) -> None:
+    first_spec = tmp_path / "specs/01-first/spec.md"
+    second_spec = tmp_path / "specs/02-second/spec.md"
+    first_spec.parent.mkdir(parents=True)
+    second_spec.parent.mkdir(parents=True)
+    valid_line = (
+        "- [CA-1] Criterio A | vehículo: existing-test (`a.py::test_a`) | esencial: sí\n"
+    )
+    first_line = {
+        "conflict": valid_line,
+        "invalid": "- [CA-1] Criterio A | vehículo: bogus | esencial: sí\n",
+        "identical": valid_line,
+    }[scenario]
+    second_line = (
+        "- [CA-1] Criterio A | vehículo: existing-test (`a.py::test_a`) | esencial: sí\n"
+        if scenario == "identical"
+        else "- [CA-1] Criterio B | vehículo: new-seam-test (`b.py::test_b`) | esencial: sí\n"
+    )
+    first_spec.write_text(first_line, encoding="utf-8")
+    second_spec.write_text(second_line, encoding="utf-8")
+    contract = extract_criteria_from_worktree(
+        tmp_path,
+        changed_files=["specs/01-first/spec.md", "specs/02-second/spec.md"],
+        stage_id="spec",
+    )
+    assert contract is not None
+    assert [criterion.id for criterion in contract.criteria] == ["CA-1"]
+    criterion = contract.criteria[0]
+    if scenario == "identical":
+        assert criterion.criterion == "Criterio A"
+        assert contract.validation_issues == ()
+        assert contract.auto_merge_veto_reason is None
+    elif scenario == "invalid":
+        assert criterion.criterion == "Criterio B"
+        assert any("bogus" in issue for issue in contract.validation_issues)
+        assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+    else:
+        assert criterion.criterion == "Criterio A"
+        assert any("conflicto" in issue for issue in contract.validation_issues)
+        assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+@pytest.mark.parametrize("field", ["prueba", "objetivo"])
+@pytest.mark.parametrize("at_end", [False, True])
+@pytest.mark.parametrize("modifier", ["|", "|-"])
+def test_fenced_block_scalar_keeps_final_newline_for_yaml_validation(
+    canonical: bool,
+    field: str,
+    at_end: bool,
+    modifier: str,
+) -> None:
+    target = "a.py::test_a"
+    base = "  " if canonical else "    "
+    continuation = base + "    "
+    field_content = f"new-seam-test ({target})" if field == "prueba" else target
+    other_fields = [("texto", '"Criterio con bloque escalar."')]
+    if field == "prueba":
+        other_fields.append(("esencial", "sí"))
+    else:
+        other_fields.append(("prueba", "new-seam-test"))
+    block = ("__block__", "")
+    fields = [*other_fields, block] if at_end else [*other_fields[:1], block, *other_fields[1:]]
+    lines: list[str] = []
+    for index, (key, value) in enumerate(fields):
+        prefix = f"{base}- " if index == 0 else f"{base}  "
+        if key == "__block__":
+            lines.append(f"{prefix}{field}: {modifier}\n")
+            lines.append(f"{continuation}{field_content}\n")
+        else:
+            lines.append(f"{prefix}{key}: {value}\n")
+    contract = parse_planned_criteria(
+        _planned_declaration(canonical=canonical, rows="".join(lines)),
+        source_stage="explore",
+    )
+    if modifier == "|":
+        assert contract.criteria == ()
+        assert any(field in issue for issue in contract.validation_issues)
+        assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+    else:
+        assert contract.validation_issues == ()
+        assert [criterion.target for criterion in contract.criteria] == [target]
+        assert cited_tests(contract) == (target,)
