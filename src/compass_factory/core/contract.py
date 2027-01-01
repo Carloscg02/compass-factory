@@ -20,6 +20,7 @@ from compass_factory.core.backlog_link import content_rev
 from compass_factory.core.criteria import (
     CriteriaContractError,
     FencedBlock,
+    _parse_criteria_markdown_details,
     _same_criterion_content,
     criterion_from_fields,
     extract_pending_coverage_section,
@@ -472,6 +473,7 @@ def _criteria_from_planned_terms(
             raw_essential="sí" if row.essential else "no",
             source_stage=source_stage,
             available_invariants=available_invariants,
+            literal_fields=True,
         )
         issues.extend(row_issues)
         if criterion is not None:
@@ -489,7 +491,7 @@ def parse_planned_criteria(
     reserved_ids: Collection[str] = (),
 ) -> CriteriaContract:
     """Read criteria declared by the planner without weakening Markdown or launch terms."""
-    markdown = parse_criteria_markdown(
+    markdown, markdown_declared_ids = _parse_criteria_markdown_details(
         text,
         source_stage=source_stage,
         available_invariants=available_invariants,
@@ -513,7 +515,11 @@ def parse_planned_criteria(
             markdown,
             f"La declaración de criterios no se usa: {reason}",
         )
-    reserved = set(reserved_ids) | {criterion.id for criterion in markdown.criteria}
+    reserved = (
+        set(reserved_ids)
+        | {criterion.id for criterion in markdown.criteria}
+        | set(markdown_declared_ids)
+    )
     criteria, issues = _criteria_from_planned_terms(
         terms,
         source_stage=source_stage,
@@ -533,7 +539,12 @@ def parse_planned_criteria(
     )
     if not structured.has_content:
         return markdown
-    return merge_criteria_contracts(markdown, structured, conflict_keeps_base=True)
+    return merge_criteria_contracts(
+        markdown,
+        structured,
+        conflict_keeps_base=True,
+        preserve_base_issues=True,
+    )
 
 
 def _terms_of(text: str) -> tuple[Terms, str]:

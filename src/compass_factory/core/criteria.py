@@ -144,9 +144,10 @@ def parse_verification_vehicle(
     raw: str,
     *,
     available_invariants: Collection[str] | None = None,
+    literal: bool = False,
 ) -> tuple[VerificationVehicleKind, str, str | None]:
     """Validate and normalize a closed-vocabulary verification vehicle string."""
-    cleaned = _strip_wrapping_code(raw)
+    cleaned = raw.strip() if literal else _strip_wrapping_code(raw)
     if not cleaned:
         raise CriteriaContractError("Empty verification vehicle.")
 
@@ -178,22 +179,35 @@ def parse_verification_vehicle(
 
 
 def _split_vehicle_and_targets(
-    raw_vehicle: str, explicit_target: str = ""
+    raw_vehicle: str,
+    explicit_target: str = "",
+    *,
+    literal: bool = False,
 ) -> tuple[str, str, str]:
-    cleaned_vehicle = raw_vehicle.strip().rstrip(".,;")
-    if (
-        len(cleaned_vehicle) >= 2
-        and cleaned_vehicle[0] == "`"
-        and cleaned_vehicle[-1] == "`"
-        and cleaned_vehicle.count("`") == 2
-    ):
-        cleaned_vehicle = cleaned_vehicle[1:-1].strip()
-    target = _strip_wrapping_code(explicit_target)
+    if literal:
+        cleaned_vehicle = raw_vehicle.strip()
+        target = explicit_target.strip()
+    else:
+        cleaned_vehicle = raw_vehicle.strip().rstrip(".,;")
+        if (
+            len(cleaned_vehicle) >= 2
+            and cleaned_vehicle[0] == "`"
+            and cleaned_vehicle[-1] == "`"
+            and cleaned_vehicle.count("`") == 2
+        ):
+            cleaned_vehicle = cleaned_vehicle[1:-1].strip()
+        target = _strip_wrapping_code(explicit_target)
     match = _INLINE_VEHICLE_TARGET_RE.fullmatch(cleaned_vehicle)
     if match:
-        vehicle_token = _strip_wrapping_code(match.group(1))
-        inline_target = _strip_wrapping_code(match.group(2))
+        if literal:
+            vehicle_token = match.group(1).strip()
+            inline_target = match.group(2).strip()
+        else:
+            vehicle_token = _strip_wrapping_code(match.group(1))
+            inline_target = _strip_wrapping_code(match.group(2))
         return vehicle_token, target, inline_target
+    if literal:
+        return cleaned_vehicle, target, ""
     return _strip_wrapping_code(cleaned_vehicle), target, ""
 
 
@@ -225,8 +239,13 @@ def _build_criterion(
     available_invariants: Collection[str] | None,
     strict: bool,
     validation_issues: list[str],
+    literal_fields: bool = False,
 ) -> AcceptanceCriterion | None:
-    vehicle_token, target, inline_target = _split_vehicle_and_targets(raw_vehicle, raw_target)
+    vehicle_token, target, inline_target = _split_vehicle_and_targets(
+        raw_vehicle,
+        raw_target,
+        literal=literal_fields,
+    )
     if inline_target and target and target != inline_target:
         msg = (
             f"{crit_id}: «prueba» y «objetivo» declaran objetivos distintos "
@@ -247,6 +266,7 @@ def _build_criterion(
         kind, canonical_raw, invariant_id = parse_verification_vehicle(
             vehicle_token,
             available_invariants=available_invariants,
+            literal=literal_fields,
         )
     except CriteriaContractError as exc:
         msg = f"{crit_id}: {exc}"
@@ -279,6 +299,7 @@ def criterion_from_fields(
     raw_pending: str = "",
     source_stage: str = "",
     available_invariants: Collection[str] | None = None,
+    literal_fields: bool = False,
 ) -> tuple[AcceptanceCriterion | None, tuple[str, ...]]:
     """Build one criterion with the same validation semantics as Markdown entries."""
     issues: list[str] = []
@@ -293,6 +314,7 @@ def criterion_from_fields(
         available_invariants=available_invariants,
         strict=False,
         validation_issues=issues,
+        literal_fields=literal_fields,
     )
     return criterion, tuple(issues)
 
@@ -328,8 +350,24 @@ def parse_criteria_markdown(
     strict: bool = False,
 ) -> CriteriaContract:
     """Extract observable criteria and pending coverage without invoking any LLM."""
+    contract, _declared_ids = _parse_criteria_markdown_details(
+        text,
+        source_stage=source_stage,
+        available_invariants=available_invariants,
+        strict=strict,
+    )
+    return contract
+
+
+def _parse_criteria_markdown_details(
+    text: str,
+    *,
+    source_stage: str = "",
+    available_invariants: Collection[str] | None = None,
+    strict: bool = False,
+) -> tuple[CriteriaContract, tuple[str, ...]]:
     if not text or not text.strip():
-        return CriteriaContract(source_stage=source_stage)
+        return CriteriaContract(source_stage=source_stage), ()
 
     cleaned_text = strip_fenced_blocks(text)
     lines = cleaned_text.splitlines()
@@ -338,6 +376,11 @@ def parse_criteria_markdown(
     parsed_order: list[str] = []
     section_pending: list[str] = []
     validation_issues: list[str] = []
+    declared_ids: list[str] = []
+
+    def _declare_id(crit_id: str) -> None:
+        if crit_id and crit_id not in declared_ids:
+            declared_ids.append(crit_id)
 
     current_block: dict[str, str] | None = None
     in_pending_section = False
@@ -408,6 +451,7 @@ def parse_criteria_markdown(
             _flush_block()
             table_headers = None
             crit_id = _strip_wrapping_code(heading_crit.group(1))
+            _declare_id(crit_id)
             heading_title = (heading_crit.group(2) or "").strip()
             current_block = {
                 "id": crit_id,
@@ -453,7 +497,9 @@ def parse_criteria_markdown(
                     elif "pendiente" in key or "pending" in key:
                         raw_pend = val.strip()
                 if crit_text or raw_veh:
-                    if not crit_id:
+                    if crit_id:
+                        _declare_id(crit_id)
+                    else:
                         crit_id = f"CA-{auto_seq}"
                         auto_seq += 1
                     crit = _build_criterion(
@@ -500,6 +546,7 @@ def parse_criteria_markdown(
             )
             if is_pipe_line:
                 _flush_block()
+                _declare_id(crit_id)
                 parts = [p.strip() for p in remainder.split("|")]
                 crit_text = parts[0]
                 kv: dict[str, str] = {}
@@ -526,6 +573,7 @@ def parse_criteria_markdown(
 
             if crit_id and (has_criterio_word or re.match(r"^[A-Za-z]{1,6}-\d+$", crit_id)):
                 _flush_block()
+                _declare_id(crit_id)
                 current_block = {
                     "id": crit_id,
                     "criterion": criterion_text,
@@ -561,11 +609,14 @@ def parse_criteria_markdown(
     _flush_block()
     parsed_criteria = tuple(parsed_by_id[cid] for cid in parsed_order)
     final_pending = _finalize_pending_coverage(parsed_criteria, section_pending)
-    return CriteriaContract(
-        criteria=parsed_criteria,
-        pending_coverage=final_pending,
-        validation_issues=_dedupe_preserve_order(validation_issues),
-        source_stage=source_stage,
+    return (
+        CriteriaContract(
+            criteria=parsed_criteria,
+            pending_coverage=final_pending,
+            validation_issues=_dedupe_preserve_order(validation_issues),
+            source_stage=source_stage,
+        ),
+        tuple(declared_ids),
     )
 
 
@@ -662,6 +713,7 @@ def merge_criteria_contracts(
     incoming: CriteriaContract | None,
     *,
     conflict_keeps_base: bool = False,
+    preserve_base_issues: bool = False,
 ) -> CriteriaContract:
     """Merge Discovery and planner criteria contracts preserving refinements by criterion ID."""
     if base is None or not base.has_content:
@@ -734,11 +786,15 @@ def merge_criteria_contracts(
 
     merged_criteria = tuple(merged_by_id[cid] for cid in order)
 
-    surviving_base_issues = [
-        issue
-        for issue in base.validation_issues
-        if not any(issue.startswith(f"{cid}:") for cid in resolved_ids)
-    ]
+    surviving_base_issues = (
+        list(base.validation_issues)
+        if preserve_base_issues
+        else [
+            issue
+            for issue in base.validation_issues
+            if not any(issue.startswith(f"{cid}:") for cid in resolved_ids)
+        ]
+    )
     merged_issues = _dedupe_preserve_order(
         [*surviving_base_issues, *incoming.validation_issues, *conflict_issues]
     )
