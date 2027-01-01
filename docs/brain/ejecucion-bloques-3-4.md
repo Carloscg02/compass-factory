@@ -40,6 +40,22 @@ Por ejemplo, si el dominio importa almacenamiento directamente, revisar primero 
 
 La protección pertenece al proyecto que sufrió el fallo. Generalizar en Harness solo si se demuestra utilidad en otro proyecto compatible y sin transferir código o datos privados. Factory conserva las garantías del proceso común. Carlos aprueba cada cambio en ambos repositorios.
 
+## Cómo descubrir oportunidades de mejora (4.2)
+
+Diseño pendiente. La primera demostración bajo demanda reutiliza los dos casos del incidente 64 que la spec 73 incorporó al banco. El [Open Factory Spec de Ben Holmes](https://x.com/i/article/2138665421515427840) separa la evaluación de cada ejecución seleccionada del análisis posterior de varias ejecuciones. En kband interesa conservar esa separación y aprovechar primero los recibos de [telemetría](modules/delivery-telemetry.md) y el [banco de regresiones](modules/factory-bench.md).
+
+Tras la demostración, registrar señales de todos los intentos sin consumir cuota de IA. Agrupar por proyecto, etapa y causa conocida. Una entrega que salió bien tras varios rescates también merece revisión. Cuando Carlos lo solicite, un agente con presupuesto reservado podrá comparar casos del mismo proyecto, explicar qué evidencia falta y proponer una prueba que refute su hipótesis. Si el proveedor no expone las herramientas usadas, dejar esa parte como desconocida. Los extractos se sanean, se acotan y se tratan como datos, nunca como instrucciones.
+
+Carlos elige qué investigar y qué convertir en una propuesta de PR. Medir propuestas aceptadas, falsos positivos, coste y reincidencias entre tareas comparables. Reservar la revisión de éxitos ordinarios para muestras bajo demanda. El análisis periódico queda [diferido a la fase 5](deferred.md), con autorización y presupuesto propios. Las comparaciones entre proveedores pertenecen a 4.3.
+
+Por ejemplo, el 1 de enero el paso 405 de `task-16cc6f28ec` agotó 45 minutos en Implement. Conviene distinguir tres preguntas.
+
+- ¿Se adelantó trabajo de Verify? La suite Python ocupó unos 15 minutos. Verify aún no había empezado. Comparar la herramienta ejecutada con el plan y comprobar si el alcance justificaba la suite completa.
+- ¿Faltó margen para entregar? Conservar el límite del agente y el tiempo restante al iniciar una herramienta. El agotamiento por sí solo no demuestra que el cambio estuviera listo.
+- ¿Se perdió visibilidad? El registro dejó de crecer a 1.999.961 bytes mientras continuaba la actividad. Contar descartes por capacidad fuera del fichero limitado permite distinguirlos de la inactividad.
+
+Un intento puede aportar varias señales. Contabilizar su coste una sola vez. Para llevar un caso al banco, recrearlo con datos sintéticos y una expectativa independiente. Una prueba que detecta una suite completa en Implement también debe admitir una selección dirigida y mantener la verificación independiente.
+
 ## Cómo evaluar el piloto
 
 Comprobar por separado la regla del proyecto, el aviso que llega al modelo tras editar y el resultado independiente de Verify. Una tarea limpia solo demuestra el camino correcto si sabemos qué configuración se cargó. Para comprobar la detección hace falta además un ejemplo que infrinja la regla. [Ensayo de la frontera entre dominio y adaptadores](modules/early-feedback.md#ensayo-de-la-frontera-hexagonal).
