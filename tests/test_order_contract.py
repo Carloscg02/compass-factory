@@ -503,6 +503,20 @@ def test_a_plain_idea_leaves_the_terms_to_the_planner_and_never_merges_alone(tmp
     assert not any(call["auto_merge"] for call in calls)
 
 
+def test_markdown_launch_keeps_explicit_target_precedence_over_inline():
+    markdown = (
+        "- [CA-1] A | vehículo: existing-test (a.py::test_a) "
+        "| objetivo: a.py::test_b | esencial: sí"
+    )
+    terms = draft(markdown).terms
+    assert [(criterion.id, criterion.target) for criterion in terms.criteria] == [
+        ("CA-1", "a.py::test_b")
+    ]
+    contract = parse_criteria_markdown(markdown, source_stage="spec")
+    assert contract.validation_issues == ()
+    assert [criterion.target for criterion in contract.criteria] == ["a.py::test_b"]
+
+
 def test_a_criterion_with_nothing_written_cannot_be_launched():
     terms = draft(ORDER).terms
     first = terms.criteria[0]

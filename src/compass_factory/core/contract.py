@@ -363,15 +363,22 @@ def _planner_declarations(text: str) -> list[tuple[str, FencedBlock | None, str]
         if inside[index] or not _PLANNER_CONTRACT_HEADING.match(line):
             continue
         next_index = index + 1
-        while next_index < len(lines) and not lines[next_index].strip():
-            next_index += 1
-        block = by_start.get(next_index)
-        if block is None or block.start in canonical_starts:
-            continue
-        if block.info.lower() not in {"yaml", "yml"}:
-            continue
-        problem = "" if block.closed else "La declaración de criterios no tiene cierre de cerca."
-        declarations.append(("variant", block if block.closed else None, problem))
+        while next_index < len(lines):
+            while next_index < len(lines) and not lines[next_index].strip():
+                next_index += 1
+            block = by_start.get(next_index)
+            if block is None:
+                break
+            if block.start in canonical_starts:
+                next_index = block.end
+                continue
+            if block.info.lower() not in {"yaml", "yml"}:
+                break
+            problem = (
+                "" if block.closed else "La declaración de criterios no tiene cierre de cerca."
+            )
+            declarations.append(("variant", block if block.closed else None, problem))
+            next_index = block.end
     return declarations
 
 
@@ -382,7 +389,9 @@ def _with_planner_issue(contract: CriteriaContract, issue: str) -> CriteriaContr
     )
 
 
-def _planned_terms(kind: str, block: FencedBlock) -> tuple[Terms, tuple[str, ...]]:
+def _planned_terms(
+    kind: str, block: FencedBlock
+) -> tuple[Terms, tuple[str, ...], tuple[str, ...]]:
     if len(block.content) > _MAX_BLOCK:
         raise ContractFormatError("La declaración de criterios es demasiado larga y no se usa.")
     data = yaml.load(block.content, Loader=_BlockLoader)
@@ -404,9 +413,10 @@ def _planned_terms(kind: str, block: FencedBlock) -> tuple[Terms, tuple[str, ...
     if not isinstance(raw_criteria, list) or not raw_criteria:
         return terms, (
             "La declaración de criterios no contiene una lista «criterios» con valor.",
-        )
+        ), ()
     criteria = []
     issues: list[str] = []
+    rejected_ids: list[str] = []
     for row, criterion in zip(raw_criteria, terms.criteria, strict=True):
         raw_id = row.get("id") if isinstance(row, Mapping) else None
         label = f"El criterio {raw_id}" if isinstance(raw_id, str) and raw_id else "Un criterio"
@@ -428,9 +438,11 @@ def _planned_terms(kind: str, block: FencedBlock) -> tuple[Terms, tuple[str, ...
                 break
             updates[attribute] = raw_value.strip()
         if rejected:
+            if criterion.id:
+                rejected_ids.append(criterion.id)
             continue
         criteria.append(replace(criterion, **updates))
-    return replace(terms, criteria=tuple(criteria)), tuple(issues)
+    return replace(terms, criteria=tuple(criteria)), tuple(issues), tuple(rejected_ids)
 
 
 def _criteria_from_planned_terms(
@@ -508,7 +520,7 @@ def parse_planned_criteria(
     if problem or block is None:
         return _with_planner_issue(markdown, problem or "La declaración de criterios no se usa.")
     try:
-        terms, declaration_issues = _planned_terms(kind, block)
+        terms, declaration_issues, rejected_ids = _planned_terms(kind, block)
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
         reason = str(exc) if isinstance(exc, ContractFormatError) else "no se puede leer."
         return _with_planner_issue(
@@ -519,6 +531,7 @@ def parse_planned_criteria(
         set(reserved_ids)
         | {criterion.id for criterion in markdown.criteria}
         | set(markdown_declared_ids)
+        | set(rejected_ids)
     )
     criteria, issues = _criteria_from_planned_terms(
         terms,

@@ -23,6 +23,7 @@ _WEB_PREFIX_RE = re.compile(
     rf"(?<![\w./-])(?:\./)*[\w.-]+(?:/[\w.-]+)*\.{_WEB_EXTENSIONS}::"
 )
 _ANY_PREFIX_RE = re.compile(rf"(?<![\w./-])[\w./-]+\.(?:py|{_WEB_EXTENSIONS})::")
+_TRAILING_ID_PUNCT_RE = re.compile(r"[,;.:]+(?=\s*\Z)")
 _SUMMARY_RE = re.compile(r"^.*\b\d+ \w+.* in \d+[.\d]*s.*$", re.M)
 _CUT_SHORT_RE = re.compile(r"^!{3,} .* !{3,}$", re.M)
 _BACKTICK_SPAN_RE = re.compile(r"`([^`\n]+)`")
@@ -60,12 +61,30 @@ def _web_citations(text: str) -> list[str]:
         for match in _ANY_PREFIX_RE.finditer(text)
         if not text[: match.start()].strip() or text[: match.start()].rstrip()[-1] in ",;"
     ]
-    parts = [text[a:b].strip().rstrip(",;") for a, b in pairwise([*starts, len(text)])]
-    return [part for part in parts if _WEB_PREFIX_RE.match(part)]
+    parts: list[str] = []
+    for index, (start, end) in enumerate(pairwise([*starts, len(text)])):
+        part = text[start:end].strip()
+        if index < len(starts) - 1 and part.endswith((",", ";")):
+            part = part[:-1].rstrip()
+        if _WEB_PREFIX_RE.match(part):
+            parts.append(part)
+    return parts
+
+
+def _pytest_citations(text: str) -> list[str]:
+    clean = text.replace("`", " ")
+    found: list[str] = []
+    for match in _TEST_ID_RE.finditer(clean):
+        identifier = match.group()
+        trailer = _TRAILING_ID_PUNCT_RE.match(clean, match.end())
+        if trailer is not None:
+            identifier += trailer.group()
+        found.append(identifier)
+    return found
 
 
 def _citations(text: str) -> list[str]:
-    return [*_TEST_ID_RE.findall(text.replace("`", " ")), *_web_citations(text)]
+    return [*_pytest_citations(text), *_web_citations(text)]
 
 
 def cited_tests(contract: CriteriaContract) -> tuple[str, ...]:

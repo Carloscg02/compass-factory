@@ -575,7 +575,7 @@ def test_empty_criteria_declaration_records_issue_and_vetoes_auto_merge(
     )
     assert [c.id for c in contract.criteria] == ["CA-1"]
     assert contract.criteria[0].criterion == "Criterio markdown vigente"
-    assert contract.validation_issues
+    assert any("lista «criterios»" in issue for issue in contract.validation_issues)
     assert contract.auto_merge_veto_reason == "criteria:validation-issues"
 
 
@@ -1364,6 +1364,93 @@ def test_same_output_invalid_markdown_row_keeps_issue_and_reserves_id(
     assert contract.auto_merge_veto_reason == "criteria:validation-issues"
 
 
+@pytest.mark.parametrize("canonical", [False, True])
+def test_rejected_yaml_row_explicit_id_is_reserved_before_auto_assign(
+    canonical: bool,
+) -> None:
+    rejected = _criterion_row(
+        canonical=canonical,
+        fields=[
+            ("id", "CA-1"),
+            ("texto", '"Criterio rechazado."'),
+            ("prueba", "new-seam-test"),
+            ("objetivo", '"tests/test_mod.py::test_case[a\tb]"'),
+        ],
+    )
+    unnamed = _criterion_row(
+        canonical=canonical,
+        fields=[
+            ("texto", '"Criterio válido sin id."'),
+            ("prueba", "new-seam-test"),
+            ("objetivo", '"test_app.py::test_nuevo"'),
+        ],
+    )
+    contract = parse_planned_criteria(
+        _planned_declaration(canonical=canonical, rows=rejected + unnamed),
+        source_stage="explore",
+    )
+    assert [criterion.id for criterion in contract.criteria] == ["CA-2"]
+    assert contract.criteria[0].target == "test_app.py::test_nuevo"
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+@pytest.mark.parametrize("gap", ["", "\n", "\n\n"])
+def test_consecutive_yaml_blocks_under_heading_are_ambiguous_and_keep_markdown(
+    gap: str,
+) -> None:
+    declaration = (
+        "### Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Criterio A."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_a.py::test_a"\n'
+        "```\n"
+        f"{gap}"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Criterio B."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_b.py::test_b"\n'
+        "```\n"
+    )
+    contract = parse_planned_criteria(
+        MARKDOWN_PREVIOUS + declaration,
+        source_stage="explore",
+    )
+    assert [criterion.id for criterion in contract.criteria] == ["CA-1"]
+    assert contract.criteria[0].criterion == "Criterio markdown vigente"
+    assert contract.criteria[0].target == "tests/test_a.py::test_a"
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+def test_yaml_examples_under_other_headings_do_not_create_ambiguity() -> None:
+    text = (
+        "### Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Criterio real."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_a.py::test_a"\n'
+        "```\n\n"
+        "### Example\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Ejemplo ajeno."\n'
+        "      prueba: manual-only\n"
+        "```\n"
+    )
+    contract = parse_planned_criteria(text, source_stage="explore")
+    assert contract.validation_issues == ()
+    assert [criterion.criterion for criterion in contract.criteria] == ["Criterio real."]
+
+
 def test_merge_between_stages_still_resolves_previous_issue_for_explicit_id() -> None:
     previous = parse_criteria_markdown(
         "- [CA-1] A | vehículo: bogus | esencial: sí\n",
@@ -1382,6 +1469,8 @@ def test_merge_between_stages_still_resolves_previous_issue_for_explicit_id() ->
     "literal",
     [
         "a.test.ts::Works.",
+        "a.test.ts::Works,",
+        "a.test.ts::Works;",
         "`a.test.ts::Works.`",
         "'a.test.ts::Works.'",
     ],
@@ -1415,11 +1504,14 @@ def test_yaml_identifiers_keep_literal_punctuation_and_quotes(
 
 @pytest.mark.parametrize("canonical", [False, True])
 @pytest.mark.parametrize("field", ["prueba", "objetivo"])
+@pytest.mark.parametrize("suffix", [".", ",", ";"])
 def test_vitest_receipt_credits_literal_yaml_identifier_exactly(
     canonical: bool,
     field: str,
+    suffix: str,
 ) -> None:
-    target = "a.test.ts::Works."
+    title = f"Works{suffix}"
+    target = f"a.test.ts::{title}"
     if field == "prueba":
         fields = [
             ("texto", '"Criterio Vitest literal."'),
@@ -1459,7 +1551,52 @@ def test_vitest_receipt_credits_literal_yaml_identifier_exactly(
     assert read_web_reports([receipt("Works")], cited_tests(contract), ["/r"]) == (
         CriterionTest(target, "absent"),
     )
-    assert read_web_reports([receipt("Works.")], cited_tests(contract), ["/r"]) == (
+    assert read_web_reports([receipt(title)], cited_tests(contract), ["/r"]) == (
+        CriterionTest(target, "pass"),
+    )
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+@pytest.mark.parametrize("field", ["prueba", "objetivo"])
+@pytest.mark.parametrize("suffix", [".", ",", ";"])
+def test_junit_receipt_credits_literal_yaml_pytest_identifier_exactly(
+    canonical: bool,
+    field: str,
+    suffix: str,
+) -> None:
+    target = f"tests/test_a.py::test_a{suffix}"
+    if field == "prueba":
+        fields = [
+            ("texto", '"Criterio pytest literal."'),
+            ("prueba", f'"new-seam-test ({target})"'),
+        ]
+    else:
+        fields = [
+            ("texto", '"Criterio pytest literal."'),
+            ("prueba", "new-seam-test"),
+            ("objetivo", f'"{target}"'),
+        ]
+    contract = parse_planned_criteria(
+        _planned_declaration(
+            canonical=canonical,
+            rows=_criterion_row(canonical=canonical, fields=fields),
+        ),
+        source_stage="explore",
+    )
+    assert [criterion.target for criterion in contract.criteria] == [target]
+    assert cited_tests(contract) == (target,)
+
+    def report(name: str) -> str:
+        return (
+            "<testsuite>"
+            f'<testcase classname="tests.test_a" name="{name}"/>'
+            "</testsuite>"
+        )
+
+    assert read_report(report("test_a"), cited_tests(contract)) == (
+        CriterionTest(target, "absent"),
+    )
+    assert read_report(report(f"test_a{suffix}"), cited_tests(contract)) == (
         CriterionTest(target, "pass"),
     )
 

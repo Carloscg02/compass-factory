@@ -246,7 +246,7 @@ def _build_criterion(
         raw_target,
         literal=literal_fields,
     )
-    if inline_target and target and target != inline_target:
+    if literal_fields and inline_target and target and target != inline_target:
         msg = (
             f"{crit_id}: «prueba» y «objetivo» declaran objetivos distintos "
             f"({inline_target!r} y {target!r}); no se usa."
