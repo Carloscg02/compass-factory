@@ -75,7 +75,8 @@ _PROOF = {"scenario", "location", "observed", "evidence"}
 _GENERIC = re.compile(
     r"\W*(?:all |the |full |whole |general |entire |test |la |las |los |toda |todas |\d+ )*"
     r"(?:tests|suite|checks|pruebas)"
-    r"(?: (?:is|are|was|were|all|now|completa))* (?:green|ok|pass(?:es|ed|ing)?|pasan?|en verde)\W*",
+    r"(?: (?:is|are|was|were|all|now|completa))* "
+    r"(?:green|ok|pass(?:es|ed|ing)?|pasan?|en verde)\W*",
     re.I,
 )
 INCONCLUSIVE_PREFIX = "Auditoría inconclusa:"
