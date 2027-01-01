@@ -6,7 +6,7 @@ kband permite encargar software, comprobar qué ha construido la fábrica y deci
 
 ## Por dónde entrar
 
-- **Mientras el agente edita** → [Qué comprueba Ruff, qué recibe el constructor y cómo probar una restricción de arquitectura](modules/early-feedback.md).
+- **Mientras el agente edita** → [Qué comprueba Ruff, qué recibe el constructor y la regla hexagonal TID251](modules/early-feedback.md).
 
 - **Antes de delegar en otro proyecto** → [Comprobar el plan y sus avisos](modules/project-preparation.md).
 
