@@ -828,6 +828,76 @@ describe("AttentionBlock", () => {
     expect(capturedBodies[1]).toEqual({ merge: false, expected_revision: headSha });
   });
 
+  it("groups test_tampering risk rules, shows the safe PR link and keeps one primary action", async () => {
+    const prUrl = "https://github.com/org/repo/pull/42";
+    server.use(
+      http.get(`/api/tasks/${BASE_TASK.task_id}`, () =>
+        HttpResponse.json({
+          ...BASE_DETAIL,
+          evidence_stale: false,
+          task: { ...BASE_TASK, current_stage: "risk_gate", pr_url: prUrl },
+          approval_summary: {
+            change_summary: "Cambio con reglas de manipulación repetidas.",
+            change_summary_missing: false,
+            risk_level: "high_risk",
+            risk_label: "Riesgo alto · requiere revisión humana",
+            risk_rules: [
+              {
+                code: "max_diff_lines:460>400",
+                label: "Tamaño del diff",
+                explanation: "El cambio modifica 460 líneas.",
+              },
+              {
+                code: "test_tampering:a",
+                label: "Cambios en pruebas",
+                explanation: "Edición destructiva en prueba A.",
+              },
+              {
+                code: "test_tampering:b",
+                label: "Cambios en pruebas",
+                explanation: "Edición destructiva en prueba B.",
+              },
+            ],
+            checks: {
+              total: 1,
+              passed_count: 1,
+              failed_count: 0,
+              passed_commands: ["pytest -q"],
+              failed_commands: [],
+              summary: "1/1 comprobación superada",
+            },
+            tampering_flagged: true,
+            tampering_audit: {
+              status: "approved",
+              label: "Candidato aprobado por el Auditor",
+              detail: "El Auditor aprobó el candidato.",
+              stage_id: "review",
+              attempt: 2,
+              recorded_at: "2027-01-01T20:32:00Z",
+            },
+          },
+        }),
+      ),
+    );
+
+    const { container } = renderAttention({ current_stage: "risk_gate", pr_url: prUrl });
+
+    expect(await screen.findByText("Cambio con reglas de manipulación repetidas.")).toBeVisible();
+    expect(screen.getByText("El cambio modifica 460 líneas.")).toBeVisible();
+    expect(screen.queryByText("Edición destructiva en prueba A.")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Ver detalle (2)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.setup().click(toggle);
+    expect(screen.getByText("Edición destructiva en prueba A.")).toBeVisible();
+    expect(screen.getByText("Edición destructiva en prueba B.")).toBeVisible();
+
+    const prLink = screen.getByRole("link", { name: "PR #42" });
+    expect(prLink).toHaveAttribute("href", prUrl);
+    expect(prLink).toHaveAttribute("target", "_blank");
+    expect(prLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(container.querySelectorAll(".bg-accent-primary")).toHaveLength(1);
+  });
+
   it("blocks Aprobar y mergear when repository identity is unverified", async () => {
     const prUrl = "https://github.com/org/unknown/pull/7";
     server.use(

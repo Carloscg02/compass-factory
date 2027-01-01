@@ -1,11 +1,51 @@
-import { useMemo } from "react";
+import { useId, useMemo, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { useTaskDetailContext } from "@/features/task/TaskDetailLayout";
 import { useDiff } from "@/hooks/useTaskDetail";
+import { cn } from "@/ui/cn";
 import { MetaSep, Section } from "@/ui/Layout";
 import { EmptyState, QueryState, SkeletonRows } from "@/ui/States";
 import { SignalGlyph } from "@/ui/Status";
 import { DiffFile } from "./DiffFile";
+import { groupDiffFiles, type DiffFileGroup } from "./groupDiffFiles";
 import { parseUnifiedDiff } from "./parseUnifiedDiff";
+
+function DiffFileCategoryGroup({ group }: { group: DiffFileGroup }) {
+  const [open, setOpen] = useState(group.defaultOpen);
+  const regionId = useId();
+  return (
+    <section className="min-w-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={regionId}
+        onClick={() => setOpen((value) => !value)}
+        className="flex min-h-touch w-full min-w-0 items-center gap-2.5 border-b border-border-subtle px-4 py-2 text-left transition-colors duration-150 ease-kb hover:bg-surface-subtle lg:min-h-12 lg:px-6"
+      >
+        <ChevronRight
+          aria-hidden="true"
+          strokeWidth={1.5}
+          className={cn(
+            "size-4 shrink-0 text-text-muted transition-transform duration-200 ease-kb",
+            open && "rotate-90",
+          )}
+        />
+        <span className="min-w-0 flex-1 font-mono text-meta font-medium uppercase tracking-wide text-text-muted">
+          {group.label}
+        </span>
+        <span className="num font-mono text-meta text-text-muted">{group.files.length}</span>
+        <span className="flex shrink-0 items-center gap-2 font-mono text-meta">
+          <span className="num text-signal-pass">+{group.additions}</span>
+          <span className="num text-signal-fail">−{group.deletions}</span>
+        </span>
+      </button>
+      <div id={regionId} hidden={!open} className="min-w-0">
+        {open &&
+          group.files.map((file) => <DiffFile key={file.id} file={file} />)}
+      </div>
+    </section>
+  );
+}
 
 /**
  * Task detail `Diff` subtab: fetches unified diff (`GET /api/tasks/{id}/diff`),
@@ -19,6 +59,7 @@ export function DiffTab() {
     if (!diffQuery.data) return { files: [], truncated: false };
     return parseUnifiedDiff(diffQuery.data.diff);
   }, [diffQuery.data]);
+  const groups = useMemo(() => groupDiffFiles(parsed.files), [parsed.files]);
 
   return (
     <div className="min-w-0 flex-1">
@@ -65,9 +106,14 @@ export function DiffTab() {
                 </div>
               )}
 
-              {parsed.files.map((file) => (
-                <DiffFile key={file.id} file={file} />
-              ))}
+              {groups.length >= 2
+                ? groups.map((group) => (
+                    <DiffFileCategoryGroup
+                      key={`${detail.task.task_id}-${group.id}-${group.defaultOpen}`}
+                      group={group}
+                    />
+                  ))
+                : parsed.files.map((file) => <DiffFile key={file.id} file={file} />)}
             </Section>
           );
         }}

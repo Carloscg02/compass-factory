@@ -378,6 +378,337 @@ describe("ThreadTab legible output review", () => {
     expect(await screen.findByText(/Sin salida completa/i)).toBeVisible();
   });
 
+  it("collapses long context briefs and groups internal and superseded steps by default", async () => {
+    const task = makeTask({
+      context_brief: Array.from({ length: 9 }, (_, index) => `Linea ${index + 1}`).join("\n"),
+    });
+    const output = "$ pytest -q\nDETALLE_REINTENTO_VISIBLE";
+    server.use(
+      http.get(`/api/tasks/${task.task_id}/steps/51/output`, () =>
+        HttpResponse.json({
+          step_id: 51,
+          stage_id: "check",
+          output,
+          char_count: output.length,
+        }),
+      ),
+    );
+    renderThread(
+      makeDetail(task, [
+        makeStep({
+          id: 50,
+          stage_id: "early_feedback",
+          role: null,
+          runner: "early_feedback",
+          summary: "feedback interno mecánico",
+        }),
+        makeStep({
+          id: 51,
+          stage_id: "check",
+          role: null,
+          runner: "docker_checker",
+          model: null,
+          status: "failure",
+          exit_code: 1,
+          failure_cause: "infrastructure",
+          error: "bash: pytest: command not found",
+          has_full_output: true,
+          output_char_count: output.length,
+        }),
+        makeStep({
+          id: 52,
+          stage_id: "check",
+          role: null,
+          runner: "docker_checker",
+          model: null,
+          attempt: 2,
+          status: "success",
+          exit_code: 0,
+          summary: "pytest y ruff en verde.",
+        }),
+      ]),
+    );
+    const user = userEvent.setup();
+
+    expect(screen.queryByText("Linea 1")).toBeNull();
+    const contextToggle = await screen.findByRole("button", {
+      name: "Ver contexto del encargo",
+    });
+    expect(contextToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(contextToggle);
+    expect(await screen.findByText(/Linea 1/)).toBeVisible();
+
+    expect(screen.queryByText("feedback interno mecánico")).toBeNull();
+    const internalToggle = screen.getByRole("button", { name: "Actividad interna (1)" });
+    expect(internalToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(internalToggle);
+    expect(await screen.findByText("feedback interno mecánico")).toBeVisible();
+
+    const mainList = screen.getByRole("list", { name: "Historial de etapas" });
+    expect(within(mainList).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByText("bash: pytest: command not found")).toBeNull();
+
+    const retriesToggle = screen.getByRole("button", {
+      name: "Reintentos anteriores superados (1)",
+    });
+    expect(retriesToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(retriesToggle);
+    const retryRow = (await screen.findByText("bash: pytest: command not found")).closest("li");
+    expect(retryRow).not.toBeNull();
+    expect(within(retryRow as HTMLElement).getByText("Fallo del entorno")).toBeVisible();
+    await user.click(
+      within(retryRow as HTMLElement).getByRole("button", { name: "Ver detalle completo" }),
+    );
+    expect(await screen.findByText(/DETALLE_REINTENTO_VISIBLE/)).toBeVisible();
+  });
+
+  it("renders AUDIT_V1 structured and keeps the raw toggle", async () => {
+    const auditOutput = [
+      "AUDIT_V1: " +
+        JSON.stringify({
+          blockers: [],
+          verified: [
+            {
+              scenario: "budget-limit-default-10",
+              location: "src/core/budget.py:42",
+              observed: "DEFAULT_MAX_ORDER_CALLS = 10",
+              evidence: "budget-limit-default-10 => El valor por defecto quedó fijado en 10.",
+            },
+          ],
+          suggestions: ["Separar el helper de serialización."],
+        }),
+      "VERDICT: APPROVED",
+    ].join("\n");
+    const task = makeTask();
+    server.use(
+      http.get(`/api/tasks/${task.task_id}/steps/40/output`, () =>
+        HttpResponse.json({
+          step_id: 40,
+          stage_id: "review",
+          output: auditOutput,
+          char_count: auditOutput.length,
+        }),
+      ),
+    );
+    renderThread(
+      makeDetail(task, [
+        makeStep({
+          id: 40,
+          stage_id: "review",
+          role: "reviewer",
+          runner: "opencode",
+          summary: "VERDICT: APPROVED",
+          has_full_output: true,
+          output_char_count: auditOutput.length,
+        }),
+      ]),
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Ver detalle completo" }));
+    expect(await screen.findByText("APPROVED")).toBeVisible();
+    expect(screen.getByText("Bloqueantes 0")).toBeVisible();
+    expect(screen.getByText("Verificados 1")).toBeVisible();
+    expect(screen.getByText("budget-limit-default-10")).toBeVisible();
+    expect(screen.queryByText(/"blockers"/)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Ver texto original" }));
+    expect(await screen.findByText(/"blockers"/)).toBeVisible();
+  });
+
+  it("falls back to the existing text rendering when AUDIT_V1 is invalid", async () => {
+    const task = makeTask();
+    const rawOutput = 'AUDIT_V1: {broken\nVERDICT: APPROVED';
+    server.use(
+      http.get(`/api/tasks/${task.task_id}/steps/41/output`, () =>
+        HttpResponse.json({
+          step_id: 41,
+          stage_id: "review",
+          output: rawOutput,
+          char_count: rawOutput.length,
+        }),
+      ),
+    );
+    renderThread(
+      makeDetail(task, [
+        makeStep({
+          id: 41,
+          stage_id: "review",
+          role: "reviewer",
+          runner: "opencode",
+          summary: "VERDICT: APPROVED",
+          has_full_output: true,
+          output_char_count: rawOutput.length,
+        }),
+      ]),
+    );
+    await userEvent.setup().click(
+      await screen.findByRole("button", { name: "Ver detalle completo" }),
+    );
+    expect(await screen.findByText(/broken/)).toBeVisible();
+    expect(screen.queryByText("Veredicto")).toBeNull();
+  });
+
+  it("shows DeliverySummary with change, checks, audit verdict, PR link and quick links on COMPLETED tasks", async () => {
+    const task = makeTask({
+      status: "COMPLETED",
+      pr_url: "https://github.com/org/repo/pull/12",
+    });
+    const detail: TaskDetailResponse = {
+      ...makeDetail(task, []),
+      evidence_stale: false,
+      verification_evidence: {
+        stage_id: "verify",
+        attempt: 1,
+        candidate_digest: "ab".repeat(32),
+        checks: [],
+        all_checks_passed: true,
+        tampering: {
+          flagged: false,
+          deleted_test_files: [],
+          modified_test_files: [],
+          added_skip_markers: [],
+          modified_check_configs: [],
+          reasons: [],
+        },
+        risk_level: null,
+        triggered_risk_rules: [],
+        exception_summary: null,
+        artifacts: [],
+        recorded_at: "2026-12-26T10:05:00Z",
+        evidence_stale: false,
+      },
+      approval_summary: {
+        change_summary: "Entrega consolidada del límite único de llamadas.",
+        change_summary_missing: false,
+        risk_level: "low_risk",
+        risk_label: "Riesgo bajo",
+        risk_rules: [],
+        checks: {
+          total: 6,
+          passed_count: 6,
+          failed_count: 0,
+          passed_commands: ["pytest -q"],
+          failed_commands: [],
+          summary: "6/6 comprobaciones superadas",
+        },
+        tampering_flagged: false,
+        tampering_audit: {
+          status: "approved",
+          label: "Candidato aprobado por el Auditor",
+          detail: "Sin bloqueantes.",
+          stage_id: "review",
+          attempt: 2,
+          recorded_at: "2026-12-26T10:04:00Z",
+        },
+      },
+    };
+    renderThread(detail);
+
+    const delivery = within(
+      await screen.findByRole("region", { name: "Resumen de entrega" }),
+    );
+    expect(
+      delivery.getByText("Entrega consolidada del límite único de llamadas."),
+    ).toBeVisible();
+    expect(delivery.getByText("6/6 comprobaciones superadas")).toBeVisible();
+    expect(delivery.getByText("Candidato aprobado por el Auditor")).toBeVisible();
+    const prLink = delivery.getByRole("link", { name: "PR #12" });
+    expect(prLink).toHaveAttribute("href", "https://github.com/org/repo/pull/12");
+    expect(prLink).toHaveAttribute("target", "_blank");
+    expect(prLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(delivery.getByRole("link", { name: "Evidencias" })).toHaveAttribute(
+      "href",
+      "/tasks/task-thread-45/evidence",
+    );
+    expect(delivery.getByRole("link", { name: "Diff" })).toHaveAttribute(
+      "href",
+      "/tasks/task-thread-45/diff",
+    );
+  });
+
+  it.each([
+    ["stale", { evidence_stale: true, digest: "ab".repeat(32), suffix: "(histórico)" }],
+    ["unknown", { evidence_stale: undefined, digest: "ab".repeat(32), suffix: "(vigencia no confirmada)" }],
+    ["historical", { evidence_stale: false, digest: null, suffix: "(histórico sin huella)" }],
+  ] as const)(
+    "never shows passing checks or favorable auditor verdict in DeliverySummary when evidence is %s",
+    async (_label, config) => {
+      const task = makeTask({
+        status: "COMPLETED",
+        pr_url: "https://github.com/org/repo/pull/12",
+      });
+      const detail: TaskDetailResponse = {
+        ...makeDetail(task, [
+          makeStep({
+            id: 50,
+            stage_id: "review",
+            role: "reviewer",
+            summary: "VERDICT: APPROVED",
+          }),
+        ]),
+        evidence_stale: config.evidence_stale,
+        verification_evidence: {
+          stage_id: "verify",
+          attempt: 1,
+          candidate_digest: config.digest,
+          checks: [],
+          all_checks_passed: true,
+          tampering: {
+            flagged: false,
+            deleted_test_files: [],
+            modified_test_files: [],
+            added_skip_markers: [],
+            modified_check_configs: [],
+            reasons: [],
+          },
+          risk_level: null,
+          triggered_risk_rules: [],
+          exception_summary: null,
+          artifacts: [],
+          recorded_at: "2026-12-26T10:05:00Z",
+          evidence_stale: config.evidence_stale === true,
+        },
+        approval_summary: {
+          change_summary: "Entrega consolidada.",
+          change_summary_missing: false,
+          risk_level: "low_risk",
+          risk_label: "Riesgo bajo",
+          risk_rules: [],
+          checks: {
+            total: 6,
+            passed_count: 6,
+            failed_count: 0,
+            passed_commands: ["pytest -q"],
+            failed_commands: [],
+            summary: "6/6 comprobaciones superadas",
+          },
+          tampering_flagged: false,
+          tampering_audit: {
+            status: "approved",
+            label: "Candidato aprobado por el Auditor",
+            detail: "Sin bloqueantes.",
+            stage_id: "review",
+            attempt: 2,
+            recorded_at: "2026-12-26T10:04:00Z",
+          },
+        },
+      };
+      renderThread(detail);
+
+      const delivery = within(
+        await screen.findByRole("region", { name: "Resumen de entrega" }),
+      );
+      expect(delivery.getByText(`6/6 comprobaciones superadas ${config.suffix}`)).toBeVisible();
+      expect(delivery.queryByText("Candidato aprobado por el Auditor")).toBeNull();
+      expect(delivery.queryByText("Aprobado por el Auditor")).toBeNull();
+      const checksGlyph = delivery
+        .getByText(`6/6 comprobaciones superadas ${config.suffix}`)
+        .closest("div")
+        ?.querySelector("svg[data-tone]");
+      expect(checksGlyph).toHaveAttribute("data-tone", "idle");
+    },
+  );
+
   it("labels each failed check cause from the server without inferring it from errors or position", async () => {
     const task = makeTask();
     const output = "$ pytest -q\nFAILED tests/test_a.py";

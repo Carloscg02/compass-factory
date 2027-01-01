@@ -27,6 +27,7 @@ from compass_factory.core.verification import (
     build_verification_evidence,
     deserialize_verification_evidence,
     explain_risk_rule,
+    extract_change_summary,
     format_auditor_verification_context,
     format_evidence_compact_summary,
     format_exception_report,
@@ -1249,6 +1250,163 @@ def test_extract_change_summary_does_not_reuse_previous_build_when_latest_has_no
     assert summary.change_summary_missing is True
     assert "Tarjeta de decisión" in summary.change_summary
     assert "rechazado en auditoría" not in summary.change_summary
+
+
+def test_extract_change_summary_prefers_successful_consolidate_after_last_build() -> None:
+    steps = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary="Implementación amplia del límite único.",
+            created_at="2026-12-16T10:01:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="consolidate",
+            role="consolidator",
+            status="success",
+            summary="Entrega consolidada: tope único de 10 llamadas por tarea.",
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+    )
+    summary, missing = extract_change_summary("Límite único", steps)
+    assert missing is False
+    assert summary == "Entrega consolidada: tope único de 10 llamadas por tarea."
+
+    # A consolidate step before the last build is not preferred.
+    interleaved = (
+        _make_step(
+            step_id=1,
+            stage_id="consolidate",
+            role="consolidator",
+            status="success",
+            summary="Consolidación antigua que quedó obsoleta.",
+            created_at="2026-12-16T10:01:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary="Implementación vigente tras la consolidación.",
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+    )
+    summary2, missing2 = extract_change_summary("Límite único", interleaved)
+    assert missing2 is False
+    assert summary2 == "Implementación vigente tras la consolidación."
+
+    # Consolidate success with empty/capture-only text falls back to the latest build.
+    empty_consolidate = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary="Implementación vigente del candidato final.",
+            created_at="2026-12-16T10:01:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="consolidate",
+            role="consolidator",
+            status="success",
+            summary="[capture:aprobacion-movil]",
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+    )
+    summary3, missing3 = extract_change_summary("Límite único", empty_consolidate)
+    assert missing3 is False
+    assert summary3 == "Implementación vigente del candidato final."
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Risk:", "Riesgo:", "Verification:", "Checks:", "VERDICT:"],
+)
+def test_extract_change_summary_strips_trailing_internal_labels(label: str) -> None:
+    steps = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary=(
+                "Corregidos los 7 hallazgos de auditoría sobre el límite de llamadas. "
+                f"{label} item 3 (detalle interno de la etapa)"
+            ),
+        ),
+    )
+    summary, missing = extract_change_summary("Límite único", steps)
+    assert missing is False
+    assert summary == "Corregidos los 7 hallazgos de auditoría sobre el límite de llamadas."
+    assert label not in summary
+
+
+def test_extract_change_summary_standalone_internal_label_and_mid_sentence_prose() -> None:
+    only_risk = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary="Risk: none",
+        ),
+    )
+    fallback, missing = extract_change_summary("Tarea sin texto", only_risk)
+    assert missing is True
+    assert "Tarea sin texto" in fallback
+    assert "Risk:" not in fallback
+
+    mid_sentence = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary="Soporta checks: unidad y e2e.\nRisk: item 3 (interno)\nVERDICT: APPROVED",
+        ),
+    )
+    cleaned, missing_mid = extract_change_summary("Soporte checks", mid_sentence)
+    assert missing_mid is False
+    assert cleaned == "Soporta checks: unidad y e2e."
+
+
+def test_extract_change_summary_truncates_at_sentence_or_word_boundary_within_limit() -> None:
+    long_words = " ".join(["palabra"] * 80)
+    steps = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary=long_words,
+        ),
+    )
+    summary, missing = extract_change_summary("Tarea larga", steps)
+    assert missing is False
+    assert len(summary) <= 360
+    assert summary.endswith("…")
+    content = summary[:-1]
+    assert content.endswith("palabra")
+    assert "palab" not in content[-4:]
+
+    sentences = " ".join(["Frase completa de la entrega."] * 20)
+    steps_sentence = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary=sentences,
+        ),
+    )
+    summary_sentence, missing_sentence = extract_change_summary("Tarea larga", steps_sentence)
+    assert missing_sentence is False
+    assert len(summary_sentence) <= 360
+    assert summary_sentence[:-1].endswith(".")
 
 
 def test_resolve_tampering_audit_verdict_treats_ambiguous_failure_mentions_as_unavailable() -> None:

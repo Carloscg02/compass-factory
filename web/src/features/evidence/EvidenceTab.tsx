@@ -1,7 +1,12 @@
 import { useState } from "react";
 import { artifactUrl } from "@/api/endpoints";
-import type { ArtifactItem, VerificationEvidence } from "@/api/types";
+import type {
+  ArtifactItem,
+  ExplainedRiskRule,
+  VerificationEvidence,
+} from "@/api/types";
 import { useTaskDetailContext } from "@/features/task/TaskDetailLayout";
+import { Disclosure } from "@/ui/Disclosure";
 import { MetaSep, Row, RowList, Section } from "@/ui/Layout";
 import { EmptyState } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
@@ -11,6 +16,7 @@ import { CriterionEvidence } from "./CriterionEvidence";
 import { ImageViewer } from "./ImageViewer";
 import { MediaCaption } from "./MediaCaption";
 import { MediaPreview } from "./MediaPreview";
+import { groupRiskRules } from "./riskRules";
 import { VideoItem } from "./VideoItem";
 
 const IMAGE_EXT_RE = /\.(png|webp|jpe?g|gif)$/i;
@@ -27,6 +33,45 @@ function isVideoArtifact(item: ArtifactItem): boolean {
   return (
     VIDEO_EXT_RE.test(item.path) ||
     Boolean(item.mime_type && item.mime_type.toLowerCase().startsWith("video/"))
+  );
+}
+
+function GroupedRuleDetails({ rules }: { rules: readonly ExplainedRiskRule[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Disclosure summary={`Ver detalle (${rules.length})`} open={open} onOpenChange={setOpen}>
+      <ul className="mt-1 min-w-0">
+        {rules.map((rule, index) => (
+          <li
+            key={`${rule.code}-${index}`}
+            className="min-w-0 border-t border-border-subtle py-1.5 first:border-t-0"
+          >
+            <p className="text-meta text-text-primary">{rule.explanation}</p>
+            <p className="mt-0.5 font-mono text-meta wrap-anywhere text-text-muted">
+              {rule.code}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </Disclosure>
+  );
+}
+
+function GroupedReasonDetails({ reasons }: { reasons: readonly string[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Disclosure summary={`Ver detalle (${reasons.length})`} open={open} onOpenChange={setOpen}>
+      <ul className="mt-1 min-w-0">
+        {reasons.map((reason, index) => (
+          <li
+            key={`${reason}-${index}`}
+            className="min-w-0 border-t border-border-subtle py-1 text-meta wrap-anywhere text-text-secondary first:border-t-0"
+          >
+            {reason}
+          </li>
+        ))}
+      </ul>
+    </Disclosure>
   );
 }
 
@@ -47,6 +92,11 @@ export function EvidenceTab() {
   const approvalSummary = detail.approval_summary ?? null;
   const tamperingAudit =
     validEvidence && !historicalNoDigest ? (approvalSummary?.tampering_audit ?? null) : null;
+  const tamperingApproved = tamperingAudit?.status === "approved";
+  const riskRules = approvalSummary?.risk_rules ?? [];
+  const groupedRisk = groupRiskRules(riskRules);
+  const groupedTampering = groupedRisk.tampering.length >= 2 ? groupedRisk.tampering : [];
+  const plainRiskRules = groupedTampering.length > 0 ? groupedRisk.regular : riskRules;
   const missing = verification?.missing_captures ?? [];
   const checksCount = verification?.checks.length ?? 0;
   const checkTone =
@@ -68,6 +118,22 @@ export function EvidenceTab() {
             </p>
           </div>
         </div>
+      )}
+      {validEvidence && missing.length > 0 && (
+        <div role="status" className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
+          <SignalGlyph tone="attention" className="mt-1 shrink-0" />
+          <p className="min-w-0 text-meta wrap-anywhere text-text-secondary">
+            {missing.length === 1 ? "Falta la captura" : "Faltan las capturas"}{" "}
+            <span className="font-mono">{missing.join(", ")}</span>
+          </p>
+        </div>
+      )}
+      {validEvidence && verification && (
+        <ReceiptMedia
+          key={mediaVersion(taskId, verification)}
+          taskId={taskId}
+          receipt={verification}
+        />
       )}
       {verification && (
         <Section
@@ -111,16 +177,27 @@ export function EvidenceTab() {
               role="alert"
               className="flex min-w-0 items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6"
             >
-              <SignalGlyph tone="fail" className="mt-1 shrink-0" />
+              <SignalGlyph tone={tamperingApproved ? "attention" : "fail"} className="mt-1 shrink-0" />
               <div className="min-w-0 flex-1">
-                <p className="text-body font-medium text-signal-fail lg:text-dense">
+                <p
+                  className={
+                    tamperingApproved
+                      ? "text-body font-medium text-text-primary lg:text-dense"
+                      : "text-body font-medium text-signal-fail lg:text-dense"
+                  }
+                >
                   Posible manipulación de tests detectada
                 </p>
-                {verification.tampering.reasons.length > 0 && (
-                  <p className="mt-0.5 text-meta wrap-anywhere text-text-secondary">
-                    {verification.tampering.reasons.join(" · ")}
-                  </p>
-                )}
+                {verification.tampering.reasons.length > 0 &&
+                  (tamperingApproved && verification.tampering.reasons.length > 2 ? (
+                    <div className="mt-1">
+                      <GroupedReasonDetails reasons={verification.tampering.reasons} />
+                    </div>
+                  ) : (
+                    <p className="mt-0.5 text-meta wrap-anywhere text-text-secondary">
+                      {verification.tampering.reasons.join(" · ")}
+                    </p>
+                  ))}
                 {tamperingAudit?.status === "approved" && (
                   <div className="mt-2 flex items-start gap-2 border-t border-border-subtle pt-2">
                     <SignalGlyph tone="pass" className="mt-0.5 shrink-0" />
@@ -222,7 +299,7 @@ export function EvidenceTab() {
           </div>
           {approvalSummary && approvalSummary.risk_rules.length > 0 && (
             <RowList label="Reglas de riesgo activadas">
-              {approvalSummary.risk_rules.map((rule, index) => (
+              {plainRiskRules.map((rule, index) => (
                 <li
                   key={`${rule.code}-${index}`}
                   className="min-w-0 border-b border-border-subtle px-4 py-2.5 lg:px-6"
@@ -233,6 +310,16 @@ export function EvidenceTab() {
                   </p>
                 </li>
               ))}
+              {groupedTampering.length > 0 && (
+                <li className="min-w-0 border-b border-border-subtle px-4 py-2.5 lg:px-6">
+                  <p className="text-dense text-text-primary">
+                    Cambios en pruebas detectados en {groupedTampering.length} casos
+                  </p>
+                  <div className="mt-1">
+                    <GroupedRuleDetails rules={groupedTampering} />
+                  </div>
+                </li>
+              )}
             </RowList>
           )}
         </Section>
@@ -256,22 +343,6 @@ export function EvidenceTab() {
             </p>
           </div>
         </div>
-      )}
-      {validEvidence && missing.length > 0 && (
-        <div role="status" className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
-          <SignalGlyph tone="attention" className="mt-1 shrink-0" />
-          <p className="min-w-0 text-meta wrap-anywhere text-text-secondary">
-            {missing.length === 1 ? "Falta la captura" : "Faltan las capturas"}{" "}
-            <span className="font-mono">{missing.join(", ")}</span>
-          </p>
-        </div>
-      )}
-      {validEvidence && verification && (
-        <ReceiptMedia
-          key={mediaVersion(taskId, verification)}
-          taskId={taskId}
-          receipt={verification}
-        />
       )}
       {!stale && !verification && (
         <EmptyState

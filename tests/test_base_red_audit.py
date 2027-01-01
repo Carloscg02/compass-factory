@@ -154,6 +154,79 @@ def test_classify_base_red_result_covers_all_statuses() -> None:
     assert "git worktree add failed" in (r_setup.error_excerpt or "")
 
 
+def test_classify_base_red_result_does_not_misread_test_output_as_timeout() -> None:
+    # A test name or assertion that merely mentions timeout words is a real failure.
+    for output in (
+        "FAILED tests/test_timeout.py::test_request_timed_out - AssertionError",
+        "AssertionError: expected timeout expired message",
+    ):
+        fail_on_base = CommandCheckResult(
+            command="pytest -q tests/test_timeout.py",
+            exit_code=1,
+            stdout=output,
+            stderr="",
+            duration_sec=0.5,
+            passed=False,
+        )
+        receipt = classify_base_red_result(
+            base_ref="main",
+            test_files=("tests/test_timeout.py",),
+            command=fail_on_base.command,
+            base_result=fail_on_base,
+            candidate_passed=True,
+        )
+        assert receipt.status is BaseRedStatus.FAIL_THEN_PASS
+        assert receipt.reason == "Candidate tests failed on base_ref and passed on candidate."
+
+    # A passing test whose output quotes timeout words is still pass_then_pass.
+    pass_on_base = CommandCheckResult(
+        command="pytest -q tests/test_timeout.py",
+        exit_code=0,
+        stdout="1 passed: test_timeout_expired_is_handled",
+        stderr="",
+        duration_sec=0.3,
+        passed=True,
+    )
+    pass_receipt = classify_base_red_result(
+        base_ref="main",
+        test_files=("tests/test_timeout.py",),
+        command=pass_on_base.command,
+        base_result=pass_on_base,
+        candidate_passed=True,
+    )
+    assert pass_receipt.status is BaseRedStatus.PASS_THEN_PASS
+
+
+def test_classify_base_red_result_preserves_real_timeout_signals() -> None:
+    timeout_cases = (
+        (True, 0, "ok", True),
+        (False, 124, "Command timed out after 30s", False),
+        (False, -9, "killed", False),
+        (False, 137, "killed", False),
+        (False, -1, "Command timed out after 60s", False),
+        (False, -1, "timeout expired", False),
+    )
+    for timed_out, exit_code, text, passed in timeout_cases:
+        result = CommandCheckResult(
+            command="pytest -q tests/test_slow.py",
+            exit_code=exit_code,
+            stdout=text,
+            stderr="",
+            duration_sec=10.0,
+            passed=passed,
+        )
+        receipt = classify_base_red_result(
+            base_ref="main",
+            test_files=("tests/test_slow.py",),
+            command=result.command,
+            base_result=result,
+            candidate_passed=True,
+            timed_out=timed_out,
+        )
+        assert receipt.status is BaseRedStatus.INCONCLUSIVE
+        assert receipt.reason == "Base-Red execution timed out."
+
+
 def test_format_auditor_test_diff_context_bounds_output_and_guides_contrast() -> None:
     diff_text = "diff --git a/tests/test_x.py b/tests/test_x.py\n+assert compute(2) == 4\n"
     receipt = BaseRedReceipt(

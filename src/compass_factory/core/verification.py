@@ -1134,10 +1134,18 @@ _CAPTURE_TAG_RE = re.compile(r"\[capture:[a-z0-9_-]+\]", re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 _MD_HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s*")
 _MD_BULLET_RE = re.compile(r"(?m)^\s*[-*+]\s+")
-_CHANGE_SUMMARY_LIMIT = 240
+_CHANGE_SUMMARY_LIMIT = 360
 _AUDIT_STAGE_IDS: frozenset[str] = frozenset({"code_audit", "review"})
 _VERIFY_STAGE_IDS: frozenset[str] = frozenset({"verify", "check"})
 _BUILD_STAGE_IDS: frozenset[str] = frozenset({"build", "implement", "fix"})
+_CONSOLIDATE_STAGE_IDS: frozenset[str] = frozenset({"consolidate"})
+_INTERNAL_LABEL_LINE_RE = re.compile(
+    r"(?im)^\s*(?:Risk|Riesgo|Verification|Checks|VERDICT)\s*:\s*.*$"
+)
+_TRAILING_INTERNAL_LABEL_RE = re.compile(
+    r"(?<=[.!?])\s+(?:Risk|Riesgo|Verification|Checks|VERDICT)\s*:\s*.*$",
+    re.IGNORECASE,
+)
 _AUDIT_ROLES: frozenset[str] = frozenset({"auditor", "reviewer"})
 _BUILD_ROLES: frozenset[str] = frozenset({"builder", "worker"})
 _NON_EXEC_STEP_RUNNERS: frozenset[str] = frozenset(
@@ -1640,6 +1648,26 @@ _TRANSIENT_PROGRESS_SENTENCE_RE = re.compile(
 )
 
 
+def _truncate_change_summary(text: str) -> str:
+    if len(text) <= _CHANGE_SUMMARY_LIMIT:
+        return text
+    budget = _CHANGE_SUMMARY_LIMIT - 1
+    candidate = text[:budget]
+    sentence_slice = text[: budget + 1]
+    sentence_matches = [
+        match for match in re.finditer(r"[.!?](?=\s)", sentence_slice) if match.end() <= budget
+    ]
+    if sentence_matches:
+        cut = candidate[: sentence_matches[-1].end()].rstrip()
+        if cut:
+            return f"{cut}…"
+    if " " in candidate:
+        cut = candidate.rsplit(" ", 1)[0].rstrip(".,;:")
+        if cut:
+            return f"{cut}…"
+    return f"{candidate}…"
+
+
 def _sanitize_change_summary(raw: str | None) -> str:
     if not raw:
         return ""
@@ -1653,35 +1681,55 @@ def _sanitize_change_summary(raw: str | None) -> str:
         if stripped_text == text:
             break
         text = stripped_text
+    text = _INTERNAL_LABEL_LINE_RE.sub("", text)
     text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
-    if len(text) <= _CHANGE_SUMMARY_LIMIT:
-        return text
-    cutoff = text[: _CHANGE_SUMMARY_LIMIT - 1].rsplit(" ", 1)[0].rstrip(".,;:")
-    if not cutoff:
-        cutoff = text[: _CHANGE_SUMMARY_LIMIT - 1]
-    return f"{cutoff}…"
+    while True:
+        trimmed = _TRAILING_INTERNAL_LABEL_RE.sub("", text).strip()
+        if trimmed == text:
+            break
+        text = trimmed
+    return _truncate_change_summary(text)
+
+
+def _is_construction_step(step: StepRunRecord) -> bool:
+    runner = (step.runner or "").strip().lower()
+    if runner in _AUXILIARY_STEP_RUNNERS:
+        return False
+    stage = step.stage_id.strip().lower()
+    role = (step.role or "").strip().lower()
+    return stage in _BUILD_STAGE_IDS or role in _BUILD_ROLES
 
 
 def extract_change_summary(
     task_title: str,
     step_runs: Sequence[StepRunRecord],
 ) -> tuple[str, bool]:
-    """Extract a brief sanitized summary of the latest candidate build step."""
-    for step in reversed(step_runs):
+    """Extract a brief sanitized summary of the latest candidate build or consolidation step."""
+    last_build_index = -1
+    for index, step in enumerate(step_runs):
+        if _is_construction_step(step):
+            last_build_index = index
+
+    for step in reversed(step_runs[last_build_index + 1 :]):
         runner = (step.runner or "").strip().lower()
         if runner in _AUXILIARY_STEP_RUNNERS:
             continue
-        stage = step.stage_id.strip().lower()
-        role = (step.role or "").strip().lower()
-        if stage not in _BUILD_STAGE_IDS and role not in _BUILD_ROLES:
+        if step.stage_id.strip().lower() not in _CONSOLIDATE_STAGE_IDS:
             continue
         if step.status.strip().lower() != "success":
             continue
         cleaned = _sanitize_change_summary(step.summary)
         if cleaned:
             return cleaned, False
-        break
+
+    if last_build_index >= 0:
+        last_build = step_runs[last_build_index]
+        if last_build.status.strip().lower() == "success":
+            cleaned = _sanitize_change_summary(last_build.summary)
+            if cleaned:
+                return cleaned, False
+
     safe_title = task_title.strip() or "Tarea sin título"
     return f"{safe_title} — Falta el detalle del cambio registrado.", True
 

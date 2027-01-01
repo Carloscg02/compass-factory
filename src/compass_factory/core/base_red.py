@@ -176,10 +176,11 @@ def classify_base_red_result(
     excerpt = _bound_excerpt(base_result.stderr.strip() or base_result.stdout.strip())
     duration = max(0.0, float(base_result.duration_sec))
 
+    has_timeout_text = any(pattern.search(combined_output) for pattern in _TIMEOUT_PATTERNS)
     if (
         timed_out
         or base_result.exit_code in {124, -9, 137}
-        or any(pattern.search(combined_output) for pattern in _TIMEOUT_PATTERNS)
+        or (base_result.exit_code < 0 and has_timeout_text)
     ):
         return BaseRedReceipt(
             mode="shadow",

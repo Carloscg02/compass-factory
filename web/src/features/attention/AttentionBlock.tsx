@@ -7,6 +7,7 @@ import { queryKeys } from "@/api/keys";
 import type {
   ApprovalSummary,
   ArtifactItem,
+  ExplainedRiskRule,
   MergeGovernanceReceipt,
   TaskDetailResponse,
   TaskRecord,
@@ -16,14 +17,17 @@ import type { SignalTone } from "@/domain/status";
 import { ImageViewer } from "@/features/evidence/ImageViewer";
 import { MediaCaption } from "@/features/evidence/MediaCaption";
 import { MediaPreview } from "@/features/evidence/MediaPreview";
+import { groupRiskRules } from "@/features/evidence/riskRules";
 import { useTask } from "@/hooks/useTaskDetail";
 import { useApproveTask, useDecideTask } from "@/hooks/useTasks";
 import { Button, ButtonLink } from "@/ui/Button";
+import { Disclosure } from "@/ui/Disclosure";
 import { TextField } from "@/ui/Field";
 import { MetaSep } from "@/ui/Layout";
 import { OptionRows, type OptionRow } from "@/ui/OptionRows";
 import { ErrorState, SkeletonRows, errorMessage } from "@/ui/States";
 import { SignalGlyph } from "@/ui/Status";
+import { parsePrLink } from "@/features/task/prLink";
 import { formatRelativeTime, useNowMs } from "./time";
 
 const IMAGE_EXT_RE = /\.(png|webp|jpe?g|gif)$/i;
@@ -41,6 +45,25 @@ function splitOption(raw: string, index: number): OptionRow<number> {
     return { value: index + 1, title: match[1], description: match[2] };
   }
   return { value: index + 1, title: raw };
+}
+
+function GroupedTamperingRules({ rules }: { rules: readonly ExplainedRiskRule[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Disclosure summary={`Ver detalle (${rules.length})`} open={open} onOpenChange={setOpen}>
+      <ul className="mt-1 space-y-1">
+        {rules.map((rule, index) => (
+          <li
+            key={`${rule.code}-${index}`}
+            className="min-w-0 border-t border-border-subtle pt-1 text-meta text-text-secondary first:border-t-0 first:pt-0"
+          >
+            <span className="wrap-anywhere text-text-primary">{rule.explanation}</span>{" "}
+            <span className="font-mono wrap-anywhere text-text-muted">({rule.code})</span>
+          </li>
+        ))}
+      </ul>
+    </Disclosure>
+  );
 }
 
 function fallbackSummary(task: TaskRecord, detail: TaskDetailResponse): ApprovalSummary {
@@ -223,6 +246,14 @@ function RiskGateBriefing({ task, detail }: RiskGateBriefingProps) {
         : "idle";
 
   const tamperingAudit = isValidEvidence ? summary.tampering_audit : null;
+  const riskGroups = groupRiskRules(summary.risk_rules);
+  const groupedTampering = riskGroups.tampering.length >= 2 ? riskGroups.tampering : [];
+  const plainRiskRules = groupedTampering.length > 0 ? riskGroups.regular : summary.risk_rules;
+  const prLink = parsePrLink(
+    detail.merge_governance?.pr_url ??
+      detail.verification_evidence?.merge_governance?.pr_url ??
+      task.pr_url,
+  );
 
   return (
     <div aria-label="Resumen de decisión" className="min-w-0">
@@ -239,12 +270,18 @@ function RiskGateBriefing({ task, detail }: RiskGateBriefingProps) {
         </div>
         {summary.risk_rules.length > 0 ? (
           <ul className="mt-1.5 space-y-1">
-            {summary.risk_rules.map((rule, index) => (
+            {plainRiskRules.map((rule, index) => (
               <li key={`${rule.code}-${index}`} className="min-w-0 text-meta text-text-secondary">
                 <span className="wrap-anywhere text-text-primary">{rule.explanation}</span>{" "}
                 <span className="font-mono wrap-anywhere text-text-muted">({rule.code})</span>
               </li>
             ))}
+            {groupedTampering.length > 0 && (
+              <li className="min-w-0 text-meta text-text-secondary">
+                <p>Cambios en pruebas detectados en {groupedTampering.length} casos.</p>
+                <GroupedTamperingRules rules={groupedTampering} />
+              </li>
+            )}
           </ul>
         ) : (
           <p className="mt-1 text-meta text-text-secondary">
@@ -314,6 +351,20 @@ function RiskGateBriefing({ task, detail }: RiskGateBriefingProps) {
           </div>
         )}
       </div>
+
+      {prLink && (
+        <div className="border-b border-border-subtle px-4 py-2.5 lg:px-6">
+          <p className="font-mono text-meta uppercase text-text-muted">Pull request</p>
+          <a
+            href={prLink.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-1 inline-flex min-h-touch items-center font-mono text-meta text-text-secondary underline underline-offset-2 transition-colors duration-150 ease-kb hover:text-text-primary active:opacity-70 lg:min-h-8"
+          >
+            {prLink.label}
+          </a>
+        </div>
+      )}
 
       <div className="border-b border-border-subtle px-4 py-2.5 lg:px-6">
         <p className="font-mono text-meta uppercase text-text-muted">Capturas vigentes</p>

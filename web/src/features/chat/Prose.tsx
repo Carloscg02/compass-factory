@@ -13,6 +13,15 @@ const PROSE = cn(
   "[&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border-strong [&_pre]:bg-surface-subtle [&_pre]:p-3 [&_pre_code]:px-0",
 );
 
+const PROSE_DENSE = cn(
+  "min-w-0 space-y-1 text-meta text-text-secondary break-words",
+  "[&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:my-0.5",
+  "[&_strong]:font-medium [&_strong]:text-text-primary",
+  "[&_a]:underline [&_blockquote]:text-text-secondary",
+  "[&_code]:rounded-control [&_code]:bg-surface-subtle [&_code]:px-1 [&_code]:font-mono [&_code]:text-mono [&_code]:text-text-primary",
+  "[&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-border-strong [&_pre]:bg-surface-subtle [&_pre]:p-3 [&_pre_code]:px-0",
+);
+
 /** The pages of kband an agent is told about. */
 const INSIDE = /^\/(tasks|backlog)\/[\w-]+$/;
 
@@ -37,9 +46,9 @@ const Block = memo(function Block({ text }: { text: string }) {
 });
 
 /** Markdown written by an agent. While it streams, only its last block is parsed again. */
-export function Prose({ text }: { text: string }) {
+export function Prose({ text, dense = false }: { text: string; dense?: boolean }) {
   return (
-    <div className={PROSE}>
+    <div className={dense ? PROSE_DENSE : PROSE}>
       {blocks(text).map((block, index) => (
         <Block key={index} text={block} />
       ))}

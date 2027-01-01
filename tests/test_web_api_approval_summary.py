@@ -398,6 +398,44 @@ def test_task_detail_handles_historical_and_missing_receipts_and_successive_audi
     assert runner.calls == 0
 
 
+def test_task_detail_prefers_clean_consolidate_change_summary(tmp_path: Path) -> None:
+    ctx, client, repo_path, runner = _build_context(tmp_path)
+    task = ctx.store.create_task(
+        task_id="task-consolidate-1",
+        repo_path=str(repo_path),
+        title="Resumen consolidado",
+        workflow_name="odd",
+    )
+    ctx.store.record_step_run(
+        task.task_id,
+        StepRunInput(
+            stage_id="implement",
+            role="builder",
+            runner="fake",
+            status="success",
+            summary="Corrección final de auditoría. Risk: item 3 (detalle interno)",
+        ),
+    )
+    ctx.store.record_step_run(
+        task.task_id,
+        StepRunInput(
+            stage_id="consolidate",
+            role="consolidator",
+            runner="fake",
+            status="success",
+            summary="Entrega consolidada: tope único de 10 llamadas por tarea.",
+        ),
+    )
+    response = client.get(f"/api/tasks/{task.task_id}", headers=_headers())
+    assert response.status_code == 200
+    summary = response.json()["approval_summary"]
+    assert summary["change_summary_missing"] is False
+    assert summary["change_summary"] == (
+        "Entrega consolidada: tope único de 10 llamadas por tarea."
+    )
+    assert runner.calls == 0
+
+
 def test_task_detail_classifies_check_failures_per_step_run(tmp_path: Path) -> None:
     ctx, client, repo_path, _runner = _build_context(tmp_path)
     task = ctx.store.create_task(

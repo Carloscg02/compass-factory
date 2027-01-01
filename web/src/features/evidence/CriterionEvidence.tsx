@@ -5,6 +5,7 @@ import type {
   CriterionEvidenceItem,
 } from "@/api/types";
 import type { SignalTone } from "@/domain/status";
+import { Prose } from "@/features/chat/Prose";
 import { cn } from "@/ui/cn";
 import { MetaSep, RowList, Section } from "@/ui/Layout";
 import { SignalGlyph, toneTextClass } from "@/ui/Status";
@@ -230,10 +231,12 @@ export function CriterionEvidence({
           <p className="text-meta font-medium text-text-muted">Notas pendientes</p>
           <ul
             aria-label="Notas pendientes de cobertura"
-            className="mt-1 list-disc pl-4 text-meta wrap-anywhere text-text-secondary"
+            className="mt-1 space-y-2"
           >
             {notes.map((note, index) => (
-              <li key={`${note}-${index}`}>{note}</li>
+              <li key={`${note}-${index}`} className="min-w-0 wrap-anywhere">
+                <Prose text={note} dense />
+              </li>
             ))}
           </ul>
         </div>

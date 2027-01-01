@@ -179,6 +179,149 @@ it("surfaces an unobserved capture without claiming a failed technical check", (
   expect(screen.getByText("Superadas")).toBeVisible();
 });
 
+it("renders current captures and missing capture notice before the verification receipt", () => {
+  const { rerender } = render(tab(receipt));
+  const captures = screen.getByRole("region", { name: "Capturas" });
+  const receiptRegion = screen.getByRole("region", { name: "Recibo de verificación" });
+  expect(
+    captures.compareDocumentPosition(receiptRegion) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+
+  rerender(tab({ ...receipt, missing_captures: ["filtro-movil"] }));
+  const missingNotice = screen.getByText(/Falta la captura/);
+  const receiptAfter = screen.getByRole("region", { name: "Recibo de verificación" });
+  expect(
+    missingNotice.compareDocumentPosition(receiptAfter) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+it("groups two or more test_tampering risk rules into one collapsible summary row", () => {
+  const flaggedReceipt: VerificationEvidence = {
+    ...receipt,
+    risk_level: "high_risk",
+    triggered_risk_rules: [
+      "max_diff_lines:450>400",
+      "test_tampering:destructive edit a",
+      "test_tampering:destructive edit b",
+    ],
+  };
+  const summary: ApprovalSummary = {
+    change_summary: "Cambio amplio.",
+    change_summary_missing: false,
+    risk_level: "high_risk",
+    risk_label: "Riesgo alto · requiere revisión humana",
+    risk_rules: [
+      {
+        code: "max_diff_lines:450>400",
+        label: "Tamaño del diff",
+        explanation: "El cambio modifica 450 líneas.",
+      },
+      {
+        code: "test_tampering:destructive edit a",
+        label: "Cambios en pruebas",
+        explanation: "Edición destructiva en prueba A.",
+      },
+      {
+        code: "test_tampering:destructive edit b",
+        label: "Cambios en pruebas",
+        explanation: "Edición destructiva en prueba B.",
+      },
+    ],
+    checks: {
+      total: 1,
+      passed_count: 1,
+      failed_count: 0,
+      passed_commands: ["pytest"],
+      failed_commands: [],
+      summary: "1/1 comprobación superada",
+    },
+    tampering_flagged: true,
+    tampering_audit: null,
+  };
+  render(tab(flaggedReceipt, false, summary));
+  const risk = within(screen.getByRole("region", { name: "Riesgo de entrega" }));
+  expect(risk.getByText("El cambio modifica 450 líneas.")).toBeVisible();
+  expect(risk.queryByText("Edición destructiva en prueba A.")).toBeNull();
+  const toggle = risk.getByRole("button", { name: "Ver detalle (2)" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(toggle);
+  expect(risk.getByText("Edición destructiva en prueba A.")).toBeVisible();
+  expect(risk.getByText("Edición destructiva en prueba B.")).toBeVisible();
+});
+
+it("attenuates approved tampering alert, folds long reason lists and keeps required copy", () => {
+  const reasons = [
+    "destructive edit in tests/test_a.py (-1 lines)",
+    "destructive edit in tests/test_b.py (-2 lines)",
+    "destructive edit in tests/test_c.py (-3 lines)",
+    "destructive edit in tests/test_d.py (-4 lines)",
+  ];
+  const flaggedReceipt: VerificationEvidence = {
+    ...receipt,
+    all_checks_passed: true,
+    tampering: {
+      flagged: true,
+      deleted_test_files: [],
+      modified_test_files: ["tests/test_a.py"],
+      added_skip_markers: [],
+      modified_check_configs: [],
+      reasons,
+    },
+    triggered_risk_rules: reasons.map((reason) => `test_tampering:${reason}`),
+  };
+  const approvedSummary: ApprovalSummary = {
+    change_summary: "Cambio revisado.",
+    change_summary_missing: false,
+    risk_level: "high_risk",
+    risk_label: "Riesgo alto · requiere revisión humana",
+    risk_rules: [],
+    checks: {
+      total: 1,
+      passed_count: 1,
+      failed_count: 0,
+      passed_commands: ["pytest"],
+      failed_commands: [],
+      summary: "1/1 comprobación superada",
+    },
+    tampering_flagged: true,
+    tampering_audit: {
+      status: "approved",
+      label: "Candidato aprobado por el Auditor",
+      detail: "El último paso del Auditor aprobó este candidato.",
+      stage_id: "review",
+      attempt: 2,
+      recorded_at: "2027-01-01T20:32:00Z",
+    },
+  };
+  render(tab(flaggedReceipt, false, approvedSummary));
+  const receiptRegion = within(screen.getByRole("region", { name: "Recibo de verificación" }));
+  expect(receiptRegion.getByText("Posible manipulación de tests detectada")).toBeVisible();
+  expect(receiptRegion.getByText("Candidato aprobado por el Auditor")).toBeVisible();
+  const alert = receiptRegion
+    .getByText("Posible manipulación de tests detectada")
+    .closest('[role="alert"]') as HTMLElement;
+  expect(alert.querySelector("svg[data-tone]")).toHaveAttribute("data-tone", "attention");
+  expect(receiptRegion.queryByText(/destructive edit in tests\/test_a\.py/)).toBeNull();
+  const toggle = receiptRegion.getByRole("button", { name: "Ver detalle (4)" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(toggle);
+  expect(receiptRegion.getByText(/destructive edit in tests\/test_a\.py/)).toBeVisible();
+});
+
+it("renders pending coverage notes as safe Markdown without raw syntax or HTML", () => {
+  const evidence = criterionEvidence({
+    pending_coverage: [
+      "**Regresión de chat**: validada con prueba aislada `test_chat_guard` y `<img src=x onerror=alert(1)>`.",
+    ],
+  });
+  const { container } = render(tab(receipt, false, null, evidence));
+  const region = within(screen.getByRole("region", { name: "Resultados por criterio" }));
+  expect(region.getByText("Regresión de chat").tagName).toBe("STRONG");
+  expect(region.getByText("test_chat_guard").tagName).toBe("CODE");
+  expect(region.queryByText(/\*\*Regresión/)).toBeNull();
+  expect(container.querySelector("img[src='x']")).toBeNull();
+});
+
 it("renders Base-Red in a separate section from ordinary verification checks", () => {
   render(
     tab({

@@ -17,6 +17,13 @@ import { MetaSep, Row, RowList, Section } from "@/ui/Layout";
 import { ProgressLine } from "@/ui/ProgressLine";
 import { EmptyState, errorMessage, SkeletonBar } from "@/ui/States";
 import { SignalGlyph, SignalLabel } from "@/ui/Status";
+import { AuditReportView } from "./AuditReportView";
+import { DeliverySummary } from "./DeliverySummary";
+import { parseAuditReport } from "./parseAuditReport";
+import {
+  partitionThreadSteps,
+  shouldCollapseContextBrief,
+} from "./threadSteps";
 import { DualComposer } from "./DualComposer";
 import { TaskRecoverySection } from "./TaskRecoverySection";
 import { CallBudgetSection } from "./CallBudgetSection";
@@ -168,6 +175,7 @@ function StepOutputDetail({
   const regionId = useId();
   const detail = useStepRunOutput(taskId, stepId, open);
   const output = detail.data?.output ?? "";
+  const auditReport = !isCommand ? parseAuditReport(output) : null;
   return (
     <div className="mt-2 min-w-0">
       <button
@@ -236,12 +244,143 @@ function StepOutputDetail({
                 <pre className="rounded-control border border-border-strong bg-surface-subtle p-3 font-mono text-mono whitespace-pre-wrap wrap-anywhere text-text-secondary">
                   {output}
                 </pre>
+              ) : auditReport ? (
+                <AuditReportView report={auditReport} />
               ) : (
                 <AgentText text={output} />
               )}
             </>
           ))}
       </div>
+    </div>
+  );
+}
+
+function StepHistoryRow({ run, taskId }: { run: StepRunRecord; taskId: string }) {
+  if (run.runner === "acceptance") {
+    const outcome = acceptanceOutcome(run.status);
+    return (
+      <li className="min-w-0">
+        <Row
+          title={run.attempt > 1 ? `Aceptación · intento ${run.attempt}` : "Aceptación"}
+          meta={
+            <>
+              <SignalLabel tone={outcome.tone}>{outcome.label}</SignalLabel>
+              <MetaSep />
+              <Link
+                to="../evidence"
+                relative="path"
+                className="rounded-control underline underline-offset-2 transition-colors duration-150 ease-kb hover:text-text-primary"
+              >
+                Último recibo en Evidencias
+              </Link>
+            </>
+          }
+          trailing={<span className="num font-mono">{run.duration_sec.toFixed(1)}s</span>}
+        />
+      </li>
+    );
+  }
+  const hasDetail = Boolean(
+    run.summary ||
+      run.error ||
+      run.has_full_output ||
+      run.summary_truncated,
+  );
+  const modelTag = [run.runner, run.model].filter(Boolean).join(" / ");
+  const failureCause = failureCauseLabel(run.failure_cause);
+  return (
+    <li className="min-w-0 border-b border-border-subtle">
+      <Row
+        className="border-b-0"
+        leading={<SignalGlyph tone={stepTone(run)} />}
+        title={
+          run.attempt > 1 ? `${run.stage_id} · intento ${run.attempt}` : run.stage_id
+        }
+        meta={
+          <>
+            {run.role && <span>{run.role}</span>}
+            {run.role && modelTag && <MetaSep />}
+            {modelTag && <span className="font-mono">{modelTag}</span>}
+            {(run.role || modelTag) && <MetaSep />}
+            <span className="num font-mono">exit {run.exit_code}</span>
+            {failureCause && (
+              <>
+                <MetaSep />
+                <SignalLabel tone={failureCause.tone}>
+                  {failureCause.label}
+                </SignalLabel>
+              </>
+            )}
+            {run.cost_usd > 0 && (
+              <>
+                <MetaSep />
+                <span className="num font-mono">{formatCostUsd(run.cost_usd)}</span>
+              </>
+            )}
+          </>
+        }
+        trailing={
+          <span className="num font-mono">{run.duration_sec.toFixed(1)}s</span>
+        }
+      />
+      {hasDetail && (
+        <div className="min-w-0 px-4 pb-3 pl-10 lg:px-6 lg:pl-12">
+          {run.summary && (
+            <AgentText text={run.summary} />
+          )}
+          {run.error && (
+            <p className="mt-1 break-words font-mono text-mono text-signal-fail">
+              {run.error}
+            </p>
+          )}
+          {run.summary_truncated && (
+            <p className="mt-1 flex min-w-0 items-start gap-1.5 text-meta text-signal-attention">
+              <SignalGlyph
+                tone="attention"
+                className="mt-0.5 shrink-0"
+              />
+              <span className="wrap-anywhere">
+                Recorte histórico: la salida completa de esta etapa no se conservó.
+              </span>
+            </p>
+          )}
+          {run.has_full_output && (
+            <StepOutputDetail
+              taskId={taskId}
+              stepId={run.id}
+              isCommand={(run.runner ?? "").endsWith("_checker")}
+            />
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function StepHistoryGroup({
+  summary,
+  label,
+  runs,
+  taskId,
+}: {
+  summary: string;
+  label: string;
+  runs: readonly StepRunRecord[];
+  taskId: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="border-b border-border-subtle px-4 py-1.5 lg:px-6">
+      <Disclosure summary={summary} open={open} onOpenChange={setOpen}>
+        <div className="pt-1">
+          <RowList label={label}>
+            {runs.map((run) => (
+              <StepHistoryRow key={run.id} run={run} taskId={taskId} />
+            ))}
+          </RowList>
+        </div>
+      </Disclosure>
     </div>
   );
 }
@@ -255,6 +394,8 @@ export function ThreadTab() {
   const { detail, meta } = useTaskDetailContext();
   const task = detail.task;
   const stepRuns = detail.step_runs.filter((run) => run.runner !== "acceptance_policy");
+  const partitionedSteps = partitionThreadSteps(stepRuns);
+  const [contextOpen, setContextOpen] = useState(false);
   const askHistory = useTaskAskHistory(task.task_id);
 
   const pendingDecision = task.pending_decision ?? detail.pending_decision;
@@ -264,6 +405,10 @@ export function ThreadTab() {
     && task.error?.startsWith(ACCEPTANCE_DISAGREEMENT);
   const review = acceptanceDisagreement ? task.error?.slice(ACCEPTANCE_DISAGREEMENT.length).trim() : "";
   const repoLabel = resolveRepoAlias(task.repo_path, meta?.repos);
+  const verification = detail.verification_evidence ?? task.verification_evidence;
+  const showDeliverySummary =
+    task.status === "COMPLETED" &&
+    (detail.approval_summary != null || verification != null || Boolean(task.pr_url));
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
@@ -302,6 +447,8 @@ export function ThreadTab() {
         )}
 
         {task.status === "RUNNING" && <LiveThreadSection />}
+
+        {showDeliverySummary && <DeliverySummary detail={detail} />}
 
         <TaskConversations taskId={task.task_id} />
 
@@ -347,7 +494,19 @@ export function ThreadTab() {
         {task.context_brief && (
           <Section id="thread-context" title="Contexto">
             <div className="border-b border-border-subtle px-4 py-3 lg:px-6">
-              <AgentText text={task.context_brief} />
+              {shouldCollapseContextBrief(task.context_brief) ? (
+                <Disclosure
+                  summary="Ver contexto del encargo"
+                  open={contextOpen}
+                  onOpenChange={setContextOpen}
+                >
+                  <div className="pt-2">
+                    <AgentText text={task.context_brief} />
+                  </div>
+                </Disclosure>
+              ) : (
+                <AgentText text={task.context_brief} />
+              )}
             </div>
           </Section>
         )}
@@ -360,109 +519,29 @@ export function ThreadTab() {
               description="Los pasos del workflow aparecerán aquí en orden cronológico."
             />
           ) : (
-            <RowList label="Historial de etapas">
-              {stepRuns.map((run) => {
-                if (run.runner === "acceptance") {
-                  const outcome = acceptanceOutcome(run.status);
-                  return (
-                    <li key={run.id} className="min-w-0">
-                      <Row
-                        title={run.attempt > 1 ? `Aceptación · intento ${run.attempt}` : "Aceptación"}
-                        meta={
-                          <>
-                            <SignalLabel tone={outcome.tone}>{outcome.label}</SignalLabel>
-                            <MetaSep />
-                            <Link
-                              to="../evidence"
-                              relative="path"
-                              className="rounded-control underline underline-offset-2 transition-colors duration-150 ease-kb hover:text-text-primary"
-                            >
-                              Último recibo en Evidencias
-                            </Link>
-                          </>
-                        }
-                        trailing={<span className="num font-mono">{run.duration_sec.toFixed(1)}s</span>}
-                      />
-                    </li>
-                  );
-                }
-                const hasDetail = Boolean(
-                  run.summary ||
-                    run.error ||
-                    run.has_full_output ||
-                    run.summary_truncated,
-                );
-                const modelTag = [run.runner, run.model].filter(Boolean).join(" / ");
-                const failureCause = failureCauseLabel(run.failure_cause);
-                return (
-                  <li key={run.id} className="min-w-0 border-b border-border-subtle">
-                    <Row
-                      className="border-b-0"
-                      leading={<SignalGlyph tone={stepTone(run)} />}
-                      title={
-                        run.attempt > 1 ? `${run.stage_id} · intento ${run.attempt}` : run.stage_id
-                      }
-                      meta={
-                        <>
-                          {run.role && <span>{run.role}</span>}
-                          {run.role && modelTag && <MetaSep />}
-                          {modelTag && <span className="font-mono">{modelTag}</span>}
-                          {(run.role || modelTag) && <MetaSep />}
-                          <span className="num font-mono">exit {run.exit_code}</span>
-                          {failureCause && (
-                            <>
-                              <MetaSep />
-                              <SignalLabel tone={failureCause.tone}>
-                                {failureCause.label}
-                              </SignalLabel>
-                            </>
-                          )}
-                          {run.cost_usd > 0 && (
-                            <>
-                              <MetaSep />
-                              <span className="num font-mono">{formatCostUsd(run.cost_usd)}</span>
-                            </>
-                          )}
-                        </>
-                      }
-                      trailing={
-                        <span className="num font-mono">{run.duration_sec.toFixed(1)}s</span>
-                      }
-                    />
-                    {hasDetail && (
-                      <div className="min-w-0 px-4 pb-3 pl-10 lg:px-6 lg:pl-12">
-                        {run.summary && (
-                          <AgentText text={run.summary} />
-                        )}
-                        {run.error && (
-                          <p className="mt-1 break-words font-mono text-mono text-signal-fail">
-                            {run.error}
-                          </p>
-                        )}
-                        {run.summary_truncated && (
-                          <p className="mt-1 flex min-w-0 items-start gap-1.5 text-meta text-signal-attention">
-                            <SignalGlyph
-                              tone="attention"
-                              className="mt-0.5 shrink-0"
-                            />
-                            <span className="wrap-anywhere">
-                              Recorte histórico: la salida completa de esta etapa no se conservó.
-                            </span>
-                          </p>
-                        )}
-                        {run.has_full_output && (
-                          <StepOutputDetail
-                            taskId={task.task_id}
-                            stepId={run.id}
-                            isCommand={(run.runner ?? "").endsWith("_checker")}
-                          />
-                        )}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </RowList>
+            <>
+              <RowList label="Historial de etapas">
+                {partitionedSteps.main.map((run) => (
+                  <StepHistoryRow key={run.id} run={run} taskId={task.task_id} />
+                ))}
+              </RowList>
+              {partitionedSteps.supersededRetries.length > 0 && (
+                <StepHistoryGroup
+                  summary={`Reintentos anteriores superados (${partitionedSteps.supersededRetries.length})`}
+                  label="Reintentos anteriores superados"
+                  runs={partitionedSteps.supersededRetries}
+                  taskId={task.task_id}
+                />
+              )}
+              {partitionedSteps.internal.length > 0 && (
+                <StepHistoryGroup
+                  summary={`Actividad interna (${partitionedSteps.internal.length})`}
+                  label="Actividad interna"
+                  runs={partitionedSteps.internal}
+                  taskId={task.task_id}
+                />
+              )}
+            </>
           )}
         </Section>
 

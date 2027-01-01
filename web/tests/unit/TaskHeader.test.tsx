@@ -61,4 +61,27 @@ describe("TaskHeader", () => {
     expect(screen.getByText("0s")).toBeInTheDocument();
     expect(screen.getByText("2 pasos")).toBeInTheDocument();
   });
+
+  it("renders a safe external PR link when pr_url exists and rejects unsafe URLs", () => {
+    const { rerender } = render(
+      <TaskHeader
+        task={{ ...baseTask, pr_url: "https://github.com/org/repo/pull/12" }}
+        stepRuns={[]}
+        meta={meta}
+      />,
+    );
+    const link = screen.getByRole("link", { name: "PR #12" });
+    expect(link).toHaveAttribute("href", "https://github.com/org/repo/pull/12");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+
+    rerender(
+      <TaskHeader
+        task={{ ...baseTask, pr_url: "javascript:alert(1)" }}
+        stepRuns={[]}
+        meta={meta}
+      />,
+    );
+    expect(screen.queryByRole("link", { name: /PR #|Ver PR/ })).toBeNull();
+  });
 });
