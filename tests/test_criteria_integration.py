@@ -6,6 +6,7 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from order_contract_support import confirmed
 
 from compass_factory.adapters.config_loader import load_factory_config
@@ -492,7 +493,67 @@ def test_sdd_vetoes_auto_merge_when_essential_manual_only_remains(tmp_path: Path
     assert "Pending Coverage" in format_pr_evidence_markdown(evidence)
 
 
-def test_sdd_extracts_from_changed_worktree_spec_and_odd_explore(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("scenario", "context_brief", "spec_line", "planner_output", "run_odd"),
+    [
+        pytest.param(
+            "sin_salida_original",
+            None,
+            "- [CA-1] Extraído de spec.md | vehículo: new-seam-test | esencial: sí\n",
+            "SPEC_DECISION: PROCEED",
+            True,
+            id="original-sin-salida",
+        ),
+        pytest.param(
+            "bogus_ultima_revision",
+            None,
+            "- [CA-1] Extraído de spec.md | vehículo: new-seam-test | esencial: sí\n",
+            (
+                "SPEC_DECISION: PROCEED\n"
+                "```contrato\n"
+                "version: 2\n"
+                "resultado: contrato del planificador\n"
+                "criterios:\n"
+                "  - id: CA-1\n"
+                '    texto: "Criterio A de la salida."\n'
+                "    prueba: bogus\n"
+                '    objetivo: "a.py::test_a"\n'
+                "```\n"
+            ),
+            False,
+            id="bogus-ultima-revision",
+        ),
+        pytest.param(
+            "tres_ids_archivo",
+            "- [CA-2] Anterior | vehículo: existing-test | objetivo: a.py::test_old",
+            (
+                "- [CA-1] Explicito | vehículo: existing-test "
+                "| objetivo: a.py::test_spec\n"
+            ),
+            (
+                "SPEC_DECISION: PROCEED\n"
+                "```contrato\n"
+                "version: 2\n"
+                "resultado: contrato del planificador\n"
+                "criterios:\n"
+                "  - texto: \"Automatico\"\n"
+                "    prueba: existing-test\n"
+                '    objetivo: "a.py::test_auto"\n'
+                "```\n"
+            ),
+            False,
+            id="tres-ids-archivo",
+        ),
+    ],
+)
+def test_sdd_extracts_from_changed_worktree_spec_and_odd_explore(
+    tmp_path: Path,
+    scenario: str,
+    context_brief: str | None,
+    spec_line: str,
+    planner_output: str,
+    run_odd: bool,
+) -> None:
     repo = tmp_path / "repo_odd"
     _init_git_repo(repo)
 
@@ -505,25 +566,11 @@ def test_sdd_extracts_from_changed_worktree_spec_and_odd_explore(tmp_path: Path)
         if "Stage: spec\n" in req.prompt:
             spec_path = req.workspace_dir / "specs/99-demo/spec.md"
             spec_path.parent.mkdir(parents=True, exist_ok=True)
-            spec_path.write_text(
-                "- [CA-1] Extraído de spec.md | vehículo: new-seam-test | esencial: sí\n",
-                encoding="utf-8",
-            )
+            spec_path.write_text(spec_line, encoding="utf-8")
             return RunResult(
                 status=RunStatus.SUCCESS,
                 exit_code=0,
-                output=(
-                    "SPEC_DECISION: PROCEED\n"
-                    "```contrato\n"
-                    "version: 2\n"
-                    "resultado: contrato del planificador\n"
-                    "criterios:\n"
-                    "  - id: CA-1\n"
-                    '    texto: "Criterio A de la salida."\n'
-                    "    prueba: bogus\n"
-                    '    objetivo: "a.py::test_a"\n'
-                    "```\n"
-                ),
+                output=planner_output,
             )
         if "Stage: code_audit\n" in req.prompt:
             return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED")
@@ -539,20 +586,49 @@ def test_sdd_extracts_from_changed_worktree_spec_and_odd_explore(tmp_path: Path)
         checker=SubprocessChecker(),
         workflow_loader=FileWorkflowLoader(),
     )
-    t1 = sdd_orch.enqueue_task(repo, "Leer spec.md", sdd_cfg, workflow_name="sdd")
+    t1 = sdd_orch.enqueue_task(
+        repo,
+        "Leer spec.md",
+        sdd_cfg,
+        workflow_name="sdd",
+        context_brief=context_brief,
+    )
     res1 = sdd_orch.run_task(t1.task_id, repo, sdd_cfg, auto_commit=False)
     assert res1.status is TaskStatus.COMPLETED
-    assert "CA-1 [new-seam-test]" in sdd_runner.requests[1].prompt
     ev1 = deserialize_verification_evidence(
         (sdd_store.get_task(t1.task_id) or res1).verification_evidence_json
     )
     assert ev1 is not None and ev1.criteria is not None
-    assert [(criterion.id, criterion.criterion) for criterion in ev1.criteria.criteria] == [
-        ("CA-1", "Extraído de spec.md")
-    ]
-    assert any("bogus" in issue for issue in ev1.criteria.validation_issues)
-    assert ev1.criteria.auto_merge_veto_reason == "criteria:validation-issues"
-    assert "criteria:validation-issues" in ev1.triggered_risk_rules
+    if scenario == "sin_salida_original":
+        assert "CA-1 [new-seam-test]" in sdd_runner.requests[1].prompt
+        assert [
+            (criterion.id, criterion.criterion) for criterion in ev1.criteria.criteria
+        ] == [("CA-1", "Extraído de spec.md")]
+        assert ev1.criteria.validation_issues == ()
+        assert ev1.criteria.auto_merge_veto_reason is None
+    elif scenario == "bogus_ultima_revision":
+        assert "CA-1 [new-seam-test]" in sdd_runner.requests[1].prompt
+        assert [
+            (criterion.id, criterion.criterion) for criterion in ev1.criteria.criteria
+        ] == [("CA-1", "Extraído de spec.md")]
+        assert any("bogus" in issue for issue in ev1.criteria.validation_issues)
+        assert ev1.criteria.auto_merge_veto_reason == "criteria:validation-issues"
+        assert "criteria:validation-issues" in ev1.triggered_risk_rules
+    else:
+        assert [
+            (criterion.id, criterion.criterion, criterion.target)
+            for criterion in ev1.criteria.criteria
+        ] == [
+            ("CA-2", "Anterior", "a.py::test_old"),
+            ("CA-3", "Automatico", "a.py::test_auto"),
+            ("CA-1", "Explicito", "a.py::test_spec"),
+        ]
+        assert ev1.criteria.validation_issues == ()
+        assert ev1.criteria.auto_merge_veto_reason is None
+        assert ev1.triggered_risk_rules == ()
+
+    if not run_odd:
+        return
 
     # 2) ODD explore -> implement -> verify -> review -> risk_gate
     odd_cfg = _make_config(tmp_path / "odd_wt", repo, workflow="odd")

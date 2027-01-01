@@ -2421,6 +2421,60 @@ def test_same_stage_generated_id_is_not_an_explicit_conflict(base_auto: bool) ->
     }
 
 
+@pytest.mark.parametrize("canonical", [False, True])
+@pytest.mark.parametrize("kind", ["literal", "manual"])
+def test_same_stage_unnamed_yaml_identical_to_file_criterion_deduplicates(
+    canonical: bool,
+    kind: str,
+) -> None:
+    if kind == "literal":
+        target = "a.py::test_case[a`b]"
+        explicit = parse_criteria_markdown(
+            f"- [CA-1] Criterio literal | vehículo: existing-test ({target}) | esencial: sí\n\n"
+            "### Registro de Cobertura Pendiente\n- Observación compartida.\n",
+            source_stage="spec",
+        )
+        fields = [
+            ("texto", '"Criterio literal"'),
+            ("prueba", "existing-test"),
+            ("objetivo", f'"{target}"'),
+        ]
+        expected_pending = ("Observación compartida.",)
+    else:
+        explicit = parse_criteria_markdown(
+            "- [CA-1] Criterio manual | vehículo: manual-only | esencial: sí\n\n"
+            "### Registro de Cobertura Pendiente\n- Revisión manual fuera de suite.\n",
+            source_stage="spec",
+        )
+        fields = [
+            ("texto", '"Criterio manual"'),
+            ("prueba", "manual-only"),
+            ("objetivo", '""'),
+        ]
+        expected_pending = (
+            "Revisión manual fuera de suite.",
+            "CA-1: Criterio manual",
+        )
+    auto = parse_planned_criteria(
+        _planned_declaration(
+            canonical=canonical,
+            rows=_criterion_row(canonical=canonical, fields=fields),
+        ),
+        source_stage="spec",
+        reserved_ids=["CA-1"],
+    )
+    assert [criterion.id for criterion in auto.criteria] == ["CA-2"]
+    assert auto.criteria[0].auto_id is True
+    merged = merge_criteria_contracts(auto, explicit, same_stage=True)
+    assert [criterion.id for criterion in merged.criteria] == ["CA-1"]
+    assert merged.criteria[0].criterion == explicit.criteria[0].criterion
+    assert merged.criteria[0].target == explicit.criteria[0].target
+    if kind == "literal":
+        assert merged.criteria[0].target_literal is True
+    assert merged.validation_issues == ()
+    assert merged.pending_coverage == expected_pending
+
+
 @pytest.mark.parametrize("scenario", ["conflict", "invalid", "identical"])
 def test_same_stage_worktree_files_use_shared_rule(
     tmp_path: Path,

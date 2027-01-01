@@ -772,6 +772,28 @@ def merge_criteria_contracts(
                 continue
             base_criteria[index] = replace(crit, id=_next_free_id())
 
+    dropped_base_auto_ids: set[str] = set()
+    literal_sources_by_explicit: dict[str, list[AcceptanceCriterion]] = {}
+    if same_stage:
+        incoming_explicit_list = [c for c in incoming.criteria if not c.auto_id]
+        kept_base: list[AcceptanceCriterion] = []
+        for crit in base_criteria:
+            if crit.auto_id:
+                matches = [
+                    incoming_crit
+                    for incoming_crit in incoming_explicit_list
+                    if _same_criterion_content(crit, incoming_crit)
+                ]
+                if matches:
+                    dropped_base_auto_ids.add(crit.id)
+                    for incoming_crit in matches:
+                        literal_sources_by_explicit.setdefault(incoming_crit.id, []).append(
+                            crit
+                        )
+                    continue
+            kept_base.append(crit)
+        base_criteria = kept_base
+
     base_original = {c.id: c for c in base_criteria}
     merged_by_id: dict[str, AcceptanceCriterion] = {c.id: c for c in base_criteria}
     order: list[str] = [c.id for c in base_criteria]
@@ -805,6 +827,8 @@ def merge_criteria_contracts(
                 continue
             if same_stage and (crit.id in merged_by_id or crit.id in explicit_ids):
                 crit = replace(crit, id=_next_free_id())
+        elif literal_sources := literal_sources_by_explicit.get(crit.id):
+            crit = _with_literal_target_required(crit, *literal_sources)
         old_original = base_original.get(crit.id)
         if (
             not crit.auto_id
@@ -869,7 +893,10 @@ def merge_criteria_contracts(
         note
         for note in base.pending_coverage
         if note.strip() not in replaced_old_pending
-        and not any(_note_targets_criterion_id(note, cid) for cid in superseded_pending_ids)
+        and not any(
+            _note_targets_criterion_id(note, cid)
+            for cid in superseded_pending_ids | dropped_base_auto_ids
+        )
     ]
     incoming_pending = [
         note

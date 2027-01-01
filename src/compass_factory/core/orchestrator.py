@@ -4842,20 +4842,6 @@ class SddPipelineOrchestrator:
             return StageResult(outcome, stopped=failed)
         if outcome == StageOutcome.SUCCESS and criteria_role == "planner":
             agreed = self._contract(task)
-            reserved_ids = set()
-            if existing_criteria is not None:
-                reserved_ids.update(criterion.id for criterion in existing_criteria.criteria)
-                reserved_ids.update(
-                    criterion_ids_from_issues(existing_criteria.validation_issues)
-                )
-            if agreed is not None:
-                reserved_ids.update(criterion.id for criterion in agreed.criteria)
-            output_contract = parse_planned_criteria(
-                result.output,
-                source_stage=stage.id,
-                available_invariants=available_invariant_ids,
-                reserved_ids=reserved_ids,
-            )
             worktree_contract: CriteriaContract | None = None
             if not stage.read_only:
                 try:
@@ -4870,6 +4856,17 @@ class SddPipelineOrchestrator:
                     stage_id=stage.id,
                     available_invariants=available_invariant_ids,
                 )
+            reserved_ids = {criterion.id for criterion in agreed.criteria} if agreed else set()
+            for source in (existing_criteria, worktree_contract):
+                if source is not None:
+                    reserved_ids.update(criterion.id for criterion in source.criteria)
+                    reserved_ids.update(criterion_ids_from_issues(source.validation_issues))
+            output_contract = parse_planned_criteria(
+                result.output,
+                source_stage=stage.id,
+                available_invariants=available_invariant_ids,
+                reserved_ids=reserved_ids,
+            )
             planner_contract = merge_criteria_contracts(
                 output_contract, worktree_contract, same_stage=True
             )
