@@ -197,13 +197,6 @@ def _split_vehicle_and_targets(
     return _strip_wrapping_code(cleaned_vehicle), target, ""
 
 
-def _split_vehicle_and_target(raw_vehicle: str, explicit_target: str = "") -> tuple[str, str]:
-    vehicle_token, target, inline_target = _split_vehicle_and_targets(
-        raw_vehicle, explicit_target
-    )
-    return vehicle_token, target or inline_target
-
-
 def _parse_bool_flag(raw: str, *, default: bool = True) -> bool:
     cleaned = _strip_wrapping_code(raw).lower()
     if not cleaned:
