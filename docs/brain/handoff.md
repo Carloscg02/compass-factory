@@ -4,13 +4,13 @@
 
 ## Dónde estamos
 
-- **Desplegado:** `03f6e15` (specs 84 a 87) en `master` y en la VPS. Web y worker activos.
-- **Hecho en local, sin subir:** [spec 88](../../specs/88-cerrar-fallos-corregidos/spec.md), rama `claude/84-feedback-opencode` en `/home/carlos/kband-factory-83`. 2528 pruebas y Ruff correctos. La primera auditoría pidió cambios (1 MAJOR, 6 MINOR); están aplicados y **falta repetir la auditoría**. Carlos autorizó el 1 de enero subirla, desplegarla y relanzar la tarea desde la revisión.
+- **En la VPS antes de este cambio:** `03f6e15` (specs 84 a 87).
+- **[Spec 88](../../specs/88-cerrar-fallos-corregidos/spec.md):** auditada (APPROVED en la segunda pasada), 2528 pruebas correctas, autorizada por Carlos y subida a `master`. Comprobar en la VPS que se desplegó.
 - **Tarea parada, no en marcha:** `task-45169902be` «Comprobar disponibilidad de agentes antes de iniciar una tarea», ODD, `FAILED` en `review`. Verify pasó entero (23 min) y Gemini aprobó. kband descartó la aprobación porque el código corregido había cambiado de línea. El trabajo está intacto en su copia. Lleva 13 de 17 llamadas.
 
 ## Para retomarla
 
-1. Auditar la 88 en solo lectura. Si aprueba, subir a `master` y esperar al despliegue automático (unos 10 min). No subir con una tarea en marcha o en cola.
+1. Mirar primero si ya se relanzó: los pasos posteriores al 357 en la base lo dicen. No subir a `master` con una tarea en marcha o en cola.
 2. Comprobar que la versión nueva está activa y que web y worker responden.
 3. Relanzar **solo `review`**, desde la web o con `factory retry task-45169902be --stage review`. Antes, `--diagnose`. Sin la 88 vuelve a fallar. Con ella, el informe real ya guardado se acepta en una reproducción local.
 4. Revisar el resultado antes de que Carlos apruebe. Sugerencias abiertas del revisor: comprobar también el refutador, permisos de la carpeta temporal en Docker y una prueba de compatibilidad más fuerte.
@@ -22,7 +22,7 @@
 |---|---|---|
 | Informe del revisor ilegible | Se exigían dos líneas exactas | [86](modules/audit-findings.md#texto-alrededor-del-informe) |
 | 109 min y tope agotado | El constructor no tenía las dependencias de Verify y cada corrección empezaba de cero | [87](../../specs/87-corregir-en-la-misma-conversacion/spec.md) |
-| Aprobación descartada | La corrección debía estar en la misma línea | 88, sin desplegar |
+| Aprobación descartada | La corrección debía estar en la misma línea | 88 |
 
 Dos de las tres fueron reglas de la fábrica, no del código entregado. Ninguna auditoría había podido cerrar todavía un fallo anterior en producción.
 
