@@ -56,6 +56,7 @@ from compass_factory.core.contract import (
     format_missing_terms,
     format_open_decisions,
     load_contract,
+    parse_planned_criteria,
     protect_criteria,
     seal,
     serialize_contract,
@@ -72,7 +73,6 @@ from compass_factory.core.criteria import (
     format_criteria_prompt_context,
     format_discovery_invariants_context,
     merge_criteria_contracts,
-    parse_criteria_markdown,
 )
 from compass_factory.core.criterion_tests import (
     cited_tests,
@@ -4838,10 +4838,17 @@ class SddPipelineOrchestrator:
             failed = self._fail_task(task.task_id, current_stage=stage.id, error=audit_error)
             return StageResult(outcome, stopped=failed)
         if outcome == StageOutcome.SUCCESS and criteria_role == "planner":
-            output_contract = parse_criteria_markdown(
+            agreed = self._contract(task)
+            reserved_ids = set()
+            if existing_criteria is not None:
+                reserved_ids.update(criterion.id for criterion in existing_criteria.criteria)
+            if agreed is not None:
+                reserved_ids.update(criterion.id for criterion in agreed.criteria)
+            output_contract = parse_planned_criteria(
                 result.output,
                 source_stage=stage.id,
                 available_invariants=available_invariant_ids,
+                reserved_ids=reserved_ids,
             )
             worktree_contract: CriteriaContract | None = None
             if not stage.read_only:
@@ -4858,7 +4865,6 @@ class SddPipelineOrchestrator:
                     available_invariants=available_invariant_ids,
                 )
             planner_contract = merge_criteria_contracts(output_contract, worktree_contract)
-            agreed = self._contract(task)
             merged_contract, _ = protect_criteria(
                 agreed, merge_criteria_contracts(existing_criteria, planner_contract)
             )

@@ -1,0 +1,494 @@
+"""Spec 89: planner criteria survive from the planner output to Verify."""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from test_criteria_integration import _init_git_repo, _make_config, _ScriptedRunner
+
+from compass_factory.adapters.git_worktree import GitWorktreeManager
+from compass_factory.adapters.local_artifact_store import LocalArtifactStore
+from compass_factory.adapters.sqlite_store import SqliteTaskStore
+from compass_factory.adapters.subprocess_checker import SubprocessChecker
+from compass_factory.adapters.workflow_loader import FileWorkflowLoader
+from compass_factory.core.contract import parse_planned_criteria, read_block
+from compass_factory.core.criteria import (
+    format_criteria_prompt_context,
+    format_discovery_invariants_context,
+    merge_criteria_contracts,
+    parse_criteria_markdown,
+)
+from compass_factory.core.criterion_evidence import project_criterion_evidence
+from compass_factory.core.models import (
+    ArtifactsConfig,
+    CriterionTest,
+    RiskLevel,
+    RiskPolicyConfig,
+    RunResult,
+    RunStatus,
+    TaskStatus,
+    VerificationVehicleKind,
+)
+from compass_factory.core.orchestrator import SddPipelineOrchestrator
+from compass_factory.core.registry import RunnerRegistry
+from compass_factory.core.risk_gate import evaluate_risk
+from compass_factory.core.verification import deserialize_verification_evidence
+
+REAL_PYTEST = f'"{sys.executable}" -B -m pytest -q -p no:cacheprovider'
+
+OBSERVED_PLANNER_OUTPUT = """Explicación breve.
+
+### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Una importación de adaptadores desde el dominio recibe TID251."
+      esencial: sí
+      prueba: new-seam-test
+      objetivo: "tests/test_architecture_lint.py::test_core_import_of_adapter_triggers_tid251"
+    - texto: "El dominio no importa adaptadores desde ningún módulo."
+      esencial: sí
+      prueba: existing-test
+      objetivo: "tests/test_architecture_lint.py::test_domain_imports_clean"
+    - texto: "La regla TID251 se aplica también a helpers compartidos."
+      esencial: sí
+      prueba: new-seam-test
+      objetivo: "tests/test_architecture_lint.py::test_shared_helper_import"
+    - texto: "El informe nombra el archivo infractor."
+      esencial: sí
+      prueba: existing-test
+      objetivo: "tests/test_architecture_lint.py::test_report_names_file"
+    - texto: "Observar si un modelo real corrige la infracción."
+      esencial: no
+      prueba: manual-only
+      objetivo: ""
+```
+
+### Registro de Cobertura Pendiente
+
+La reacción del modelo se observa en otro encargo.
+"""
+
+CANONICAL_PLANNER_OUTPUT = """```contrato
+version: 2
+resultado: el dominio queda limpio
+criterios:
+  - id: CA-9
+    texto: "Criterio explícito"
+    prueba: existing-test
+    objetivo: "tests/test_a.py::test_a"
+  - texto: "Criterio sin id uno"
+    prueba: new-seam-test
+    objetivo: "tests/test_b.py::test_b"
+  - texto: "Criterio sin id dos"
+    prueba: manual-only
+    esencial: no
+    objetivo: ""
+decisiones:
+  - pregunta: "¿Permiso?"
+    respuesta: "sí"
+alcance:
+  permitir: [src/]
+```
+"""
+
+
+def test_planner_output_accepts_observed_variant_and_preserves_fields() -> None:
+    contract = parse_planned_criteria(OBSERVED_PLANNER_OUTPUT, source_stage="explore")
+    assert contract.validation_issues == ()
+    assert [c.id for c in contract.criteria] == ["CA-1", "CA-2", "CA-3", "CA-4", "CA-5"]
+    assert [c.criterion for c in contract.criteria] == [
+        "Una importación de adaptadores desde el dominio recibe TID251.",
+        "El dominio no importa adaptadores desde ningún módulo.",
+        "La regla TID251 se aplica también a helpers compartidos.",
+        "El informe nombra el archivo infractor.",
+        "Observar si un modelo real corrige la infracción.",
+    ]
+    assert [c.vehicle_raw for c in contract.criteria] == [
+        "new-seam-test",
+        "existing-test",
+        "new-seam-test",
+        "existing-test",
+        "manual-only",
+    ]
+    assert [c.essential for c in contract.criteria] == [True, True, True, True, False]
+    assert [c.target for c in contract.criteria] == [
+        "tests/test_architecture_lint.py::test_core_import_of_adapter_triggers_tid251",
+        "tests/test_architecture_lint.py::test_domain_imports_clean",
+        "tests/test_architecture_lint.py::test_shared_helper_import",
+        "tests/test_architecture_lint.py::test_report_names_file",
+        "",
+    ]
+    assert contract.criteria[0].vehicle_kind is VerificationVehicleKind.NEW_SEAM_TEST
+    assert contract.criteria[4].vehicle_kind is VerificationVehicleKind.MANUAL_ONLY
+    assert "La reacción del modelo se observa en otro encargo." in contract.pending_coverage
+
+
+def test_planner_output_accepts_canonical_block_and_keeps_explicit_and_stable_ids() -> None:
+    contract = parse_planned_criteria(
+        CANONICAL_PLANNER_OUTPUT,
+        source_stage="explore",
+        reserved_ids=("CA-1", "CA-2"),
+    )
+    assert contract.validation_issues == ()
+    assert [c.id for c in contract.criteria] == ["CA-9", "CA-3", "CA-4"]
+    assert [c.criterion for c in contract.criteria] == [
+        "Criterio explícito",
+        "Criterio sin id uno",
+        "Criterio sin id dos",
+    ]
+    assert contract.criteria[0].vehicle_kind is VerificationVehicleKind.EXISTING_TEST
+    assert contract.criteria[1].vehicle_kind is VerificationVehicleKind.NEW_SEAM_TEST
+    assert contract.criteria[1].target == "tests/test_b.py::test_b"
+    assert contract.criteria[2].vehicle_kind is VerificationVehicleKind.MANUAL_ONLY
+    assert contract.criteria[2].essential is False
+
+
+def test_compatibility_variant_does_not_grant_launch_terms() -> None:
+    text = """### Criteria Verification Contract
+```yaml
+contrato:
+  resultado: "otro resultado"
+  decisiones:
+    - pregunta: "¿Ampliamos alcance?"
+      respuesta: "sí"
+  alcance:
+    permitir: [src/]
+  criterios:
+    - id: CA-1
+      texto: "Criterio observado"
+      prueba: existing-test
+      objetivo: "tests/test_a.py::test_a"
+```
+"""
+    terms, note = read_block(text)
+    assert terms is None and note == ""
+    planned = parse_planned_criteria(text, source_stage="explore")
+    assert [c.id for c in planned.criteria] == ["CA-1"]
+
+
+MARKDOWN_PREVIOUS = (
+    "- [CA-1] Criterio markdown vigente | vehículo: existing-test "
+    "(`tests/test_a.py::test_a`) | esencial: sí\n\n"
+)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "### Criteria Verification Contract\n```yaml\ncontrato: [no cierra\n```\n",
+        "### Criteria Verification Contract\n```yaml\nraiz: {}\n```\n",
+        "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios: []\n",
+        "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios:\n"
+        "    - texto: \"Sin prueba\"\n```\n",
+    ],
+)
+def test_malformed_declared_block_records_issue_without_erasing_markdown(
+    declaration: str,
+) -> None:
+    contract = parse_planned_criteria(
+        MARKDOWN_PREVIOUS + declaration,
+        source_stage="explore",
+    )
+    assert [c.id for c in contract.criteria] == ["CA-1"]
+    assert contract.criteria[0].criterion == "Criterio markdown vigente"
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+def test_ambiguous_multiple_declarations_record_issue_and_ignore_blocks() -> None:
+    text = (
+        CANONICAL_PLANNER_OUTPUT
+        + "\n"
+        + """### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Otro criterio"
+      prueba: existing-test
+      objetivo: "tests/test_c.py::test_c"
+```
+"""
+    )
+    contract = parse_planned_criteria(text, source_stage="explore")
+    assert contract.criteria == ()
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+def test_invalid_vehicle_in_declared_block_records_issue_and_keeps_valid_rows() -> None:
+    text = """### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Criterio con vehículo inventado"
+      prueba: llm-judge
+    - id: CA-2
+      texto: "Criterio válido"
+      prueba: existing-test
+      objetivo: "tests/test_a.py::test_a"
+```
+"""
+    contract = parse_planned_criteria(text, source_stage="explore")
+    assert [c.id for c in contract.criteria] == ["CA-2"]
+    assert contract.criteria[0].criterion == "Criterio válido"
+    assert any("llm-judge" in issue for issue in contract.validation_issues)
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+def test_examples_outside_declarations_are_ignored() -> None:
+    text = """~~~~markdown
+### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Ejemplo dentro de documentación"
+      prueba: llm-judge
+```
+~~~~
+
+```yaml
+contrato:
+  criterios:
+    - texto: "YAML suelto sin título"
+      prueba: manual-only
+```
+
+### Example
+```yaml
+contrato:
+  criterios:
+    - texto: "Ejemplo bajo otro título"
+      prueba: manual-only
+```
+"""
+    contract = parse_planned_criteria(text, source_stage="explore")
+    assert contract.has_content is False
+    assert contract.validation_issues == ()
+
+
+def test_malformed_declaration_does_not_erase_previous_or_allow_auto_merge() -> None:
+    previous = parse_criteria_markdown(MARKDOWN_PREVIOUS, source_stage="explore")
+    broken = parse_planned_criteria(
+        "### Criteria Verification Contract\n```yaml\ncontrato: [no cierra\n```\n",
+        source_stage="explore",
+    )
+    merged = merge_criteria_contracts(previous, broken)
+    assert [c.id for c in merged.criteria] == ["CA-1"]
+    assert merged.validation_issues
+    evaluation = evaluate_risk(
+        changed_files=["app.py"],
+        added_lines=1,
+        deleted_lines=0,
+        policy=RiskPolicyConfig(auto_merge_low_risk=True),
+        criteria=merged,
+    )
+    assert evaluation.auto_merge_allowed is False
+    assert evaluation.requires_human_approval is True
+    assert "criteria:validation-issues" in evaluation.triggered_rules
+
+
+def _run_odd(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    explorer_output: str,
+    implement_output: str,
+    context_brief: str | None = None,
+    real_pytest: bool = False,
+):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    config = _make_config(
+        tmp_path / "cfg",
+        repo,
+        workflow="odd",
+        auto_merge_low_risk=False,
+    )
+    if real_pytest:
+        config = replace(
+            config,
+            commands=replace(config.commands, test_cmd=REAL_PYTEST),
+            timeouts=replace(config.timeouts, command_timeout_sec=60),
+        )
+    store = SqliteTaskStore(config.db_path)
+    store.initialize()
+
+    def handler(req, _idx: int) -> RunResult:
+        if "Stage: explore\n" in req.prompt:
+            return RunResult(
+                status=RunStatus.SUCCESS,
+                exit_code=0,
+                output=explorer_output,
+            )
+        if "Stage: implement\n" in req.prompt:
+            (req.workspace_dir / "app.py").write_text(
+                "def ok() -> bool:\n    return True\n# odd\n", encoding="utf-8"
+            )
+            (req.workspace_dir / "test_app.py").write_text(implement_output, encoding="utf-8")
+            return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Implemented.")
+        if "Stage: review\n" in req.prompt:
+            return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED")
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="OK")
+
+    runner = _ScriptedRunner("stub", handler)
+    registry = RunnerRegistry()
+    registry.register("stub", runner)
+    orchestrator = SddPipelineOrchestrator(
+        store=store,
+        runner_registry=registry,
+        worktree_manager=GitWorktreeManager(config.worktree_base_dir),
+        checker=SubprocessChecker(),
+        workflow_loader=FileWorkflowLoader(),
+        artifact_store=LocalArtifactStore(ArtifactsConfig(root_dir=tmp_path / "artifacts")),
+    )
+    kwargs = {"context_brief": context_brief} if context_brief is not None else {}
+    task = orchestrator.enqueue_task(repo, "Flujo ODD", config, workflow_name="odd", **kwargs)
+    final = orchestrator.run_task(task.task_id, repo, config)
+    fresh = store.get_task(task.task_id)
+    evidence = deserialize_verification_evidence(
+        (fresh or final).verification_evidence_json
+    )
+    return final, runner, evidence
+
+
+BASE_TEST_APP = (
+    "from app import ok\n\n"
+    "def test_ok() -> None:\n"
+    "    assert ok()\n\n"
+    "def test_nuevo() -> None:\n"
+    "    assert ok()\n\n"
+    "def test_no_existe_otro() -> None:\n"
+    "    assert ok()\n"
+)
+
+
+REAL_ODD_EXPLORE = """SPEC_DECISION: PROCEED
+## Allowed edit surfaces
+- app.py
+- test_app.py
+
+### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "El test nuevo demuestra el cambio."
+      esencial: sí
+      prueba: new-seam-test
+      objetivo: "test_app.py::test_nuevo"
+    - texto: "El objetivo ausente no se sustituye por otro nombre."
+      esencial: sí
+      prueba: new-seam-test
+      objetivo: "test_app.py::test_no_existe"
+    - texto: "Observar el resultado manualmente."
+      esencial: no
+      prueba: manual-only
+      objetivo: ""
+```
+
+### Registro de Cobertura Pendiente
+
+La reacción manual se observa fuera de la suite.
+"""
+
+
+def test_odd_without_initial_criteria_reaches_builder_and_verify_attributes_exact_target(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    final, runner, evidence = _run_odd(
+        tmp_path,
+        monkeypatch,
+        explorer_output=REAL_ODD_EXPLORE,
+        implement_output=BASE_TEST_APP,
+        real_pytest=True,
+    )
+    assert final.status is TaskStatus.COMPLETED
+    assert len(runner.requests) == 3
+    implement_prompt = next(r.prompt for r in runner.requests if "Stage: implement\n" in r.prompt)
+    assert "test_app.py::test_nuevo" in implement_prompt
+    assert "test_app.py::test_no_existe" in implement_prompt
+    assert "CA-1" in implement_prompt and "CA-2" in implement_prompt
+    assert "exact test identifier" in implement_prompt.lower()
+
+    assert evidence is not None
+    assert evidence.stage_id == "verify"
+    assert evidence.all_checks_passed is True
+    assert evidence.criteria is not None
+    assert evidence.criteria.criteria[2].vehicle_kind is VerificationVehicleKind.MANUAL_ONLY
+    assert [c.id for c in evidence.criteria.criteria] == ["CA-1", "CA-2", "CA-3"]
+    assert [c.target for c in evidence.criteria.criteria] == [
+        "test_app.py::test_nuevo",
+        "test_app.py::test_no_existe",
+        "",
+    ]
+    assert "La reacción manual se observa fuera de la suite." in (
+        evidence.criteria.pending_coverage
+    )
+    assert evidence.criterion_tests == (
+        CriterionTest("test_app.py::test_nuevo", "pass"),
+        CriterionTest("test_app.py::test_no_existe", "absent"),
+    )
+    projection = project_criterion_evidence(evidence)
+    assert projection is not None
+    by_id = {item.criterion_id: item for item in projection.items}
+    assert by_id["CA-1"].state == "pass"
+    assert by_id["CA-1"].test == "test_app.py::test_nuevo"
+    assert by_id["CA-2"].state == "absent"
+    assert by_id["CA-2"].test == "test_app.py::test_no_existe"
+    assert by_id["CA-3"].state != "pass"
+
+
+def test_odd_malformed_planner_block_records_issue_and_keeps_previous_criteria(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    final, _runner, evidence = _run_odd(
+        tmp_path,
+        monkeypatch,
+        explorer_output=(
+            "SPEC_DECISION: PROCEED\n"
+            "## Allowed edit surfaces\n- app.py\n"
+            "### Criteria Verification Contract\n"
+            "```yaml\n"
+            "contrato: [no cierra\n"
+            "```\n"
+        ),
+        implement_output=BASE_TEST_APP,
+        context_brief=(
+            "- [CA-1] Criterio acordado | vehículo: existing-test "
+            "(`test_app.py::test_ok`) | esencial: sí"
+        ),
+        real_pytest=False,
+    )
+    assert final.status is TaskStatus.AWAITING_APPROVAL or final.status is TaskStatus.COMPLETED
+    assert evidence is not None
+    assert evidence.criteria is not None
+    assert [c.id for c in evidence.criteria.criteria] == ["CA-1"]
+    assert evidence.criteria.criteria[0].criterion == "Criterio acordado"
+    assert evidence.criteria.validation_issues
+    assert evidence.risk_level is RiskLevel.LOW_RISK
+    assert "criteria:validation-issues" in evidence.triggered_risk_rules
+
+
+def test_planner_and_builder_instructions_match_reader_and_exact_test_ids() -> None:
+    planner = format_discovery_invariants_context(())
+    assert "```contrato" in planner
+    assert "Criteria Verification Contract" in planner
+    assert "```yaml" in planner
+    assert "contrato:" in planner
+
+    contract = parse_planned_criteria(OBSERVED_PLANNER_OUTPUT, source_stage="explore")
+    builder = format_criteria_prompt_context(contract, stage_role="builder")
+    assert "exact test identifier" in builder.lower()
+    assert (
+        "tests/test_architecture_lint.py::test_core_import_of_adapter_triggers_tid251"
+        in builder
+    )
+    assert "test_architecture_lint.py" in builder
+
+    auditor = format_criteria_prompt_context(contract, auditor=True, stage_role="auditor")
+    assert "exact test identifier" not in auditor.lower()

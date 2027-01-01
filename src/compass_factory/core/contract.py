@@ -19,6 +19,10 @@ import yaml
 from compass_factory.core.backlog_link import content_rev
 from compass_factory.core.criteria import (
     CriteriaContractError,
+    criterion_from_fields,
+    extract_pending_coverage_section,
+    finalize_pending_coverage,
+    merge_criteria_contracts,
     parse_criteria_markdown,
     parse_verification_vehicle,
 )
@@ -74,6 +78,10 @@ _BLOCK = re.compile(
     r"^[ \t]*```contrato[ \t]*\n(.*?)^[ \t]*```[ \t]*(?:\n|\Z)", re.MULTILINE | re.DOTALL
 )
 _OPENING = re.compile(r"^[ \t]*```contrato\b", re.MULTILINE)
+_FENCE_OPEN = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+_PLANNER_CONTRACT_HEADING = re.compile(
+    r"^[ \t]*#{1,6}[ \t]+Criteria Verification Contract[ \t]*:?[ \t]*$"
+)
 _CRITERION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 _KEY = re.compile(r"(?:<!--\s*key:\s*|^Source Key:\s*)([a-z0-9][a-z0-9._-]*)", re.I | re.M)
 _MAYBE_OPEN = re.compile(r"¿|\?\s*$|por decidir|pendiente de decidir|\bTBD\b", re.IGNORECASE)
@@ -333,6 +341,206 @@ def read_block(text: str) -> tuple[Terms | None, str]:
     except (yaml.YAMLError, ContractFormatError, RecursionError) as exc:
         reason = str(exc) if isinstance(exc, ContractFormatError) else "no se puede leer."
         return None, f"El bloque de contrato no se usa: {reason}"
+
+
+@dataclass(frozen=True, slots=True)
+class _FenceBlock:
+    marker: str
+    info: str
+    content: str
+    closed: bool
+    start: int
+    end: int
+
+
+def _scan_fenced_blocks(text: str) -> tuple[list[_FenceBlock], list[bool]]:
+    lines = text.splitlines()
+    inside = [False] * len(lines)
+    blocks: list[_FenceBlock] = []
+    index = 0
+    while index < len(lines):
+        opening = _FENCE_OPEN.match(lines[index])
+        if opening is None:
+            index += 1
+            continue
+        marker = opening.group("fence")
+        info = opening.group("info").strip()
+        fence_char, fence_len = marker[0], len(marker)
+        closing = re.compile(rf"^[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$")
+        cursor = index + 1
+        content_lines: list[str] = []
+        closed = False
+        while cursor < len(lines):
+            if closing.match(lines[cursor]):
+                closed = True
+                break
+            content_lines.append(lines[cursor])
+            cursor += 1
+        end = cursor + 1 if closed else cursor
+        for line_index in range(index, min(end, len(lines))):
+            inside[line_index] = True
+        blocks.append(
+            _FenceBlock(marker, info, "\n".join(content_lines), closed, index, end)
+        )
+        index = end
+    return blocks, inside
+
+
+def _planner_declarations(text: str) -> list[tuple[str, _FenceBlock | None, str]]:
+    blocks, inside = _scan_fenced_blocks(text)
+    by_start = {block.start: block for block in blocks}
+    declarations: list[tuple[str, _FenceBlock | None, str]] = []
+    for block in blocks:
+        if block.info == "contrato" and block.marker.startswith("`"):
+            problem = (
+                "" if block.closed else "La declaración de criterios no tiene cierre de cerca."
+            )
+            declarations.append(("canonical", block if block.closed else None, problem))
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if inside[index] or not _PLANNER_CONTRACT_HEADING.match(line):
+            continue
+        next_index = index + 1
+        while next_index < len(lines) and not lines[next_index].strip():
+            next_index += 1
+        block = by_start.get(next_index)
+        if block is None or block.info.lower() not in {"yaml", "yml"}:
+            declarations.append(
+                (
+                    "variant",
+                    None,
+                    "La declaración «Criteria Verification Contract» no tiene una cerca "
+                    "yaml legible.",
+                )
+            )
+            continue
+        problem = "" if block.closed else "La declaración de criterios no tiene cierre de cerca."
+        declarations.append(("variant", block if block.closed else None, problem))
+    return declarations
+
+
+def _with_planner_issue(contract: CriteriaContract, issue: str) -> CriteriaContract:
+    return replace(
+        contract,
+        validation_issues=tuple(dict.fromkeys([*contract.validation_issues, issue])),
+    )
+
+
+def _planned_terms(kind: str, block: _FenceBlock) -> Terms:
+    if len(block.content) > _MAX_BLOCK:
+        raise ContractFormatError("La declaración de criterios es demasiado larga y no se usa.")
+    data = yaml.load(block.content, Loader=_BlockLoader)
+    if kind == "canonical":
+        return parse_terms(data)
+    if not isinstance(data, Mapping) or set(data) != {"contrato"}:
+        raise ContractFormatError("La raíz tiene que ser «contrato».")
+    inner = data["contrato"]
+    if not isinstance(inner, Mapping):
+        raise ContractFormatError("«contrato» tiene que ser un grupo de campos.")
+    if "criterios" not in inner:
+        raise ContractFormatError("Falta la lista «criterios».")
+    return parse_terms(inner)
+
+
+def _criteria_from_planned_terms(
+    terms: Terms,
+    *,
+    source_stage: str,
+    available_invariants: Collection[str] | None,
+    reserved_ids: Collection[str],
+) -> tuple[tuple[AcceptanceCriterion, ...], tuple[str, ...]]:
+    issues: list[str] = []
+    explicit_ids = {row.id for row in terms.criteria if row.id}
+    used_ids = set(explicit_ids) | set(reserved_ids)
+    seen_explicit: set[str] = set()
+    auto_seq = 1
+    criteria: list[AcceptanceCriterion] = []
+    for row in terms.criteria:
+        if row.id:
+            criterion_id = row.id
+            if criterion_id in seen_explicit:
+                issues.append(f"El identificador {criterion_id} está repetido.")
+                continue
+            seen_explicit.add(criterion_id)
+            if not _CRITERION_ID.fullmatch(criterion_id):
+                issues.append(f"Al criterio «{criterion_id}» le falta un identificador o el texto.")
+                continue
+        else:
+            while f"CA-{auto_seq}" in used_ids:
+                auto_seq += 1
+            criterion_id = f"CA-{auto_seq}"
+            auto_seq += 1
+            used_ids.add(criterion_id)
+        if not row.text:
+            issues.append(f"Al criterio «{criterion_id}» le falta un identificador o el texto.")
+            continue
+        criterion, row_issues = criterion_from_fields(
+            crit_id=criterion_id,
+            criterion_text=row.text,
+            raw_vehicle=row.proof,
+            raw_target=row.target,
+            raw_essential="sí" if row.essential else "no",
+            source_stage=source_stage,
+            available_invariants=available_invariants,
+        )
+        issues.extend(row_issues)
+        if criterion is not None:
+            criteria.append(criterion)
+    return tuple(criteria), tuple(dict.fromkeys(issues))
+
+
+def parse_planned_criteria(
+    text: str,
+    *,
+    source_stage: str = "",
+    available_invariants: Collection[str] | None = None,
+    reserved_ids: Collection[str] = (),
+) -> CriteriaContract:
+    """Read criteria declared by the planner without weakening Markdown or launch terms."""
+    markdown = parse_criteria_markdown(
+        text,
+        source_stage=source_stage,
+        available_invariants=available_invariants,
+    )
+    declarations = _planner_declarations(text)
+    if not declarations:
+        return markdown
+    if len(declarations) > 1:
+        return _with_planner_issue(
+            markdown,
+            "Hay más de una declaración de criterios en la salida; no se usa ninguna.",
+        )
+    kind, block, problem = declarations[0]
+    if problem or block is None:
+        return _with_planner_issue(markdown, problem or "La declaración de criterios no se usa.")
+    try:
+        terms = _planned_terms(kind, block)
+    except (yaml.YAMLError, ContractFormatError, RecursionError) as exc:
+        reason = str(exc) if isinstance(exc, ContractFormatError) else "no se puede leer."
+        return _with_planner_issue(
+            markdown,
+            f"La declaración de criterios no se usa: {reason}",
+        )
+    reserved = set(reserved_ids) | {criterion.id for criterion in markdown.criteria}
+    criteria, issues = _criteria_from_planned_terms(
+        terms,
+        source_stage=source_stage,
+        available_invariants=available_invariants,
+        reserved_ids=reserved,
+    )
+    pending = finalize_pending_coverage(
+        criteria,
+        extract_pending_coverage_section(text, include_prose=True),
+    )
+    structured = CriteriaContract(
+        criteria=criteria,
+        pending_coverage=pending,
+        validation_issues=issues,
+        source_stage=source_stage,
+    )
+    if not structured.has_content:
+        return markdown
+    return merge_criteria_contracts(markdown, structured)
 
 
 def _terms_of(text: str) -> tuple[Terms, str]:

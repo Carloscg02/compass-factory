@@ -206,6 +206,34 @@ def _build_criterion(
     )
 
 
+def criterion_from_fields(
+    *,
+    crit_id: str,
+    criterion_text: str,
+    raw_vehicle: str,
+    raw_target: str = "",
+    raw_essential: str = "",
+    raw_pending: str = "",
+    source_stage: str = "",
+    available_invariants: Collection[str] | None = None,
+) -> tuple[AcceptanceCriterion | None, tuple[str, ...]]:
+    """Build one criterion with the same validation semantics as Markdown entries."""
+    issues: list[str] = []
+    criterion = _build_criterion(
+        crit_id=crit_id,
+        criterion_text=criterion_text,
+        raw_vehicle=raw_vehicle,
+        raw_target=raw_target,
+        raw_essential=raw_essential,
+        raw_pending=raw_pending,
+        source_stage=source_stage,
+        available_invariants=available_invariants,
+        strict=False,
+        validation_issues=issues,
+    )
+    return criterion, tuple(issues)
+
+
 def _finalize_pending_coverage(
     criteria: Sequence[AcceptanceCriterion],
     section_pending: Sequence[str],
@@ -478,6 +506,49 @@ def parse_criteria_markdown(
     )
 
 
+def finalize_pending_coverage(
+    criteria: Sequence[AcceptanceCriterion],
+    section_pending: Sequence[str],
+) -> tuple[str, ...]:
+    """Complete pending coverage notes using the shared Markdown semantics."""
+    return _finalize_pending_coverage(criteria, section_pending)
+
+
+def extract_pending_coverage_section(
+    text: str,
+    *,
+    include_prose: bool = False,
+) -> tuple[str, ...]:
+    """Read the pending coverage section, optionally including plain paragraphs."""
+    if not text or not text.strip():
+        return ()
+    cleaned = _FENCED_BLOCK_RE.sub("", text)
+    notes: list[str] = []
+    in_section = False
+    for raw_line in cleaned.splitlines():
+        stripped = raw_line.strip()
+        if _PENDING_HEADING_RE.match(raw_line):
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if not stripped:
+            continue
+        if _ANY_HEADING_RE.match(raw_line) or stripped.startswith("---"):
+            in_section = False
+            continue
+        if stripped.startswith(("- ", "* ", "+ ")):
+            note = stripped[2:].strip()
+        elif include_prose:
+            note = stripped
+        else:
+            in_section = False
+            continue
+        if note and not _is_placeholder_pending(note):
+            notes.append(note)
+    return _dedupe_preserve_order(notes)
+
+
 def extract_criteria_from_context_brief(
     context_brief: str,
     *,
@@ -619,8 +690,10 @@ def format_discovery_invariants_context(scenarios: Sequence[AcceptanceScenario])
         "- Mark essential criteria (`esencial: sí|no`). Only use `manual-only` when no automated "
         "test/invariant/visual check is possible, and explain why under "
         "`Registro de Cobertura Pendiente` (essential `manual-only` vetoes `auto_merge`).",
-        "- Write each criterion as an entry of `criterios` in the `contrato` block: `texto` is "
-        "the observable outcome, `prueba` one vehicle and `objetivo` its optional test target.",
+        "- Write each criterion as an entry of `criterios` in a fenced ```contrato block "
+        "(or under a `Criteria Verification Contract` heading with a fenced ```yaml block "
+        "rooted at `contrato:`): `texto` is the observable outcome, `prueba` one vehicle "
+        "and `objetivo` its exact test target when one is required.",
         "- For pytest, `objetivo` names the exact test (`tests/test_x.py::test_name`), also when "
         "it does not exist yet: the builder creates it with that name, and its own result is "
         "reported. A file alone proves nothing.",
@@ -655,6 +728,11 @@ def format_criteria_prompt_context(
         else f"Criteria Verification Contract (from {contract.source_stage or stage_role}):"
     )
     lines = [header]
+    if not auditor and stage_role in {"builder", "worker"}:
+        lines.append(
+            "Respect the exact test identifiers listed below in `target`/`objetivo`; create "
+            "tests with those exact names and do not rename or substitute them."
+        )
     for item in contract.criteria:
         ess_label = "essential" if item.essential else "non-essential"
         target_part = f" target={item.target}" if item.target else ""
