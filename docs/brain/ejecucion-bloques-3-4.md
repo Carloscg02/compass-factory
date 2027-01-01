@@ -21,28 +21,30 @@ Para que el cambio se entienda meses después, explicar en el módulo afectado q
 
 Harness debería conseguir que cualquier repositorio sea progresivamente más fácil de desarrollar correctamente por una IA. Factory debería ser capaz de aprovechar ese entorno para producir software autónomamente.
 
-Nuestra interpretación de la [charla de Lauren Tan](https://ai.engineer/talks/O_zcc6Xl12g-all-code-is-slop-except-mine) guía dónde invertir al repetirse un fallo. Empezar por simplificar la arquitectura. Después restringir operaciones inválidas mediante la API. Si el error aún se puede expresar, buscar un tipo, regla estática, prueba o invariante que lo detecte. Comprobar el producto funcionando y reservar la auditoría independiente para lo que requiera juicio. Documentar la decisión y su prueba. Este orden orienta el diseño y mantiene las puertas de revisión vigentes.
+La referencia es la [pirámide invertida de Lauren Tan, de SpaceX, desde el minuto 2:07](https://ai.engineer/talks/O_zcc6Xl12g-all-code-is-slop-except-mine). Orienta dónde invertir para evitar que un error se repita. Los niveles son, de la parte más ancha a la más costosa por intervención, los siguientes.
+
+1. **Base de código y arquitectura.** Simplificar el diseño y las APIs para que resulte difícil expresar una operación incorrecta.
+2. **Análisis estático.** Hacer ejecutables las restricciones que aún se puedan infringir. Ruff es nuestro primer ensayo en Python. Cada proyecto elige sus límites.
+3. **Verificación.** Comprobar propiedades y comportamiento en ejecución. Asociar a cada criterio una prueba que pueda fallar y evidencia de la versión evaluada.
+4. **Instrucciones escritas.** Explicar el propósito de las decisiones y aquello que las herramientas aún no expresan.
+5. **Revisión humana.** Presentar a Carlos la evidencia vigente, las dudas y la decisión concreta que queda en sus manos.
+
+Son prioridades de diseño. Se mantienen la auditoría independiente y las autorizaciones de integración. El objetivo es que un aprendizaje quede incorporado al proyecto y siga funcionando al cambiar de agente.
 
 Por ejemplo, si el dominio importa almacenamiento directamente, revisar primero el límite entre módulos. Si el problema se repite, el proyecto puede prohibir esa dependencia en su linter. Harness ayuda a comprobar que el control esté declarado. Factory puede mostrar el fallo durante la edición y debe verificarlo independientemente si forma parte del plan. Un proveedor sin hook conserva Verify. La regla concreta pertenece al producto.
 
 - A · [Comprobar la preparación](modules/project-preparation.md) dentro de 3.4. Cada proyecto elige sus herramientas. Harness revisa coherencia y Factory muestra qué controles selecciona. Contrastar el plan con la ejecución antes de declarar cobertura.
-- B · [Devolver errores cuanto antes](modules/early-feedback.md) dentro de 3.5. Claude y OpenCode comparten la comprobación de Ruff y su registro en el Hilo. Falta medirlo en un encargo real. Las reglas las elige el producto. Mantener la verificación independiente para todos los agentes.
+- B · [Devolver errores cuanto antes](modules/early-feedback.md) dentro de 3.5. Claude y OpenCode comparten la comprobación de Ruff y su registro en el Hilo. El [primer encargo real](modules/early-feedback.md#primer-encargo-real) registró comprobaciones generales. Queda validar la frontera de dependencias en un proyecto que la declare. Las reglas las elige el producto. Mantener la verificación independiente para todos los agentes.
 - C · Proteger los controles dentro de 3.5. Empezar por una regresión concreta y un cambio legítimo. No bloquear dependencias normales por tocar un manifiesto.
 - D · En 4.2 recuperar un incidente real bajo demanda. Primero simplificar el diseño, luego valorar comprobación estática, prueba de ejecución o ayuda de contexto. Medir reincidencias, falsos positivos e intervención. Sin otro agente obligatorio. Retirar restricciones que ya no aporten valor.
 
 La protección pertenece al proyecto que sufrió el fallo. Generalizar en Harness solo si se demuestra utilidad en otro proyecto compatible y sin transferir código o datos privados. Factory conserva las garantías del proceso común. Carlos aprueba cada cambio en ambos repositorios.
 
-## Cinco pasos antes de añadir nada
+## Cómo evaluar el piloto
 
-Para estabilizar la fábrica seguimos los cinco pasos que se atribuyen a SpaceX, en este orden:
+Comprobar por separado la regla del proyecto, el aviso que llega al modelo tras editar y el resultado independiente de Verify. Una tarea limpia solo demuestra el camino correcto si sabemos qué configuración se cargó. Para comprobar la detección hace falta además un ejemplo que infrinja la regla. [Ensayo de la frontera entre dominio y adaptadores](modules/early-feedback.md#ensayo-de-la-frontera-hexagonal).
 
-1. **Cuestionar el requisito.** ¿Qué fallo real evita esta regla? La de la misma línea no evitaba ninguno y descartó una entrega correcta (spec 88).
-2. **Borrar.** Quitar la regla, etapa o ajuste antes de arreglarlo. Ejemplo: un límite de llamadas en lugar de varios (`bl-843bac7388`).
-3. **Simplificar** lo que quede. Ejemplo: la misma imagen para construir y verificar (spec 87).
-4. **Acelerar.** Solo después, repartir las pruebas de Verify, que tarda unos 20 minutos.
-5. **Automatizar** al final, cuando el paso ya funcione a mano.
-
-Una regla de la fábrica que descarta trabajo correcto cuenta como un fallo, igual que dejar pasar uno malo. Probarla con informes reales y no solo con ejemplos inventados. La medida es que una tarea pequeña llegue sola hasta la aprobación de Carlos. A 1 de enero de 2027 todavía no está demostrado.
+Conservar también el coste de intervención. Una tarea pequeña debería llegar sola hasta la aprobación y permitir entender qué se demostró sin reconstruir el Hilo. En la primera tarea hubo varias recuperaciones manuales.
 
 ## Qué cambia y en qué orden
 

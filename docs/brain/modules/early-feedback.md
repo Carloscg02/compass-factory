@@ -50,3 +50,40 @@ Solo se cubren las herramientas `write` y `edit`. Los modelos que editan con `ap
 El 31 de diciembre de 2026 se ejecutó Claude Code 2.1.358 en la imagen runner de Harness a031a41. Se montó solo el binario en lectura durante la prueba. El contenedor usó un directorio temporal, sin red externa ni credenciales. Un servidor local simuló dos ediciones consecutivas. Con B1 activo, Ruff señaló F821 después de escribir `print(missing)` y dejó de avisar tras escribir `print(42)`. Con B1 apagado no hubo aviso en ninguna edición.
 
 Esto valida el transporte. No demuestra que un modelo decida corregir el defecto, que la cuenta esté conectada ni que se ahorren tokens. En el siguiente encargo registrar herramienta usada, diagnóstico, corrección dentro del turno, resultado de Verify y reintentos. Si no hubo edición cubierta o defecto observable, declarar el ensayo inconcluso.
+
+## Primer encargo real
+
+En `task-45169902be` (comprobación de agentes, PR 9) se quería comparar lo que vio OpenCode durante la edición con lo que encontró Verify. Ruff ya formaba parte del proyecto desde `6e7c3e6`. Las specs 82 y 84 añadieron entrega temprana y registro. Las reglas proceden del [pyproject del producto](../../../pyproject.toml).
+
+En `75e76d1` las familias seleccionadas eran `E` (estilo), `F` (Pyflakes), `I` (orden de imports), `UP` (modernización) y `B` (patrones propensos a errores). Ordenar imports no restringe las dependencias entre capas. No se seleccionó `TID251` ni se declararon imports prohibidos.
+
+| Pasos del Hilo | Resultado observado |
+|---|---|
+| 330, 337 y 343 | Cuatro comprobaciones limpias, un turno sin registros y tres limpias. En el 343 se comprobó también `core/orchestrator.py`. |
+| 348 | Seis comprobaciones. Cuatro diagnósticos `invalid-syntax` en una edición de `runner_factory.py` desaparecieron en la siguiente. Pudo ser una edición incompleta. |
+| 353 | Una comprobación adicional falló al ejecutarse en `test_cli_orchestrator.py`. Quedó sin diagnóstico. |
+| 332, 340, 346, 350 y 356 | En los cinco Verify, `ruff check src tests` terminó con código 0. En 332 y 350 falló pytest. |
+
+En total hubo 13 comprobaciones tempranas ejecutadas y un intento fallido. Los eventos acreditan ejecución y resultados. Para saber si el mensaje entró en el contexto del modelo hay que observar la petición siguiente. No se registró esa petición en el encargo. Tampoco se demostró que una regla hexagonal estuviera activa con cero infracciones.
+
+## Ensayo de la frontera hexagonal
+
+El 1 de enero de 2027 se ensayó la prohibición de importar adaptadores desde el dominio. La [spec 82](../../../specs/82-feedback-temprano/tasks.md) había probado una dependencia restringida en una tienda ficticia con Claude. La [84](../../../specs/84-feedback-opencode/spec.md) había probado F821 con OpenCode. Este ensayo local une ambas ideas y queda fuera de la configuración activa.
+
+Para reproducirlo, copiar `src`, `tests` y `pyproject.toml` de `75e76d1` en un directorio temporal. Añadir solo allí lo siguiente al final de la sección existente `[tool.ruff.lint]`. La excepción con `!` excluye de esta regla los archivos fuera de `core`.
+
+```toml
+extend-select = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"compass_factory.adapters" = { msg = "El dominio debe depender de puertos." }
+
+[tool.ruff.lint.per-file-ignores]
+"!src/compass_factory/core/**/*.py" = ["TID251"]
+```
+
+Con Ruff 0.17.5, `ruff check src tests` pasó en la copia íntegra. En un archivo de prueba dentro de `src/compass_factory/core/`, importar `SqliteTaskStore` desde `compass_factory.adapters.sqlite_store` y usarlo produjo TID251 en línea 1. Con la configuración original pasaba. Usar `TaskStorePort` desde `compass_factory.ports.task_store` pasó, y el import del adaptador también pasó dentro de `adapters/`. Esto prueba una dirección de dependencia y unas formas concretas de importación.
+
+**Entrega al modelo.** Con el adaptador de Factory, OpenCode 1.19.6 y un servidor local que simulaba el modelo, se programó un `write` seguido de un `edit`. Se inspeccionó el último resultado de herramienta en cada petición al servidor. Con el piloto activo llegaron archivo, línea, TID251 y el mensaje sobre puertos. Tras corregir llegó solo la confirmación de edición. Con el piloto apagado ambas respuestas carecían del aviso. La corrección estaba programada. OpenCode 2.7.0 local rechazó `--dir` antes de editar, por lo que este resultado se limita a la versión ensayada.
+
+**Siguiente decisión.** Proponer la regla para Factory con pruebas de regresión en una copia desechable. Contrastar el aviso temprano con el mismo caso en Verify, incluyendo una edición que deje el defecto sin corregir. En un encargo real sin infracciones basta acreditar qué regla estaba activa y qué archivos se comprobaron. Para evaluar si un modelo corrige por sí mismo se necesita otro ensayo. Antes de ofrecer una plantilla en Harness, repetir el patrón en un segundo proyecto compatible con sus propias rutas y ejemplos.
