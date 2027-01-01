@@ -648,6 +648,8 @@ def _same_criterion_content(left: AcceptanceCriterion, right: AcceptanceCriterio
 def merge_criteria_contracts(
     base: CriteriaContract | None,
     incoming: CriteriaContract | None,
+    *,
+    conflict_keeps_base: bool = False,
 ) -> CriteriaContract:
     """Merge Discovery and planner criteria contracts preserving refinements by criterion ID."""
     if base is None or not base.has_content:
@@ -685,14 +687,20 @@ def merge_criteria_contracts(
         if (
             not crit.auto_id
             and old_original is not None
-            and crit.id in auto_matches
+            and (crit.id in auto_matches or conflict_keeps_base)
             and not _same_criterion_content(old_original, crit)
         ):
             conflict_skipped_ids.add(crit.id)
-            conflict_issues.append(
-                f"{crit.id}: la planificación incluye un criterio distinto con ese "
-                "identificador junto al criterio sin identificador; se conserva el anterior."
-            )
+            if crit.id in auto_matches:
+                conflict_issues.append(
+                    f"{crit.id}: la planificación incluye un criterio distinto con ese "
+                    "identificador junto al criterio sin identificador; se conserva el anterior."
+                )
+            else:
+                conflict_issues.append(
+                    f"{crit.id}: hay un conflicto entre Markdown y la declaración de criterios; "
+                    "se conserva el criterio Markdown."
+                )
             continue
         resolved_ids.add(crit.id)
         old = merged_by_id.get(crit.id)

@@ -407,22 +407,28 @@ def _planned_terms(kind: str, block: FencedBlock) -> tuple[Terms, tuple[str, ...
     criteria = []
     issues: list[str] = []
     for row, criterion in zip(raw_criteria, terms.criteria, strict=True):
-        raw_target = row.get("objetivo") if isinstance(row, Mapping) else None
-        if isinstance(raw_target, str) and any(
-            not char.isprintable() or (char.isspace() and char != " ") for char in raw_target
-        ):
-            raw_id = row.get("id") if isinstance(row, Mapping) else None
-            label = f"El criterio {raw_id}" if isinstance(raw_id, str) and raw_id else "Un criterio"
-            issues.append(
-                f"{label} tiene un «objetivo» con tabuladores o espacios no separables; no se usa."
-            )
+        raw_id = row.get("id") if isinstance(row, Mapping) else None
+        label = f"El criterio {raw_id}" if isinstance(raw_id, str) and raw_id else "Un criterio"
+        updates: dict[str, str] = {}
+        rejected = False
+        for field, attribute in (("prueba", "proof"), ("objetivo", "target")):
+            raw_value = row.get(field) if isinstance(row, Mapping) else None
+            if not isinstance(raw_value, str):
+                continue
+            if any(
+                not char.isprintable() or (char.isspace() and char != " ")
+                for char in raw_value
+            ):
+                issues.append(
+                    f"{label} tiene un «{field}» con tabuladores o espacios no separables; "
+                    "no se usa."
+                )
+                rejected = True
+                break
+            updates[attribute] = raw_value.strip()
+        if rejected:
             continue
-        target = (
-            "".join(char for char in raw_target if char.isprintable()).strip()
-            if isinstance(raw_target, str)
-            else ""
-        )
-        criteria.append(replace(criterion, target=target))
+        criteria.append(replace(criterion, **updates))
     return replace(terms, criteria=tuple(criteria)), tuple(issues)
 
 
@@ -527,7 +533,7 @@ def parse_planned_criteria(
     )
     if not structured.has_content:
         return markdown
-    return merge_criteria_contracts(markdown, structured)
+    return merge_criteria_contracts(markdown, structured, conflict_keeps_base=True)
 
 
 def _terms_of(text: str) -> tuple[Terms, str]:
