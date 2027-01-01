@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from compass_factory.adapters.workflow_loader import FileWorkflowLoader
 from compass_factory.core.contract import (
     EffectiveContract,
     TaskContract,
+    effective_contract,
+    load_contract,
     parse_planned_criteria,
     parse_terms,
     protect_criteria,
@@ -34,6 +37,7 @@ from compass_factory.core.criterion_evidence import project_criterion_evidence
 from compass_factory.core.criterion_tests import cited_tests, read_report, read_web_reports
 from compass_factory.core.models import (
     ArtifactsConfig,
+    CriteriaContract,
     CriterionTest,
     RiskLevel,
     RiskPolicyConfig,
@@ -2562,3 +2566,380 @@ def test_fenced_block_scalar_keeps_final_newline_for_yaml_validation(
         assert contract.validation_issues == ()
         assert [criterion.target for criterion in contract.criteria] == [target]
         assert cited_tests(contract) == (target,)
+
+
+TASK_16CC6F28EC_EXPLORE_OUTPUT = (
+    "### 4. Criteria Verification Contract\n"
+    "\n"
+    "```yaml\n"
+    "contrato:\n"
+    "  criterios:\n"
+    "    - id: CA-1\n"
+    "      esencial: sí\n"
+    '      texto: "El único límite es el de llamadas por tarea, 10 por defecto y configurable '
+    "desde los ajustes de la web. No hay límite mensual ni bolsa de experimentos, y Discovery "
+    'no descuenta de la tarea."\n'
+    "      prueba: new-seam-test\n"
+    '      objetivo: "tests/test_budget_policy.py::'
+    'test_single_task_call_limit_default_web_setting_and_discovery_excluded"\n'
+    "    - id: CA-2\n"
+    "      esencial: sí\n"
+    '      texto: "Al agotar las llamadas, la tarea queda en pausa sin iniciar otro agente, '
+    'conserva su trabajo y muestra las usadas y lo que falta."\n'
+    "      prueba: new-seam-test\n"
+    '      objetivo: "tests/test_call_budget_runners.py::'
+    'test_exhausted_calls_pauses_task_preserving_work_and_reporting_usage"\n'
+    "    - id: CA-3\n"
+    "      esencial: sí\n"
+    '      texto: "Continuar desde la web amplía y reanuda en un solo paso desde la etapa '
+    "pendiente. Repetir la petición no amplía dos veces y un agente o bot no puede "
+    'hacerlo."\n'
+    "      prueba: new-seam-test\n"
+    '      objetivo: "tests/test_web_api.py::'
+    'test_web_continue_extends_resumes_idempotently_and_blocks_bots"\n'
+    "    - id: CA-4\n"
+    "      esencial: sí\n"
+    '      texto: "La pausa por rechazos repetidos usa la misma pantalla, sin pedir un número, '
+    'y continuar nunca falla al momento por falta de llamadas."\n'
+    "      prueba: new-seam-test\n"
+    '      objetivo: "tests/test_review_breaker.py::'
+    'test_review_pause_continue_allows_one_correction_and_tops_up_calls"\n'
+    "    - id: CA-5\n"
+    "      esencial: sí\n"
+    '      texto: "Una configuración con los campos antiguos sigue cargando y las tareas '
+    'anteriores se pueden leer y continuar."\n'
+    "      prueba: new-seam-test\n"
+    '      objetivo: "tests/test_sqlite_budget.py::'
+    'test_legacy_config_and_tasks_load_and_continue"\n'
+    "    - id: CA-UI-375\n"
+    "      esencial: no\n"
+    '      texto: "La pantalla del Hilo en pausa y los ajustes de llamadas se muestran '
+    "correctamente en móvil de 375 px sin botones que fallen por falta de "
+    'llamadas."\n'
+    "      prueba: visual-check\n"
+    '      objetivo: "web/tests/e2e/call-budget.spec.ts::'
+    'call budget: mobile 375px pause and continue"\n'
+    "```\n"
+    "\n"
+    "#### Registro de Cobertura Pendiente\n"
+    "- **Chat regression guard**: `tests/test_chat_budget.py` (existing-test) must remain green "
+    "after removing monthly/experiment task caps so chat keeps its current behavior.\n"
+    "- **UI seam tests**: Add unit/Playwright checks in `web/tests/unit/TaskRetry.test.tsx`, "
+    "`web/tests/e2e/call-budget.spec.ts`, and `web/tests/e2e/review-pause.spec.ts` covering the "
+    "unified pause screen, absence of monthly/experiment labels and correction-count selector, "
+    "and 375 px viewport. No `manual-only` criteria required.\n"
+)
+
+
+def test_task_16cc6f28ec_numbered_heading_preserves_all_criteria_and_targets() -> None:
+    payload = {
+        "source": "item",
+        "key": "bl-843bac7388",
+        "title": "Un único límite de llamadas por tarea, con continuar desde la web",
+        "terms": {
+            "version": 2,
+            "resultado": "Un único límite de llamadas por tarea.",
+            "criterios": [
+                {
+                    "id": "CA-1",
+                    "texto": (
+                        "El único límite es el de llamadas por tarea, 10 por defecto y "
+                        "configurable desde los ajustes de la web. No hay límite mensual ni "
+                        "bolsa de experimentos, y Discovery no descuenta de la tarea."
+                    ),
+                    "prueba": "new-seam-test",
+                    "objetivo": "",
+                    "esencial": True,
+                },
+                {
+                    "id": "CA-2",
+                    "texto": (
+                        "Al agotar las llamadas, la tarea queda en pausa sin iniciar otro "
+                        "agente, conserva su trabajo y muestra las usadas y lo que falta."
+                    ),
+                    "prueba": "new-seam-test",
+                    "objetivo": "",
+                    "esencial": True,
+                },
+                {
+                    "id": "CA-3",
+                    "texto": (
+                        "Continuar desde la web amplía y reanuda en un solo paso desde la "
+                        "etapa pendiente. Repetir la petición no amplía dos veces y un "
+                        "agente o bot no puede hacerlo."
+                    ),
+                    "prueba": "new-seam-test",
+                    "objetivo": "",
+                    "esencial": True,
+                },
+                {
+                    "id": "CA-4",
+                    "texto": (
+                        "La pausa por rechazos repetidos usa la misma pantalla, sin pedir un "
+                        "número, y continuar nunca falla al momento por falta de llamadas."
+                    ),
+                    "prueba": "new-seam-test",
+                    "objetivo": "",
+                    "esencial": True,
+                },
+                {
+                    "id": "CA-5",
+                    "texto": (
+                        "Una configuración con los campos antiguos sigue cargando y las "
+                        "tareas anteriores se pueden leer y continuar."
+                    ),
+                    "prueba": "new-seam-test",
+                    "objetivo": "",
+                    "esencial": True,
+                },
+            ],
+            "decisiones": [],
+            "alcance": {"permitir": ["src/compass_factory", "tests"], "prohibir": []},
+            "dependencias": [],
+        },
+        "max_calls": 10,
+        "order": "",
+        "publish": True,
+        "base_branch": "master",
+        "automatic_merge": False,
+        "shown": True,
+        "notes": [],
+        "origin": "",
+        "confirmation": None,
+        "version": 2,
+    }
+    draft = load_contract(json.dumps(payload))
+    assert draft is not None
+    payload["confirmation"] = {
+        "by": "web:operator",
+        "at": "2027-01-01T17:19:07.097145+00:00",
+        "digest": draft.digest,
+        "source_rev": "1a0f19b2beb2ca78036d6b36f4f5896116a3661ca7a196f10fd68de499f37021",
+    }
+    agreed = effective_contract(json.dumps(payload), [])
+    assert agreed is not None
+    assert agreed.original.confirmed is True
+    existing, _ = protect_criteria(agreed, CriteriaContract())
+    assert [c.id for c in existing.criteria] == ["CA-1", "CA-2", "CA-3", "CA-4", "CA-5"]
+    expected_targets = [
+        "tests/test_budget_policy.py::"
+        "test_single_task_call_limit_default_web_setting_and_discovery_excluded",
+        "tests/test_call_budget_runners.py::"
+        "test_exhausted_calls_pauses_task_preserving_work_and_reporting_usage",
+        "tests/test_web_api.py::"
+        "test_web_continue_extends_resumes_idempotently_and_blocks_bots",
+        "tests/test_review_breaker.py::"
+        "test_review_pause_continue_allows_one_correction_and_tops_up_calls",
+        "tests/test_sqlite_budget.py::test_legacy_config_and_tasks_load_and_continue",
+    ]
+    parsed = parse_planned_criteria(
+        TASK_16CC6F28EC_EXPLORE_OUTPUT,
+        source_stage="explore",
+        available_invariants={"queue-dependencies"},
+        reserved_ids={c.id for c in existing.criteria},
+    )
+    merged, protect_notes = protect_criteria(agreed, merge_criteria_contracts(existing, parsed))
+    assert merged.validation_issues == ()
+    assert protect_notes == ()
+    assert [c.id for c in merged.criteria] == [
+        "CA-1",
+        "CA-2",
+        "CA-3",
+        "CA-4",
+        "CA-5",
+        "CA-UI-375",
+    ]
+    for criterion, target in zip(merged.criteria[:5], expected_targets, strict=True):
+        assert criterion.source_stage == "explore"
+        assert criterion.target_literal is True
+        assert criterion.target == target
+    ui = merged.criteria[5]
+    assert ui.vehicle_kind == VerificationVehicleKind.VISUAL_CHECK
+    assert ui.essential is False
+    assert ui.target_literal is True
+    assert ui.target == (
+        "web/tests/e2e/call-budget.spec.ts::call budget: mobile 375px pause and continue"
+    )
+    assert cited_tests(merged) == tuple(expected_targets)
+
+    repeated = parse_planned_criteria(
+        TASK_16CC6F28EC_EXPLORE_OUTPUT,
+        source_stage="explore",
+        available_invariants={"queue-dependencies"},
+        reserved_ids={c.id for c in merged.criteria},
+    )
+    merged_twice, notes_twice = protect_criteria(agreed, merge_criteria_contracts(merged, repeated))
+    assert merged_twice.validation_issues == ()
+    assert notes_twice == ()
+    assert len(merged_twice.criteria) == 6
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "### 4. Criteria Verification Contract",
+        "### 6. Criteria Verification Contract",
+        "## 4.1. Criteria Verification Contract:",
+        "#### 4) Criteria Verification Contract",
+        "### 4 Criteria Verification Contract",
+        "### 4. criteria verification contract",
+    ],
+)
+def test_numbered_criteria_verification_contract_headings_parse_yaml(heading: str) -> None:
+    text = (
+        f"{heading}\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Criterio numerado."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_a.py::test_a"\n'
+        "```\n"
+    )
+    contract = parse_planned_criteria(text, source_stage="explore")
+    assert contract.validation_issues == ()
+    assert [c.id for c in contract.criteria] == ["CA-1"]
+    assert contract.criteria[0].target_literal is True
+    assert contract.criteria[0].target == "tests/test_a.py::test_a"
+
+
+def test_numbered_example_and_non_matching_headings_are_ignored() -> None:
+    text = (
+        "### 4. Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Criterio real."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_a.py::test_a"\n'
+        "```\n\n"
+        "### 4. Example\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Ejemplo numerado."\n'
+        "      prueba: manual-only\n"
+        "```\n\n"
+        "### Example: Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Prefijo ajeno."\n'
+        "      prueba: manual-only\n"
+        "```\n\n"
+        "### Criteria Verification Contract Example\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Sufijo ajeno."\n'
+        "      prueba: manual-only\n"
+        "```\n\n"
+        "### 4. Example: Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Prefijo numerado ajeno."\n'
+        "      prueba: manual-only\n"
+        "```\n\n"
+        "### 4. Criteria Verification Contract Example\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Sufijo numerado ajeno."\n'
+        "      prueba: manual-only\n"
+        "```\n\n"
+        "### ٤. Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Digito no ASCII."\n'
+        "      prueba: manual-only\n"
+        "```\n\n"
+        "4. Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Sin almohadilla."\n'
+        "      prueba: manual-only\n"
+        "```\n\n"
+        "~~~\n"
+        "### 4. Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Dentro de tilde."\n'
+        "      prueba: manual-only\n"
+        "```\n"
+        "~~~\n\n"
+        "````\n"
+        "### 4. Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Dentro de cerca larga."\n'
+        "      prueba: manual-only\n"
+        "```\n"
+        "````\n"
+    )
+    contract = parse_planned_criteria(text, source_stage="explore")
+    assert contract.validation_issues == ()
+    assert [c.criterion for c in contract.criteria] == ["Criterio real."]
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "### 4. Criteria Verification Contract\n```contrato\nversion: 2\ncriterios:\n"
+        '  - texto: "Criterio canónico numerado."\n'
+        "    prueba: existing-test\n"
+        '    objetivo: "tests/test_a.py::test_a"\n```\n',
+        "### 4. Criteria Verification Contract\n"
+        "- [CA-1] Criterio markdown numerado | vehículo: existing-test "
+        "(`tests/test_a.py::test_a`) | esencial: sí\n",
+    ],
+)
+def test_numbered_heading_with_single_contrato_or_markdown_has_no_spurious_issue(
+    declaration: str,
+) -> None:
+    contract = parse_planned_criteria(declaration, source_stage="explore")
+    assert contract.validation_issues == ()
+    assert [c.id for c in contract.criteria] == ["CA-1"]
+
+
+def test_two_numbered_declarations_are_ambiguous_and_keep_markdown() -> None:
+    declaration = (
+        "### 4. Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Criterio A."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_a.py::test_a"\n'
+        "```\n\n"
+        "### 5. Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        '    - texto: "Criterio B."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_b.py::test_b"\n'
+        "```\n"
+    )
+    contract = parse_planned_criteria(
+        MARKDOWN_PREVIOUS + declaration,
+        source_stage="explore",
+    )
+    assert [c.id for c in contract.criteria] == ["CA-1"]
+    assert contract.criteria[0].criterion == "Criterio markdown vigente"
+    assert contract.criteria[0].target == "tests/test_a.py::test_a"
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+def test_numbered_heading_trailing_whitespace_is_linear_time() -> None:
+    text = f"### 4. Criteria Verification Contract{' ' * 20_000}X\n"
+    started = time.perf_counter()
+    contract = parse_planned_criteria(text, source_stage="explore")
+    elapsed = time.perf_counter() - started
+    assert contract.criteria == ()
+    assert elapsed < 0.5

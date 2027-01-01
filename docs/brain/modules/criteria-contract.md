@@ -4,7 +4,7 @@ Implementado en la **Spec 25 (`25-contrato-criterios-discovery-planificador`)** 
 
 ## Del plan a Verify
 
-La [spec 90](../../../specs/90-criterios-verificables/spec.md) incorpora `parse_planned_criteria` para la salida de `spec` y `explore`. Acepta Markdown, un bloque `contrato` o la [variante YAML del piloto TID251](../../../specs/90-criterios-verificables/plan.md#caso-observado-reducido). El contrato de lanzamiento conserva su formato y su autoridad.
+La [spec 90](../../../specs/90-criterios-verificables/spec.md) incorpora `parse_planned_criteria` para la salida de `spec` y `explore`. Acepta Markdown, un bloque `contrato` o la [variante YAML del piloto TID251](../../../specs/90-criterios-verificables/plan.md#caso-observado-reducido), incluidos encabezados numerados (por ejemplo `### 4. Criteria Verification Contract`). El contrato de lanzamiento conserva su formato y su autoridad.
 
 El orquestador reserva los IDs previos y de los archivos modificados antes de numerar filas YAML. Las fuentes de una misma etapa conservan las incidencias y los conflictos vetan la aprobación automática. Un refinamiento explícito posterior puede corregirlos.
 

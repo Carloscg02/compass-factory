@@ -84,7 +84,9 @@ _BLOCK = re.compile(
 )
 _OPENING = re.compile(r"^[ \t]*```contrato\b", re.MULTILINE)
 _PLANNER_CONTRACT_HEADING = re.compile(
-    r"^[ \t]*#{1,6}[ \t]+Criteria Verification Contract[ \t]*:?[ \t]*$"
+    r"^[ \t]*#{1,6}[ \t]+(?:\d+(?:\.\d+)*[.)]?[ \t]+)?"
+    r"Criteria Verification Contract(?:[ \t]*:)?[ \t]*$",
+    re.IGNORECASE | re.ASCII,
 )
 _CRITERION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 _KEY = re.compile(r"(?:<!--\s*key:\s*|^Source Key:\s*)([a-z0-9][a-z0-9._-]*)", re.I | re.M)
