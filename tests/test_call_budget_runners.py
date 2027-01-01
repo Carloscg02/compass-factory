@@ -25,7 +25,7 @@ from compass_factory.core.models import (
 from compass_factory.core.registry import RunnerRegistry
 
 
-def test_discovery_and_confirmed_task_share_call_budget(tmp_path: Path) -> None:
+def test_discovery_does_not_spend_the_confirmed_task_budget(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     cfg = replace(
@@ -49,22 +49,22 @@ def test_discovery_and_confirmed_task_share_call_budget(tmp_path: Path) -> None:
     _, task = service.confirm_session(session_id=session.session_id, config=cfg)
     result = orch.run_task(task.task_id, repo, cfg)
     assert result.status == TaskStatus.FAILED
-    assert len(runner.calls) == 1
-    assert result.current_stage == "spec"
+    assert len(runner.calls) == 2
+    assert result.current_stage == "build"
     assert result.error and "presupuesto" in result.error.lower()
     with pytest.raises(BudgetStop, match="Presupuesto"):
         service.ask_task_question(result, "What happened?", config=cfg)
     orch.retry_task(
         task.task_id,
         config=cfg,
+        requested_by="web:operator",
         role_overrides={
             "spec_writer": RoleRoutingConfig(runner="spec-runner", model="other-model")
         },
     )
     retried = orch.run_task(task.task_id, repo, cfg)
-    assert retried.status == TaskStatus.FAILED
-    assert retried.current_stage == "spec"
-    assert len(runner.calls) == 1
+    assert len(runner.calls) > 2
+    assert not (retried.error and "presupuesto" in retried.error.lower())
 
 
 def test_git_conflict_stops_delivery_when_budget_exhausted(tmp_path: Path) -> None:
@@ -114,13 +114,13 @@ def test_git_conflict_stops_delivery_when_budget_exhausted(tmp_path: Path) -> No
     assert len(runner.calls) == 1
     assert not delivery.calls
     assert any(
-        s.stage_id == "git_sync" and s.status == "failure"
+        s.stage_id == "git_sync" and s.status == "paused"
         for s in store.list_step_runs(task.task_id)
     )
 
 
 @pytest.mark.parametrize("fails", [True, False])
-def test_same_backlog_cannot_reset_calls_with_a_fresh_discovery(tmp_path, fails):
+def test_fresh_discovery_has_its_own_calls_and_does_not_touch_tasks(tmp_path, fails):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     cfg = replace(
@@ -160,6 +160,7 @@ def test_same_backlog_cannot_reset_calls_with_a_fresh_discovery(tmp_path, fails)
     else:
         session, _ = start()
         service.discard_session(session.session_id)
+    # Discovery keeps its own recorded account; it does not reset it or spend task calls.
     with pytest.raises(BudgetStop):
         start()
     assert len(runner.calls) == 1

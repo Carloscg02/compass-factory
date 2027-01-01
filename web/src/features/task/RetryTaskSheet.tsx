@@ -42,7 +42,6 @@ function RetryTaskForm({
   );
   const [note, setNote] = useState("");
   const pause = diagnostics.pause ?? null;
-  const [corrections, setCorrections] = useState("1");
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const stageOptions: OptionRow<string>[] = diagnostics.target_options.map((opt) => ({
@@ -130,7 +129,6 @@ function RetryTaskForm({
         role_overrides: Object.keys(visibleOverrides).length > 0 ? visibleOverrides : null,
         requested_by: "kband",
         worktree_recovery: worktreeRecovery || null,
-        ...(pause ? { pause_id: pause.id, max_corrections: Number(corrections) } : {}),
       });
       onClose();
     } catch (err) {
@@ -163,22 +161,6 @@ function RetryTaskForm({
             {diagnostics.recommended_reason}
           </p>
         </div>
-
-        {pause && (
-          <div className="border-b border-border-subtle px-4 py-3 lg:px-6">
-            <SelectField
-              label="Correcciones permitidas"
-              hint="Se pausará antes si la causa se repite sin avanzar o aparece un fallo crítico nuevo."
-              value={corrections}
-              options={Array.from({ length: pause.max_corrections }, (_, index) => ({
-                value: String(index + 1),
-                label: String(index + 1),
-              }))}
-              disabled={retryMutation.isPending}
-              onChange={(event) => setCorrections(event.target.value)}
-            />
-          </div>
-        )}
 
         <OptionRows
           name={`retry-stage-${taskId}`}
@@ -315,7 +297,7 @@ function RetryTaskForm({
           disabled={blocked}
           busy={retryMutation.isPending}
         >
-          {pause ? "Continuar con tope" : "Confirmar reintento"}
+          {pause ? "Continuar" : "Confirmar reintento"}
         </Button>
       </div>
     </>

@@ -16,6 +16,7 @@ import type {
   CreateTaskBody,
   DeleteBacklogItemResponse,
   ContractPreview,
+  ContinueTaskBody,
   ContractSource,
   ContractTerms,
   DiscoveryConfirmBody,
@@ -37,6 +38,7 @@ import type {
   MetricsFilters,
   MetricsResponse,
   ParkTaskBody,
+  PatchBudgetSettingsBody,
   PatchModelSettingsBody,
   ResolveTaskBody,
   RetryTaskBody,
@@ -51,6 +53,7 @@ import type {
   TaskQuestionAnswer,
   TaskRetryDiagnostics,
   UpdateBacklogItemBody,
+  BudgetSettings,
 } from "./types";
 
 function jsonInit(method: "POST" | "PATCH", body: unknown): RequestInit {
@@ -89,6 +92,10 @@ export function getMeta(): Promise<MetaResponse> {
 
 export function patchModelSettings(body: PatchModelSettingsBody): Promise<EffectiveModelSettings> {
   return request<EffectiveModelSettings>("/settings/models", jsonInit("PATCH", body));
+}
+
+export function patchBudgetSettings(body: PatchBudgetSettingsBody): Promise<BudgetSettings> {
+  return request<BudgetSettings>("/settings/budget", jsonInit("PATCH", body));
 }
 
 export function getMetrics(filters?: MetricsFilters): Promise<MetricsResponse> {
@@ -177,6 +184,16 @@ export function getTaskRetryPlan(taskId: string): Promise<TaskRetryDiagnostics> 
 export function retryTask(taskId: string, body: RetryTaskBody): Promise<TaskDetailResponse> {
   return request<TaskDetailResponse>(
     `/tasks/${encodeURIComponent(taskId)}/retry`,
+    jsonInit("POST", body),
+  );
+}
+
+export function continueTask(
+  taskId: string,
+  body: ContinueTaskBody = {},
+): Promise<TaskDetailResponse> {
+  return request<TaskDetailResponse>(
+    `/tasks/${encodeURIComponent(taskId)}/continue`,
     jsonInit("POST", body),
   );
 }

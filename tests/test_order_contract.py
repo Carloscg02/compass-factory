@@ -205,11 +205,20 @@ def test_a_higher_limit_does_not_raise_the_calls_that_were_shown(tmp_path, confi
     assert lab.calls == ["spec", "build", "code_audit"]
 
 
-def test_removing_the_limits_does_not_open_a_task_that_had_them(tmp_path):
+def test_removing_legacy_month_fields_does_not_open_a_frozen_task(tmp_path):
     lab, backlog, item, _ = consumer(tmp_path)
-    launch(lab, backlog, item, limited(lab.cfg, 1))
-    assert lab.cfg.budget.max_order_calls == 0
-    assert lab.go().status == TaskStatus.FAILED and lab.calls == []
+    frozen = replace(
+        lab.cfg,
+        budget=replace(
+            lab.cfg.budget,
+            max_order_calls=1,
+            max_month_calls=0,
+            experiment_calls=0,
+            experiment=False,
+        ),
+    )
+    launch(lab, backlog, item, frozen)
+    assert lab.go().status == TaskStatus.FAILED and lab.calls == ["spec"]
 
 
 @pytest.mark.parametrize(("shown", "now"), [(6, 1), (0, 1)])

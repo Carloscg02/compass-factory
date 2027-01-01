@@ -11,6 +11,7 @@ from compass_factory.core.models import PipelineStageConfig, StageKind, StepRunR
 from compass_factory.core.workflows import expects_audit_verdict, is_decision_gate_stage
 
 RUNNER = "review_breaker"
+CALL_BUDGET_PREFIX = "Pausa por llamadas"
 DEFAULT_REJECTIONS = 2
 MAX_CORRECTIONS = 5
 CHECK_RUNNERS = frozenset({"subprocess_checker", "docker_checker"})
@@ -26,11 +27,19 @@ _REASONS = {
     "balance": "el saldo no alcanza para corregir y volver a revisar",
 }
 _OPTIONS = (
-    ("continue", "Continuar con tope", "Autoriza un número limitado de correcciones."),
+    (
+        "continue",
+        "Continuar con tope",
+        "Autoriza una corrección más y añade las llamadas que falten.",
+    ),
     ("split", "Dividir", "Aparca el trabajo para repartir el encargo en Discovery."),
     ("change_model", "Cambiar modelo", "Continúa con tope y otro modelo para el rol elegido."),
-    ("park", "Aparcar", "Conserva todo y deja la decisión para más tarde."),
+    ("park", "Dejarla aquí", "Conserva todo y deja la decisión para más tarde."),
     ("rescue", "Rescatar", "Vincula un commit que ya resolvió el encargo fuera de la fábrica."),
+)
+_BUDGET_OPTIONS = (
+    ("continue", "Continuar con 5 más", "Añade 5 llamadas y reanuda desde la etapa pendiente."),
+    ("park", "Dejarla aquí", "Conserva el trabajo y deja la tarea en pausa."),
 )
 
 
@@ -56,6 +65,13 @@ def is_base_collection_blocked(step: StepRunRecord) -> bool:
         and step.exit_code == 2
         and step.summary == BASE_COLLECTION_BLOCKED
     )
+
+
+def is_call_budget_pause(step: StepRunRecord) -> bool:
+    """A call-limit pause, never the token circuit breaker sharing its runner name."""
+    if step.runner != "budget_breaker" or step.status not in {"paused", "failure"}:
+        return False
+    return step.status == "failure" or (step.summary or "").startswith(CALL_BUDGET_PREFIX)
 
 
 def is_review_stage(stage: PipelineStageConfig | None) -> bool:
@@ -320,8 +336,24 @@ def explain_stop(stop: ReviewStop) -> str:
         more = f" y {len(stop.failed) - 3} más" if len(stop.failed) > 3 else ""
         text += f" Falla {', '.join(stop.failed[:3])}{more}."
     if "balance" in stop.reasons:
-        text += " Amplía el saldo con factory budget-grant antes de continuar."
+        text += " Continúa desde la web para ampliar la tarea."
     return text
+
+
+def format_budget_pause(
+    *, used: int, limit: int, remaining: int, revision: str | None = None
+) -> str:
+    fields = [
+        f"usadas={used}",
+        f"limite={limit}",
+        f"llamadas={remaining}",
+        f"revision={revision or 'desconocida'}",
+    ]
+    return "Pausa por llamadas · " + " · ".join(fields)
+
+
+def _fields(text: str | None) -> dict[str, str]:
+    return dict(part.split("=", 1) for part in (text or "").split(" · ") if "=" in part)
 
 
 def current_pause(steps: Sequence[StepRunRecord], reports: Sequence[dict]) -> dict | None:
@@ -330,17 +362,44 @@ def current_pause(steps: Sequence[StepRunRecord], reports: Sequence[dict]) -> di
         step = steps[index]
         if step.runner == "human_governance" and step.status == "parked":
             continue
+        if step.runner == "budget_breaker" and step.status in {"paused", "failure"}:
+            if not is_call_budget_pause(step):
+                return None
+            fields = _fields(step.summary)
+            last = steps[index - 1] if index else step
+            used = int(fields.get("usadas", 0))
+            limit = int(fields.get("limite", 0))
+            remaining = int(fields.get("llamadas", 0))
+            return dict(
+                id=step.id,
+                kind="call_budget",
+                stage=step.stage_id,
+                reasons=["balance"],
+                explanation="Se agotó el límite de llamadas de la tarea.",
+                rejections=0,
+                limit=0,
+                revision=fields.get("revision", "desconocida"),
+                calls_left=remaining,
+                calls_used=used,
+                calls_limit=limit,
+                calls_remaining=remaining,
+                audit_step=None,
+                detail=last.error or last.summary or step.error or step.summary,
+                max_corrections=1,
+                options=[
+                    dict(id=i, label=label, description=text) for i, label, text in _BUDGET_OPTIONS
+                ],
+            )
         if step.runner != RUNNER:
             return None
-        fields = dict(
-            part.split("=", 1) for part in (step.summary or "").split(" · ") if "=" in part
-        )
+        fields = _fields(step.summary)
         rejections, _, limit = fields["rechazos"].partition("/")
         reasons = fields["motivos"].split(",")
         audit = next((r for r in reversed(reports) if r["step_id"] < step.id), None)
         last = steps[index - 1]
         return dict(
             id=step.id,
+            kind="review",
             stage=step.stage_id,
             reasons=reasons,
             explanation="; ".join(_REASONS[reason] for reason in reasons),

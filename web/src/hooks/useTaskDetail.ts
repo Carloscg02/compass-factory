@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { ApiError } from "@/api/client";
 import {
   askTask,
+  continueTask,
   cancelTask,
   createTask,
   feedbackTask,
@@ -16,6 +17,7 @@ import {
 } from "@/api/endpoints";
 import { queryKeys } from "@/api/keys";
 import type {
+  ContinueTaskBody,
   CreateTaskBody,
   FeedbackBody,
   ParkTaskBody,
@@ -165,6 +167,21 @@ export function useRetryTask(taskId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: RetryTaskBody) => retryTask(taskId, body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.task(taskId), updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.task(taskId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.retryPlan(taskId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backlogRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.metricsRoot });
+    },
+  });
+}
+
+export function useContinueTask(taskId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body?: ContinueTaskBody) => continueTask(taskId, body),
     onSuccess: (updated) => {
       queryClient.setQueryData(queryKeys.task(taskId), updated);
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasksRoot });

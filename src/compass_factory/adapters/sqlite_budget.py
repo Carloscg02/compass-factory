@@ -92,10 +92,6 @@ def migrate_budget_owners(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE TABLE budget_aliases (owner TEXT PRIMARY KEY, root TEXT NOT NULL)")
     for owner, parent in conn.execute(
         "SELECT task_id, depends_on_task_id FROM tasks WHERE depends_on_task_id IS NOT NULL "
-        "UNION ALL SELECT session_id, created_task_id FROM discovery_sessions "
-        "WHERE created_task_id IS NOT NULL "
-        "UNION ALL SELECT session_id, backlog_item_id FROM discovery_sessions "
-        "WHERE backlog_item_id IS NOT NULL "
         "UNION ALL SELECT task_id, item_id FROM backlog_items WHERE task_id IS NOT NULL"
     ):
         link_budget_owner(conn, owner, parent)
@@ -103,14 +99,19 @@ def migrate_budget_owners(conn: sqlite3.Connection) -> None:
 
 class SqliteBudgetMixin:
     def has_call_limits(self, owner: str) -> bool:
-        """Omitting --global-config must not reopen an existing order or month."""
+        """Omitting --global-config must not reopen an existing task or chat account."""
         with self._connect() as conn:
             conn.execute("BEGIN")
+            root = _root(conn, owner)
+            if conn.execute(
+                "SELECT 1 FROM budget_orders WHERE root = ?", (root,)
+            ).fetchone():
+                return True
+            if not root.startswith("chat-"):
+                return False
             return (
                 conn.execute(
-                    "SELECT 1 FROM budget_orders WHERE root = ? "
-                    "UNION ALL SELECT 1 FROM budget_months WHERE month = ? LIMIT 1",
-                    (_root(conn, owner), _month(None)),
+                    "SELECT 1 FROM budget_months WHERE month = ? LIMIT 1", (_month(None),)
                 ).fetchone()
                 is not None
             )
@@ -124,6 +125,52 @@ class SqliteBudgetMixin:
             return self._budget_balance(conn, owner, config, month)
 
     def _budget_balance(self, conn, owner, config, month):
+        root = _root(conn, owner)
+        if config.chat_calls and root.startswith("chat-"):
+            return self._legacy_balance(conn, owner, config, month)
+        return self._task_balance(conn, owner, config)
+
+    def _task_balance(self, conn, owner, config):
+        root = _root(conn, owner)
+        order = conn.execute("SELECT * FROM budget_orders WHERE root = ?", (root,)).fetchone()
+        cap = (
+            min(int(order["max_calls"]), config.max_order_calls)
+            if order
+            else config.max_order_calls
+        )
+        extra = conn.execute(
+            "SELECT COALESCE(SUM(extra), 0) FROM budget_grants WHERE root = ?", (root,)
+        ).fetchone()[0]
+        used, uncertain = conn.execute(
+            "SELECT COUNT(*), COUNT(*) - COUNT(tokens) FROM budget_calls WHERE root = ?", (root,)
+        ).fetchone()
+        total = max(0, int(cap) + int(extra))
+        remaining = max(0, total - int(used))
+        reason = None
+        resume = "Puede continuar con el saldo disponible."
+        if config.max_order_calls <= 0 and not order:
+            reason = "Configure el límite de llamadas por tarea."
+            resume = "Ajusta el valor en los ajustes de la fábrica."
+        elif cap <= 0:
+            reason = "Configure un límite positivo de llamadas por tarea."
+            resume = "Revise la configuración del operador."
+        elif remaining == 0:
+            reason = "Presupuesto de llamadas de la tarea agotado: límite alcanzado."
+            resume = "Continúa desde la web con 5 más o déjala aquí."
+        return dict(
+            order_remaining=remaining,
+            month_remaining=remaining,
+            uncertain=int(uncertain),
+            pool="regular",
+            reason=reason,
+            resume=resume,
+            used=int(used),
+            limit=total,
+            remaining=remaining,
+        )
+
+    def _legacy_balance(self, conn, owner, config, month):
+        """Chat compatibility: its monthly account still shares the month limits."""
         root = _root(conn, owner)
         order = conn.execute("SELECT * FROM budget_orders WHERE root = ?", (root,)).fetchone()
         period = conn.execute("SELECT * FROM budget_months WHERE month = ?", (month,)).fetchone()
@@ -188,6 +235,9 @@ class SqliteBudgetMixin:
             pool=pool,
             reason=reason,
             resume=resume,
+            used=int(used),
+            limit=int(cap) + int(extra),
+            remaining=order_remaining,
         )
 
     def reserve_call(self, owner: str, config: BudgetConfig, *, now: datetime | None = None) -> str:
@@ -197,10 +247,11 @@ class SqliteBudgetMixin:
             if balance["reason"]:
                 raise BudgetStop(f"{balance['reason']} {balance['resume']}")
             root = _root(conn, owner)
-            conn.execute(
-                "INSERT OR IGNORE INTO budget_months VALUES (?, ?, ?)",
-                (month, config.max_month_calls, config.experiment_calls),
-            )
+            if config.chat_calls and root.startswith("chat-"):
+                conn.execute(
+                    "INSERT OR IGNORE INTO budget_months VALUES (?, ?, ?)",
+                    (month, config.max_month_calls, config.experiment_calls),
+                )
             conn.execute(
                 "INSERT OR IGNORE INTO budget_orders VALUES (?, ?, ?)",
                 (root, config.max_order_calls, balance["pool"]),

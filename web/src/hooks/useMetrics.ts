@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getMetrics, patchModelSettings } from "@/api/endpoints";
+import { getMetrics, patchBudgetSettings, patchModelSettings } from "@/api/endpoints";
 import { queryKeys } from "@/api/keys";
 import type {
+  BudgetSettings,
   EffectiveRoleSetting,
   MetaResponse,
   MetricsFilters,
+  PatchBudgetSettingsBody,
   PatchModelSettingsBody,
 } from "@/api/types";
 
@@ -100,6 +102,21 @@ export function usePatchModelSettings() {
     onSuccess: (effectiveSettings) => {
       queryClient.setQueryData<MetaResponse>(queryKeys.meta, (prev) =>
         prev ? { ...prev, effective_settings: effectiveSettings } : prev,
+      );
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.meta });
+    },
+  });
+}
+
+export function usePatchBudgetSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: PatchBudgetSettingsBody) => patchBudgetSettings(body),
+    onSuccess: (budget: BudgetSettings) => {
+      queryClient.setQueryData<MetaResponse>(queryKeys.meta, (prev) =>
+        prev ? { ...prev, budget } : prev,
       );
     },
     onSettled: () => {

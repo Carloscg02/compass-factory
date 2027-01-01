@@ -313,11 +313,13 @@ class MergeAuthorizationError(PermissionError):
 
 @dataclass(frozen=True, slots=True)
 class BudgetConfig:
-    """Token budget circuit breaker and cooldown retry cap per task."""
+    """Per-task call limit, token circuit breaker and cooldown retry cap."""
 
     max_task_tokens: int = 0
     max_cooldown_retries: int = 3
-    max_order_calls: int = 0
+    # The single per-task call limit. Ten by default.
+    max_order_calls: int = 10
+    # Legacy monthly/experiment fields: still loaded for compatibility, ignored by tasks.
     max_month_calls: int = 0
     experiment_calls: int = 0
     # The part of the month for agents that cost money in the chat.

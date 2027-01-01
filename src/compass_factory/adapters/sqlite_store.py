@@ -15,7 +15,6 @@ from compass_factory import __version__
 from compass_factory.adapters.sqlite_budget import (
     BUDGET_SCHEMA,
     SqliteBudgetMixin,
-    link_budget_owner,
     migrate_budget_owners,
 )
 from compass_factory.core.backlog_import import reconcile_import_fields
@@ -1056,12 +1055,6 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 (task_id, now, __version__),
             )
             if item is not None:
-                link_budget_owner(conn, task_id, item.item_id)
-            if normalized_dep is not None:
-                link_budget_owner(conn, task_id, normalized_dep)
-            if session is not None:
-                link_budget_owner(conn, session.session_id, task_id)
-            if item is not None:
                 conn.execute(
                     "UPDATE backlog_items SET task_id = ?, "
                     "discovery_session_id = COALESCE(?, discovery_session_id), "
@@ -1918,8 +1911,6 @@ class SqliteTaskStore(SqliteBudgetMixin):
                     now,
                 ),
             )
-            if backlog_item_id:
-                link_budget_owner(conn, session_id, backlog_item_id)
             row = self._require_discovery_row(conn, session_id)
             return _row_to_discovery_session(row)
 
@@ -2046,8 +2037,6 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 """,
                 (backlog_item_id, now, session_id),
             )
-            if backlog_item_id:
-                link_budget_owner(conn, session_id, backlog_item_id)
             return _row_to_discovery_session(self._require_discovery_row(conn, session_id))
 
     def complete_discovery_session(
@@ -2080,8 +2069,6 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 """,
                 (status.value, created_task_id, now, session_id),
             )
-            if created_task_id:
-                link_budget_owner(conn, session_id, created_task_id)
             return _row_to_discovery_session(self._require_discovery_row(conn, session_id))
 
     def prune_discovery_sessions(
@@ -2394,7 +2381,6 @@ class SqliteTaskStore(SqliteBudgetMixin):
                     "WHERE session_id = ?;",
                     (item_id, now, session.session_id),
                 )
-            link_budget_owner(conn, session.session_id, item_id)
             return (
                 _row_to_backlog_item(self._require_backlog_row(conn, item_id)),
                 _row_to_discovery_session(self._require_discovery_row(conn, session.session_id)),

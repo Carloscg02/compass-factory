@@ -474,7 +474,7 @@ def test_any_thread_knows_the_projects_as_they_are_now(world):
         f"[Avisos](/tasks/{stopped}) · demo",
         "«Falta la migración»",
         f"P1 [Cola](/backlog/{made}) · demo",
-        "quedan 30 llamadas",
+        "quedan 6 llamadas",
     ):
         assert expected in seen, expected
     assert "ENCARGO" not in seen

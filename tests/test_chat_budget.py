@@ -217,7 +217,8 @@ def test_the_chat_and_the_factory_share_the_month(tmp_path):
     used = store.reserve_call("task-9", BudgetConfig(max_order_calls=6, max_month_calls=5))
     store.finish_call(used, 5)
     store.cancel_call(used)
-    assert store.call_balance("task-9", config)["month_remaining"] == 0
+    assert store.call_balance("task-9", config)["used"] == 1
+    assert budget.balance(service)["remaining"] == 0
     with closing(sqlite3.connect(tmp_path / "factory.db")) as db, db:
         db.execute("DELETE FROM budget_calls WHERE id=?", (used,))
 
@@ -229,8 +230,8 @@ def test_the_chat_and_the_factory_share_the_month(tmp_path):
     with pytest.raises(HTTPException) as refused:
         budget.pay(service, "a", unpaid)
     assert refused.value.status_code == 409
-    # And the factory notices what the chat used.
-    assert store.call_balance("task-9", config)["month_remaining"] == 0
+    # And the chat notices what the factory used that month.
+    assert store.call_balance(f"chat-{datetime.now(UTC):%Y-%m}", config)["month_remaining"] == 0
 
 
 def test_a_refused_message_leaves_no_trace(tmp_path):

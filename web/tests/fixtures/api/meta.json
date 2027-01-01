@@ -390,5 +390,9 @@
         "source": "base"
       }
     }
+  },
+  "budget": {
+    "max_order_calls": 10,
+    "default_max_order_calls": 10
   }
 }

@@ -1570,24 +1570,37 @@ def _parse_budget(base: BudgetConfig, raw_value: Any, *, global_layer: bool) -> 
     if not global_layer and trusted.intersection(raw_value):
         raise ConfigLoadError("Call limits and experiment allocation require global configuration.")
     values = {}
-    for key in ("max_task_tokens", "max_cooldown_retries", "max_order_calls",
-                "max_month_calls", "experiment_calls", "chat_calls"):
+    for key in ("max_task_tokens", "max_cooldown_retries", "max_order_calls", "chat_calls"):
         value = raw_value.get(key, getattr(base, key))
         if type(value) is not int or not 0 <= value < 2**63:
             raise ConfigLoadError(f"'budget.{key}' must be a non-negative integer.")
         values[key] = value
+    # Legacy monthly/experiment fields are still loaded for compatibility but ignored by tasks.
+    chat = bool(values["chat_calls"] or base.chat_calls)
+    for key in ("max_month_calls", "experiment_calls"):
+        value = raw_value.get(key, getattr(base, key))
+        if type(value) is not int or value < 0:
+            if chat and key in raw_value:
+                raise ConfigLoadError(f"'budget.{key}' must be a non-negative integer.")
+            value = getattr(base, key) if type(value) is not int else value
+        values[key] = value
     experiment = raw_value.get("experiment", base.experiment)
     if not isinstance(experiment, bool):
-        raise ConfigLoadError("'budget.experiment' must be boolean.")
+        if chat and "experiment" in raw_value:
+            raise ConfigLoadError("'budget.experiment' must be boolean.")
+        experiment = base.experiment
     budget = replace(base, experiment=experiment, **values)
-    if bool(budget.max_order_calls) != bool(budget.max_month_calls):
-        raise ConfigLoadError("Set both budget.max_order_calls and budget.max_month_calls.")
-    if budget.experiment_calls > budget.max_month_calls or (
-        budget.experiment and not budget.experiment_calls
-    ):
-        raise ConfigLoadError("Invalid budget.experiment_calls allocation.")
-    if budget.chat_calls > budget.max_month_calls - budget.experiment_calls:
-        raise ConfigLoadError("budget.chat_calls must fit in the calls that are not experiments.")
+    if chat:
+        if budget.experiment_calls > budget.max_month_calls or (
+            budget.experiment and not budget.experiment_calls
+        ):
+            raise ConfigLoadError("Invalid budget.experiment_calls allocation.")
+        if budget.max_month_calls and (
+            budget.chat_calls > budget.max_month_calls - budget.experiment_calls
+        ):
+            raise ConfigLoadError(
+                "budget.chat_calls must fit in the calls that are not experiments."
+            )
     return budget
 
 

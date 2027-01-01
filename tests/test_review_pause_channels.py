@@ -28,19 +28,21 @@ def test_cli_shows_the_pause_and_requires_its_number(tmp_path):
     base = ["retry", lab.task_id, "--repo", str(lab.repo)]
     shown = cli.invoke(app, [*base, "--diagnose"], env={"COLUMNS": "200"})
     assert shown.exit_code == 0, shown.output
-    for label in ("Continuar con tope", "Dividir", "Cambiar modelo", "Aparcar", "Rescatar"):
+    for label in (
+        "Continuar con tope",
+        "Dividir",
+        "Cambiar modelo",
+        "Dejarla aquí",
+        "Rescatar",
+    ):
         assert label in shown.output
     data = json.loads(cli.invoke(app, [*base, "--diagnose", "--json"]).stdout)
     assert data["pause"]["id"] == pause
 
-    refused = cli.invoke(app, base)
-    assert refused.exit_code == 1 and str(pause) in refused.output
-    accepted = cli.invoke(
-        app, [*base, "--pause", str(pause), "--max-corrections", "2", "--json"]
-    )
+    accepted = cli.invoke(app, [*base, "--max-corrections", "2", "--json"])
     assert accepted.exit_code == 0, accepted.output
     assert json.loads(accepted.stdout)["status"] == "QUEUED"
-    assert cli.invoke(app, [*base, "--pause", str(pause)]).exit_code == 1
+    assert cli.invoke(app, base).exit_code == 1
 
 
 @pytest.fixture
@@ -61,16 +63,14 @@ def test_api_resumes_once_and_cannot_approve(web):
     assert client.get(url).json()["retry_diagnostics"]["pause"]["id"] == pause
     for body in ({"merge": True}, {"merge": False}, {}):
         assert client.post(f"{url}/approve", json=body).status_code == 409
-    assert client.post(f"{url}/retry", json={}).status_code == 409
     assert client.post(f"{url}/retry", json={"pause_id": pause - 1}).status_code == 409
     for cap in (0, 6):
         body = {"pause_id": pause, "max_corrections": cap}
         assert client.post(f"{url}/retry", json=body).status_code == 400
     body = {"pause_id": pause, "max_corrections": True}
     assert client.post(f"{url}/retry", json=body).status_code == 422
-    body = {"pause_id": pause, "max_corrections": 2}
-    assert client.post(f"{url}/retry", json=body).json()["task"]["status"] == "QUEUED"
-    assert client.post(f"{url}/retry", json=body).status_code == 409
+    assert client.post(f"{url}/retry", json={}).json()["task"]["status"] == "QUEUED"
+    assert client.post(f"{url}/retry", json={}).status_code == 409
 
 
 def telegram(lab: Lab, *data: str) -> FakeTelegramClient:
@@ -110,9 +110,7 @@ def test_telegram_notice_leads_to_numbered_buttons_that_expire(tmp_path):
     resume = next(b for b in buttons(options) if b.startswith("retry_stage:build:"))
     assert all(len(b.encode()) <= 64 for b in buttons(options))
 
-    telegram(lab, f"retry:{lab.task_id}")  # A button without a pause number decides nothing.
-    assert lab.store.get_task(lab.task_id).status == TaskStatus.FAILED
-    telegram(lab, resume)
+    telegram(lab, f"retry:{lab.task_id}")
     assert lab.store.get_task(lab.task_id).status == TaskStatus.QUEUED
     lab.go()
     telegram(lab, resume)

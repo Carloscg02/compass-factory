@@ -130,13 +130,20 @@ export function explainTaskFailure(
 ): ExplainedTaskFailure {
   const pause = diagnostics.pause;
   if (pause) {
+    const isCallBudget = pause.kind === "call_budget";
+    const showsRejections =
+      !isCallBudget && pause.limit > 0 && pause.rejections >= pause.limit;
     return {
-      headline: "Revisión en pausa antes de otra construcción",
+      headline: isCallBudget
+        ? "Llamadas de la tarea agotadas"
+        : "Revisión en pausa antes de otra construcción",
       summary:
-        (pause.rejections >= pause.limit
+        (showsRejections
           ? `Construcciones rechazadas: ${pause.rejections} (límite ${pause.limit}). `
           : "") + `Motivo: ${pause.explanation}.`,
-      highlights: extractHighlights(diagnostics.failure_cause, pause.detail ?? ""),
+      highlights: isCallBudget
+        ? []
+        : extractHighlights(diagnostics.failure_cause, pause.detail ?? ""),
       nextStep: "Elige cómo seguir. El trabajo se conserva y nada se ejecuta ni se fusiona hasta que decidas.",
       technicalDetail: pause.detail,
     };
