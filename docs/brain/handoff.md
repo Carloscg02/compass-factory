@@ -8,13 +8,13 @@ La referencia es la [pirámide de Lauren Tan, de SpaceX](ejecucion-bloques-3-4.m
 
 - **Cerrado.** `task-45169902be` quedó COMPLETED. Gemini aprobó la integración (376) y Carlos fusionó la PR 9. VPS en `75e76d1`. Falta observar la comprobación de arranque con agentes reales. No cubre el refutador opcional si usa otro agente.
 - **Resultado del piloto.** Ruff general se ejecutó durante la edición y en los cinco Verify. La regla hexagonal no estaba configurada. [Registros y ensayo aislado de TID251](modules/early-feedback.md#primer-encargo-real) con OpenCode real y modelo simulado.
-- **Decisión pendiente de Carlos.** Propuesta para Factory: prohibir que `core` importe `adapters`. Probar un caso indebido y otro válido tanto al editar como al verificar. La siguiente ficha operativa sigue siendo `bl-843bac7388`. No se ha cambiado el orden de la cola.
+- **Siguiente encargo.** Carlos lanza desde la PWA `bl-fc2c3f5d77` (P1, Ruff TID251). Prohibir que `core` importe `adapters` y demostrar con Ruff real qué se rechaza y qué se permite. Contrastar los avisos durante la edición con Verify. La ficha queda preparada sin lanzar.
 - **Para una revisión posterior.** El Hilo mezcló fallos antiguos con el estado final. La comparación con la base inicial contó 39 archivos frente a 10 en la PR e incluyó 24 alertas de alcance ya presentes en master. Hubo avisos de manipulación sobre pruebas ajenas al cambio. Los criterios figuraron caducados y solo se guardó el parche. Separar evidencia vigente, incidencias históricas y riesgos reales. Para este backend interesa demostrar el arranque y el fallo sin consumo.
 
 ## Operación y cola
 
 - Carlos aprueba cada fusión y despliegue de Factory y Harness. Subir a master despliega. No reiniciar servicios ni publicar con tareas activas o en cola. No relanzar ni cambiar configuración sin permiso.
-- Carlos decide cuándo lanzar `bl-843bac7388` (límite único de llamadas). Comparte archivos con esta tarea. Siguen en la PWA `bl-b1fde58679` (2 CPU), `bl-a029e2aadd` (entornos), `bl-6d99584dff` (informe) y `bl-cfa798006f` (Carlos decide si archivar).
+- Carlos decide cuándo lanzar `bl-843bac7388` (límite único de llamadas). Siguen en la PWA `bl-b1fde58679` (2 CPU), `bl-a029e2aadd` (entornos), `bl-6d99584dff` (informe) y `bl-cfa798006f` (Carlos decide si archivar).
 - VPS con imagen `compass-factory-verify:latest`, constructor OpenCode con DeepSeek y revisor Gemini con Antigravity. Claude sin preparar por decisión de Carlos. Topes de 10 llamadas por tarea y 300 al mes. Ruff temprano solo en Factory.
 - [Renovar la credencial de GitHub](../../deploy/README.md) antes del 30 de enero de 2027. Conservar copias de configuración y la imagen `9b7b3a2fc2f5` hasta autorización.
 - Conservar árboles y registros de `task-ed2d6e15dd` y `task-a482b61388` sin relanzar ni registrar resolución. Sin autorizar el aviso de truncado de la nota de reintento, C y D.
