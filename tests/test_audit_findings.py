@@ -1,11 +1,15 @@
 """Findings are compared after an independent observation of a concrete revision."""
 
 import json
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from compass_factory.core.audit_findings import builder_context, review, verification_targets
 from compass_factory.core.models import WorktreeSnapshot
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def tree(source):
@@ -168,19 +172,104 @@ def test_report_cli_marks_legacy_summary_and_keeps_raw_separate(tmp_path):
     assert cli.invoke(app, [*args, "--step", "999"]).exit_code != 0
 
 
-def test_green_suite_and_shifted_lines_do_not_prove_a_fix():
+def proof(evidence="call parse([]) => []", observed="return []", location="app.py:1"):
+    return dict(scenario="call parse([])", location=location, observed=observed, evidence=evidence)
+
+
+@pytest.mark.parametrize(
+    ("row", "missing"),
+    [
+        pytest.param(None, "no dice qué comprobó", id="omitted"),
+        pytest.param(proof("suite green"), "qué resultado", id="suite"),
+        pytest.param(proof("call parse([]) => suite green"), "qué resultado", id="prefixed-suite"),
+        pytest.param(proof("call parse([]) => All tests pass."), "qué resultado", id="tests"),
+        pytest.param(proof("all 2520 tests pass"), "qué resultado", id="counted-tests"),
+        pytest.param(proof("la suite pasa"), "qué resultado", id="spanish-suite"),
+        pytest.param(proof("call parse([]) =>"), "qué resultado", id="empty"),
+        pytest.param(proof("call parse([]) => failed on []"), "qué resultado", id="same-failure"),
+        pytest.param(proof(observed="return [0]"), "no está en el archivo", id="invented"),
+        pytest.param(proof(observed=")"), "no está en el archivo", id="punctuation"),
+        pytest.param(proof(observed="raise Error"), "misma línea", id="reported-line"),
+        pytest.param(proof(location="other.py:1"), "otro archivo", id="another-file"),
+    ],
+)
+def test_an_approval_has_to_prove_each_earlier_defect(row, missing):
     old = review(output([finding()]), tree("raise Error"))
-    for source, evidence in [
-        ("return []", "suite green"),
-        ("return []", "call parse([]) => suite green"),
-        ("return []\nraise Error", "call parse([]) => []"),
-    ]:
-        proof = dict(
-            scenario="call parse([])", location="app.py:1", observed="return []", evidence=evidence
-        )
-        result = review(output([], [proof]), tree(source), old)
-        assert result["verdict"] == "INCONCLUSIVE"
-        assert not result["resolved"]
+    now = tree("return []\n)\nraise Error")
+    now.tracked_files["other.py"] = b"return []"
+    result = review(output([], [row] if row else []), now, old)
+    assert result["verdict"] == "INCONCLUSIVE" and not result["resolved"]
+    assert "app.py:1" in result["reason"] and missing in result["reason"]
+
+
+def test_an_unchanged_candidate_closes_nothing():
+    old = review(output([finding()]), tree("raise Error\nreturn []"))
+    result = review(output([], [proof()]), tree("raise Error\nreturn []"), old)
+    assert result["verdict"] == "INCONCLUSIVE" and "no ha cambiado" in result["reason"]
+
+
+@pytest.mark.parametrize(
+    ("row", "source"),
+    [
+        pytest.param(proof(location="app.py:3"), "import x\n\nreturn []", id="moved"),
+        pytest.param(proof(location="app.py:9"), "import x\n\nreturn []", id="wrong-number"),
+        pytest.param(proof(), "if not x:\n    return []\nraise Error", id="reported-line-kept"),
+        pytest.param(proof("returns an empty list"), "return []", id="without-prefix"),
+    ],
+)
+def test_a_correction_counts_wherever_the_code_ended_up(row, source):
+    old = review(output([finding()]), tree("raise Error"))
+    result = review(output([], [row]), tree(source), old)
+    assert result["verdict"] == "APPROVED" and not result["open"]
+
+
+def test_a_correction_can_remove_the_file_that_had_the_defect():
+    old = review(output([finding()]), tree("raise Error"))
+    now = WorktreeSnapshot("head", {"new.py": b"return []"}, {})
+    assert review(output([], [proof(location="new.py:1")]), now, old)["verdict"] == "APPROVED"
+
+
+def test_the_real_approval_of_two_corrections_that_moved_is_accepted():
+    """task-45169902be: line 44 was now 57 and line 180 was now 188, so neither could close."""
+    first, second = json.loads((FIXTURES / "review_moved_corrections.json").read_text())
+    path = "src/compass_factory/adapters/runner_factory.py"
+
+    def source(lines):
+        text = [lines.get(number, "") for number in range(1, 200)]
+        return WorktreeSnapshot("head", {path: "\n".join(text).encode()}, {})
+
+    resolve = "    cwd = workspace_dir if workspace_dir.is_dir() else Path.cwd()"
+    before = review(first, source({44: resolve, 180: "                workspace_dir=cwd,"}))
+    assert before["verdict"] == "REQUEST_CHANGES" and len(before["open"]) == 2
+    fixed = {
+        45: resolve,
+        57: '            cmd=[executable, "--version"],',
+        188: "                    workspace_dir=Path(probe_dir),",
+    }
+    after = review(second, source(fixed), before)
+    assert after["verdict"] == "APPROVED" and len(after["resolved"]) == 2
+    assert review(second, source({**fixed, 188: ""}), before)["verdict"] == "INCONCLUSIVE"
+
+
+def test_a_scenario_that_passed_its_check_when_reported_can_be_closed():
+    from compass_factory.core.acceptance_gate import candidate_digest
+    from compass_factory.core.models import AcceptanceReceipt, AcceptanceResult
+
+    def receipt(source, state="pass"):
+        result = AcceptanceResult("empty", "returns []", state, 0.1, "checked []")
+        digest = candidate_digest(tree(source))
+        return AcceptanceReceipt("shadow", state, "v1", (result,), candidate=digest)
+
+    raw = output([dict(finding(), scenario="empty")])
+    old = review(raw, tree("bad"), acceptance=receipt("bad"))
+    row = dict(scenario="empty", location="app.py:1", observed="ok", evidence="empty => []")
+    approved = output([], [row])
+    failing = review(approved, tree("ok"), old, acceptance=receipt("ok", "fail"))
+    assert failing["verdict"] == "INCONCLUSIVE"
+    # Another scenario that could not run does not hide that this one failed.
+    broken = replace(receipt("ok", "fail"), status="error")
+    assert review(approved, tree("ok"), old, acceptance=broken)["verdict"] == "INCONCLUSIVE"
+    assert review(approved, tree("ok"), old, acceptance=receipt("ok"))["verdict"] == "APPROVED"
 
 
 def test_reproduction_receipt_must_be_fresh_and_same_scenario_contract():
@@ -316,48 +405,41 @@ def test_legacy_approval_with_blocking_line_is_inconclusive(label, spacing):
     assert review(raw, tree("ok"))["verdict"] == "INCONCLUSIVE"
 
 
-def test_static_fix_requires_same_location_and_changed_expression_not_comment_only():
-    old = review(output([finding()]), tree("raise Error\nunused = []"))
-    moved = dict(
-        scenario="call parse([])",
-        location="app.py:2",
-        observed="unused = []",
-        evidence="call parse([]) => []",
-    )
-    result = review(output([], [moved]), tree("raise Error # still broken\nunused = []"), old)
-    assert result["verdict"] == "INCONCLUSIVE"
-    assert not result["resolved"]
-
-
 @pytest.mark.parametrize(
-    ("old_source", "new_source"),
+    ("broken", "fixed"),
     [
-        ("raise Error # old", "raise Error # new"),
-        ("raise Error // old", "raise Error // new"),
+        ('API = "https://staging.x/v1"', 'API = "https://api.x/v1"'),
+        ("color: #fff;", "color: #000;"),
+        ("n = a // b", "n = a // max(b, 1)"),
+        ("# Instal", "# Install"),
     ],
 )
-def test_static_fix_does_not_count_changed_inline_comment_as_source_change(old_source, new_source):
-    old = review(output([finding()]), tree(old_source))
-    proof = dict(
-        scenario="call parse([])",
-        location="app.py:1",
-        observed=new_source,
-        evidence="call parse([]) => Error",
-    )
-    result = review(output([], [proof]), tree(new_source), old)
-    assert result["verdict"] == "INCONCLUSIVE"
-    assert not result["resolved"]
+def test_a_correction_after_a_comment_marker_is_a_change(broken, fixed):
+    old = review(output([finding()]), tree(broken))
+    assert review(output([], [proof(observed=fixed)]), tree(fixed), old)["verdict"] == "APPROVED"
 
-    comment_only = review(output([finding()]), tree("raise Error"))
-    proof = dict(
-        scenario="call parse([])",
-        location="app.py:1",
-        observed="raise Error  # still broken",
-        evidence="call parse([]) => Error",
-    )
-    result = review(output([], [proof]), tree("raise Error  # still broken"), comment_only)
-    assert result["verdict"] == "INCONCLUSIVE"
-    assert not result["resolved"]
+
+@pytest.mark.parametrize("result", ["done", "test passed", "fixed", "resolved"])
+def test_a_short_result_can_be_the_observed_value(result):
+    old = review(output([finding()]), tree("raise Error"))
+    row = proof(f"call parse([]) => {result}")
+    assert review(output([], [row]), tree("return []"), old)["verdict"] == "APPROVED"
+
+
+def test_repeating_the_failure_with_its_scenario_closes_nothing():
+    old = review(output([finding(evidence="call parse([]) => failed")]), tree("raise Error"))
+    row = proof("call parse([]) => failed")
+    assert review(output([], [row]), tree("return []"), old)["verdict"] == "INCONCLUSIVE"
+
+
+def test_the_reason_stays_short_with_many_long_findings():
+    rows = [
+        dict(finding(f"cause-{n}"), location=f"{'d' * 3000}/{n}.py:1", scenario=f"s{n}")
+        for n in range(20)
+    ]
+    old = review(output(rows), tree("raise Error"))
+    reason = review(output([]), tree("return []"), old)["reason"]
+    assert len(reason) < 1200 and reason.endswith("y 15 más")
 
 
 @pytest.mark.parametrize("line", ["BLOCKER: RISK data loss", "BLOCKING: missing guard"])

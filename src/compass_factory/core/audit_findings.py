@@ -24,9 +24,9 @@ Use a stable short cause key, a distinct neutral reproduction per defect, and ob
 Keep review labels out of scenario, location and suggestions. Use one line per scenario.
 Suggestions are strings. Include new risks independently of any requested checks.
 For a requested scenario that now passes, repeat its scenario verbatim in verified with
-location (same file), observed (exact current source line) and evidence formatted as
-"<scenario> => <specific observed result>". For static checks use the same line number
-and quote the changed expression as the result, e.g. "read VALUE => 3" for "VALUE = 3".
+location (same file, where the fix is now), observed (that exact current source line, not the one
+that was reported) and evidence formatted as "<scenario> => <specific observed result>".
+Without a proof for each requested scenario an approval is not accepted.
 Use an acceptance scenario ID as scenario
 when reproducing that exact check. Keep scenario stable on repeats.
 Only the scenarios you were asked to verify belong in verified. On a first review leave it
@@ -71,6 +71,13 @@ _FENCE = re.compile(r"\s*(?:```\w*)?\s*")
 _MARKUP = str.maketrans("", "", "*_`~\\")
 _FIELDS = {"cause", "severity", "criterion", "location", "scenario", "evidence"}
 _PROOF = {"scenario", "location", "observed", "evidence"}
+# The prompt forbids a general suite as proof. This catches the usual wording, not every one.
+_GENERIC = re.compile(
+    r"\W*(?:all |the |full |whole |general |entire |test |la |las |los |toda |todas |\d+ )*"
+    r"(?:tests|suite|checks|pruebas)"
+    r"(?: (?:is|are|was|were|all|now|completa))* (?:green|ok|pass(?:es|ed|ing)?|pasan?|en verde)\W*",
+    re.I,
+)
 INCONCLUSIVE_PREFIX = "Auditoría inconclusa:"
 _UNREADABLE = "El informe no se pudo leer y puede contener bloqueos. Consulta el original."
 
@@ -343,58 +350,57 @@ def _receipt(acceptance: AcceptanceReceipt | None, scenario: str, revision: str)
 
 
 def _fingerprint(line: str | None) -> str | None:
-    code = _without_inline_comment(line).strip() if line else ""
+    """Of the whole line: «#» and «//» also appear in addresses, colors and divisions."""
+    code = _words(line or "")
     return hashlib.sha256(code.encode()).hexdigest() if code else None
 
 
-def _without_inline_comment(line: str) -> str:
-    markers = [index for marker in ("#", "//") if (index := line.find(marker)) >= 0]
-    return line[: min(markers)] if markers else line
+def _unproven(before, proof, tree, revision, acceptance, receipt) -> str | None:
+    """Why an earlier defect stays open, or None when the reviewer proved it is corrected.
 
-
-def _correction(before, proof, tree, revision, acceptance):
-    if not proof or before["revision"] == revision:
-        return None
-    path, _ = _location(proof["location"])
-    if path != _location(before["location"])[0]:
-        return None
-    observed = _line(tree, proof["location"])
-    if not observed or observed != proof["observed"].strip():
-        return None
-    prefix = before["scenario"] + " => "
-    if (
-        not proof["evidence"].startswith(prefix)
-        or not proof["evidence"][len(prefix) :].strip()
-        or proof["evidence"] == before["evidence"]
-    ):
-        return None
-    receipt = _receipt(acceptance, before["scenario"], revision)
+    The reviewer vouches for the result. Code only checks what it can: that the candidate changed,
+    that the quoted source exists, and that no executed check says otherwise. Line numbers and the
+    reported line prove nothing: a fix moves the first and may leave the second as it was.
+    """
+    if not proof:
+        return "el revisor no dice qué comprobó"
+    if before["revision"] == revision:
+        return "el código no ha cambiado desde que se encontró"
+    # Another check may have broken the receipt. This one still failed.
+    executed = acceptance.results if acceptance and acceptance.candidate == revision else ()
+    if any(row.id == before["scenario"] and row.status != "pass" for row in executed):
+        return "su prueba de aceptación no pasa"
     old = before["receipt"]
-    if receipt and receipt["status"] != "pass":
+    if old and old["status"] == "fail":
+        if not receipt or old["fingerprint"] != receipt["fingerprint"]:
+            return "falta repetir la misma prueba de aceptación que falló"
+    path, original = _location(proof["location"])[0], _location(before["location"])[0]
+    if path != original and _source(tree, original) is not None:
+        return "el revisor cita otro archivo"
+    observed = _words(proof["observed"])
+    quoted = [line for line in _source(tree, path) or () if _words(line) == observed]
+    if not quoted or not re.search(r"\w", observed):
+        return "el código que cita el revisor no está en el archivo"
+    if not receipt and before["line_hash"] in map(_fingerprint, quoted):
+        return "el revisor cita la misma línea que tenía el fallo"
+    result, failure = (
+        row["evidence"].strip().removeprefix(before["scenario"]).strip().removeprefix("=>").strip()
+        for row in (proof, before)
+    )
+    if not result or _GENERIC.fullmatch(result) or result == failure:
+        return "el revisor no dice qué resultado obtuvo"
+    return None
+
+
+def _source(tree: WorktreeSnapshot, path: str) -> list[str] | None:
+    content = tree.tracked_files.get(path, tree.untracked_files.get(path))
+    if content is None or path in tree.symlinks:
         return None
-    if old:
-        if (
-            old["status"] != "fail"
-            or not receipt
-            or receipt["status"] != "pass"
-            or old["fingerprint"] != receipt["fingerprint"]
-        ):
-            return None
-    else:
-        # A static witness has to be in the changed source, not a general test verdict.
-        if proof["location"] != before["location"]:
-            return None
-        expression = proof["evidence"][len(prefix) :].strip()
-        code = _without_inline_comment(observed).strip()
-        if not re.search(r"(?<!\w)" + re.escape(expression) + r"(?!\w)", code):
-            return None
-        content = tree.tracked_files.get(path, tree.untracked_files.get(path, b""))
-        if not before["line_hash"] or any(
-            _fingerprint(line) == before["line_hash"]
-            for line in content.decode("utf-8", "replace").splitlines()
-        ):
-            return None
-    return dict(proof, revision=revision, receipt=receipt)
+    return content.decode("utf-8", "replace").splitlines()
+
+
+def _words(line: str) -> str:
+    return " ".join(line.split())
 
 
 def review(
@@ -467,17 +473,25 @@ def review(
             )
         )
     verified = {row["scenario"]: row for row in data["verified"]}
+    unproven = []
     for fid, before in prior.items():
         proof = verified.get(before["scenario"])
-        after = _correction(before, proof, tree, revision, acceptance)
-        if after:
+        receipt = _receipt(acceptance, before["scenario"], revision)
+        missing = _unproven(before, proof, tree, revision, acceptance, receipt)
+        if missing is None:
+            after = dict(proof, revision=revision, receipt=receipt)
             result["resolved"].append(dict(id=fid, before=before, after=after))
             closed.add(fid)
             continue
         current.append(dict(before, state="unverified"))
+        unproven.append(f"{clip(before['location'], 120)}, {missing}")
     if verdict == "APPROVED" and current:
         verdict = "INCONCLUSIVE"
-        result["reason"] = "missing targeted evidence"
+        result["reason"] = (
+            "el revisor aprobó sin demostrar que esté corregido lo anterior: "
+            + "; ".join(unproven[:5])
+            + (f"; y {len(unproven) - 5} más" if len(unproven) > 5 else "")
+        )
     return dict(
         result,
         verdict=verdict,

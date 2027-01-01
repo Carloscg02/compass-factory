@@ -32,6 +32,18 @@ Por ejemplo, si el dominio importa almacenamiento directamente, revisar primero 
 
 La protección pertenece al proyecto que sufrió el fallo. Generalizar en Harness solo si se demuestra utilidad en otro proyecto compatible y sin transferir código o datos privados. Factory conserva las garantías del proceso común. Carlos aprueba cada cambio en ambos repositorios.
 
+## Cinco pasos antes de añadir nada
+
+Para estabilizar la fábrica seguimos los cinco pasos que se atribuyen a SpaceX, en este orden:
+
+1. **Cuestionar el requisito.** ¿Qué fallo real evita esta regla? La de la misma línea no evitaba ninguno y descartó una entrega correcta (spec 88).
+2. **Borrar.** Quitar la regla, etapa o ajuste antes de arreglarlo. Ejemplo: un límite de llamadas en lugar de varios (`bl-843bac7388`).
+3. **Simplificar** lo que quede. Ejemplo: la misma imagen para construir y verificar (spec 87).
+4. **Acelerar.** Solo después, repartir las pruebas de Verify, que tarda unos 20 minutos.
+5. **Automatizar** al final, cuando el paso ya funcione a mano.
+
+Una regla de la fábrica que descarta trabajo correcto cuenta como un fallo, igual que dejar pasar uno malo. Probarla con informes reales y no solo con ejemplos inventados. La medida es que una tarea pequeña llegue sola hasta la aprobación de Carlos. A 1 de enero de 2027 todavía no está demostrado.
+
 ## Qué cambia y en qué orden
 
 | Orden | Objetivo | Pregunta que podrás contestar | Fichas anteriores en 51deb6c |
