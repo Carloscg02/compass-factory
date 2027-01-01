@@ -2,6 +2,14 @@
 
 Implementado en la **Spec 25 (`25-contrato-criterios-discovery-planificador`)** integrando el vocabulario cerrado de verificación de `compass-harness` (`specs/09-task-verification-and-criteria/spec.md`) en Discovery, planificadores SDD/ODD, `RiskGate` y `VerificationEvidence` con **0 llamadas LLM adicionales** y **100 % retrocompatibilidad** con `factory.db`.
 
+## Del plan a Verify
+
+La [spec 90](../../../specs/90-criterios-verificables/spec.md) incorpora `parse_planned_criteria` para la salida de `spec` y `explore`. Acepta Markdown, un bloque `contrato` o la [variante YAML del piloto TID251](../../../specs/90-criterios-verificables/plan.md#caso-observado-reducido). El contrato de lanzamiento conserva su formato y su autoridad.
+
+El orquestador reserva los IDs previos y de los archivos modificados antes de numerar filas YAML. Las fuentes de una misma etapa conservan las incidencias y los conflictos vetan la aprobación automática. Un refinamiento explícito posterior puede corregirlos.
+
+Verify persiste `target_literal` para que un objetivo YAML conserve el identificador de prueba hasta el recibo. Las rutas de pytest son relativas a la raíz del repositorio. El prefijo `./` puede producir falsos ausentes en JUnit. Los recibos históricos conservan su interpretación. [Resultados y límites de la validación](../../../specs/90-criterios-verificables/tasks.md#cierre-local).
+
 ## Vocabulario Cerrado de Vehículos
 
 Definido en `VerificationVehicleKind` ([`core/models.py`](../../../src/compass_factory/core/models.py)):

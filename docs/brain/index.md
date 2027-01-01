@@ -6,6 +6,8 @@ kband permite encargar software, comprobar qué ha construido la fábrica y deci
 
 ## Por dónde entrar
 
+- **La suite pasó y falta un criterio** → [Cómo llega el plan a Verify y qué acredita cada prueba](modules/criteria-contract.md#del-plan-a-verify).
+
 - **Mientras el agente edita** → [Qué comprueba Ruff, qué recibe el constructor y la regla hexagonal TID251](modules/early-feedback.md).
 
 - **Antes de delegar en otro proyecto** → [Comprobar el plan y sus avisos](modules/project-preparation.md).
