@@ -244,6 +244,7 @@ from compass_factory.core.workflows import (
     serialize_role_overrides,
     should_inject_context_brief,
 )
+from compass_factory.ports.agent_runner import AgentAvailability
 from compass_factory.ports.artifact_store import ArtifactStorePort
 from compass_factory.ports.deterministic_checker import DeterministicCheckerPort
 from compass_factory.ports.live_log import LiveLogSinkPort
@@ -824,6 +825,69 @@ class SddPipelineOrchestrator:
             validate_runners=validate_runners,
         )
         return within_agreement(resolved, load_contract(task.contract_json))
+
+    def _check_agent_availability(
+        self,
+        config: FactoryConfig,
+        workspace_dir: Path,
+        stages: tuple[PipelineStageConfig, ...],
+        current_stage: str,
+    ) -> None:
+        """Stop before model calls when an agent needed by this task cannot start."""
+        current_idx = next(
+            (idx for idx, stage in enumerate(stages) if stage.id == current_stage),
+            0,
+        )
+        roles_by_runner: dict[str, list[str]] = {}
+        problems: list[str] = []
+        for stage in stages[current_idx:]:
+            if not stage.enabled or stage.kind != StageKind.AGENT:
+                continue
+            if stage.require_compass_brain and not _has_compass_brain(workspace_dir):
+                continue
+            if not stage.role or not stage.role.strip():
+                problems.append(
+                    f"la etapa '{stage.id}' no tiene un rol configurado para iniciarse"
+                )
+                continue
+            routing = config.roles.get(stage.role)
+            if routing is None:
+                problems.append(
+                    f"la etapa '{stage.id}' necesita el rol '{stage.role}', "
+                    "que no está configurado"
+                )
+                continue
+            roles = roles_by_runner.setdefault(routing.runner, [])
+            if stage.role not in roles:
+                roles.append(stage.role)
+        for runner_name in sorted(roles_by_runner):
+            runner = self._runner_registry.get(runner_name)
+            check = getattr(runner, "check_available", None)
+            if not callable(check):
+                continue
+            try:
+                availability = check(workspace_dir)
+            except Exception as exc:
+                availability = AgentAvailability(
+                    available=False,
+                    reason=f"error al comprobar disponibilidad: {exc}",
+                )
+            if isinstance(availability, bool):
+                availability = AgentAvailability(
+                    available=availability,
+                    reason=None if availability else "el agente no está disponible",
+                )
+            if getattr(availability, "available", True):
+                continue
+            reason = getattr(availability, "reason", None) or "motivo desconocido"
+            roles = ", ".join(sorted(roles_by_runner[runner_name]))
+            problems.append(
+                f"el agente '{runner_name}' (rol {roles}) no está disponible: {reason}"
+            )
+        if problems:
+            raise RuntimeError(
+                "No se puede iniciar la tarea: " + "; ".join(problems) + "."
+            )
 
     def _emit_notification(
         self,
@@ -1857,6 +1921,12 @@ class SddPipelineOrchestrator:
                 stage.enabled and stage.kind == StageKind.COMMAND for stage in validated_stages
             ):
                 raise InvalidPipelineConfigError("Acceptance requires a verification stage.")
+            self._check_agent_availability(
+                effective_config,
+                repo_path.resolve(),
+                validated_stages,
+                task.current_stage,
+            )
             worktree_path, branch_name, effective_base_ref = self._ensure_worktree(
                 task=task,
                 repo_path=repo_path,

@@ -35,3 +35,12 @@ Aislamiento fuerte por turno de ejecución de agentes CLI mediante el patrón **
 
 ## Spec 20 · Codex en Docker rootless
 El paquete completo ARM64 incluye los ejecutables auxiliares que requiere Codex. Ver [instalación y montajes](../../DEPLOYMENT.md#codex-en-docker-arm64). Con `docker.codex_rootless_setfcap` global y usuario interno `0:0`, DockerAgentRunner verifica `name=rootless` mediante docker info antes de añadir SETFCAP al contenedor de Codex. Si no puede confirmarlo devuelve error 125. Los demás runners y DockerChecker conservan sus permisos anteriores. Cobertura en test_docker_config y test_docker_agent_runner.
+
+## Comprobación previa del entorno Docker
+
+Con `docker.enabled: true`, [`runner_factory.py`](../../../src/compass_factory/adapters/runner_factory.py) envuelve cada runner en una subclase de `DockerAgentRunner` que responde a `check_available` ([puerto opcional](worktree-and-agent-runners.md#comprobación-previa-de-agentes)).
+
+1. Consulta `docker info` en el daemon configurado (`docker_host` y entorno del host). Si el daemon no responde en 10 s, la tarea no se inicia.
+2. Arranca el ejecutable del agente con `--help` en un contenedor efímero `compass-preflight-<uuid12>`, con los mismos endurecimientos que un turno y un directorio temporal montado sin escritura. Si no responde en 10 s, lo elimina con `docker rm -f`.
+
+No envía prompt ni modelo, así que no consume llamadas. Al ser subclases, las comprobaciones `isinstance` sobre `DockerAgentRunner` y su `inner` siguen siendo válidas. Pruebas en `tests/test_agent_preflight.py` con un ejecutable `docker` simulado.

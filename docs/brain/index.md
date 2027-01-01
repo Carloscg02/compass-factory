@@ -10,6 +10,8 @@ kband permite encargar software, comprobar qué ha construido la fábrica y deci
 
 - **Antes de delegar en otro proyecto** → [Comprobar el plan y sus avisos](modules/project-preparation.md).
 
+- **Si una tarea no llega a arrancar** → [Comprobación previa de agentes](modules/worktree-and-agent-runners.md#comprobación-previa-de-agentes).
+
 - **Antes de probar Factory con la propia fábrica** → [Comprobación de la imagen y recuperación](modules/isolated-docker-verify.md#comprobación-previa-de-factory) · [Qué ocurrió en el Hilo](../../specs/80-estabilizar/incident.md).
 
 - **Quiero entender el producto** → [Recorrido desde el encargo hasta la entrega](ejecucion-bloques-3-4.md) y [visión](../PRODUCT_INTENT.md).

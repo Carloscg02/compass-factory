@@ -34,3 +34,7 @@ Orquestador completo del bucle SDD *Queue-First* (`SddPipelineOrchestrator`), pu
 - `tests/test_subprocess_checker.py` (`SubprocessChecker` con alias, `"N/A"`, fallos y timeouts).
 - `tests/test_orchestrator.py` (integración completa de `SddPipelineOrchestrator` con SQLite y Git reales en `tmp_path`).
 - `tests/test_cli_orchestrator.py` (`factory run`, `factory resume`, `factory logs` y códigos de salida).
+
+## Comprobación previa de agentes
+
+`run_task` llama a `_check_agent_availability` justo antes de crear la copia de trabajo. Si un agente de las etapas pendientes no puede arrancar, la tarea termina en `FAILED` con el motivo y sin copia de trabajo. Ver [Copias y agentes](worktree-and-agent-runners.md#comprobación-previa-de-agentes).
