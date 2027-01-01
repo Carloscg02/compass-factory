@@ -230,7 +230,7 @@ def test_a_shared_failure_never_stops_the_task_nor_passes(tmp_path, flow):
     """Missing tooling or not, the builder goes on under the limits of always."""
     lab = real(flow(tmp_path), {"test_tool.py": MISSING_TOOL}, {})
     assert lab.start().status == TaskStatus.FAILED
-    assert lab.calls.count("build") == 2 and "code_audit" not in lab.calls
+    assert lab.calls.count("build") == 3 and "code_audit" not in lab.calls
     raw = lab.store.get_task(lab.task_id).verification_evidence_json
     evidence = deserialize_verification_evidence(raw)
     assert check_outcome(evidence) is CheckOutcome.FAILED
@@ -338,15 +338,15 @@ def test_collection_failure_does_not_mask_regressions(tmp_path, base, built, lin
     )
     lab.cfg = replace(lab.cfg, stages=stages)
     assert lab.start().status == TaskStatus.FAILED
-    assert lab.calls == ["spec", "build", "build"]
+    assert lab.calls == ["spec", "build", "build", "build"]
     steps = lab.store.list_step_runs(lab.task_id)
-    assert count_rejections(steps, lab.cfg.stages) == 2
+    assert count_rejections(steps, lab.cfg.stages) == 0
     assert reviews_block_merge(steps, lab.cfg.stages)
     usage = summarize_usage(steps)
     causes = [
         row["failure_reason"] for row in usage["attempts"] if row["runner"] == "subprocess_checker"
     ]
-    assert causes == ["checks", "checks"]
+    assert causes == ["checks"] * 3
 
 
 def test_a_new_failing_test_does_not_hide_what_the_base_already_had(tmp_path):
@@ -401,7 +401,7 @@ def test_a_project_with_its_own_pytest_options_is_not_repeated(
 
     monkeypatch.setattr(lab.orch, "_run_checker_commands", watched)
     lab.start()
-    assert lab.calls.count("build") == 2
+    assert lab.calls.count("build") == 3
     assert not [path for path in ran if ".basered-" in path]
 
 
@@ -427,7 +427,7 @@ def test_the_base_runs_with_the_environment_of_the_check(tmp_path):
         ArtifactsConfig(root_dir=tmp_path / "artifacts")
     )
     lab.start()
-    assert lab.calls.count("build") == 2
+    assert lab.calls.count("build") == 3
     assert NOTICE not in lab.prompts["build"][1]
 
 
@@ -435,7 +435,7 @@ def test_the_base_runs_with_the_environment_of_the_check(tmp_path):
 def test_own_failure_still_reaches_the_builder(tmp_path, flow):
     lab = real(flow(tmp_path), {"test_value.py": VALUE}, {})
     lab.start()
-    assert lab.calls.count("build") == 2
+    assert lab.calls.count("build") == 3
     assert NOTICE not in lab.prompts["build"][1]
 
 
@@ -444,7 +444,7 @@ def test_builder_is_told_which_failures_are_not_its_own(tmp_path, flow):
     base = {"test_value.py": VALUE, "test_tool.py": MISSING_TOOL}
     lab = real(flow(tmp_path), base, {})
     lab.start()
-    assert lab.calls.count("build") == 2
+    assert lab.calls.count("build") == 3
     notice = next(x for x in lab.prompts["build"][1].splitlines() if NOTICE in x)
     assert "test_tool.py::test_tool" in notice and "test_value" not in notice
 
@@ -509,7 +509,7 @@ def test_a_candidate_import_path_cannot_prove_a_base_collection_blocker(tmp_path
 
     lab.run = expose_candidate
     assert lab.start().status == TaskStatus.FAILED
-    assert lab.calls == ["spec", "build", "build"]
+    assert lab.calls == ["spec", "build", "build", "build"]
 
 
 def test_dependencies_that_load_the_candidate_make_the_contrast_unusable(tmp_path):

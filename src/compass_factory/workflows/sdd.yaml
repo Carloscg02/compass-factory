@@ -28,7 +28,8 @@ stages:
     max_retries: 3
     prompt_instructions: >-
       Instructions: Implement the required changes and tests using TDD (RED -> GREEN).
-      Run the repository test and lint commands to verify everything passes.
+      Run lint and every test related to what you touched, including those of its callers, until
+      they pass; the next stage runs the whole suite.
       If you update any tasks.md file, every [x] task MUST include a valid
       `Prueba Observada:` block with real console output.
   - id: check

@@ -13,6 +13,7 @@ from compass_factory.adapters.runner_common import (
     run_cli_command,
     safe_float,
     safe_int,
+    turn_prompt,
 )
 from compass_factory.core.models import RunRequest, RunResult
 
@@ -36,6 +37,7 @@ def _parse_opencode_ndjson(stdout: str) -> ParsedCliPayload:
     is_error = False
     error_message: str | None = None
     json_events_seen = 0
+    session_id: str | None = None
 
     for raw_line in stdout.splitlines():
         line = raw_line.strip()
@@ -49,6 +51,8 @@ def _parse_opencode_ndjson(stdout: str) -> ParsedCliPayload:
             continue
 
         json_events_seen += 1
+        if isinstance(event.get("sessionID"), str):
+            session_id = event["sessionID"]
         event_type = event.get("type")
         part = event.get("part")
         part_dict = part if isinstance(part, dict) else {}
@@ -93,6 +97,7 @@ def _parse_opencode_ndjson(stdout: str) -> ParsedCliPayload:
         cost_usd=cost_usd,
         is_error=is_error,
         error_message=error_message,
+        session_id=session_id,
     )
 
 
@@ -133,7 +138,9 @@ class OpenCodeCliRunner:
         model = request.model.strip()
         if model and model != "default":
             cmd.extend(["-m", model])
-        cmd.append(request.prompt)
+        if request.session_id:
+            cmd.extend(["--session", request.session_id])
+        cmd.append(turn_prompt(request))
         check = request.post_edit_check
         if check is not None and check.check == "ruff" and not request.read_only:
             plugin = build_plugin(str(request.workspace_dir.absolute()), check.binary)

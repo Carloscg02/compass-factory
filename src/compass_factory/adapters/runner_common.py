@@ -579,6 +579,20 @@ class ParsedCliPayload:
     cost_usd: float
     is_error: bool
     error_message: str | None
+    session_id: str | None = None
+
+
+_RESUMED = (
+    "You already worked on this task in this conversation and your changes are still in the "
+    "workspace. They were rejected and the reason is in the message below, which otherwise repeats "
+    "what you know. Do not explore the repository again. Reproduce only what failed, fix its cause "
+    "and run that again with the related tests."
+)
+
+
+def turn_prompt(request: RunRequest) -> str:
+    """The prompt, with a note when it reaches an agent that remembers the previous turn."""
+    return f"{_RESUMED}\n\n{request.prompt}" if request.session_id else request.prompt
 
 
 @runtime_checkable
@@ -780,6 +794,7 @@ def _judge_outcome(
         cost_usd=parsed.cost_usd,
         runner=runner_name,
         model=request.model,
+        session_id=parsed.session_id,
     )
 
 

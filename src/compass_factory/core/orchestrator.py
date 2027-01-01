@@ -191,8 +191,10 @@ from compass_factory.core.retry import (
 )
 from compass_factory.core.review_breaker import (
     BASE_COLLECTION_BLOCKED,
+    CHECK_RUNNERS,
     DEFAULT_REJECTIONS,
     awaits_correction,
+    build_session,
     calls_to_review,
     current_pause,
     evaluate,
@@ -488,7 +490,8 @@ def build_stage_prompt(
     elif stage.id == "build":
         lines.append(
             "Instructions: Implement the required changes and tests using TDD (RED -> GREEN). "
-            "Run the repository test and lint commands to verify everything passes. "
+            "Run lint and every test related to what you touched, including those of its callers, "
+            "until they pass; the next stage runs the whole suite. "
             "If you update any tasks.md file, every [x] task MUST include a valid "
             "`Prueba Observada:` block with real console output."
         )
@@ -1703,6 +1706,7 @@ class SddPipelineOrchestrator:
             stages,
             report,
             limit=max(DEFAULT_REJECTIONS, int(state.get("review_limit") or 0)),
+            corrections=state.get("corrections"),
             calls_left=calls_left(self._store, task.task_id, config.budget),
             calls_needed=calls_to_review(stages, next_stage, stage.id),
         )
@@ -2972,6 +2976,7 @@ class SddPipelineOrchestrator:
             existing_json=task.retry_state_json,
             pause_id=pause_id,
             review_limit=int(pause["rejections"]) + corrections if pause else None,
+            corrections=corrections,
         )
 
         summary_parts = [
@@ -3269,6 +3274,8 @@ class SddPipelineOrchestrator:
         failure_counts: Counter[str] = Counter()
         infrastructure_counts: Counter[str] = Counter()
         for step in steps_since_reset:
+            if step.runner in CHECK_RUNNERS and step.status == "success":
+                failure_counts[step.stage_id] = 0  # Only failures in a row count.
             if step.status in {"failure", "escalate"}:
                 reviewed = stage_map.get(step.stage_id)
                 broken = is_review_stage(reviewed) and not rejects_candidate(step, reviewed)
@@ -3606,6 +3613,8 @@ class SddPipelineOrchestrator:
                 current_stage = next_stage
                 continue
 
+            if current_stage.kind == StageKind.COMMAND:
+                failure_counts[current_stage.id] = 0
             next_stage = resolve_next_stage(stages, current_stage.id, StageOutcome.SUCCESS)
             if (
                 is_review_stage(current_stage)
@@ -3777,6 +3786,7 @@ class SddPipelineOrchestrator:
                     _summarize_text(result.output, limit=3000) if stage.handoff_output else None
                 ),
                 full_output=_output_beyond(summary, result.output),
+                session_id=result.session_id,
             ),
         )
 
@@ -4257,6 +4267,13 @@ class SddPipelineOrchestrator:
                     read_only=stage.read_only,
                     on_output_line=_on_agent_line if self._live_log_sink is not None else None,
                     post_edit_check=post_edit_check,
+                    session_id=build_session(
+                        self._store.list_step_runs(task.task_id),
+                        config.stages,
+                        stage,
+                        runner=runner.name,
+                        model=model,
+                    ),
                 ),
             )
         except BudgetStop as exc:

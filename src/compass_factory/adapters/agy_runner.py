@@ -11,6 +11,7 @@ from compass_factory.adapters.runner_common import (
     run_cli_command,
     safe_float,
     safe_int,
+    turn_prompt,
 )
 from compass_factory.core.models import RunRequest, RunResult
 
@@ -59,6 +60,7 @@ def _parse_agy_stdout(stdout: str) -> ParsedCliPayload:
     elif status_str == "ERROR":
         error_message = "agy returned status ERROR"
 
+    session_id = payload.get("conversation_id")
     return ParsedCliPayload(
         output=output,
         input_tokens=input_tokens,
@@ -67,6 +69,7 @@ def _parse_agy_stdout(stdout: str) -> ParsedCliPayload:
         cost_usd=cost_usd,
         is_error=is_error,
         error_message=error_message,
+        session_id=session_id if isinstance(session_id, str) and session_id else None,
     )
 
 
@@ -94,7 +97,9 @@ class AgyCliRunner:
 
     def build_command(self, request: RunRequest) -> list[str]:
         """Build CLI argument vector for `agy` honoring read_only and model defaults."""
-        cmd = [self._binary, "-p", request.prompt]
+        cmd = [self._binary, "-p", turn_prompt(request)]
+        if request.session_id:
+            cmd.extend(["--conversation", request.session_id])
         model = request.model.strip()
         if model and model != "default":
             cmd.extend(["--model", model])

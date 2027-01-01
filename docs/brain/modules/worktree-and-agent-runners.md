@@ -58,3 +58,9 @@ Si falla una tarea, comprobar primero `codex login status` con el usuario del wo
 
 ## Modelos Helium en `agy`
 `model_catalog.agy` incluye los 4 identificadores literales expuestos por `agy models` (`gemini-helium-low`, `gemini-helium-medium`, `gemini-helium-high`, `gemini-helium-xhigh`), sin sufijo `@effort` (a diferencia de `codex`). Alimentan `/api/meta`, **Fábrica**, **Backlog**, **Discovery**, **Reintentar**, `factory models` y Telegram `/models`. Verificado en el VPS ARM64 con `agy 1.5.25` dentro de Docker rootless (`compass-factory-runner:latest`).
+
+## Continuar una conversación
+
+`RunRequest.session_id` pide continuar y `RunResult.session_id` devuelve la conversación del turno. OpenCode usa `--session` y Antigravity `--conversation`. Ambos guardan las conversaciones en el directorio del host que montan los contenedores. Un agente sin esta función ignora el campo y empieza de nuevo. `call_budget.py` repite el turno sin conversación solo si el agente dice que no existe. Cualquier otro fallo pudo cambiar el proyecto. Antigravity parece informar de los tokens acumulados de toda la conversación, así que sus correcciones pueden contar de más, también para `max_task_tokens` si se configura.
+
+El constructor necesita las dependencias de las pruebas. En la VPS, `docker.image` usa la imagen de Verify.

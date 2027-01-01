@@ -142,8 +142,8 @@ token-budget: AWAITING_APPROVAL at code_audit, 1 builds, 0 audits
   live: check command $ suite -> PASS
   live: check stage Stage 'check' finished (success)
 
-check-fails: FAILED at check, 2 builds, 0 audits
-  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback
+check-fails: FAILED at check, 3 builds, 0 audits
+  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback > build (given feedback) success > check failure feedback
   notify stage_started, run test_cmd lint_cmd compass check, receipt, step subprocess_checker failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
   check feedback: Command `suite` failed (exit_code=1): / boom
   live: check stderr boom
@@ -156,15 +156,15 @@ check-cannot-run: FAILED at check, 1 builds, 0 audits
   live: check stderr boom
   live: check stage Stage 'check' finished (failure)
 
-failure-on-the-base: FAILED at check, 2 builds, 0 audits
-  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback
+failure-on-the-base: FAILED at check, 3 builds, 0 audits
+  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback > build (given feedback) success > check failure feedback
   notify stage_started, run test_cmd lint_cmd compass check, run pytest -q -p no:cacheprovider t.py, receipt, step subprocess_checker failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
   check feedback: Also failing on the untouched base: t.py::a. Fix that only if this order asks for it or your change makes it worse. Otherwise leave that code and its tests as they are. / pytest failed
   live: check stdout FAILED t.py::a - ModuleNotFoundError: No module named 'httpx'
   live: check stage Stage 'check' finished (failure)
 
-not-accepted: FAILED at check, 2 builds, 0 audits
-  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback
+not-accepted: FAILED at check, 3 builds, 0 audits
+  spec success > build success > check failure feedback > build (given feedback) success > check failure feedback > build (given feedback) success > check failure feedback
   notify stage_started, run test_cmd lint_cmd compass check, run serve, step acceptance fail, receipt, step subprocess_checker failure, return, notify stage_completed, step review_breaker paused, to FAILED, notify task_review_paused
   check feedback: Acceptance (enforce) · FAIL / - [FAIL] revision · Serve the revision (Ns) — Scenario exited with a nonzero status.
   live: check command $ suite -> PASS

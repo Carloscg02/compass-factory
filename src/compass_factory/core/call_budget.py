@@ -1,9 +1,13 @@
 """One durable admission per agent invocation, including ambiguous results."""
 
+import re
+from dataclasses import replace
 from typing import Protocol
 
-from compass_factory.core.models import BudgetConfig, RunRequest, RunResult
+from compass_factory.core.models import BudgetConfig, RunRequest, RunResult, RunStatus
 from compass_factory.ports.agent_runner import AgentRunnerPort
+
+_LOST = re.compile(r'session not found|conversation "[^"]*" not found', re.I)
 
 
 class BudgetStop(RuntimeError):
@@ -44,6 +48,23 @@ def calls_left(store: CallLedger, owner: str, config: BudgetConfig) -> int | Non
     return min(state["order_remaining"], state["month_remaining"])
 
 
+def _run(runner: AgentRunnerPort, request: RunRequest) -> RunResult:
+    """A conversation that no longer exists did no work. The turn then starts a new one.
+
+    Any other failure may have changed the project, even without an answer or known tokens.
+    """
+    result = runner.run(request)
+    if (
+        request.session_id
+        and result.status == RunStatus.ERROR
+        and not result.output.strip()
+        and not result.input_tokens + result.output_tokens
+        and _LOST.search(result.error or "")
+    ):
+        return runner.run(replace(request, session_id=None))
+    return result
+
+
 def run_budgeted(
     store: CallLedger,
     owner: str,
@@ -59,10 +80,10 @@ def run_budgeted(
             or store.has_call_limits(owner)
         ):
             raise BudgetStop("Sin saldo autónomo. " + balance(store, owner, config)["resume"])
-        return runner.run(request)
+        return _run(runner, request)
     reservation = store.reserve_call(owner, config)
     # A transport error or process crash leaves a charged, uncertain reservation.
-    result = runner.run(request)
+    result = _run(runner, request)
     known = result.input_tokens + result.output_tokens
     store.finish_call(reservation, known if known > 0 else None)
     return result

@@ -291,11 +291,6 @@ def test_orchestrator_self_corrects_on_check_and_audit_request_changes(tmp_path:
     orch, store = _make_orchestrator(cfg, writer, builder, auditor)
 
     orch.enqueue_task(repo, "Self-correcting task", cfg, task_id="retry-01")
-    paused = orch.run_task("retry-01", repo, cfg)
-    # A broken check and a rejected audit reject two builds of the same order (Spec 38).
-    assert paused.status == TaskStatus.FAILED and len(builder.calls) == 2
-    pause = orch.diagnose_retry("retry-01", config=cfg).pause
-    orch.retry_task("retry-01", pause_id=pause["id"], config=cfg)
     final = orch.run_task("retry-01", repo, cfg)
 
     assert final.status == TaskStatus.COMPLETED

@@ -1222,6 +1222,7 @@ class StepRunInput:
     audit_report: dict | None = None
     handoff_text: str | None = None
     full_output: str | None = None
+    session_id: str | None = None
 
 
 def is_legacy_truncated_summary(summary: str | None) -> bool:
@@ -1256,6 +1257,7 @@ class StepRunRecord:
     has_full_output: bool = False
     output_char_count: int | None = None
     summary_truncated: bool = False
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1495,6 +1497,8 @@ class RunRequest:
     post_edit_check: PostEditCheck | None = None
     # The project is mounted without write access: a read-only turn cannot change it.
     write_protected: bool = False
+    # Conversation of the same agent to continue. An agent that cannot do it starts a new one.
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1531,6 +1535,7 @@ class RunResult:
     runner: str = ""
     model: str = ""
     check_events: tuple[str, ...] = ()
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

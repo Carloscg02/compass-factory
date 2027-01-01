@@ -940,6 +940,7 @@ def _step_failure_cause(step: StepRunRecord) -> str | None:
 def _serialize_step_run(step: Any) -> dict[str, Any]:
     payload = _to_jsonable(step)
     payload.pop("handoff_text", None)
+    payload.pop("session_id", None)
     payload["failure_cause"] = _step_failure_cause(step)
     return payload
 

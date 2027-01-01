@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from dataclasses import replace
+from functools import wraps
 from itertools import permutations
 from pathlib import Path
 
@@ -172,7 +173,7 @@ ORDERS = sorted(set(permutations("CCAA")))
 
 
 @pytest.mark.parametrize("order", ORDERS, ids="".join)
-def test_replay_of_32_stops_before_the_third_build(tmp_path, order):
+def test_replay_of_32_stops_at_the_second_rejected_audit(tmp_path, order):
     """Five builds, two broken checks and three rejected audits, in every compatible order."""
     history = [*order, "A"]
     lab = Lab(
@@ -183,13 +184,9 @@ def test_replay_of_32_stops_before_the_third_build(tmp_path, order):
     paused = lab.start()
 
     assert paused.status == TaskStatus.FAILED
-    audits_done = order[:2].count("A")
-    assert lab.calls.count("build") == 2
-    assert lab.calls.count("code_audit") == audits_done
-    recorded = 1 + 5 + 3
-    avoided = recorded - len(lab.calls)
-    assert avoided == 3 + (3 - audits_done)
-    assert 4 <= avoided <= 6
+    builds = [n for n, item in enumerate(history, 1) if item == "A"][1]
+    assert lab.calls.count("build") == builds < 5
+    assert lab.calls.count("code_audit") == 2
     pause = lab.diagnose().pause
     assert (pause["rejections"], pause["limit"]) == (2, 2)
     assert "limit" in pause["reasons"]
@@ -228,7 +225,7 @@ def test_count_survives_restart_and_a_retry_after_an_unrelated_stop(tmp_path):
         status=RunStatus.COOLDOWN, exit_code=1, output="", error="quota exhausted",
         quota_exhausted=True,
     )
-    lab = Lab(tmp_path, checks=[1], audits=[quota, rejected(finding("late"))])
+    lab = Lab(tmp_path, audits=[rejected(finding("first")), quota, rejected(finding("late"))])
     stopped = lab.start()
     assert stopped.status == TaskStatus.FAILED and lab.diagnose().pause is None
     lab.reopen()
@@ -295,14 +292,60 @@ def test_extended_cap_still_stops_early(tmp_path, last, reason):
         assert lab.diagnose().pause["reasons"] == [reason]
 
 
-@pytest.mark.parametrize(
-    "codes, builds", [([1, 1, ("suite", 2)], 3), ([1, 1, ("lint", 1), ("types", 1)], 4)]
-)
-def test_same_failing_command_is_not_progress(tmp_path, codes, builds):
-    lab = Lab(tmp_path, checks=codes)
+def test_check_that_keeps_failing_pauses_naming_what_fails(tmp_path):
+    lab = Lab(tmp_path, checks=[1] * 9)
+    original = lab.run_commands
+
+    @wraps(original)
+    def named(*args, **kwargs):
+        report = original(*args, **kwargs)
+        text = f"{report.failure_summary}\nFAILED t.py::a - boom\nFAILED t.py::b - boom"
+        return report if report.passed else replace(report, failure_summary=text)
+
+    lab.run_commands = named
+    paused = lab.start()
+    assert lab.calls.count("build") == 3 and "code_audit" not in lab.calls
+    assert lab.diagnose().pause["reasons"] == ["checks"]
+    assert "Falla t.py::a, t.py::b." in paused.error
+
+
+@pytest.mark.parametrize("cap", [1, 2, 5])
+@pytest.mark.parametrize("script", ["C", "CCA", "A"], ids=["checks", "mixed", "audits"])
+def test_the_cap_of_the_operator_counts_every_build(tmp_path, cap, script):
+    failing = [1 if item == "C" else 0 for item in script * 20]
+    audits = [rejected(finding(f"d{n}"), fixed={f"d{n - 1}": n}) for n in range(40)]
+    lab = Lab(tmp_path, checks=failing, audits=audits)
+    lab.start()
+    for _ in range(2):  # Each pause is a new decision with its own cap.
+        before = lab.calls.count("build")
+        lab.resume(cap)
+        assert 1 <= lab.calls.count("build") - before <= cap
+        pause = lab.diagnose().pause
+        if script == "C":
+            assert lab.calls.count("build") - before == cap and pause["reasons"] == ["cap"]
+
+
+def test_a_cap_survives_a_restart_and_an_unrelated_retry(tmp_path):
+    quota = RunResult(
+        status=RunStatus.COOLDOWN, exit_code=1, output="", error="quota exhausted",
+        quota_exhausted=True,
+    )
+    lab = Lab(tmp_path, checks=[1, 1, 1, 0, 1, 1, 1], audits=[quota, rejected(finding("a"))])
     lab.start()
     lab.resume(2)
-    assert lab.calls.count("build") == builds
+    assert lab.diagnose().pause is None  # It stopped for the quota after one build.
+    lab.reopen()
+    lab.orch.retry_task(lab.task_id, target_stage="build", config=lab.cfg)
+    lab.go()
+    assert lab.calls.count("build") == 5 and lab.diagnose().pause["reasons"] == ["cap"]
+
+
+def test_checks_that_pass_in_between_start_counting_again(tmp_path):
+    audit = [rejected(finding("a")), rejected(finding("b"), fixed={"a": 6})]
+    lab = Lab(tmp_path, checks=[1, 1, 0, 1, 1, 0], audits=audit)
+    lab.start()
+    assert lab.calls.count("build") == 6 and lab.calls.count("code_audit") == 2
+    assert lab.diagnose().pause["reasons"] == ["limit"]
 
 
 # CA-4 -----------------------------------------------------------------------------------------
@@ -640,7 +683,7 @@ def test_pause_whose_review_was_disabled_only_offers_building_again(tmp_path):
 
 
 def test_extended_cap_does_not_pay_for_endless_reviews_of_one_build(tmp_path):
-    lab = Lab(tmp_path, checks=[1, 1], audits=[rejected(finding("a"))] * 30)
+    lab = Lab(tmp_path, checks=[1, 1, 1], audits=[rejected(finding("a"))] * 30)
     lab.start()
     assert lab.calls.count("code_audit") == 0
     lab.cfg = replace(
@@ -657,9 +700,9 @@ def test_extended_cap_does_not_pay_for_endless_reviews_of_one_build(tmp_path):
 
 
 def test_focus_reaches_corrections_after_checks_and_keeps_operator_notes(tmp_path):
-    lab = Lab(tmp_path, checks=[1, 1])
+    lab = Lab(tmp_path, checks=[1, 1, 1])
     lab.start()
-    first, second = lab.prompts["build"]
+    first, second, _ = lab.prompts["build"]
     assert "Correct only" not in first and "Correct only" in second
     lab.resume(note="Añade también el caso vacío")
     last = lab.prompts["build"][-1]
@@ -822,7 +865,7 @@ def test_mixed_check_failure_still_judges_the_candidate(tmp_path, order):
     assert done.status == TaskStatus.COMPLETED
     assert lab.calls == ["spec", "build", "build", "code_audit"]
     steps = lab.store.list_step_runs(lab.task_id)
-    assert count_rejections(steps, STAGES) == 1
+    assert count_rejections(steps, STAGES) == 0
     failures = [r for r in summarize_usage(steps)["attempts"] if r["failure_reason"]]
     assert [r["failure_reason"] for r in failures] == ["checks"]
 

@@ -132,7 +132,8 @@ CREATE TABLE IF NOT EXISTS step_runs (
     summary TEXT,
     error TEXT,
     handoff_text TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    session_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_step_runs_task_id
@@ -509,6 +510,7 @@ def _row_to_step_run(row: sqlite3.Row) -> StepRunRecord:
         has_full_output=has_full_output,
         output_char_count=output_char_count,
         summary_truncated=(not has_full_output) and is_legacy_truncated_summary(summary),
+        session_id=row["session_id"] if "session_id" in keys else None,
     )
 
 
@@ -627,6 +629,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
             }
             if "handoff_text" not in step_columns:
                 conn.execute("ALTER TABLE step_runs ADD COLUMN handoff_text TEXT;")
+            if "session_id" not in step_columns:
+                conn.execute("ALTER TABLE step_runs ADD COLUMN session_id TEXT;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS step_run_outputs (
@@ -1410,8 +1414,8 @@ class SqliteTaskStore(SqliteBudgetMixin):
                 INSERT INTO step_runs (
                     task_id, stage_id, role, runner, model, attempt, exit_code,
                     status, duration_sec, input_tokens, output_tokens, cached_tokens,
-                    cost_usd, summary, error, handoff_text, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    cost_usd, summary, error, handoff_text, created_at, session_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     task_id,
@@ -1431,6 +1435,7 @@ class SqliteTaskStore(SqliteBudgetMixin):
                     step_input.error,
                     step_input.handoff_text,
                     now,
+                    step_input.session_id,
                 ),
             )
             if step_input.full_output is not None:

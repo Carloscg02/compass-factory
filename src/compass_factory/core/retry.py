@@ -472,6 +472,7 @@ def serialize_retry_state(
     requested_at: str | None = None,
     pause_id: int | None = None,
     review_limit: int | None = None,
+    corrections: int | None = None,
 ) -> str:
     """Serialize cumulative retry metadata and history for TaskRecord.retry_state_json."""
     prior = deserialize_retry_state(existing_json) or {}
@@ -496,6 +497,7 @@ def serialize_retry_state(
     if pause_id is not None:
         entry["pause_id"] = pause_id
     review_limit = review_limit or prior.get("review_limit")
+    corrections = corrections or prior.get("corrections")
     history.append(entry)
     payload: dict[str, Any] = {
         "requested_by": entry["requested_by"],
@@ -510,6 +512,8 @@ def serialize_retry_state(
         payload["overrides"] = entry["overrides"]
     if review_limit:
         payload["review_limit"] = review_limit
+    if corrections:
+        payload["corrections"] = corrections
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 

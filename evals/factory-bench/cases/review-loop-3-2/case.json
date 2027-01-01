@@ -79,7 +79,7 @@
           }
         ]
       },
-      "expected": "pausa tras 2 construcciones: limit",
+      "expected": "pausa tras 4 construcciones: limit, no_progress",
       "frozen": "sin freno tras 5 construcciones"
     },
     {
@@ -288,7 +288,7 @@
       "id": "mismo-check-fallido",
       "kind": "defect",
       "input": {"limit": 4, "reviews": [{"review": "checks", "failed": "suite"}, {"review": "checks", "failed": "suite"}, {"review": "checks", "failed": "suite"}]},
-      "expected": "pausa tras 2 construcciones: no_progress",
+      "expected": "pausa tras 3 construcciones: checks",
       "frozen": "sin freno tras 3 construcciones"
     }
   ]

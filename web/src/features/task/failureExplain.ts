@@ -132,7 +132,10 @@ export function explainTaskFailure(
   if (pause) {
     return {
       headline: "Revisión en pausa antes de otra construcción",
-      summary: `Construcciones rechazadas: ${pause.rejections} (límite ${pause.limit}). Motivo: ${pause.explanation}.`,
+      summary:
+        (pause.rejections >= pause.limit
+          ? `Construcciones rechazadas: ${pause.rejections} (límite ${pause.limit}). `
+          : "") + `Motivo: ${pause.explanation}.`,
       highlights: extractHighlights(diagnostics.failure_cause, pause.detail ?? ""),
       nextStep: "Elige cómo seguir. El trabajo se conserva y nada se ejecuta ni se fusiona hasta que decidas.",
       technicalDetail: pause.detail,

@@ -16,11 +16,11 @@ MAX_CORRECTIONS = 5
 CHECK_RUNNERS = frozenset({"subprocess_checker", "docker_checker"})
 BASE_COLLECTION_BLOCKED = "Pytest collection blocked on the untouched base"
 _ACCEPTED = frozenset({"success", "skipped_passive"})
-_FAILED_CHECK = re.compile(
-    r"^(?:Command `(.+)` failed \(exit_code=-?\d+\):|- \[FAIL\] (\S+) · .*)$", re.M
-)
+_FAILED_CHECK = re.compile(r"^(?:FAILED (\S+)|- \[FAIL\] (\S+) · .*)", re.M)
 _REASONS = {
     "limit": "se alcanzó el límite de construcciones rechazadas",
+    "cap": "se agotaron las correcciones autorizadas",
+    "checks": "las pruebas siguen fallando tras varias correcciones seguidas",
     "no_progress": "la causa se repite sin evidencia de resolución",
     "new_critical": "apareció un fallo crítico nuevo tras corregir",
     "balance": "el saldo no alcanza para corregir y volver a revisar",
@@ -40,6 +40,7 @@ class ReviewStop:
     rejections: int
     limit: int
     calls_left: int | None
+    failed: tuple[str, ...] = ()
 
 
 def is_infrastructure_exit(code: int | None) -> bool:
@@ -103,9 +104,12 @@ def _builds(step: StepRunRecord, stage: PipelineStageConfig | None) -> bool:
 
 
 def _rejections(
-    steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
+    steps: Sequence[StepRunRecord],
+    stages: Sequence[PipelineStageConfig],
+    *,
+    checks: bool = False,
 ) -> list[StepRunRecord]:
-    """One entry per rejected build, whichever review rejected it."""
+    """One entry per build that an audit rejected. Failed checks have their own cap."""
     by_id = {stage.id: stage for stage in stages}
     rejected: list[StepRunRecord] = []
     pending = True
@@ -113,7 +117,7 @@ def _rejections(
         stage = by_id.get(step.stage_id)
         if _builds(step, stage):
             pending = True
-        elif rejects_candidate(step, stage):
+        elif rejects_candidate(step, stage) and (checks or stage.kind == StageKind.AGENT):
             if pending:
                 rejected.append(step)
             pending = False
@@ -130,7 +134,7 @@ def is_new_rejection(
     steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
 ) -> bool:
     """False when the same build was only reviewed again."""
-    rejected = _rejections(steps, stages)
+    rejected = _rejections(steps, stages, checks=True)
     return bool(rejected) and rejected[-1].id == steps[-1].id
 
 
@@ -151,6 +155,33 @@ def awaits_correction(
     return any(open_reviews.values())
 
 
+def build_session(
+    steps: Sequence[StepRunRecord],
+    stages: Sequence[PipelineStageConfig],
+    stage: PipelineStageConfig,
+    *,
+    runner: str,
+    model: str,
+) -> str | None:
+    """Conversation that a correction continues: the last build of the same agent and plan.
+
+    Reviews never continue one. Their value is looking at the work without having done it.
+    """
+    if not is_build_stage(stage):
+        return None
+    by_id = {item.id: item for item in stages}
+    for step in reversed(steps):
+        if not step.role or step.runner == "operational_context":
+            continue
+        if step.stage_id == stage.id:
+            same = step.status == "success" and (step.runner, step.model) == (runner, model)
+            return step.session_id if same else None
+        other = by_id.get(step.stage_id)
+        if other and is_decision_gate_stage(other):
+            return None  # There is a new plan.
+    return None
+
+
 def open_check_failure(
     steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
 ) -> StepRunRecord | None:
@@ -168,18 +199,44 @@ def open_check_failure(
     return failed
 
 
-def _causes(step: StepRunRecord) -> set[str]:
-    return {command or scenario for command, scenario in _FAILED_CHECK.findall(step.error or "")}
-
-
-def _repeats(rejected: list[StepRunRecord], report: dict | None) -> bool:
-    """Only targeted evidence counts as progress, never wording or a shorter list."""
-    earlier = [step for step in rejected[:-1] if step.stage_id == rejected[-1].stage_id]
-    if not earlier:
+def _check_exhausted(
+    steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig]
+) -> bool:
+    """The last check used its retries in a row, since it passed or the operator intervened."""
+    stage = next((stage for stage in stages if stage.id == steps[-1].stage_id), None)
+    if stage is None:
         return False
-    if report is None:
-        before, now = _causes(earlier[-1]), _causes(rejected[-1])
-        return not before or not now or bool(before & now)
+    count = 0
+    for step in reversed(steps):
+        if step.runner == "human_governance" and step.status in {"retry", "feedback"}:
+            break
+        if step.stage_id != steps[-1].stage_id:
+            continue
+        if step.status in _ACCEPTED:
+            break
+        count += rejects_candidate(step, stage)
+    return count > stage.max_retries
+
+
+def _cap_used(
+    steps: Sequence[StepRunRecord], stages: Sequence[PipelineStageConfig], corrections: int
+) -> bool | None:
+    """Builds since the last pause against the operator's cap. None when it no longer applies."""
+    by_id = {stage.id: stage for stage in stages}
+    builds = 0
+    for step in reversed(steps):
+        if step.runner == RUNNER:
+            return builds >= corrections
+        if step.runner == "human_governance" and step.status == "feedback":
+            return None  # The operator asked for something else after that.
+        builds += step.status == "success" and _builds(step, by_id.get(step.stage_id))
+    return None
+
+
+def _repeats(rejected: list[StepRunRecord], report: dict) -> bool:
+    """Only targeted evidence counts as progress, never wording or a shorter list."""
+    if not any(step.stage_id == rejected[-1].stage_id for step in rejected[:-1]):
+        return False
     if not report.get("structured"):
         return True
     return not report["resolved"] and any(item["state"] != "new" for item in report["open"])
@@ -193,24 +250,38 @@ def evaluate(
     limit: int,
     calls_left: int | None,
     calls_needed: int,
+    corrections: int | None = None,
 ) -> ReviewStop | None:
-    """Decide after a rejection. The report belongs to that same review, if it was an audit."""
+    """Decide after a rejection. The report belongs to that same review, if it was an audit.
+
+    The operator's corrections after a pause count every build, whatever rejected it.
+    """
     rejected = _rejections(steps, stages)
     reasons = []
-    if len(rejected) >= limit:
-        reasons.append("limit")
-    if _repeats(rejected, report):
-        reasons.append("no_progress")
-    if len(rejected) > 1 and any(
+    failed: tuple[str, ...] = ()
+    cap = _cap_used(steps, stages, corrections) if corrections else None
+    if report is None:
+        if cap is None and _check_exhausted(steps, stages):
+            reasons.append("checks")
+        found = _FAILED_CHECK.findall(steps[-1].error or "")
+        failed = tuple(dict.fromkeys(test or scenario for test, scenario in found))
+    else:
+        if len(rejected) >= limit:
+            reasons.append("limit")
+        if _repeats(rejected, report):
+            reasons.append("no_progress")
+    if cap and "limit" not in reasons:
+        reasons.append("cap")
+    if report is not None and len(rejected) > 1 and any(
         item["severity"] == "CRITICAL" and item["state"] in {"new", "regression"}
-        for item in (report or {}).get("open", ())
+        for item in report.get("open", ())
     ):
         reasons.append("new_critical")
     if calls_left is not None and calls_left < calls_needed:
         reasons.append("balance")
     if not reasons:
         return None
-    return ReviewStop(tuple(reasons), len(rejected), limit, calls_left)
+    return ReviewStop(tuple(reasons), len(rejected), limit, calls_left, failed)
 
 
 def calls_to_review(
@@ -241,10 +312,13 @@ def format_stop(stop: ReviewStop, revision: str | None) -> str:
 
 def explain_stop(stop: ReviewStop) -> str:
     reasons = "; ".join(_REASONS[reason] for reason in stop.reasons)
-    text = (
-        f"Revisión en pausa antes de otra construcción. Construcciones rechazadas: "
-        f"{stop.rejections} (límite {stop.limit}). Motivo: {reasons}."
-    )
+    text = "Revisión en pausa antes de otra construcción. "
+    if stop.rejections >= stop.limit:
+        text += f"Construcciones rechazadas: {stop.rejections} (límite {stop.limit}). "
+    text += f"Motivo: {reasons}."
+    if stop.failed:
+        more = f" y {len(stop.failed) - 3} más" if len(stop.failed) > 3 else ""
+        text += f" Falla {', '.join(stop.failed[:3])}{more}."
     if "balance" in stop.reasons:
         text += " Amplía el saldo con factory budget-grant antes de continuar."
     return text

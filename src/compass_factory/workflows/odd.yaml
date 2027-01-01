@@ -45,7 +45,8 @@ stages:
       appending evidence and progress) before writing source code. Follow strict TDD: at least 1 RED
       test per requested rule plus 1 regression test per touched shared surface, then minimal GREEN
       implementation, and verify existing behaviors sharing modified code remain intact. Run
-      repository test and lint commands. Close your summary with `Risk: item <1-6> (<reason>)`
+      lint and every test related to what you touched, including those of its callers; the next
+      stage runs the whole suite. Close your summary with `Risk: item <1-6> (<reason>)`
       (explicitly check item 3 if you touched shared helpers/parsers/options) or `Risk: none`.
   - id: verify
     kind: command
