@@ -76,6 +76,10 @@ def _install_stub_runners(
 import json, sys
 from pathlib import Path
 
+if "--version" in sys.argv[1:]:
+    print("agy 0.0.0")
+    sys.exit(0)
+
 prompt = sys.argv[2] if len(sys.argv) > 2 else ""
 state_path = Path({str(state_file)!r})
 count = int(state_path.read_text()) + 1 if state_path.exists() else 1

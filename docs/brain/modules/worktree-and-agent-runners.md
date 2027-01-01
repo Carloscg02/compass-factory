@@ -23,7 +23,7 @@ Capa de aislamiento de repositorios en disco (`git worktree` con rama `factory/<
    - [`runner_common.py`](../../../src/compass_factory/adapters/runner_common.py): `execute_subprocess` (`Popen` con `stdin=DEVNULL`, `start_new_session=True` y `os.killpg(..., SIGKILL)` en `TimeoutExpired`), `detect_cooldown` (`429`, `RESOURCE_EXHAUSTED`, `quota exceeded`, `window exhausted` + parseo de `Retry-After` en `s`/`m`/`h`). Solo lee stderr, las líneas sueltas y los eventos de error explícitos: lo que el agente lee o escribe en su transcripción no es un límite, y un corte por tiempo queda como `TIMEOUT`. También `run_cli_command`.
    - [`agy_runner.py`](../../../src/compass_factory/adapters/agy_runner.py): `AgyCliRunner` (`--print-timeout <sec>s`, `--dangerously-skip-permissions` en escritura, `--sandbox` en `read_only=True`, omisión de `--model` en `"default"`, detección `status == "ERROR"` y extracción de `usage.cache_read_tokens` + `cost_usd`). En lectura usa `--sandbox` solo fuera de Docker. Dentro, ese aislamiento no puede arrancar y agy cancelaba el turno al pedir permiso, así que Factory se apoya en el proyecto montado sin escritura (`RunRequest.write_protected`). La red y la sesión de agy, montada con escritura, siguen a su alcance, igual que al construir. Ningún otro montaje con escritura debe contener los repositorios.
    - [`opencode_runner.py`](../../../src/compass_factory/adapters/opencode_runner.py): `OpenCodeCliRunner` (`opencode run --format json`, `--auto` solo en escritura, omisión de `-m` en `"default"`, parseo NDJSON de eventos `text`/`part.text` y `step_finish`/`part.tokens.{input,output,cache.read}` + `part.cost`).
-   - [`runner_factory.py`](../../../src/compass_factory/adapters/runner_factory.py): `build_default_runner_registry()` registrando `"agy"` y `"opencode"`.
+    - [`runner_factory.py`](../../../src/compass_factory/adapters/runner_factory.py): `build_default_runner_registry()` registrando `"agy"`, `"claude"`, `"codex"` y `"opencode"`, con subclases que añaden la [comprobación previa](#comprobación-previa-de-agentes).
 
 ---
 
@@ -32,6 +32,17 @@ Capa de aislamiento de repositorios en disco (`git worktree` con rama `factory/<
 - `tests/test_runner_registry.py` (`RunnerRegistry`, `detect_cooldown` y `execute_subprocess`).
 - `tests/test_agy_runner.py` (`AgyCliRunner` con scripts stub ejecutables reales en `tmp_path`).
 - `tests/test_opencode_runner.py` (`OpenCodeCliRunner` con stream NDJSON, ruido no-JSON y `build_default_runner_registry` contra `factory.example.yaml`).
+- `tests/test_agent_preflight.py` (comprobación previa con ejecutables simulados: disponible, ausente, roto, sin Docker, compatibilidad con runners sin `check_available` y etapas omitidas por falta de cerebro).
+
+## Comprobación previa de agentes
+
+Antes de crear la copia de trabajo, Factory comprueba que los agentes de las etapas pendientes pueden arrancar. Antes, una tarea con un ejecutable ausente o un daemon de Docker caído gastaba un turno en fallar.
+
+- **Puerto opcional** ([`agent_runner.py`](../../../src/compass_factory/ports/agent_runner.py)): `AgentAvailability(available, reason)` y `AgentPreflightPort.check_available(workspace_dir)`. Un runner sin `check_available` sigue siendo válido y se considera disponible.
+- **Adaptadores** ([`runner_factory.py`](../../../src/compass_factory/adapters/runner_factory.py)): `build_default_runner_registry` devuelve subclases finas de cada runner que ejecutan `<binario> --version` con un tope de 10 s. Con Docker activo, el envoltorio consulta además el daemon y arranca el agente en un contenedor. Ver [Docker](docker-agent-runner.md#comprobación-previa-del-entorno-docker).
+- **Orquestador** ([`orchestrator.py`](../../../src/compass_factory/core/orchestrator.py)): `_check_agent_availability` reúne los roles de las etapas de agente desde la actual y comprueba cada runner una sola vez. Las etapas que se van a omitir por falta de cerebro no cuentan. Una etapa sin rol, o con un rol que no está en la configuración, bloquea la tarea con el motivo. Un agente no disponible termina la tarea como `FAILED` con «No se puede iniciar la tarea: …», sin copia de trabajo.
+
+Ninguna de estas comprobaciones envía un prompt ni consume llamadas al modelo. Demuestran que el ejecutable arranca, no que la cuenta esté autorizada ni que el modelo responda.
 
 ## Spec 18 · Codex en kband
 `model_catalog.codex` alimenta `/api/meta`, Fábrica y LaunchConfigFields (Backlog y Discovery). El selector por rol transmite el modelo a RunRequest. CodexCliRunner usa exec efímero, omite -m para default y conserva el último mensaje del agente. Una reconexión recuperada no borra errores permanentes. DockerAgentRunner admite `runner` por montaje, excluido del verificador cuando se especifica. Ver [despliegue ARM64](../../DEPLOYMENT.md#codex-en-docker-arm64) y las pruebas test_claude_and_codex_runners, test_docker_agent_runner, test_web_api_auth_and_rest y backlog.spec.ts.
