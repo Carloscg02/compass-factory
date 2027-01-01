@@ -20,6 +20,7 @@ from compass_factory.core.backlog_link import content_rev
 from compass_factory.core.criteria import (
     CriteriaContractError,
     FencedBlock,
+    _same_criterion_content,
     criterion_from_fields,
     extract_pending_coverage_section,
     finalize_pending_coverage,
@@ -404,15 +405,25 @@ def _planned_terms(kind: str, block: FencedBlock) -> tuple[Terms, tuple[str, ...
             "La declaración de criterios no contiene una lista «criterios» con valor.",
         )
     criteria = []
+    issues: list[str] = []
     for row, criterion in zip(raw_criteria, terms.criteria, strict=True):
         raw_target = row.get("objetivo") if isinstance(row, Mapping) else None
+        if isinstance(raw_target, str) and any(
+            not char.isprintable() or (char.isspace() and char != " ") for char in raw_target
+        ):
+            raw_id = row.get("id") if isinstance(row, Mapping) else None
+            label = f"El criterio {raw_id}" if isinstance(raw_id, str) and raw_id else "Un criterio"
+            issues.append(
+                f"{label} tiene un «objetivo» con tabuladores o espacios no separables; no se usa."
+            )
+            continue
         target = (
             "".join(char for char in raw_target if char.isprintable()).strip()
             if isinstance(raw_target, str)
             else ""
         )
         criteria.append(replace(criterion, target=target))
-    return replace(terms, criteria=tuple(criteria)), ()
+    return replace(terms, criteria=tuple(criteria)), tuple(issues)
 
 
 def _criteria_from_planned_terms(
@@ -964,10 +975,31 @@ def protect_criteria(
     kinds = VerificationVehicleKind
     tests = {kinds.EXISTING_TEST, kinds.NEW_SEAM_TEST, kinds.INVARIANT}
     agreed = {c.id: c for c in contract.criteria if c.essential} if contract else {}
-    restored, result = [], []
+    agreed_original = dict(agreed)
+    auto_matches: set[str] = set()
     for criterion in planned.criteria:
-        frozen = agreed.pop(criterion.id, None)
+        if not criterion.auto_id:
+            continue
+        for frozen_id, frozen in agreed_original.items():
+            if _same_criterion_content(frozen, criterion):
+                auto_matches.add(frozen_id)
+                break
+    restored, result = [], []
+    issues = list(planned.validation_issues)
+    for criterion in planned.criteria:
+        if criterion.auto_id and any(
+            _same_criterion_content(frozen, criterion) for frozen in agreed_original.values()
+        ):
+            continue
+        frozen = agreed.get(criterion.id)
         if frozen is not None:
+            if criterion.id in auto_matches and not _same_criterion_content(frozen, criterion):
+                issues.append(
+                    f"{criterion.id}: la planificación incluye un criterio distinto con ese "
+                    "identificador junto al criterio sin identificador; se conserva el anterior."
+                )
+                continue
+            agreed.pop(criterion.id)
             weaker = (
                 criterion.vehicle_kind is kinds.MANUAL_ONLY
                 or (frozen.vehicle_kind in tests and criterion.vehicle_kind not in tests)
@@ -990,7 +1022,11 @@ def protect_criteria(
         result.append(criterion)
     restored.extend(agreed)
     result.extend(agreed.values())
-    return replace(planned, criteria=tuple(result)), tuple(sorted(restored))
+    return replace(
+        planned,
+        criteria=tuple(result),
+        validation_issues=tuple(dict.fromkeys(issues)),
+    ), tuple(sorted(restored))
 
 
 def _within(path: str, surfaces: Sequence[str]) -> bool:

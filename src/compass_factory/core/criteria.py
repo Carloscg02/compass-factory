@@ -655,12 +655,23 @@ def merge_criteria_contracts(
     if incoming is None or not incoming.has_content:
         return base
 
+    base_original = {c.id: c for c in base.criteria}
     merged_by_id: dict[str, AcceptanceCriterion] = {c.id: c for c in base.criteria}
     order: list[str] = [c.id for c in base.criteria]
     resolved_ids: set[str] = set()
     replaced_old_pending: set[str] = set()
     superseded_pending_ids: set[str] = set()
     dropped_auto_ids: set[str] = set()
+    conflict_skipped_ids: set[str] = set()
+    conflict_issues: list[str] = []
+    auto_matches: set[str] = set()
+    for crit in incoming.criteria:
+        if not crit.auto_id:
+            continue
+        for old in base.criteria:
+            if _same_criterion_content(old, crit):
+                auto_matches.add(old.id)
+                break
 
     for crit in incoming.criteria:
         if (
@@ -669,6 +680,19 @@ def merge_criteria_contracts(
             and any(_same_criterion_content(old, crit) for old in base.criteria)
         ):
             dropped_auto_ids.add(crit.id)
+            continue
+        old_original = base_original.get(crit.id)
+        if (
+            not crit.auto_id
+            and old_original is not None
+            and crit.id in auto_matches
+            and not _same_criterion_content(old_original, crit)
+        ):
+            conflict_skipped_ids.add(crit.id)
+            conflict_issues.append(
+                f"{crit.id}: la planificación incluye un criterio distinto con ese "
+                "identificador junto al criterio sin identificador; se conserva el anterior."
+            )
             continue
         resolved_ids.add(crit.id)
         old = merged_by_id.get(crit.id)
@@ -695,7 +719,9 @@ def merge_criteria_contracts(
         for issue in base.validation_issues
         if not any(issue.startswith(f"{cid}:") for cid in resolved_ids)
     ]
-    merged_issues = _dedupe_preserve_order([*surviving_base_issues, *incoming.validation_issues])
+    merged_issues = _dedupe_preserve_order(
+        [*surviving_base_issues, *incoming.validation_issues, *conflict_issues]
+    )
 
     surviving_base_pending = [
         note
@@ -706,7 +732,9 @@ def merge_criteria_contracts(
     incoming_pending = [
         note
         for note in incoming.pending_coverage
-        if not any(_note_targets_criterion_id(note, cid) for cid in dropped_auto_ids)
+        if not any(
+            _note_targets_criterion_id(note, cid) for cid in dropped_auto_ids | conflict_skipped_ids
+        )
     ]
     merged_pending = _finalize_pending_coverage(
         merged_criteria, [*surviving_base_pending, *incoming_pending]

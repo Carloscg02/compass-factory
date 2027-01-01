@@ -14,7 +14,14 @@ from compass_factory.adapters.local_artifact_store import LocalArtifactStore
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.adapters.workflow_loader import FileWorkflowLoader
-from compass_factory.core.contract import parse_planned_criteria, read_block
+from compass_factory.core.contract import (
+    EffectiveContract,
+    TaskContract,
+    parse_planned_criteria,
+    parse_terms,
+    protect_criteria,
+    read_block,
+)
 from compass_factory.core.criteria import (
     format_criteria_prompt_context,
     format_discovery_invariants_context,
@@ -721,3 +728,135 @@ contrato:
     assert by_id["CA-2"].criterion == "Criterio B."
     assert by_id["CA-9"].criterion == "Criterio explícito."
     assert by_id["CA-4"].criterion == "Criterio D distinto."
+
+
+BASE_CRITERION_A = """### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - id: CA-1
+      texto: "Criterio A."
+      prueba: existing-test
+      objetivo: "tests/test_a.py::test_a"
+```
+"""
+
+
+def _conflicting_plan(*, with_id_first: bool) -> str:
+    criterion_a = (
+        '    - texto: "Criterio A."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_a.py::test_a"\n'
+    )
+    criterion_b = (
+        "    - id: CA-1\n"
+        '      texto: "Criterio B."\n'
+        "      prueba: existing-test\n"
+        '      objetivo: "tests/test_b.py::test_b"\n'
+    )
+    body = criterion_b + criterion_a if with_id_first else criterion_a + criterion_b
+    return (
+        "### Criteria Verification Contract\n"
+        "```yaml\n"
+        "contrato:\n"
+        "  criterios:\n"
+        f"{body}"
+        "```\n"
+    )
+
+
+@pytest.mark.parametrize("with_id_first", [False, True])
+def test_conflicting_explicit_id_preserves_previous_criterion_without_frozen_contract(
+    with_id_first: bool,
+) -> None:
+    base = parse_planned_criteria(BASE_CRITERION_A, source_stage="explore")
+    incoming = parse_planned_criteria(
+        _conflicting_plan(with_id_first=with_id_first),
+        source_stage="explore",
+        reserved_ids=[criterion.id for criterion in base.criteria],
+    )
+    merged = merge_criteria_contracts(base, incoming)
+    assert [criterion.id for criterion in merged.criteria] == ["CA-1"]
+    assert merged.criteria[0].criterion == "Criterio A."
+    assert merged.criteria[0].target == "tests/test_a.py::test_a"
+    assert merged.validation_issues
+    assert merged.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+@pytest.mark.parametrize("with_id_first", [False, True])
+def test_conflicting_explicit_id_preserves_frozen_criterion_and_records_issue(
+    with_id_first: bool,
+) -> None:
+    terms = parse_terms(
+        {
+            "version": 2,
+            "resultado": "resultado",
+            "criterios": [
+                {
+                    "id": "CA-1",
+                    "texto": "Criterio A.",
+                    "prueba": "existing-test",
+                    "objetivo": "tests/test_a.py::test_a",
+                    "esencial": "sí",
+                }
+            ],
+        }
+    )
+    frozen = EffectiveContract(
+        TaskContract(
+            source="source",
+            key="key",
+            title="title",
+            terms=terms,
+            max_calls=1,
+            order="order",
+        )
+    )
+    planned = parse_planned_criteria(
+        _conflicting_plan(with_id_first=with_id_first),
+        source_stage="explore",
+        reserved_ids=["CA-1"],
+    )
+    kept, _restored = protect_criteria(frozen, planned)
+    assert [criterion.id for criterion in kept.criteria] == ["CA-1"]
+    assert kept.criteria[0].criterion == "Criterio A."
+    assert kept.criteria[0].target == "tests/test_a.py::test_a"
+    assert kept.validation_issues
+    assert kept.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+@pytest.mark.parametrize(
+    ("canonical", "declaration"),
+    [
+        (
+            True,
+            "```contrato\nversion: 2\ncriterios:\n"
+            '  - texto: "Criterio."\n'
+            "    prueba: new-seam-test\n"
+            '    objetivo: "tests/test_mod.py::test_case[a{b}b]"\n'
+            "```\n",
+        ),
+        (
+            False,
+            "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios:\n"
+            '    - texto: "Criterio."\n'
+            "      prueba: new-seam-test\n"
+            '      objetivo: "tests/test_mod.py::test_case[a{b}b]"\n'
+            "```\n",
+        ),
+    ],
+)
+@pytest.mark.parametrize("separator", ["\t", "\u00a0"])
+def test_incompatible_objective_whitespace_is_rejected_in_both_plan_formats(
+    canonical: bool,
+    declaration: str,
+    separator: str,
+) -> None:
+    contract = parse_planned_criteria(
+        declaration.format(b=separator),
+        source_stage="explore",
+    )
+    assert contract.criteria == ()
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+    assert cited_tests(contract) == ()
