@@ -4325,7 +4325,9 @@ class SddPipelineOrchestrator:
         )
         criteria_parts: list[str] = []
         if criteria_role == "planner":
-            criteria_parts.append(format_discovery_invariants_context(active_scenarios))
+            criteria_parts.append(
+                format_discovery_invariants_context(active_scenarios, include_variant=True)
+            )
             if existing_criteria is not None and existing_criteria.has_content:
                 criteria_parts.append(
                     format_criteria_prompt_context(

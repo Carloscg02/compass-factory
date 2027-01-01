@@ -828,6 +828,9 @@ class AcceptanceCriterion:
     essential: bool = True
     pending_coverage: str = ""
     source_stage: str = ""
+    # Planner rows without an explicit id get a stable generated id; merge uses this to
+    # recognize a repeated unnamed plan instead of duplicating its criteria.
+    auto_id: bool = field(default=False, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from compass_factory.core.models import (
@@ -17,7 +18,7 @@ from compass_factory.core.models import (
 )
 
 _INVARIANT_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
-_FENCED_BLOCK_RE = re.compile(r"^[ \t]*```.*?^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+_FENCE_OPEN = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _PENDING_HEADING_RE = re.compile(
     r"^\s*(?:#{1,4}\s*(?:\d+(?:\.\d+)*\.?\s+)?)?"
     r"(?:Registro de Cobertura Pendiente|Pending Coverage)\b\s*:?\s*$",
@@ -59,6 +60,56 @@ _BRIEF_STOP_MARKERS = (
 
 class CriteriaContractError(ValueError):
     """Raised when strict criteria parsing encounters an invalid verification vehicle."""
+
+
+@dataclass(frozen=True, slots=True)
+class FencedBlock:
+    marker: str
+    info: str
+    content: str
+    closed: bool
+    start: int
+    end: int
+
+
+def scan_fenced_blocks(text: str) -> tuple[list[FencedBlock], list[bool]]:
+    """Find top-level fenced blocks with the same boundaries for Markdown and YAML."""
+    lines = text.splitlines()
+    inside = [False] * len(lines)
+    blocks: list[FencedBlock] = []
+    index = 0
+    while index < len(lines):
+        opening = _FENCE_OPEN.match(lines[index])
+        if opening is None:
+            index += 1
+            continue
+        marker = opening.group("fence")
+        info = opening.group("info").strip()
+        marker_char, marker_len = marker[0], len(marker)
+        closing = re.compile(rf"^[ \t]*{re.escape(marker_char)}{{{marker_len},}}[ \t]*$")
+        cursor = index + 1
+        content_lines: list[str] = []
+        closed = False
+        while cursor < len(lines):
+            if closing.match(lines[cursor]):
+                closed = True
+                break
+            content_lines.append(lines[cursor])
+            cursor += 1
+        end = cursor + 1 if closed else cursor
+        for line_index in range(index, min(end, len(lines))):
+            inside[line_index] = True
+        blocks.append(FencedBlock(marker, info, "\n".join(content_lines), closed, index, end))
+        index = end
+    return blocks, inside
+
+
+def strip_fenced_blocks(text: str) -> str:
+    blocks, inside = scan_fenced_blocks(text)
+    if not blocks:
+        return text
+    lines = text.splitlines()
+    return "\n".join(line for index, line in enumerate(lines) if not inside[index])
 
 
 def active_acceptance_scenarios(config: AcceptanceConfig) -> tuple[AcceptanceScenario, ...]:
@@ -268,7 +319,7 @@ def parse_criteria_markdown(
     if not text or not text.strip():
         return CriteriaContract(source_stage=source_stage)
 
-    cleaned_text = _FENCED_BLOCK_RE.sub("", text)
+    cleaned_text = strip_fenced_blocks(text)
     lines = cleaned_text.splitlines()
 
     parsed_by_id: dict[str, AcceptanceCriterion] = {}
@@ -522,7 +573,7 @@ def extract_pending_coverage_section(
     """Read the pending coverage section, optionally including plain paragraphs."""
     if not text or not text.strip():
         return ()
-    cleaned = _FENCED_BLOCK_RE.sub("", text)
+    cleaned = strip_fenced_blocks(text)
     notes: list[str] = []
     in_section = False
     for raw_line in cleaned.splitlines():
@@ -582,6 +633,18 @@ def _note_targets_criterion_id(note: str, crit_id: str) -> bool:
     return bool(pattern.match(note.strip()))
 
 
+def _same_criterion_content(left: AcceptanceCriterion, right: AcceptanceCriterion) -> bool:
+    return (
+        left.criterion == right.criterion
+        and left.vehicle_kind is right.vehicle_kind
+        and left.vehicle_raw == right.vehicle_raw
+        and left.invariant_id == right.invariant_id
+        and left.target == right.target
+        and left.essential == right.essential
+        and left.pending_coverage == right.pending_coverage
+    )
+
+
 def merge_criteria_contracts(
     base: CriteriaContract | None,
     incoming: CriteriaContract | None,
@@ -597,8 +660,16 @@ def merge_criteria_contracts(
     resolved_ids: set[str] = set()
     replaced_old_pending: set[str] = set()
     superseded_pending_ids: set[str] = set()
+    dropped_auto_ids: set[str] = set()
 
     for crit in incoming.criteria:
+        if (
+            crit.auto_id
+            and crit.id not in merged_by_id
+            and any(_same_criterion_content(old, crit) for old in base.criteria)
+        ):
+            dropped_auto_ids.add(crit.id)
+            continue
         resolved_ids.add(crit.id)
         old = merged_by_id.get(crit.id)
         if old is not None:
@@ -632,8 +703,13 @@ def merge_criteria_contracts(
         if note.strip() not in replaced_old_pending
         and not any(_note_targets_criterion_id(note, cid) for cid in superseded_pending_ids)
     ]
+    incoming_pending = [
+        note
+        for note in incoming.pending_coverage
+        if not any(_note_targets_criterion_id(note, cid) for cid in dropped_auto_ids)
+    ]
     merged_pending = _finalize_pending_coverage(
-        merged_criteria, [*surviving_base_pending, *incoming.pending_coverage]
+        merged_criteria, [*surviving_base_pending, *incoming_pending]
     )
 
     return CriteriaContract(
@@ -681,8 +757,18 @@ def extract_criteria_from_worktree(
     return combined
 
 
-def format_discovery_invariants_context(scenarios: Sequence[AcceptanceScenario]) -> str:
+def format_discovery_invariants_context(
+    scenarios: Sequence[AcceptanceScenario],
+    *,
+    include_variant: bool = False,
+) -> str:
     """Format registered AcceptanceConfig scenarios and the closed vehicle rules for prompts."""
+    variant_note = (
+        " (or under a `Criteria Verification Contract` heading with a fenced ```yaml block "
+        "rooted at `contrato:`)"
+        if include_variant
+        else ""
+    )
     lines = [
         "Criteria Verification Contract (0 extra LLM calls):",
         "- Closed vehicle vocabulary ONLY: existing-test | new-seam-test | "
@@ -690,9 +776,8 @@ def format_discovery_invariants_context(scenarios: Sequence[AcceptanceScenario])
         "- Mark essential criteria (`esencial: sí|no`). Only use `manual-only` when no automated "
         "test/invariant/visual check is possible, and explain why under "
         "`Registro de Cobertura Pendiente` (essential `manual-only` vetoes `auto_merge`).",
-        "- Write each criterion as an entry of `criterios` in a fenced ```contrato block "
-        "(or under a `Criteria Verification Contract` heading with a fenced ```yaml block "
-        "rooted at `contrato:`): `texto` is the observable outcome, `prueba` one vehicle "
+        "- Write each criterion as an entry of `criterios` in a fenced ```contrato block"
+        f"{variant_note}: `texto` is the observable outcome, `prueba` one vehicle "
         "and `objetivo` its exact test target when one is required.",
         "- For pytest, `objetivo` names the exact test (`tests/test_x.py::test_name`), also when "
         "it does not exist yet: the builder creates it with that name, and its own result is "

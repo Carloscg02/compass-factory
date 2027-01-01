@@ -1,4 +1,4 @@
-"""Spec 89: planner criteria survive from the planner output to Verify."""
+"""Spec 90: planner criteria survive from the planner output to Verify."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from compass_factory.core.criteria import (
     parse_criteria_markdown,
 )
 from compass_factory.core.criterion_evidence import project_criterion_evidence
+from compass_factory.core.criterion_tests import cited_tests, read_report
 from compass_factory.core.models import (
     ArtifactsConfig,
     CriterionTest,
@@ -475,7 +476,12 @@ def test_odd_malformed_planner_block_records_issue_and_keeps_previous_criteria(
 
 
 def test_planner_and_builder_instructions_match_reader_and_exact_test_ids() -> None:
-    planner = format_discovery_invariants_context(())
+    discovery = format_discovery_invariants_context(())
+    assert "```contrato" in discovery
+    assert "```yaml" not in discovery
+    assert "heading with a fenced" not in discovery
+
+    planner = format_discovery_invariants_context((), include_variant=True)
     assert "```contrato" in planner
     assert "Criteria Verification Contract" in planner
     assert "```yaml" in planner
@@ -492,3 +498,226 @@ def test_planner_and_builder_instructions_match_reader_and_exact_test_ids() -> N
 
     auditor = format_criteria_prompt_context(contract, auditor=True, stage_role="auditor")
     assert "exact test identifier" not in auditor.lower()
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "### Criteria Verification Contract\n```contrato\nversion: 2\ncriterios:\n"
+        "  - texto: \"Criterio canónico bajo título.\"\n"
+        "    prueba: existing-test\n"
+        "    objetivo: \"tests/test_a.py::test_a\"\n```\n",
+        "### Criteria Verification Contract\n"
+        "- [CA-1] Criterio markdown vigente | vehículo: existing-test "
+        "(`tests/test_a.py::test_a`) | esencial: sí\n",
+    ],
+)
+def test_heading_with_single_contrato_block_or_markdown_has_no_spurious_issue(
+    declaration: str,
+) -> None:
+    contract = parse_planned_criteria(declaration, source_stage="explore")
+    assert contract.validation_issues == ()
+    assert [c.id for c in contract.criteria] == ["CA-1"]
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios:\n```\n",
+        "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios: []\n```\n",
+        "```contrato\nversion: 2\ncriterios:\n```\n",
+        "```contrato\nversion: 2\ncriterios: []\n```\n",
+    ],
+)
+def test_empty_criteria_declaration_records_issue_and_vetoes_auto_merge(
+    declaration: str,
+) -> None:
+    contract = parse_planned_criteria(
+        MARKDOWN_PREVIOUS + declaration,
+        source_stage="explore",
+    )
+    assert [c.id for c in contract.criteria] == ["CA-1"]
+    assert contract.criteria[0].criterion == "Criterio markdown vigente"
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+
+
+@pytest.mark.parametrize(
+    ("target", "junit_name"),
+    [
+        ("tests/test_mod.py::test_case[a  b]", "test_case[a b]"),
+        ("tests/test_mod.py::test_case[a b]", "test_case[a  b]"),
+    ],
+)
+def test_junit_result_matches_exact_parametrized_identifier_spaces(
+    target: str,
+    junit_name: str,
+) -> None:
+    declaration = f"""### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Criterio parametrizado."
+      prueba: new-seam-test
+      objetivo: "{target}"
+```
+"""
+    contract = parse_planned_criteria(declaration, source_stage="explore")
+    assert contract.criteria[0].target == target
+    assert cited_tests(contract) == (target,)
+    other_xml = (
+        "<testsuite>"
+        f'<testcase classname="tests.test_mod" name="{junit_name}"/>'
+        "</testsuite>"
+    )
+    assert read_report(other_xml, cited_tests(contract)) == (
+        CriterionTest(target, "absent"),
+    )
+    function = target.partition("::")[2]
+    exact_xml = (
+        "<testsuite>"
+        f'<testcase classname="tests.test_mod" name="{function}"/>'
+        "</testsuite>"
+    )
+    assert read_report(exact_xml, cited_tests(contract)) == (
+        CriterionTest(target, "pass"),
+    )
+
+
+def test_markdown_parser_ignores_tilde_and_nested_long_fence_examples() -> None:
+    text = """~~~markdown
+- [CA-99] Ejemplo con tilde | vehículo: llm-judge | esencial: sí
+### Registro de Cobertura Pendiente
+- Nota falsa con tilde.
+~~~
+
+````markdown
+- [CA-98] Ejemplo en cerca larga | vehículo: llm-judge | esencial: sí
+```yaml
+- [CA-97] Ejemplo anidado | vehículo: llm-judge | esencial: sí
+```
+### Registro de Cobertura Pendiente
+- Nota falsa anidada.
+````
+
+- [CA-1] Criterio real | vehículo: existing-test (`tests/test_a.py::test_a`) | esencial: sí
+
+### Registro de Cobertura Pendiente
+- Nota real.
+"""
+    contract = parse_criteria_markdown(text, source_stage="spec")
+    assert contract.validation_issues == ()
+    assert [c.id for c in contract.criteria] == ["CA-1"]
+    assert contract.pending_coverage == ("Nota real.",)
+
+
+def test_planner_ignores_fenced_examples_in_criteria_and_pending_notes() -> None:
+    text = """~~~markdown
+### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Ejemplo con tilde."
+      prueba: llm-judge
+```
+### Registro de Cobertura Pendiente
+- Nota falsa con tilde.
+~~~
+
+````markdown
+### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Ejemplo anidado."
+      prueba: llm-judge
+```
+### Registro de Cobertura Pendiente
+- Nota falsa anidada.
+````
+
+### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Criterio real."
+      prueba: existing-test
+      objetivo: "tests/test_a.py::test_a"
+```
+
+### Registro de Cobertura Pendiente
+
+Nota real.
+"""
+    contract = parse_planned_criteria(text, source_stage="explore")
+    assert contract.validation_issues == ()
+    assert [c.criterion for c in contract.criteria] == ["Criterio real."]
+    assert contract.pending_coverage == ("Nota real.",)
+
+
+def test_repeated_plan_without_ids_does_not_multiply_criteria_with_evidence() -> None:
+    first = parse_planned_criteria(OBSERVED_PLANNER_OUTPUT, source_stage="explore")
+    repeated = parse_planned_criteria(
+        OBSERVED_PLANNER_OUTPUT,
+        source_stage="explore",
+        reserved_ids=[criterion.id for criterion in first.criteria],
+    )
+    merged = merge_criteria_contracts(first, repeated)
+    assert [criterion.id for criterion in merged.criteria] == [
+        "CA-1",
+        "CA-2",
+        "CA-3",
+        "CA-4",
+        "CA-5",
+    ]
+    assert [criterion.criterion for criterion in merged.criteria] == [
+        criterion.criterion for criterion in first.criteria
+    ]
+    assert [criterion.target for criterion in merged.criteria] == [
+        criterion.target for criterion in first.criteria
+    ]
+    assert merged.pending_coverage == first.pending_coverage
+
+
+def test_repeated_plan_respects_explicit_ids_and_keeps_different_criteria() -> None:
+    base_text = """### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Criterio A."
+      prueba: existing-test
+      objetivo: "tests/test_a.py::test_a"
+    - texto: "Criterio B."
+      prueba: existing-test
+      objetivo: "tests/test_b.py::test_b"
+```
+"""
+    first = parse_planned_criteria(base_text, source_stage="explore")
+    repeated_text = """### Criteria Verification Contract
+```yaml
+contrato:
+  criterios:
+    - texto: "Criterio A."
+      prueba: existing-test
+      objetivo: "tests/test_a.py::test_a"
+    - id: CA-9
+      texto: "Criterio explícito."
+      prueba: existing-test
+      objetivo: "tests/test_c.py::test_c"
+    - texto: "Criterio D distinto."
+      prueba: existing-test
+      objetivo: "tests/test_d.py::test_d"
+```
+"""
+    repeated = parse_planned_criteria(
+        repeated_text,
+        source_stage="explore",
+        reserved_ids=[criterion.id for criterion in first.criteria],
+    )
+    merged = merge_criteria_contracts(first, repeated)
+    by_id = {criterion.id: criterion for criterion in merged.criteria}
+    assert list(by_id) == ["CA-1", "CA-2", "CA-9", "CA-4"]
+    assert by_id["CA-1"].criterion == "Criterio A."
+    assert by_id["CA-2"].criterion == "Criterio B."
+    assert by_id["CA-9"].criterion == "Criterio explícito."
+    assert by_id["CA-4"].criterion == "Criterio D distinto."

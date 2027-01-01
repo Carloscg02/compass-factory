@@ -1,4 +1,4 @@
-# 89 · Conservar los criterios del plan hasta la evidencia de Verify
+# 90 · Conservar los criterios del plan hasta la evidencia de Verify
 
 En la tarea de Ruff, el encargo de Backlog contenía prosa y el paso 387 produjo cuatro criterios esenciales y uno manual sin ID. El paso 388 registró cero. El lector de Markdown descartaba el bloque que el propio agente había entendido que debía escribir. Verify pasó en conjunto, pero las pruebas creadas incluso tenían otros nombres.
 
