@@ -192,6 +192,16 @@ MARKDOWN_PREVIOUS = (
         "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios: []\n",
         "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios:\n"
         "    - texto: \"Sin prueba\"\n```\n",
+        "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios:\n"
+        '    - texto: "Escape fuera de rango."\n'
+        "      prueba: new-seam-test\n"
+        '      objetivo: "\\U00110000"\n'
+        "```\n",
+        "```contrato\nversion: 2\ncriterios:\n"
+        '  - texto: "Escape fuera de rango."\n'
+        "    prueba: new-seam-test\n"
+        '    objetivo: "\\U00110000"\n'
+        "```\n",
     ],
 )
 def test_malformed_declared_block_records_issue_without_erasing_markdown(
@@ -450,34 +460,53 @@ def test_odd_without_initial_criteria_reaches_builder_and_verify_attributes_exac
     assert by_id["CA-3"].state != "pass"
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "### Criteria Verification Contract\n```yaml\ncontrato: [no cierra\n```\n",
+        "### Criteria Verification Contract\n```yaml\ncontrato:\n  criterios:\n"
+        '    - texto: "Escape fuera de rango."\n'
+        "      prueba: new-seam-test\n"
+        '      objetivo: "\\U00110000"\n'
+        "```\n",
+        "```contrato\nversion: 2\ncriterios:\n"
+        '  - texto: "Escape fuera de rango."\n'
+        "    prueba: new-seam-test\n"
+        '    objetivo: "\\U00110000"\n'
+        "```\n",
+    ],
+)
 def test_odd_malformed_planner_block_records_issue_and_keeps_previous_criteria(
     tmp_path: Path,
     monkeypatch,
+    declaration: str,
 ) -> None:
-    final, _runner, evidence = _run_odd(
+    final, runner, evidence = _run_odd(
         tmp_path,
         monkeypatch,
         explorer_output=(
             "SPEC_DECISION: PROCEED\n"
             "## Allowed edit surfaces\n- app.py\n"
-            "### Criteria Verification Contract\n"
-            "```yaml\n"
-            "contrato: [no cierra\n"
-            "```\n"
+            f"{declaration}"
         ),
         implement_output=BASE_TEST_APP,
         context_brief=(
             "- [CA-1] Criterio acordado | vehículo: existing-test "
             "(`test_app.py::test_ok`) | esencial: sí"
         ),
-        real_pytest=False,
+        real_pytest=True,
     )
-    assert final.status is TaskStatus.AWAITING_APPROVAL or final.status is TaskStatus.COMPLETED
+    assert final.status in (TaskStatus.AWAITING_APPROVAL, TaskStatus.COMPLETED)
+    assert len(runner.requests) == 3
     assert evidence is not None
+    assert evidence.stage_id == "verify"
+    assert evidence.all_checks_passed is True
     assert evidence.criteria is not None
     assert [c.id for c in evidence.criteria.criteria] == ["CA-1"]
     assert evidence.criteria.criteria[0].criterion == "Criterio acordado"
+    assert evidence.criteria.criteria[0].target == "test_app.py::test_ok"
     assert evidence.criteria.validation_issues
+    assert evidence.criterion_tests == (CriterionTest("test_app.py::test_ok", "pass"),)
     assert evidence.risk_level is RiskLevel.LOW_RISK
     assert "criteria:validation-issues" in evidence.triggered_risk_rules
 
@@ -949,6 +978,84 @@ def test_incompatible_whitespace_in_prueba_or_objetivo_is_rejected_in_both_forma
 
 
 @pytest.mark.parametrize("canonical", [False, True])
+@pytest.mark.parametrize(
+    ("inline_target", "explicit_target"),
+    [
+        ("test_app.py::test_ausente", "test_app.py::test_nuevo"),
+        ("tests/test_mod.py::test_case[a  b]", "tests/test_mod.py::test_case[a b]"),
+    ],
+)
+def test_conflicting_inline_and_explicit_targets_rejected_keeping_previous_and_independent_rows(
+    canonical: bool,
+    inline_target: str,
+    explicit_target: str,
+) -> None:
+    markdown = (
+        "- [CA-1] Criterio previo. | vehículo: existing-test "
+        "(`test_app.py::test_ok`) | esencial: sí\n\n"
+    )
+    rows = _criterion_row(
+        canonical=canonical,
+        fields=[
+            ("id", "CA-2"),
+            ("texto", '"Criterio contradictorio."'),
+            ("prueba", f'"new-seam-test ({inline_target})"'),
+            ("objetivo", f'"{explicit_target}"'),
+        ],
+    ) + _criterion_row(
+        canonical=canonical,
+        fields=[
+            ("id", "CA-3"),
+            ("texto", '"Criterio independiente."'),
+            ("prueba", "existing-test"),
+            ("objetivo", '"test_app.py::test_ok"'),
+        ],
+    )
+    contract = parse_planned_criteria(
+        markdown + _planned_declaration(canonical=canonical, rows=rows),
+        source_stage="explore",
+    )
+    assert [criterion.id for criterion in contract.criteria] == ["CA-1", "CA-3"]
+    assert [criterion.target for criterion in contract.criteria] == [
+        "test_app.py::test_ok",
+        "test_app.py::test_ok",
+    ]
+    assert contract.validation_issues
+    assert contract.auto_merge_veto_reason == "criteria:validation-issues"
+    assert inline_target not in cited_tests(contract)
+    assert explicit_target not in cited_tests(contract)
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "test_app.py::test_nuevo",
+        "tests/test_mod.py::test_case[a  b]",
+    ],
+)
+def test_identical_inline_and_explicit_targets_are_accepted_in_both_formats(
+    canonical: bool,
+    target: str,
+) -> None:
+    rows = _criterion_row(
+        canonical=canonical,
+        fields=[
+            ("texto", '"Criterio con objetivo repetido."'),
+            ("prueba", f'"new-seam-test (`{target}`)"'),
+            ("objetivo", f'"`{target}`"'),
+        ],
+    )
+    contract = parse_planned_criteria(
+        _planned_declaration(canonical=canonical, rows=rows),
+        source_stage="explore",
+    )
+    assert contract.validation_issues == ()
+    assert [criterion.target for criterion in contract.criteria] == [target]
+    assert cited_tests(contract) == (target,)
+
+
+@pytest.mark.parametrize("canonical", [False, True])
 def test_markdown_yaml_conflict_keeps_markdown_criterion_and_vetoes_auto_merge(
     canonical: bool,
 ) -> None:
@@ -1115,6 +1222,67 @@ contrato:
     assert projection is not None
     by_id = {item.criterion_id: item for item in projection.items}
     assert by_id["CA-1"].state == "absent"
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+def test_odd_verify_rejects_conflicting_inline_and_explicit_targets(
+    tmp_path: Path,
+    monkeypatch,
+    canonical: bool,
+) -> None:
+    rows = _criterion_row(
+        canonical=canonical,
+        fields=[
+            ("id", "CA-2"),
+            ("texto", '"Objetivo inline ausente frente a objetivo presente."'),
+            ("prueba", '"new-seam-test (test_app.py::test_ausente)"'),
+            ("objetivo", '"test_app.py::test_nuevo"'),
+        ],
+    ) + _criterion_row(
+        canonical=canonical,
+        fields=[
+            ("id", "CA-3"),
+            ("texto", '"Criterio independiente."'),
+            ("prueba", "existing-test"),
+            ("objetivo", '"test_app.py::test_no_existe_otro"'),
+        ],
+    )
+    explorer_output = (
+        "SPEC_DECISION: PROCEED\n"
+        "## Allowed edit surfaces\n"
+        "- app.py\n"
+        "- test_app.py\n\n"
+        "- [CA-1] Criterio previo. | vehículo: existing-test "
+        "(`test_app.py::test_ok`) | esencial: sí\n\n"
+        f"{_planned_declaration(canonical=canonical, rows=rows)}"
+    )
+    final, runner, evidence = _run_odd(
+        tmp_path,
+        monkeypatch,
+        explorer_output=explorer_output,
+        implement_output=BASE_TEST_APP,
+        real_pytest=True,
+    )
+    assert final.status in (TaskStatus.AWAITING_APPROVAL, TaskStatus.COMPLETED)
+    assert len(runner.requests) == 3
+    assert evidence is not None
+    assert evidence.stage_id == "verify"
+    assert evidence.all_checks_passed is True
+    assert evidence.criteria is not None
+    assert [c.id for c in evidence.criteria.criteria] == ["CA-1", "CA-3"]
+    assert [c.target for c in evidence.criteria.criteria] == [
+        "test_app.py::test_ok",
+        "test_app.py::test_no_existe_otro",
+    ]
+    assert evidence.criteria.validation_issues
+    assert "criteria:validation-issues" in evidence.triggered_risk_rules
+    assert evidence.criterion_tests == (
+        CriterionTest("test_app.py::test_ok", "pass"),
+        CriterionTest("test_app.py::test_no_existe_otro", "pass"),
+    )
+    projection = project_criterion_evidence(evidence)
+    assert projection is not None
+    assert {item.criterion_id for item in projection.items} == {"CA-1", "CA-3"}
 
 
 def test_odd_markdown_yaml_conflict_keeps_markdown_criterion_at_verify(

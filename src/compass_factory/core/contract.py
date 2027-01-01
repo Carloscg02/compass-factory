@@ -507,7 +507,7 @@ def parse_planned_criteria(
         return _with_planner_issue(markdown, problem or "La declaración de criterios no se usa.")
     try:
         terms, declaration_issues = _planned_terms(kind, block)
-    except (yaml.YAMLError, ContractFormatError, RecursionError) as exc:
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
         reason = str(exc) if isinstance(exc, ContractFormatError) else "no se puede leer."
         return _with_planner_issue(
             markdown,

@@ -177,7 +177,9 @@ def parse_verification_vehicle(
     )
 
 
-def _split_vehicle_and_target(raw_vehicle: str, explicit_target: str = "") -> tuple[str, str]:
+def _split_vehicle_and_targets(
+    raw_vehicle: str, explicit_target: str = ""
+) -> tuple[str, str, str]:
     cleaned_vehicle = raw_vehicle.strip().rstrip(".,;")
     if (
         len(cleaned_vehicle) >= 2
@@ -191,8 +193,15 @@ def _split_vehicle_and_target(raw_vehicle: str, explicit_target: str = "") -> tu
     if match:
         vehicle_token = _strip_wrapping_code(match.group(1))
         inline_target = _strip_wrapping_code(match.group(2))
-        return vehicle_token, target or inline_target
-    return _strip_wrapping_code(cleaned_vehicle), target
+        return vehicle_token, target, inline_target
+    return _strip_wrapping_code(cleaned_vehicle), target, ""
+
+
+def _split_vehicle_and_target(raw_vehicle: str, explicit_target: str = "") -> tuple[str, str]:
+    vehicle_token, target, inline_target = _split_vehicle_and_targets(
+        raw_vehicle, explicit_target
+    )
+    return vehicle_token, target or inline_target
 
 
 def _parse_bool_flag(raw: str, *, default: bool = True) -> bool:
@@ -224,7 +233,17 @@ def _build_criterion(
     strict: bool,
     validation_issues: list[str],
 ) -> AcceptanceCriterion | None:
-    vehicle_token, target = _split_vehicle_and_target(raw_vehicle, raw_target)
+    vehicle_token, target, inline_target = _split_vehicle_and_targets(raw_vehicle, raw_target)
+    if inline_target and target and target != inline_target:
+        msg = (
+            f"{crit_id}: «prueba» y «objetivo» declaran objetivos distintos "
+            f"({inline_target!r} y {target!r}); no se usa."
+        )
+        if strict:
+            raise CriteriaContractError(msg)
+        validation_issues.append(msg)
+        return None
+    target = target or inline_target
     if not vehicle_token:
         msg = f"{crit_id}: Missing verification vehicle."
         if strict:
