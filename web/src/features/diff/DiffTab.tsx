@@ -20,7 +20,7 @@ function DiffFileCategoryGroup({ group }: { group: DiffFileGroup }) {
         aria-expanded={open}
         aria-controls={regionId}
         onClick={() => setOpen((value) => !value)}
-        className="flex min-h-touch w-full min-w-0 items-center gap-2.5 border-b border-border-subtle px-4 py-2 text-left transition-colors duration-150 ease-kb hover:bg-surface-subtle lg:min-h-12 lg:px-6"
+        className="flex min-h-touch w-full min-w-0 items-center gap-2.5 border-b border-border-subtle px-4 py-2 text-left transition-colors duration-150 ease-kb hover:bg-surface-subtle active:opacity-70 lg:min-h-12 lg:px-6"
       >
         <ChevronRight
           aria-hidden="true"

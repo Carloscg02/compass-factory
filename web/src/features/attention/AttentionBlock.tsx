@@ -279,7 +279,10 @@ function RiskGateBriefing({ task, detail }: RiskGateBriefingProps) {
             {groupedTampering.length > 0 && (
               <li className="min-w-0 text-meta text-text-secondary">
                 <p>Cambios en pruebas detectados en {groupedTampering.length} casos.</p>
-                <GroupedTamperingRules rules={groupedTampering} />
+                <GroupedTamperingRules
+                  key={`${task.task_id}-risk-rules`}
+                  rules={groupedTampering}
+                />
               </li>
             )}
           </ul>

@@ -191,7 +191,10 @@ export function EvidenceTab() {
                 {verification.tampering.reasons.length > 0 &&
                   (tamperingApproved && verification.tampering.reasons.length > 2 ? (
                     <div className="mt-1">
-                      <GroupedReasonDetails reasons={verification.tampering.reasons} />
+                      <GroupedReasonDetails
+                        key={`${taskId}-tampering-reasons`}
+                        reasons={verification.tampering.reasons}
+                      />
                     </div>
                   ) : (
                     <p className="mt-0.5 text-meta wrap-anywhere text-text-secondary">
@@ -316,7 +319,10 @@ export function EvidenceTab() {
                     Cambios en pruebas detectados en {groupedTampering.length} casos
                   </p>
                   <div className="mt-1">
-                    <GroupedRuleDetails rules={groupedTampering} />
+                    <GroupedRuleDetails
+                      key={`${taskId}-risk-rules`}
+                      rules={groupedTampering}
+                    />
                   </div>
                 </li>
               )}

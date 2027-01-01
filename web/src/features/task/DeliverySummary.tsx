@@ -4,6 +4,96 @@ import type { SignalTone } from "@/domain/status";
 import { MetaSep, Section } from "@/ui/Layout";
 import { SignalGlyph } from "@/ui/Status";
 import { parsePrLink } from "./prLink";
+import { INTERNAL_STEP_RUNNERS } from "./threadSteps";
+
+const BOUNDARY_STAGES: ReadonlySet<string> = new Set([
+  "build",
+  "implement",
+  "fix",
+  "verify",
+  "check",
+]);
+const AUDIT_STAGES: ReadonlySet<string> = new Set(["review", "code_audit"]);
+const AUDIT_ROLES: ReadonlySet<string> = new Set(["auditor", "reviewer"]);
+const REQUEST_CHANGES_VERDICTS: ReadonlySet<string> = new Set([
+  "REQUEST_CHANGES",
+  "CHANGES_REQUESTED",
+  "REJECTED",
+]);
+
+function normalizeStepField(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
+function fallbackAuditOutcome(detail: TaskDetailResponse): AuditVerdict | null {
+  const evidence = detail.verification_evidence ?? detail.task.verification_evidence;
+  const evidenceStage = normalizeStepField(evidence?.stage_id);
+
+  let lastBoundaryIdx = -1;
+  detail.step_runs.forEach((step, index) => {
+    if (INTERNAL_STEP_RUNNERS.has(normalizeStepField(step.runner))) return;
+    const stage = normalizeStepField(step.stage_id);
+    if (
+      BOUNDARY_STAGES.has(stage) ||
+      (evidenceStage !== "" && stage === evidenceStage)
+    ) {
+      lastBoundaryIdx = index;
+    }
+  });
+
+  const candidates = detail.step_runs
+    .slice(lastBoundaryIdx + 1)
+    .filter((step) => {
+      const stage = normalizeStepField(step.stage_id);
+      const role = normalizeStepField(step.role);
+      const runner = normalizeStepField(step.runner);
+      if (!AUDIT_STAGES.has(stage)) return false;
+      if (!AUDIT_ROLES.has(role)) return false;
+      if (runner === "rdd_gate" || INTERNAL_STEP_RUNNERS.has(runner)) return false;
+      return true;
+    });
+  const auditStep = candidates[candidates.length - 1];
+  if (!auditStep) return null;
+
+  const status = auditStep.status.trim().toLowerCase();
+  const hasTechError =
+    auditStep.exit_code !== 0 || Boolean(auditStep.error?.trim());
+  if (status.startsWith("skipped") || hasTechError) return null;
+
+  const verdicts = new Set<string>();
+  const verdictPattern =
+    /^[ \t]*(?:>[ \t]*)?(?:\*\*|`)?[ \t]*(?:FINAL[ \t]+)?VERDICT[ \t]*:[ \t]*(REQUEST_CHANGES|CHANGES_REQUESTED|REJECTED|APPROVED|ESCALATE_SPEC)[ \t]*(?:\*\*|`)?\.?[ \t]*$/gim;
+  for (const match of (auditStep.summary ?? "").matchAll(verdictPattern)) {
+    verdicts.add(match[1].toUpperCase());
+  }
+
+  if (
+    (status === "success" || status === "approved") &&
+    verdicts.size === 1 &&
+    verdicts.has("APPROVED")
+  ) {
+    return { tone: "pass", label: "Aprobado por el Auditor" };
+  }
+  const onlyVerdict = verdicts.size === 1 ? [...verdicts][0] : null;
+  if (
+    status === "request_changes" ||
+    status === "changes_requested" ||
+    status === "rejected" ||
+    (status === "failure" &&
+      onlyVerdict !== null &&
+      REQUEST_CHANGES_VERDICTS.has(onlyVerdict))
+  ) {
+    return { tone: "fail", label: "Cambios solicitados por el Auditor" };
+  }
+  if (
+    status === "escalate" ||
+    status === "escalated" ||
+    (verdicts.size === 1 && verdicts.has("ESCALATE_SPEC"))
+  ) {
+    return { tone: "attention", label: "Escalado a especificación" };
+  }
+  return null;
+}
 
 interface AuditVerdict {
   tone: SignalTone;
@@ -75,25 +165,7 @@ function auditOutcome(
             : "idle";
     return { tone, label: audit.label, detail: audit.detail };
   }
-  const auditStep = [...detail.step_runs]
-    .reverse()
-    .find((step) => {
-      const stage = step.stage_id.toLowerCase();
-      return stage === "review" || stage === "code_audit";
-    });
-  if (!auditStep) return null;
-  const verdict = /VERDICT:\s*([A-Z_]+)/i.exec(auditStep.summary ?? "")?.[1]?.toUpperCase();
-  if (verdict === "APPROVED") {
-    return { tone: "pass", label: "Aprobado por el Auditor" };
-  }
-  if (verdict === "REQUEST_CHANGES" || verdict === "REJECTED") {
-    return { tone: "fail", label: "Cambios solicitados por el Auditor" };
-  }
-  if (verdict === "ESCALATE_SPEC") {
-    return { tone: "attention", label: "Escalado a especificación" };
-  }
-  const fallback = auditStep.summary?.split("\n")[0]?.trim();
-  return fallback ? { tone: "idle", label: fallback } : null;
+  return fallbackAuditOutcome(detail);
 }
 
 /**

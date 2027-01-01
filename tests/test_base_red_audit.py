@@ -197,6 +197,32 @@ def test_classify_base_red_result_does_not_misread_test_output_as_timeout() -> N
     assert pass_receipt.status is BaseRedStatus.PASS_THEN_PASS
 
 
+def test_classify_base_red_result_prefers_dependency_error_over_timeout_words() -> None:
+    result = CommandCheckResult(
+        command="pytest -q tests/test_missing_dep.py",
+        exit_code=1,
+        stdout=(
+            "request timed out in previous logs\n"
+            "ModuleNotFoundError: No module named 'missing_dep'"
+        ),
+        stderr="",
+        duration_sec=0.4,
+        passed=False,
+    )
+    receipt = classify_base_red_result(
+        base_ref="main",
+        test_files=("tests/test_missing_dep.py",),
+        command=result.command,
+        base_result=result,
+        candidate_passed=True,
+        timed_out=False,
+    )
+    assert receipt.status is BaseRedStatus.INCONCLUSIVE
+    assert "environment, dependency" in receipt.reason
+    assert "timed out" not in receipt.reason.lower()
+    assert receipt.base_exit_code == 1
+
+
 def test_classify_base_red_result_preserves_real_timeout_signals() -> None:
     timeout_cases = (
         (True, 0, "ok", True),

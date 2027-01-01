@@ -102,6 +102,23 @@ describe("parseAuditReport", () => {
     expect(parseAuditReport(raw)).toBeNull();
   });
 
+  it("returns null when the VERDICT line is duplicated", () => {
+    const raw = [approvedReport, "VERDICT: REQUEST_CHANGES"].join("\n");
+    expect(parseAuditReport(raw)).toBeNull();
+  });
+
+  it("does not pollute Object.prototype when the report JSON contains __proto__", () => {
+    const raw = [
+      'AUDIT_V1: {"__proto__":{"polluted":true},"blockers":[],"verified":[],"suggestions":[]}',
+      "VERDICT: APPROVED",
+    ].join("\n");
+    const report = parseAuditReport(raw);
+    expect(report).not.toBeNull();
+    expect(report?.verdict).toBe("APPROVED");
+    expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(report, "__proto__")).toBe(false);
+  });
+
   it("accepts fenced case-insensitive headers and harmless extra metadata fields", () => {
     const raw = [
       "```json",

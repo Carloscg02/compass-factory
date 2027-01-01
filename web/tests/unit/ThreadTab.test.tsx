@@ -101,15 +101,69 @@ function makeDetail(
   };
 }
 
-function renderThread(detail: TaskDetailResponse) {
+function makeDeliveryDetail(
+  task: TaskRecord,
+  stepRuns: StepRunRecord[],
+): TaskDetailResponse {
+  return {
+    ...makeDetail(task, stepRuns),
+    evidence_stale: false,
+    verification_evidence: {
+      stage_id: "verify",
+      attempt: 1,
+      candidate_digest: "ab".repeat(32),
+      checks: [],
+      all_checks_passed: true,
+      tampering: {
+        flagged: false,
+        deleted_test_files: [],
+        modified_test_files: [],
+        added_skip_markers: [],
+        modified_check_configs: [],
+        reasons: [],
+      },
+      risk_level: null,
+      triggered_risk_rules: [],
+      exception_summary: null,
+      artifacts: [],
+      recorded_at: "2026-12-26T10:05:00Z",
+      evidence_stale: false,
+    },
+    approval_summary: {
+      change_summary: "Entrega consolidada del límite único de llamadas.",
+      change_summary_missing: false,
+      risk_level: "low_risk",
+      risk_label: "Riesgo bajo",
+      risk_rules: [],
+      checks: {
+        total: 6,
+        passed_count: 6,
+        failed_count: 0,
+        passed_commands: ["pytest -q"],
+        failed_commands: [],
+        summary: "6/6 comprobaciones superadas",
+      },
+      tampering_flagged: false,
+      tampering_audit: null,
+    },
+  };
+}
+
+function renderThread(
+  detail: TaskDetailResponse,
+  additionalDetails: TaskDetailResponse[] = [],
+) {
   const queryClient = createAppQueryClient({ onUnauthorized: vi.fn() });
   queryClient.setDefaultOptions({
     queries: { retry: false },
     mutations: { retry: false },
   });
+  const details = [detail, ...additionalDetails];
   server.use(
     http.get("/api/meta", () => HttpResponse.json(META)),
-    http.get(`/api/tasks/${detail.task.task_id}`, () => HttpResponse.json(detail)),
+    ...details.map((entry) =>
+      http.get(`/api/tasks/${entry.task.task_id}`, () => HttpResponse.json(entry)),
+    ),
   );
   const router = createMemoryRouter(
     [
@@ -126,7 +180,7 @@ function renderThread(detail: TaskDetailResponse) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return queryClient;
+  return { queryClient, router };
 }
 
 describe("ThreadTab legible output review", () => {
@@ -708,6 +762,164 @@ describe("ThreadTab legible output review", () => {
       expect(checksGlyph).toHaveAttribute("data-tone", "idle");
     },
   );
+
+  it.each([
+    ["non-zero exit code", { exit_code: 1, error: null }],
+    ["technical error text", { exit_code: 0, error: "SDK crashed before review" }],
+  ] as const)(
+    "never shows auditor approval when the review step has %s",
+    async (_label, stepOverride) => {
+      const detail = makeDeliveryDetail(makeTask({ status: "COMPLETED" }), [
+        makeStep({ id: 1, stage_id: "verify", role: null, runner: "docker_checker", exit_code: 0, status: "success" }),
+        makeStep({
+          id: 2,
+          stage_id: "review",
+          role: "reviewer",
+          runner: "opencode",
+          status: "success",
+          summary: "VERDICT: APPROVED",
+          ...stepOverride,
+        }),
+      ]);
+      renderThread(detail);
+      const delivery = within(
+        await screen.findByRole("region", { name: "Resumen de entrega" }),
+      );
+      expect(delivery.queryByText("Aprobado por el Auditor")).toBeNull();
+      expect(delivery.queryByText("Dictamen de auditoría")).toBeNull();
+    },
+  );
+
+  it("never shows auditor approval for ambiguous prose mixing approved and request-changes verdicts", async () => {
+    const detail = makeDeliveryDetail(makeTask({ status: "COMPLETED" }), [
+      makeStep({ id: 1, stage_id: "verify", role: null, runner: "docker_checker", exit_code: 0, status: "success" }),
+      makeStep({
+        id: 2,
+        stage_id: "review",
+        role: "reviewer",
+        runner: "opencode",
+        status: "success",
+        summary: "Resumen de revisión.\nVERDICT: APPROVED\nVERDICT: REQUEST_CHANGES",
+      }),
+    ]);
+    renderThread(detail);
+    const delivery = within(
+      await screen.findByRole("region", { name: "Resumen de entrega" }),
+    );
+    expect(delivery.queryByText("Aprobado por el Auditor")).toBeNull();
+    expect(delivery.queryByText("Cambios solicitados por el Auditor")).toBeNull();
+    expect(delivery.queryByText("Dictamen de auditoría")).toBeNull();
+  });
+
+  it.each([
+    ["rdd_gate runner", { runner: "rdd_gate", status: "success" }],
+    ["skipped step", { runner: "opencode", status: "skipped (not needed)" }],
+  ] as const)(
+    "never shows auditor approval for %s",
+    async (_label, stepOverride) => {
+      const detail = makeDeliveryDetail(makeTask({ status: "COMPLETED" }), [
+        makeStep({ id: 1, stage_id: "verify", role: null, runner: "docker_checker", exit_code: 0, status: "success" }),
+        makeStep({
+          id: 2,
+          stage_id: "review",
+          role: "reviewer",
+          summary: "VERDICT: APPROVED",
+          ...stepOverride,
+        }),
+      ]);
+      renderThread(detail);
+      const delivery = within(
+        await screen.findByRole("region", { name: "Resumen de entrega" }),
+      );
+      expect(delivery.queryByText("Aprobado por el Auditor")).toBeNull();
+      expect(delivery.queryByText("Dictamen de auditoría")).toBeNull();
+    },
+  );
+
+  it("never shows auditor approval from a review superseded by a later build or verify boundary", async () => {
+    const detail = makeDeliveryDetail(makeTask({ status: "COMPLETED" }), [
+      makeStep({ id: 1, stage_id: "verify", role: null, runner: "docker_checker", exit_code: 0, status: "success" }),
+      makeStep({
+        id: 2,
+        stage_id: "review",
+        role: "reviewer",
+        runner: "opencode",
+        status: "success",
+        summary: "VERDICT: APPROVED",
+      }),
+      makeStep({
+        id: 3,
+        stage_id: "build",
+        role: "builder",
+        runner: "opencode",
+        exit_code: 0,
+        status: "success",
+        summary: "Reimplementación posterior.",
+      }),
+    ]);
+    renderThread(detail);
+    const delivery = within(
+      await screen.findByRole("region", { name: "Resumen de entrega" }),
+    );
+    expect(delivery.queryByText("Aprobado por el Auditor")).toBeNull();
+    expect(delivery.queryByText("Dictamen de auditoría")).toBeNull();
+  });
+
+  it("shows the auditor approval for a valid review after the last verify boundary", async () => {
+    const detail = makeDeliveryDetail(makeTask({ status: "COMPLETED" }), [
+      makeStep({ id: 1, stage_id: "verify", role: null, runner: "docker_checker", exit_code: 0, status: "success" }),
+      makeStep({
+        id: 2,
+        stage_id: "review",
+        role: "reviewer",
+        runner: "opencode",
+        model: "sonnet",
+        status: "success",
+        exit_code: 0,
+        error: null,
+        summary: "Revisión independiente completada.\n\nVERDICT: APPROVED",
+      }),
+    ]);
+    renderThread(detail);
+    const delivery = within(
+      await screen.findByRole("region", { name: "Resumen de entrega" }),
+    );
+    const label = delivery.getByText("Aprobado por el Auditor");
+    expect(label).toBeVisible();
+    expect(
+      label.closest("div")?.parentElement?.querySelector("svg[data-tone]"),
+    ).toHaveAttribute("data-tone", "pass");
+  });
+
+  it("resets open disclosures back to collapsed when switching tasks", async () => {
+    const taskA = makeTask({
+      task_id: "task-thread-a",
+      title: "Tarea A",
+      current_stage: "stage-a",
+      context_brief: Array.from({ length: 9 }, (_, index) => `Linea A ${index + 1}`).join("\n"),
+    });
+    const taskB = makeTask({
+      task_id: "task-thread-b",
+      title: "Tarea B",
+      current_stage: "stage-b",
+      context_brief: Array.from({ length: 9 }, (_, index) => `Linea B ${index + 1}`).join("\n"),
+    });
+    const { router } = renderThread(makeDetail(taskA, []), [makeDetail(taskB, [])]);
+    const user = userEvent.setup();
+    const toggle = await screen.findByRole("button", { name: "Ver contexto del encargo" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText(/Linea A 1/)).toBeVisible();
+
+    await act(async () => {
+      await router.navigate("/tasks/task-thread-b/thread");
+    });
+    await screen.findByText("stage-b");
+    const nextToggle = await screen.findByRole("button", { name: "Ver contexto del encargo" });
+    expect(nextToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/Linea B 1/)).toBeNull();
+  });
 
   it("labels each failed check cause from the server without inferring it from errors or position", async () => {
     const task = makeTask();

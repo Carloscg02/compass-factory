@@ -64,7 +64,7 @@ Consultado `docs/brain/decisions/index.md` (`ADR-0001`..`ADR-0004`):
     - Mantener heading `"Archivos modificados"` (`level: 2`), `DiffFile.tsx` expandido, `large.ts` (`> 400` líneas) plegado, `icon.png` como `"Binary file"` y `[data-diff-scroll="true"]` conteniendo el scroll horizontal.
 
 ## 5. Estrategia de verificación
-- Python: `PYTHONPATH=src /home/carlos/kband-antigravity/.venv/bin/pytest` (pruebas focalizadas y suite completa `-n 2 --dist loadfile`) + `.venv/bin/ruff check src tests` + `compass check`.
+- Python: `.venv/bin/pytest` (pruebas focalizadas y suite completa) + `.venv/bin/ruff check src tests` + `compass check`.
 - Web: `npm --prefix web run typecheck && npm --prefix web run lint && npm --prefix web run check:tokens && npm --prefix web run test`.
 - Playwright E2E (`Agent Eyes`): `npm --prefix web run test:e2e` (móvil `375x812` y escritorio `1280x800`), con y sin `COMPASS_ARTIFACTS_DIR`.
 - Capturas reales comparativas Antes vs. Después (`thread`, `evidence`, `diff` × `mobile`, `desktop`) incrustadas en el chat para el operador.

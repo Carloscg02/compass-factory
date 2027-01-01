@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from compass_factory.core.models import (
@@ -1407,6 +1409,40 @@ def test_extract_change_summary_truncates_at_sentence_or_word_boundary_within_li
     assert missing_sentence is False
     assert len(summary_sentence) <= 360
     assert summary_sentence[:-1].endswith(".")
+
+
+def test_extract_change_summary_sanitizes_adversarial_whitespace_linearly() -> None:
+    steps = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary=" \n" * 5000 + "x",
+        ),
+    )
+    started = time.perf_counter()
+    summary, missing = extract_change_summary("Tarea adversarial", steps)
+    elapsed = time.perf_counter() - started
+    assert missing is False
+    assert elapsed < 0.1
+    assert summary
+
+
+def test_extract_change_summary_keeps_multiline_split_internal_label() -> None:
+    steps = (
+        _make_step(
+            step_id=1,
+            stage_id="build",
+            role="builder",
+            status="success",
+            summary="Resumen válido.\nRisk\n: detalle",
+        ),
+    )
+    summary, missing = extract_change_summary("Tarea multilínea", steps)
+    assert missing is False
+    assert "Risk" in summary
+    assert summary == "Resumen válido. Risk : detalle"
 
 
 def test_resolve_tampering_audit_verdict_treats_ambiguous_failure_mentions_as_unavailable() -> None:

@@ -358,6 +358,21 @@ function StepHistoryRow({ run, taskId }: { run: StepRunRecord; taskId: string })
   );
 }
 
+function ContextBriefDisclosure({ brief }: { brief: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Disclosure
+      summary="Ver contexto del encargo"
+      open={open}
+      onOpenChange={setOpen}
+    >
+      <div className="pt-2">
+        <AgentText text={brief} />
+      </div>
+    </Disclosure>
+  );
+}
+
 function StepHistoryGroup({
   summary,
   label,
@@ -395,7 +410,6 @@ export function ThreadTab() {
   const task = detail.task;
   const stepRuns = detail.step_runs.filter((run) => run.runner !== "acceptance_policy");
   const partitionedSteps = partitionThreadSteps(stepRuns);
-  const [contextOpen, setContextOpen] = useState(false);
   const askHistory = useTaskAskHistory(task.task_id);
 
   const pendingDecision = task.pending_decision ?? detail.pending_decision;
@@ -495,15 +509,10 @@ export function ThreadTab() {
           <Section id="thread-context" title="Contexto">
             <div className="border-b border-border-subtle px-4 py-3 lg:px-6">
               {shouldCollapseContextBrief(task.context_brief) ? (
-                <Disclosure
-                  summary="Ver contexto del encargo"
-                  open={contextOpen}
-                  onOpenChange={setContextOpen}
-                >
-                  <div className="pt-2">
-                    <AgentText text={task.context_brief} />
-                  </div>
-                </Disclosure>
+                <ContextBriefDisclosure
+                  key={task.task_id}
+                  brief={task.context_brief}
+                />
               ) : (
                 <AgentText text={task.context_brief} />
               )}
@@ -527,6 +536,7 @@ export function ThreadTab() {
               </RowList>
               {partitionedSteps.supersededRetries.length > 0 && (
                 <StepHistoryGroup
+                  key={`${task.task_id}-superseded`}
                   summary={`Reintentos anteriores superados (${partitionedSteps.supersededRetries.length})`}
                   label="Reintentos anteriores superados"
                   runs={partitionedSteps.supersededRetries}
@@ -535,6 +545,7 @@ export function ThreadTab() {
               )}
               {partitionedSteps.internal.length > 0 && (
                 <StepHistoryGroup
+                  key={`${task.task_id}-internal`}
                   summary={`Actividad interna (${partitionedSteps.internal.length})`}
                   label="Actividad interna"
                   runs={partitionedSteps.internal}

@@ -1133,18 +1133,18 @@ _MAX_DIFF_RULE_RE = re.compile(r"^max_diff_lines:(\d+)>(\d+)$")
 _CAPTURE_TAG_RE = re.compile(r"\[capture:[a-z0-9_-]+\]", re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 _MD_HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s*")
-_MD_BULLET_RE = re.compile(r"(?m)^\s*[-*+]\s+")
+_MD_BULLET_RE = re.compile(r"(?m)^[ \t]*[-*+][ \t]+")
 _CHANGE_SUMMARY_LIMIT = 360
 _AUDIT_STAGE_IDS: frozenset[str] = frozenset({"code_audit", "review"})
 _VERIFY_STAGE_IDS: frozenset[str] = frozenset({"verify", "check"})
 _BUILD_STAGE_IDS: frozenset[str] = frozenset({"build", "implement", "fix"})
 _CONSOLIDATE_STAGE_IDS: frozenset[str] = frozenset({"consolidate"})
 _INTERNAL_LABEL_LINE_RE = re.compile(
-    r"(?im)^\s*(?:Risk|Riesgo|Verification|Checks|VERDICT)\s*:\s*.*$"
+    r"(?im)^[ \t]*(?:Risk|Riesgo|Verification|Checks|VERDICT)[ \t]*:[ \t]*.*$"
 )
 _TRAILING_INTERNAL_LABEL_RE = re.compile(
-    r"(?<=[.!?])\s+(?:Risk|Riesgo|Verification|Checks|VERDICT)\s*:\s*.*$",
-    re.IGNORECASE,
+    r"(?<=[.!?])[ \t]+(?:Risk|Riesgo|Verification|Checks|VERDICT)[ \t]*:[ \t]*.*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 _AUDIT_ROLES: frozenset[str] = frozenset({"auditor", "reviewer"})
 _BUILD_ROLES: frozenset[str] = frozenset({"builder", "worker"})
@@ -1682,13 +1682,13 @@ def _sanitize_change_summary(raw: str | None) -> str:
             break
         text = stripped_text
     text = _INTERNAL_LABEL_LINE_RE.sub("", text)
-    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
     while True:
         trimmed = _TRAILING_INTERNAL_LABEL_RE.sub("", text).strip()
         if trimmed == text:
             break
         text = trimmed
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
     return _truncate_change_summary(text)
 
 
