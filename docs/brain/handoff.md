@@ -1,49 +1,19 @@
-# Relevo de kband · 1 de enero de 2027, 13:30 UTC
+# Relevo de kband · 1 de enero de 2027
 
-[Rumbo y prioridades](ejecucion-bloques-3-4.md#preparación-y-aprendizaje-sin-nuevas-fases) · [Principios para simplificar](ejecucion-bloques-3-4.md#cinco-pasos-antes-de-añadir-nada) · [Backlog](backlog.md) · [Historial hasta la 80](historial-hasta-80.md)
-
-## Dónde estamos
-
-- **En la VPS antes de este cambio:** `03f6e15` (specs 84 a 87).
-- **[Spec 88](../../specs/88-cerrar-fallos-corregidos/spec.md):** auditada (APPROVED en la segunda pasada), 2528 pruebas correctas, autorizada por Carlos y subida a `master`. Comprobar en la VPS que se desplegó.
-- **Tarea parada, no en marcha:** `task-45169902be` «Comprobar disponibilidad de agentes antes de iniciar una tarea», ODD, `FAILED` en `review`. Verify pasó entero (23 min) y Gemini aprobó. kband descartó la aprobación porque el código corregido había cambiado de línea. El trabajo está intacto en su copia. Lleva 13 de 17 llamadas.
+[Rumbo y prioridades](ejecucion-bloques-3-4.md#preparación-y-aprendizaje-sin-nuevas-fases) · [Principios](ejecucion-bloques-3-4.md#cinco-pasos-antes-de-añadir-nada) · [Backlog](backlog.md) · [Historial](historial-hasta-80.md)
 
 ## Para retomarla
 
-1. Mirar primero si ya se relanzó: los pasos posteriores al 357 en la base lo dicen. No subir a `master` con una tarea en marcha o en cola.
-2. Comprobar que la versión nueva está activa y que web y worker responden.
-3. Relanzar **solo `review`**, desde la web o con `factory retry task-45169902be --stage review`. Antes, `--diagnose`. Sin la 88 vuelve a fallar. Con ella, el informe real ya guardado se acepta en una reproducción local.
-4. Revisar el resultado antes de que Carlos apruebe. Sugerencias abiertas del revisor: comprobar también el refutador, permisos de la carpeta temporal en Docker y una prueba de compatibilidad más fuerte.
-5. Después Carlos lanza `bl-843bac7388`, el límite único de llamadas. Toca los mismos archivos.
+- La VPS activó `aef83ed` a las 13:50 UTC. Incluye `fa0d2ee` y la corrección de formato de la [88](../../specs/88-cerrar-fallos-corregidos/spec.md). Web y worker activos.
+- `task-45169902be` comprueba si los agentes pueden arrancar. El proceso local relanzó solo review (358). Gemini cerró dos fallos y aprobó (359). Consolidación correcta (360). No repetir la revisión.
+- La entrega se bloqueó al combinar el relevo con master (50 líneas, máximo 30). Esta rama integra la base actual con un relevo breve. La [comprobación de agentes](modules/worktree-and-agent-runners.md#comprobación-previa-de-agentes) conserva el código revisado.
+- Confirmar en la PWA que Carlos aprobó y fusionó la tarea, y en la VPS que la revisión publicada está activa, antes de lanzar la siguiente.
+- La prueba de CLI fuera del alcance solo simula `--version`. Falta comprobar el refutador opcional si usa otro agente y probar Docker con agentes reales. La comprobación de arranque no garantiza acceso al modelo.
 
-## Qué se aprendió con esta tarea
+## Operación y cola
 
-| Parada | Causa | Arreglo |
-|---|---|---|
-| Informe del revisor ilegible | Se exigían dos líneas exactas | [86](modules/audit-findings.md#texto-alrededor-del-informe) |
-| 109 min y tope agotado | El constructor no tenía las dependencias de Verify y cada corrección empezaba de cero | [87](../../specs/87-corregir-en-la-misma-conversacion/spec.md) |
-| Aprobación descartada | La corrección debía estar en la misma línea | 88 |
-
-Dos de las tres fueron reglas de la fábrica, no del código entregado. Ninguna auditoría había podido cerrar todavía un fallo anterior en producción.
-
-## Configuración de la VPS
-
-- `docker.image` apunta a `compass-factory-verify:latest`, igual que Verify. Solo se lee al arrancar: tras cambiarla hay que reiniciar el worker. Se reinició el 1 de enero a las 12:57 UTC y **ningún turno la ha estrenado**.
-- Topes: 10 llamadas por tarea y 300 al mes. Avisos de Ruff activos solo en compass-factory. Copias previas: `factory.yaml.bak-antes-87`, `.bak-antes-limites` y `.bak-antes-84`.
-- No reiniciar worker y web a la vez con una tarea en marcha: la web espera al worker.
-- Disco: 18 GB libres de 45. Una imagen sin nombre de 3,7 GB (`9b7b3a2fc2f5`) no se usa. Borrarla necesita el sí de Carlos.
-- La credencial de GitHub caduca el 30 de enero de 2027. [Cómo renovarla](../../deploy/README.md).
-
-## Fichas en la PWA
-
-- `bl-843bac7388` · P1 · Un único límite de llamadas por tarea. La siguiente.
-- `bl-b1fde58679` · P2 · Repartir las pruebas entre dos procesadores. Antes, Carlos amplía la VPS a 2 CPU.
-- `bl-a029e2aadd` · P2 · Un entorno por proyecto, el mismo para los agentes y Verify.
-- `bl-6d99584dff` · P2 · Investigar si conviene borrar y reinstalar entornos sin uso. Solo informe.
-- `bl-cfa798006f` · P2 · Empaquetado universal. Casi sustituida por `bl-a029e2aadd`. Carlos decide si se archiva.
-
-Pendiente sin autorizar: la nota de reintento se corta a 500 caracteres sin avisar. C y D tampoco están autorizadas.
-
-## Límites
-
-Carlos aprueba cada revisión de Factory y Harness antes de fusionar o desplegar. No lanzar tareas ni cambiar la configuración sin su permiso. Constructor DeepSeek con OpenCode y revisor Gemini con Antigravity. Claude no está preparado en la VPS por decisión suya. Conservar los árboles y registros de task-ed2d6e15dd y task-a482b61388: no relanzarlos ni registrar su resolución.
+- Carlos aprueba cada fusión y despliegue de Factory y Harness. Subir a master despliega. No reiniciar servicios ni publicar con tareas activas o en cola. No relanzar ni cambiar configuración sin permiso.
+- Después Carlos lanza `bl-843bac7388` (límite único de llamadas). Comparte archivos con esta tarea. Siguen en la PWA `bl-b1fde58679` (2 CPU), `bl-a029e2aadd` (entornos), `bl-6d99584dff` (informe) y `bl-cfa798006f` (Carlos decide si archivar).
+- VPS con imagen `compass-factory-verify:latest`, constructor OpenCode con DeepSeek y revisor Gemini con Antigravity. Claude sin preparar por decisión de Carlos. Topes de 10 llamadas por tarea y 300 al mes. Ruff temprano solo en Factory.
+- [Renovar la credencial de GitHub](../../deploy/README.md) antes del 30 de enero de 2027. Conservar copias de configuración y la imagen `9b7b3a2fc2f5` hasta autorización.
+- Conservar árboles y registros de `task-ed2d6e15dd` y `task-a482b61388` sin relanzar ni registrar resolución. Sin autorizar el aviso de truncado de la nota de reintento, C y D.
