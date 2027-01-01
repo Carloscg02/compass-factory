@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from compass_factory.core.models import (
@@ -186,7 +186,7 @@ def _split_vehicle_and_targets(
 ) -> tuple[str, str, str]:
     if literal:
         cleaned_vehicle = raw_vehicle.strip()
-        target = explicit_target.strip()
+        target = explicit_target
     else:
         cleaned_vehicle = raw_vehicle.strip().rstrip(".,;")
         if (
@@ -201,7 +201,7 @@ def _split_vehicle_and_targets(
     if match:
         if literal:
             vehicle_token = match.group(1).strip()
-            inline_target = match.group(2).strip()
+            inline_target = match.group(2)
         else:
             vehicle_token = _strip_wrapping_code(match.group(1))
             inline_target = _strip_wrapping_code(match.group(2))
@@ -723,6 +723,17 @@ def _same_criterion_content(left: AcceptanceCriterion, right: AcceptanceCriterio
     )
 
 
+def _with_literal_target_required(
+    kept: AcceptanceCriterion, *sources: AcceptanceCriterion
+) -> AcceptanceCriterion:
+    """Keep literal identity whenever any source requires it for the same objective."""
+    if kept.target_literal or not any(
+        source.target_literal and source.target == kept.target for source in sources
+    ):
+        return kept
+    return replace(kept, target_literal=True)
+
+
 def merge_criteria_contracts(
     base: CriteriaContract | None,
     incoming: CriteriaContract | None,
@@ -760,6 +771,13 @@ def merge_criteria_contracts(
             and crit.id not in merged_by_id
             and any(_same_criterion_content(old, crit) for old in base.criteria)
         ):
+            matching_old = next(
+                old for old in base.criteria if _same_criterion_content(old, crit)
+            )
+            if matching_old.id in merged_by_id:
+                merged_by_id[matching_old.id] = _with_literal_target_required(
+                    merged_by_id[matching_old.id], crit
+                )
             dropped_auto_ids.add(crit.id)
             continue
         old_original = base_original.get(crit.id)
@@ -770,6 +788,10 @@ def merge_criteria_contracts(
             and not _same_criterion_content(old_original, crit)
         ):
             conflict_skipped_ids.add(crit.id)
+            if old_original.id in merged_by_id:
+                merged_by_id[old_original.id] = _with_literal_target_required(
+                    merged_by_id[old_original.id], crit
+                )
             if crit.id in auto_matches:
                 conflict_issues.append(
                     f"{crit.id}: la planificación incluye un criterio distinto con ese "
@@ -798,7 +820,9 @@ def merge_criteria_contracts(
             superseded_pending_ids.add(crit.id)
         if crit.id not in merged_by_id:
             order.append(crit.id)
-        merged_by_id[crit.id] = crit
+        merged_by_id[crit.id] = (
+            crit if old is None else _with_literal_target_required(crit, old)
+        )
 
     merged_criteria = tuple(merged_by_id[cid] for cid in order)
 

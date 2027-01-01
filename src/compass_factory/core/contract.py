@@ -22,6 +22,7 @@ from compass_factory.core.criteria import (
     FencedBlock,
     _parse_criteria_markdown_details,
     _same_criterion_content,
+    _with_literal_target_required,
     criterion_from_fields,
     extract_pending_coverage_section,
     finalize_pending_coverage,
@@ -446,7 +447,7 @@ def _planned_terms(
                 )
                 rejected = True
                 break
-            updates[attribute] = raw_value.strip()
+            updates[attribute] = raw_value
         if rejected:
             if criterion.id:
                 rejected_ids.append(criterion.id)
@@ -1023,6 +1024,10 @@ def protect_criteria(
         for frozen_id, frozen in agreed_original.items():
             if _same_criterion_content(frozen, criterion):
                 auto_matches.add(frozen_id)
+                if frozen_id in agreed:
+                    agreed[frozen_id] = _with_literal_target_required(
+                        agreed[frozen_id], criterion
+                    )
                 break
     restored, result = [], []
     issues = list(planned.validation_issues)
@@ -1038,6 +1043,7 @@ def protect_criteria(
                     f"{criterion.id}: la planificación incluye un criterio distinto con ese "
                     "identificador junto al criterio sin identificador; se conserva el anterior."
                 )
+                agreed[criterion.id] = _with_literal_target_required(frozen, criterion)
                 continue
             agreed.pop(criterion.id)
             weaker = (
@@ -1051,6 +1057,7 @@ def protect_criteria(
             kept = frozen if weaker else replace(
                 criterion, criterion=frozen.criterion, essential=True
             )
+            kept = _with_literal_target_required(kept, frozen, criterion)
             if (
                 (weaker and criterion.vehicle_kind is not frozen.vehicle_kind)
                 or (weaker and criterion.invariant_id != frozen.invariant_id)
