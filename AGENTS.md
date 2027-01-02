@@ -35,4 +35,7 @@
 ---
 
 ## 5. UI / Frontend Gate (Just-In-Time Design & Agent Eyes)
-- Cuando una tarea (`FTD` o `SDD`) vaya a crear o modificar interfaz visual (HTML, CSS, Tailwind, React, Vue, Svelte), detenerse antes de escribir codigo: abrir `.compass/skills/ui-design/SKILL.md`, verificar o consensuar `docs/brain/design.md` y asegurar que el agente tiene configurada la verificacion semantica de DOM / navegador (`Agent Eyes`, cambiando `e2e_command` en `docs/brain/architecture.md` si sigue en `N/A`).
+- Antes de planificar o tocar UI (también en arreglos FTD, SDD y ODD; en portátil, VPS con T3 + Harness o Factory), abre `.compass/skills/ui-design/SKILL.md`, consulta `docs/brain/design.md` y verifica Agent Eyes en `docs/brain/architecture.md`. Al crear o rediseñar una web aplica «Dirección web» incluso si ya existe contrato visual.
+- Todo cambio de UI visible exige `visual-check` con captura real: captura 1–2 imágenes selectivas de la vista y estado afectados, inspecciónalas y usa la entrega para mostrar al usuario las imágenes seleccionadas.
+- En **Prueba Observada** registra vista, viewport, acción y resultado, separando DOM de observaciones en píxeles. Sin acceso visual declara la revisión pendiente y no des el criterio por cumplido.
+- Tokens, `ariaSnapshot` o equivalente, `scrollWidth <= clientWidth` y cero errores de consola se registran aparte: por sí solas nunca acreditan el resultado visual. El consejo de ahorrar contexto limita volcados masivos y capturas gigantes sin desaconsejar las selectivas (ver §5.3 de `ui-design`).

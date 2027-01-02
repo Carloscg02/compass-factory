@@ -11,5 +11,13 @@
   ],
   "test_command": "pytest",
   "lint_command": "ruff check",
-  "e2e_command": "npm --prefix web run test:e2e"
+  "e2e_command": "npm --prefix web run test:e2e",
+  "managed_file_hashes": {
+    ".compass/skills/mentor-guide/SKILL.md": "a4f159c7bac2b2e924dd1649d5c8cbed6654b7f6d7c322475c451b7d238f342e",
+    ".compass/skills/project-architect/SKILL.md": "4410b798fde2d7693482f103a7af607e0de903042f402f01a9b90ac92d2005a5",
+    ".compass/skills/sdd-workflow/SKILL.md": "6d73eaaf2d72edf2047f924078beb6d7cfd199eaac20f82e20f9746b11e626e3",
+    ".compass/skills/tdd/SKILL.md": "0b47d0ec7e3c7c9242982320ee61a4b9d5243a5aae5a99107c787b5a17373cfa",
+    ".compass/skills/ui-design/SKILL.md": "76abfaed07023b06979488af1cfef72eb8d83c317db68413ce4fd1bfcbfdde7d",
+    "AGENTS.md": "6bf557d45765e13449f9b1239c062875f994e71efa75104f8c96fe7b344bbadc"
+  }
 }

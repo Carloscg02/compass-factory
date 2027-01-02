@@ -11,6 +11,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:visual-capture": "node --test --test-concurrency=1 tests/integration/visual-capture.integration.test.mjs",
+    "visual:capture": "node scripts/visual-capture.mjs",
     "check:tokens": "node scripts/check-tokens.mjs"
   },
   "dependencies": {

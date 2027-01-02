@@ -11,6 +11,7 @@ Define el flujo formal de trabajo guiado por especificacion para `compass-factor
 1. **Especificacion (`specs/<feature>/spec.md`)**:
    - Requerimientos funcionales, contexto del problema y Criterios de Aceptacion (CA) numerados.
    - Identificacion preliminar de Seams.
+   - Para crear o rediseñar webs, aplica «Dirección web» de `.compass/skills/ui-design/SKILL.md` desde la especificación o el tracker ODD. Define el recorrido y un resultado observable para `visual-check`. Todo cambio de UI visible (arreglos FTD, SDD y ODD) en portátil, VPS con T3 + Harness o Factory exige `visual-check` con captura real; los detalles viven en `ui-design` §5.2–5.3. Pasa al Builder la dirección elegida, los recursos y las restricciones en el plan o tracker.
 2. **Plan Tecnico (`specs/<feature>/plan.md`)**:
    - **Architecture Alignment**: Alineacion con `docs/brain/architecture.md`.
    - **ADR Gate**: Consulta obligatoria a `docs/brain/decisions/index.md` antes de introducir patrones nuevos.
@@ -20,9 +21,10 @@ Define el flujo formal de trabajo guiado por especificacion para `compass-factor
 3. **Lista de Tareas (`specs/<feature>/tasks.md`)**:
    - Tareas verticales siguiendo el ciclo estricto `RED -> GREEN -> REFACTOR`.
    - Exigencia de **Prueba Observada** (Observed Proof) en consola para cada tarea completada.
-   - En tareas de UI, verificar en la **Prueba Observada** los 4 estados (Loading, Empty, Error, Populated), ausencia de colores hardcodeados fuera de tokens y la inspeccion semantica en vivo (`ariaSnapshot` + Responsive Check en `375px` y `1280px`).
+   - En UI, exige `visual-check` con captura real: 1–2 imágenes selectivas de la vista y estado afectados, inspeccionadas para mostrar al usuario en la entrega. En **Prueba Observada** registra vista, viewport, acción y resultado, separando DOM de observaciones en píxeles; sin acceso visual declara la revisión pendiente y no da el criterio por cumplido. Tokens, `ariaSnapshot` o equivalente, `scrollWidth <= clientWidth` y cero errores de consola se registran aparte y por sí solas nunca acreditan el resultado visual. Para datos asíncronos cubre los cuatro estados (Loading, Empty, Error, Populated). Al crear o rediseñar webs, el Builder aplica «Dirección web» de `ui-design` antes de entregar.
 4. **Implementacion TDD (Builder Subagent)**:
    - Delegacion en subagente con modelo rapido (`flash` / fast tier) ejecutando el bucle RED-GREEN-REFACTOR de forma aislada.
+   - En todo cambio de UI visible (FTD, SDD u ODD) entrega `visual-check` con captura real: 1–2 imágenes selectivas de la vista y estado afectados, inspeccionadas para mostrar al usuario en la entrega, con **Prueba Observada** que separe DOM de píxeles e identifique vista, viewport, acción y resultado. Sin acceso visual declara la revisión pendiente y no marca el criterio como cumplido. El ahorro de contexto evita volcados masivos y capturas gigantes, sin desaconsejar las selectivas.
 5. **Puerta de Auditoria Independiente (Auditor Subagent)**:
    - Evaluacion adversarial con contexto limpio (*clean context*) y modelo rapido (`flash` por defecto, `pro` bajo demanda). Rol estrictamente de solo lectura con reporte por severidad y veredicto formal (`APPROVED` | `REQUEST_CHANGES`).
 6. **Consolidacion de Cerebro y Modo Mentor (Main Agent)**:
@@ -36,8 +38,12 @@ Cada criterio en `spec.md` debe poder evaluarse de forma binaria (*cumple / no c
 - `existing-test`: cubierto por un test ya existente del proyecto.
 - `new-seam-test`: requiere crear o ampliar un test nativo en una costura publica (*seam*).
 - `invariant:<id>`: verificado por un invariante externo duradero declarado.
-- `visual-check`: verificado mediante comprobacion visual / DOM en vivo (`Agent Eyes`).
+- `visual-check`: verificado mediante captura real e inspección de 1–2 imágenes selectivas de la vista y estado afectados, para mostrar al usuario en la entrega. Las comprobaciones de tokens, `ariaSnapshot` o equivalente, `scrollWidth <= clientWidth` y cero errores de consola se registran aparte: por sí solas nunca acreditan el resultado visual. Sin acceso visual se declara la revisión pendiente y no se da el criterio por cumplido.
 - `manual-only`: criterio no automatizable en este ciclo (requiere justificacion breve).
+
+### Objetivo Recomendado para `visual-check`
+- En el criterio con vehiculo `visual-check`, declara un objetivo recomendado con la forma `capture:<slug>` o `capture:<slug-a>,capture:<slug-b>` (p. ej. `capture:carrito-movil,capture:carrito-escritorio`), con cada slug ajustado a `[a-z0-9][a-z0-9-]{0,63}`.
+- Se admiten objetivos históricos y de texto libre sin inferir identificadores desde rutas `.spec.ts` ni añadir validaciones bloqueantes en `compass check`; la vinculación es documental.
 
 ### Registro de Cobertura Pendiente
 - Todo `spec.md` debe incluir una seccion **Registro de Cobertura Pendiente** donde se declare explicitamente cualquier criterio `manual-only` o hueco sin cobertura automatizada y el motivo breve que lo justifica. Si todo queda cubierto, declararlo de forma explicita.
@@ -70,6 +76,7 @@ Para prevenir la ceguera de taller (*Builder Blindness*) y la degradacion de con
    - Mapear cada Criterio de Aceptacion de `spec.md` contra aserciones reales en los tests y componentes del codigo, comprobando que declara un vehiculo valido del vocabulario cerrado (`existing-test`, `new-seam-test`, `invariant:<id>`, `visual-check`, `manual-only`).
    - Verificar que las aserciones prueban el **resultado observable** (sin acoplarse a texto literal o detalles internos no fijados por el requisito) y que toda cobertura pendiente (`manual-only`) esta declarada en **Registro de Cobertura Pendiente**.
    - Ningun CA puede quedar sin verificacion comprobable ni justificacion declarada.
+   - Para webs, contrasta la evidencia de esta versión con el recorrido y los criterios acordados. Exige `visual-check` con captura real (1–2 imágenes selectivas inspeccionadas para mostrar al usuario en la entrega) y **Prueba Observada** con vista, viewport, acción y resultado. Si falta acceso visual y la revisión queda pendiente, no aceptes el criterio como cumplido. Indica vista, estado e impacto de cada defecto. Las preferencias estéticas son sugerencias no bloqueantes. Distingue lo comprobado en DOM (`ariaSnapshot`, `scrollWidth <= clientWidth`, tokens, cero errores de consola) de lo observado en píxeles; el DOM por sí solo no acredita el resultado visual.
 2. **Ejecucion Determinista de Comandos**:
    - Ejecutar obligatoriamente `pytest` y `ruff check`.
    - Si aplica harness o verificador propio, ejecutar `compass check` o la herramienta oficial del proyecto.

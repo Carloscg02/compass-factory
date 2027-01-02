@@ -47,3 +47,5 @@ Comandos oficiales de verificacion ejecutados por el subagente constructor en ca
   Verificacion de tipos TypeScript, ESLint y cumplimiento estricto de tokens de diseno.
 - **E2E / Browser UI Tests (Agent Eyes)**: `npm --prefix web run test:e2e`
   Ejecutado al completar features que toquen interfaz de usuario (Playwright: `ariaSnapshot`, 0 overflow horizontal en 375x812/1280x800 y 0 errores de consola).
+- **Captura visual local (web/)**: `npm --prefix web run visual:capture -- <spec> --labels=etiqueta[,etiqueta] --project=mobile --project=desktop`
+  Limpia y recrea solo `web/test-results/visual/` al inicio (ignorada por Git, sin historial ni subcarpetas), aísla `COMPASS_ARTIFACTS_DIR`/`COMPASS_EVIDENCE_LABELS` y verifica PNG locales con cabecera y dimensiones `375x812`/`1280x800` (1–2 combinaciones por invocación).
