@@ -178,6 +178,8 @@ def is_valid_human_actor(actor: str | None) -> bool:
     channel, _, principal = actor.strip().casefold().partition(":")
     if channel == "web":
         return principal == "operator"
+    if channel == "mcp":
+        return principal == "operator+hitl"
     if channel == "telegram":
         return bool(re.fullmatch(r"-?[1-9][0-9]*", principal))
     if channel != "cli" or not re.fullmatch(r"[a-z0-9_][a-z0-9_.@-]*", principal):

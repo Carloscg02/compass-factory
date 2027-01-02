@@ -16,6 +16,8 @@ kband permite encargar software, comprobar qué ha construido la fábrica y deci
 
 - **Cómo se coordinan Harness y Factory (reglas, evidencia visual y CLI en VPS)** → [Los tres planos de sincronización](modules/harness-factory-coordination.md).
 
+- **Operar kband desde T3 Code o un bot MCP** → [Niveles por clave (`read`/`propose`/`launch`/`direct`), HITL fuera de banda y `/mcp`](modules/bot-connector.md).
+
 - **Si una tarea no llega a arrancar** → [Comprobación previa de agentes](modules/worktree-and-agent-runners.md#comprobación-previa-de-agentes).
 
 - **Antes de probar Factory con la propia fábrica** → [Comprobación de la imagen y recuperación](modules/isolated-docker-verify.md#comprobación-previa-de-factory) · [Qué ocurrió en el Hilo](../../specs/80-estabilizar/incident.md).
@@ -32,7 +34,7 @@ kband permite encargar software, comprobar qué ha construido la fábrica y deci
 | Qué se puede pedir desde el móvil | [PWA](modules/control-center-pwa-ui.md), [API y eventos](modules/control-center-api-and-streaming.md), [chat](modules/chat.md) |
 | Cómo nace un encargo | [Backlog](modules/backlog-management.md), [Discovery](modules/prespec-discovery-session.md), [contrato](modules/order-contract.md), [criterios](modules/criteria-contract.md) |
 | Cómo se ejecuta | [Configuración y SQLite](modules/config-and-task-store.md), [worker](modules/worker-daemon-and-governance.md), [flujo](modules/sdd-pipeline-orchestrator.md), [SDD y ODD](modules/pluggable-workflows-and-remote-models.md) |
-| Qué ejecuta cada agente | [Copias y agentes](modules/worktree-and-agent-runners.md), [Docker](modules/docker-agent-runner.md), [otros agentes e incidencias](modules/extra-runners-and-issue-triggers.md), [conector de bots](modules/bot-connector.md) y [guía de Muse](../CONECTAR-MUSE.md) |
+| Qué ejecuta cada agente | [Copias y agentes](modules/worktree-and-agent-runners.md), [Docker](modules/docker-agent-runner.md), [otros agentes e incidencias](modules/extra-runners-and-issue-triggers.md), [conector MCP (bots y operador)](modules/bot-connector.md) y [guía de Muse](../CONECTAR-MUSE.md) |
 | Cuándo se detiene | [Presupuesto](modules/call-budget.md), [decisiones](modules/semantic-adr-decision-gate.md), [reintentos](modules/task-retry.md), [freno de revisión](modules/review-breaker.md) |
 | Qué se ha demostrado | [Verificación](modules/verification-harness-and-evidence-loop.md), [aislamiento](modules/isolated-docker-verify.md), [aceptación](modules/deterministic-acceptance.md), [artefactos](modules/multimedia-evidence-and-artifact-store.md) |
 | Qué se revisa y publica | [Hallazgos](modules/audit-findings.md), [revisión incremental](modules/incremental-review.md), [Git](modules/git-sync-dependencies-and-hygiene.md), [entrega y Telegram](modules/remote-delivery-and-telegram-bot.md) |

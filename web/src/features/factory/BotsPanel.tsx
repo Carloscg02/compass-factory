@@ -14,11 +14,14 @@ const LEVELS: readonly { value: BotLevel | ""; label: string }[] = [
   { value: "read", label: "Consultar" },
   { value: "propose", label: "Proponer" },
   { value: "launch", label: "Lanzar" },
+  { value: "direct", label: "Dirigir" },
 ];
 const LEVEL_HINT: Record<BotLevel, string> = {
   read: "Ve las tareas y el backlog.",
   propose: "Además, deja propuestas que tú aceptas o descartas.",
   launch: "Además, añade fichas y las lanza. Gasta tus modelos. Tú apruebas el resultado.",
+  direct:
+    "Control operativo total en este proyecto: backlog, tareas, diffs, decisiones y aprobaciones (con confirmación extra al fusionar).",
 };
 const OUTCOME = { ok: "hecho", refused: "rechazado", error: "falló" } as const;
 
@@ -110,6 +113,7 @@ function BotSheet({ bot, now, onClose }: { bot: Bot | null; now: number; onClose
 
   // A project that was removed from kband cannot be sent back.
   const grants = Object.values(draft).filter((g) => repos.some((r) => r.alias === g.repo_alias));
+  const hasDirect = grants.some((g) => g.level === "direct");
   const busy = create.isPending || update.isPending || revoke.isPending;
   const failed = create.error ?? update.error ?? revoke.error;
 
@@ -178,7 +182,7 @@ function BotSheet({ bot, now, onClose }: { bot: Bot | null; now: number; onClose
                   change(alias, level ? { level } : null);
                 }}
               />
-              {grant && grant.level !== "read" && (
+              {grant && (grant.level === "propose" || grant.level === "launch") && (
                 <div className="grid grid-cols-2 gap-3">
                   <Limit
                     label="Propuestas al día"
@@ -202,8 +206,9 @@ function BotSheet({ bot, now, onClose }: { bot: Bot | null; now: number; onClose
           );
         })}
         <p className="border-t border-border-subtle pt-4 text-meta text-text-muted">
-          Lo que un bot consulta sale hacia su proveedor: títulos, resúmenes y estados, nunca código.
-          Ningún bot puede aprobar ni fusionar.
+          {hasDirect
+            ? "Lo que un bot consulta sale hacia su proveedor: títulos, resúmenes y estados. Con «Dirigir», el proveedor del agente puede recibir código y el contenido de los diffs de los proyectos con «Dirigir»; además, el bot puede operar la fábrica, aprobar y fusionar. Fusionar o aprobar tareas de alto riesgo requiere confirmación extra fuera de banda."
+            : "Lo que un bot consulta sale hacia su proveedor: títulos, resúmenes y estados, nunca código. Ningún bot puede aprobar ni fusionar."}
         </p>
         {failed && (
           <p role="alert" className="text-meta text-signal-fail">

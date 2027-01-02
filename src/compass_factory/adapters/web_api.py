@@ -14,6 +14,7 @@ import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, is_dataclass, replace
+from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, BinaryIO
@@ -38,12 +39,18 @@ from compass_factory.adapters.config_loader import CascadeConfigLoader, ConfigLo
 from compass_factory.adapters.file_digest import cached_digest
 from compass_factory.adapters.local_live_log import validate_task_id as validate_live_log_task_id
 from compass_factory.adapters.mcp_door import MCP_PATH, McpDoor
-from compass_factory.adapters.notifiers import JsonlFileNotifier
+from compass_factory.adapters.notifiers import JsonlFileNotifier, resolve_oob_notifiers
 from compass_factory.adapters.sqlite_bots import SqliteBotStore
 from compass_factory.adapters.sqlite_store import SqliteTaskStore
 from compass_factory.core.backlog import BacklogService
 from compass_factory.core.backlog_link import content_rev
-from compass_factory.core.bots import BotDesk
+from compass_factory.core.bots import (
+    BotDesk,
+    OperatorCallbacks,
+    _decision_fingerprint,
+    _extract_expected_revision,
+    _extract_risk_level,
+)
 from compass_factory.core.call_budget import BudgetStop, balance
 from compass_factory.core.contract import (
     Agreement,
@@ -61,6 +68,7 @@ from compass_factory.core.criterion_evidence import is_sha256_digest, project_cr
 from compass_factory.core.decision_gate import deserialize_human_decision
 from compass_factory.core.discovery import DiscoveryService
 from compass_factory.core.fsm import InvalidPipelineConfigError, InvalidStateTransitionError
+from compass_factory.core.mcp_hitl import HitlGate, HitlMode, HitlTicket
 from compass_factory.core.models import (
     UNSET,
     BacklogItemKind,
@@ -73,6 +81,7 @@ from compass_factory.core.models import (
     EvidenceArtifact,
     FactoryConfig,
     MergeAuthorizationError,
+    NotificationEvent,
     RoleRoutingConfig,
     StepRunRecord,
     TaskRecord,
@@ -104,6 +113,7 @@ from compass_factory.ports.artifact_store import (
     ArtifactStorePort,
 )
 from compass_factory.ports.live_log import LiveLogEntry, LiveLogSecurityError, LiveLogSinkPort
+from compass_factory.ports.notifier import NotifierPort
 from compass_factory.ports.pr_delivery import PrDeliveryError
 from compass_factory.ports.workflow_loader import WorkflowLoaderPort, WorkflowLoadError
 from compass_factory.ports.worktree_manager import WorktreeError, WorktreeManagerPort
@@ -154,6 +164,8 @@ class WebAppContext:
     session_ttl_sec: int = DEFAULT_SESSION_TTL_SEC
     backlog_service: BacklogService | None = None
     chat: ChatLink | None = None
+    notifier: NotifierPort | None = None
+    hitl_gate: HitlGate | None = None
 
 
 class _LoginRequest(BaseModel):
@@ -1166,6 +1178,57 @@ def _build_backlog_detail_payload(
     }
 
 
+def _build_hitl_gate(ctx: WebAppContext) -> HitlGate:
+    """Build the HITL gate with effective out-of-band notifiers as its sink.
+
+    If no effective out-of-band channel is configured, no sink is wired so
+    out-of-band actions fail closed. Delivery goes to each notifier directly so
+    one failing sink does not hide the failure when none deliver the code.
+    """
+    oob_notifiers = resolve_oob_notifiers(ctx.notifier)
+    if not oob_notifiers:
+        return HitlGate(mode=HitlMode.HYBRID, on_code=None)
+    holder: dict[str, HitlGate] = {}
+
+    def on_code(ticket: HitlTicket, code: str) -> None:
+        task = ctx.store.get_task(ticket.task_id)
+        gate = holder.get("gate")
+        event = NotificationEvent(
+            event_type="mcp_hitl_code",
+            task_id=ticket.task_id,
+            repo_path=task.repo_path if task is not None else "",
+            title=ticket.summary,
+            status=task.status if task is not None else TaskStatus.AWAITING_APPROVAL,
+            stage_id=ticket.stage,
+            total_cost_usd=task.total_cost_usd if task is not None else 0.0,
+            message=(
+                f"Confirmation code {code} for {ticket.action} on task {ticket.task_id} "
+                f"(stage {ticket.stage}, merge={ticket.merge})."
+            ),
+            created_at=datetime.now(UTC).isoformat(),
+            hitl_code=code,
+            hitl_action=ticket.action,
+            hitl_merge=ticket.merge,
+            hitl_ttl_sec=gate.expires_in_sec(ticket) if gate is not None else None,
+        )
+        delivered = False
+        last_error: Exception | None = None
+        for target in oob_notifiers:
+            try:
+                target.notify(event)
+                delivered = True
+            except Exception as exc:
+                last_error = exc
+        if not delivered:
+            raise last_error or RuntimeError(
+                "No out-of-band notifier delivered the confirmation code."
+            )
+
+    gate = HitlGate(mode=HitlMode.HYBRID, on_code=on_code)
+    holder["gate"] = gate
+    return gate
+
+
 def create_web_app(
     ctx: WebAppContext,
     *,
@@ -1297,6 +1360,210 @@ def create_web_app(
     )
     bot_store = SqliteBotStore(ctx.config.db_path)
     bot_store.initialize()
+
+    def _operator_fail(exc: Exception) -> None:
+        mapped = _map_domain_error(exc)
+        raise ValueError(str(mapped.detail)) from None
+
+    def _operator_task_detail(task_id: str) -> dict[str, Any]:
+        task = ctx.store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        return _build_task_detail_payload(ctx, task)
+
+    def _operator_task_diff(task_id: str) -> dict[str, Any]:
+        task = ctx.store.get_task(task_id)
+        if task is None:
+            raise LookupError(f"Task '{task_id}' not found.")
+        loaded = _read_task_diff(ctx, task)
+        if loaded is None:
+            raise LookupError(f"No diff available for task '{task_id}'.")
+        diff_text, source = loaded
+        return {"task_id": task_id, "source": source, "diff": diff_text}
+
+    def _operator_approve_task(
+        *,
+        task_id: str,
+        note: str | None,
+        merge: bool,
+        approved_by: str,
+        expected_revision: str | None,
+        expected_pr_url: str | None,
+        expected_stage: str,
+        expected_risk_level: str | None,
+    ) -> dict[str, Any]:
+        try:
+            with task_guard.acquire_or_conflict(
+                task_id, f"Task '{task_id}' already has an operation in flight."
+            ):
+                current_task, repo_cfg = _require_task_and_cfg(task_id)
+                current_detail = _build_task_detail_payload(ctx, current_task)
+                current_pending = current_detail.get("pending_decision")
+                has_pending_options = (
+                    isinstance(current_pending, dict) and bool(current_pending.get("options"))
+                )
+                current_task_payload = current_detail.get("task") or {}
+                current_stage = str(
+                    current_task_payload.get("current_stage")
+                    or current_task_payload.get("stage")
+                    or ""
+                )
+                current_pr_raw = current_task_payload.get("pr_url")
+                current_pr_url = current_pr_raw if isinstance(current_pr_raw, str) else None
+                if (
+                    current_task.status != TaskStatus.AWAITING_APPROVAL
+                    or has_pending_options
+                    or current_stage != expected_stage
+                    or _extract_expected_revision(current_detail) != expected_revision
+                    or current_pr_url != expected_pr_url
+                    or _extract_risk_level(current_detail) != expected_risk_level
+                ):
+                    raise ValueError(
+                        "Task state changed since prepare_approval; run prepare_approval again."
+                    )
+                updated = ctx.orchestrator.approve_task(
+                    task_id,
+                    note=note,
+                    config=repo_cfg,
+                    merge=merge,
+                    approved_by=approved_by,
+                    expected_revision=expected_revision,
+                    expected_pr_url=expected_pr_url,
+                )
+                if updated.status == TaskStatus.COMPLETED and hasattr(
+                    ctx.store, "list_backlog_items"
+                ):
+                    backlog_service.sync_task_status(updated.task_id)
+                return _build_task_detail_payload(ctx, updated)
+        except Exception as exc:
+            _operator_fail(exc)
+            raise
+
+    def _operator_decide_task(
+        task_id: str,
+        option: int,
+        *,
+        expected_stage: str,
+        expected_revision: str | None,
+        expected_pr_url: str | None,
+        expected_risk_level: str | None,
+        expected_decision_fingerprint: str | None,
+    ) -> dict[str, Any]:
+        try:
+            with task_guard.acquire_or_conflict(
+                task_id, f"Task '{task_id}' already has an operation in flight."
+            ):
+                current_task, repo_cfg = _require_task_and_cfg(task_id)
+                current_detail = _build_task_detail_payload(ctx, current_task)
+                current_pending = current_detail.get("pending_decision")
+                has_pending_options = (
+                    isinstance(current_pending, dict)
+                    and isinstance(current_pending.get("options"), list)
+                    and bool(current_pending.get("options"))
+                )
+                current_fingerprint = (
+                    _decision_fingerprint(current_pending)
+                    if isinstance(current_pending, dict) and has_pending_options
+                    else None
+                )
+                current_task_payload = current_detail.get("task") or {}
+                current_stage = str(
+                    current_task_payload.get("current_stage")
+                    or current_task_payload.get("stage")
+                    or ""
+                )
+                current_pr_raw = current_task_payload.get("pr_url")
+                current_pr_url = current_pr_raw if isinstance(current_pr_raw, str) else None
+                if (
+                    current_task.status != TaskStatus.AWAITING_APPROVAL
+                    or current_stage != expected_stage
+                    or _extract_expected_revision(current_detail) != expected_revision
+                    or current_pr_url != expected_pr_url
+                    or _extract_risk_level(current_detail) != expected_risk_level
+                    or not has_pending_options
+                    or current_fingerprint != expected_decision_fingerprint
+                ):
+                    raise ValueError(
+                        "Pending decision or task state changed since prepare_decision; "
+                        "run prepare_decision again."
+                    )
+                updated = ctx.orchestrator.choose_decision_option(
+                    task_id, option, config=repo_cfg
+                )
+                return _build_task_detail_payload(ctx, updated)
+        except Exception as exc:
+            _operator_fail(exc)
+            raise
+
+    def _operator_feedback_task(
+        task_id: str, message: str, target_stage: str | None
+    ) -> dict[str, Any]:
+        try:
+            with task_guard.acquire_or_conflict(
+                task_id, f"Task '{task_id}' already has an operation in flight."
+            ):
+                _, repo_cfg = _require_task_and_cfg(task_id)
+                updated = ctx.orchestrator.feedback_task(
+                    task_id, message, target_stage=target_stage, config=repo_cfg
+                )
+                return _build_task_detail_payload(ctx, updated)
+        except Exception as exc:
+            _operator_fail(exc)
+            raise
+
+    def _operator_cancel_task(task_id: str, reason: str | None) -> dict[str, Any]:
+        try:
+            with task_guard.acquire_or_conflict(
+                task_id, f"Task '{task_id}' already has an operation in flight."
+            ):
+                _, repo_cfg = _require_task_and_cfg(task_id)
+                updated = ctx.orchestrator.cancel_task(
+                    task_id, reason=reason, config=repo_cfg
+                )
+                if hasattr(ctx.store, "list_backlog_items"):
+                    backlog_service.sync_task_status(updated.task_id)
+                return _build_task_detail_payload(ctx, updated)
+        except Exception as exc:
+            _operator_fail(exc)
+            raise
+
+    def _operator_retry_task(
+        task_id: str,
+        target_stage: str | None,
+        note: str | None,
+        worktree_recovery: str | None,
+    ) -> dict[str, Any]:
+        try:
+            with task_guard.acquire_or_conflict(
+                task_id, f"Task '{task_id}' already has an operation in flight."
+            ):
+                _, repo_cfg = _require_task_and_cfg(task_id)
+                updated = ctx.orchestrator.retry_task(
+                    task_id,
+                    target_stage=target_stage,
+                    note=note,
+                    requested_by="mcp:operator",
+                    worktree_recovery=worktree_recovery,
+                    config=repo_cfg,
+                )
+                if hasattr(ctx.store, "list_backlog_items"):
+                    backlog_service.sync_task_status(updated.task_id)
+                return _build_task_detail_payload(ctx, updated)
+        except Exception as exc:
+            _operator_fail(exc)
+            raise
+
+    def _operator_meta() -> dict[str, Any]:
+        repos = _authorized_repos(ctx)
+        return {
+            "repos": [
+                {"alias": alias, "path": str(path)} for alias, path in sorted(repos.items())
+            ],
+            "presets": _to_jsonable(ctx.config.presets),
+            "effective_settings": {},
+        }
+
+    hitl_gate = ctx.hitl_gate or _build_hitl_gate(ctx)
     bot_desk = BotDesk(
         store=bot_store,
         tasks=ctx.store,
@@ -1304,6 +1571,17 @@ def create_web_app(
         repos=lambda: _authorized_repos(ctx),
         config_for=lambda path: _resolve_repo_config(ctx, path),
         diagnose=chat_state.diagnose,
+        operator=OperatorCallbacks(
+            meta=_operator_meta,
+            task_detail=_operator_task_detail,
+            task_diff=_operator_task_diff,
+            approve_task=_operator_approve_task,
+            decide_task=_operator_decide_task,
+            feedback_task=_operator_feedback_task,
+            cancel_task=_operator_cancel_task,
+            retry_task=_operator_retry_task,
+        ),
+        hitl=hitl_gate,
     )
     app.include_router(
         build_bots_router(

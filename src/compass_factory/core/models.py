@@ -1593,6 +1593,10 @@ class NotificationEvent:
     evidence: VerificationEvidence | None = None
     candidate_head_sha: str | None = None
     merge_governance_required: bool = False
+    hitl_code: str | None = None
+    hitl_action: str | None = None
+    hitl_merge: bool = False
+    hitl_ttl_sec: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

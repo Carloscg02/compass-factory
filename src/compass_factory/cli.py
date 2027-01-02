@@ -3005,7 +3005,18 @@ def serve_command(
     events_path = effective_web.events_path or (effective_cfg.db_path.parent / "events.jsonl")
     live_logs_dir = effective_web.live_logs_dir or (effective_cfg.db_path.parent / "live_logs")
     live_log_sink = JsonlLiveLogSink(live_logs_dir)
-    notifier = _build_notifier(events_path)
+    tg_client: UrllibTelegramClient | None = None
+    if effective_cfg.telegram.allowed_chat_ids:
+        tg_token = os.environ.get(effective_cfg.telegram.bot_token_env, "").strip()
+        if tg_token:
+            tg_client = UrllibTelegramClient(
+                tg_token, api_base_url=effective_cfg.telegram.api_base_url
+            )
+    notifier = _build_notifier(
+        events_path,
+        telegram_client=tg_client,
+        telegram_chat_ids=effective_cfg.telegram.allowed_chat_ids if tg_client else (),
+    )
     store, orchestrator = _build_orchestrator(
         effective_cfg,
         notifier=notifier,
@@ -3058,6 +3069,7 @@ def serve_command(
         global_config_path=global_config,
         backlog_service=backlog_service,
         chat=chat,
+        notifier=notifier,
     )
     try:
         web_app = create_web_app(ctx)

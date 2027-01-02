@@ -843,7 +843,7 @@ export interface ApplyDiscoverySplitResponse {
 }
 
 /** What a connected agent may do in a project. Each one includes the previous ones. */
-export type BotLevel = "read" | "propose" | "launch";
+export type BotLevel = "read" | "propose" | "launch" | "direct";
 
 export interface BotGrant {
   repo_alias: string;

@@ -55,6 +55,9 @@ class JsonlFileNotifier:
 
     def notify(self, event: NotificationEvent) -> None:
         """Serialize and append a NotificationEvent as a single JSON line."""
+        if event.event_type == "mcp_hitl_code":
+            # Confirmation codes are out-of-band only: never persist or relay them.
+            return
         payload = asdict(event)
         payload["status"] = event.status.value
         if (
@@ -76,6 +79,10 @@ class CompositeNotifier:
     def __init__(self, notifiers: Sequence[NotifierPort]) -> None:
         self._notifiers = tuple(notifiers)
 
+    @property
+    def notifiers(self) -> tuple[NotifierPort, ...]:
+        return self._notifiers
+
     def notify(self, event: NotificationEvent) -> None:
         """Send event to every configured notifier without propagating individual errors."""
         for notifier in self._notifiers:
@@ -91,6 +98,10 @@ class TelegramNotifier:
     def __init__(self, client: TelegramClientPort, chat_ids: Sequence[int]) -> None:
         self._client = client
         self._chat_ids = tuple(chat_ids)
+
+    @property
+    def chat_ids(self) -> tuple[int, ...]:
+        return self._chat_ids
 
     def _format_header(self, event: NotificationEvent) -> str:
         repo_name = Path(event.repo_path).name or event.repo_path
@@ -118,7 +129,27 @@ class TelegramNotifier:
         icon = _EVENT_ICONS.get(event.event_type, "ℹ️")
         return f"{icon} {event.event_type} · {repo_name}"
 
+    def _format_hitl_code(self, event: NotificationEvent) -> str:
+        repo_name = Path(event.repo_path).name or event.repo_path or "kband"
+        action = event.hitl_action or "approve"
+        lines = [
+            f"🔐 Código de confirmación · {repo_name}",
+            f"Código efímero: {event.hitl_code or '(ver mensaje)'}",
+            f"Acción: {action} · tarea {event.task_id} · etapa {event.stage_id}",
+            f"Fusionar: {'sí' if event.hitl_merge else 'no'}",
+        ]
+        if event.hitl_ttl_sec is not None:
+            lines.append(f"Validez: {event.hitl_ttl_sec} s")
+        if event.title:
+            lines.extend(["", event.title])
+        msg = event.message.strip() if event.message else ""
+        if msg and (event.hitl_code is None or event.hitl_code not in msg):
+            lines.extend(["", msg])
+        return "\n".join(lines)
+
     def _format_event(self, event: NotificationEvent) -> str:
+        if event.event_type == "mcp_hitl_code":
+            return self._format_hitl_code(event)
         lines = [self._format_header(event), event.title]
         msg = event.message.strip() if event.message else ""
         redundant_done = f"Task '{event.task_id}' completed."
@@ -240,3 +271,21 @@ class TelegramNotifier:
             )
         for chat_id in self._chat_ids:
             self._client.send_message(chat_id, text, inline_keyboard=keyboard)
+
+
+def resolve_oob_notifiers(notifier: NotifierPort | None) -> tuple[NotifierPort, ...]:
+    """Return only the effective out-of-band notifiers, unwrapping composites.
+
+    ``NullNotifier``, ``JsonlFileNotifier`` and channel-less Telegram notifiers
+    are not effective out-of-band delivery channels for HITL confirmation codes.
+    """
+    if notifier is None or isinstance(notifier, (NullNotifier, JsonlFileNotifier)):
+        return ()
+    if isinstance(notifier, CompositeNotifier):
+        resolved: list[NotifierPort] = []
+        for child in notifier.notifiers:
+            resolved.extend(resolve_oob_notifiers(child))
+        return tuple(resolved)
+    if isinstance(notifier, TelegramNotifier) and not notifier.chat_ids:
+        return ()
+    return (notifier,)

@@ -6,7 +6,7 @@ import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppQueryClient } from "@/api/queryClient";
-import type { Bot, BotProposal } from "@/api/types";
+import type { Bot, BotGrant, BotProposal } from "@/api/types";
 import { BotProposals } from "@/features/backlog/BotProposals";
 import { BotsPanel } from "@/features/factory/BotsPanel";
 import metaFixture from "../fixtures/api/meta.json";
@@ -70,6 +70,69 @@ describe("BotsPanel", () => {
     });
     await user.click(screen.getByRole("button", { name: "Ya la he guardado" }));
     expect(screen.queryByText("kband_secreta")).not.toBeInTheDocument();
+  });
+
+  it("offers Dirigir, hides daily limits and updates the footer notice", async () => {
+    const sent = vi.fn();
+    server.use(
+      http.get("/api/bots", () => HttpResponse.json({ bots: [], mcp_path: "/mcp" })),
+      http.post("/api/bots", async ({ request }) => {
+        const body = (await request.json()) as { name: string; grants: BotGrant[] };
+        sent(body);
+        return HttpResponse.json(
+          { bot: { ...BOT, name: body.name, grants: body.grants }, key: "kband_direct", mcp_path: "/mcp" },
+          { status: 201 },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    show(<BotsPanel />);
+    await user.click(await screen.findByRole("button", { name: "Conectar un bot" }));
+    await user.type(screen.getByLabelText("Nombre"), "Direct");
+    await user.selectOptions(await screen.findByLabelText("alpha"), "direct");
+    expect(
+      screen.getByText(
+        "Control operativo total en este proyecto: backlog, tareas, diffs, decisiones y aprobaciones (con confirmación extra al fusionar).",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Propuestas al día en alpha")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Lanzamientos al día en alpha")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Lo que un bot consulta sale hacia su proveedor: títulos, resúmenes y estados. Con «Dirigir», el proveedor del agente puede recibir código y el contenido de los diffs de los proyectos con «Dirigir»; además, el bot puede operar la fábrica, aprobar y fusionar. Fusionar o aprobar tareas de alto riesgo requiere confirmación extra fuera de banda.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Ningún bot puede aprobar ni fusionar/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Crear clave", hidden: true }));
+    await waitFor(() =>
+      expect(sent).toHaveBeenCalledWith({
+        name: "Direct",
+        grants: [
+          { repo_alias: "alpha", level: "direct", daily_proposals: 5, daily_launches: 2 },
+        ],
+      }),
+    );
+  });
+
+  it("shows the privacy notice for grants with and without Dirigir", async () => {
+    server.use(http.get("/api/bots", () => HttpResponse.json({ bots: [], mcp_path: "/mcp" })));
+    const user = userEvent.setup();
+    show(<BotsPanel />);
+    await user.click(await screen.findByRole("button", { name: "Conectar un bot" }));
+    const withoutDirect =
+      "Lo que un bot consulta sale hacia su proveedor: títulos, resúmenes y estados, nunca código. Ningún bot puede aprobar ni fusionar.";
+    const withDirect =
+      "Lo que un bot consulta sale hacia su proveedor: títulos, resúmenes y estados. Con «Dirigir», el proveedor del agente puede recibir código y el contenido de los diffs de los proyectos con «Dirigir»; además, el bot puede operar la fábrica, aprobar y fusionar. Fusionar o aprobar tareas de alto riesgo requiere confirmación extra fuera de banda.";
+    expect(screen.getByText(withoutDirect)).toBeInTheDocument();
+    expect(screen.queryByText(withDirect)).not.toBeInTheDocument();
+
+    await user.selectOptions(await screen.findByLabelText("alpha"), "direct");
+    expect(screen.getByText(withDirect)).toBeInTheDocument();
+    expect(screen.queryByText(withoutDirect)).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("alpha"), "read");
+    expect(screen.getByText(withoutDirect)).toBeInTheDocument();
+    expect(screen.queryByText(withDirect)).not.toBeInTheDocument();
   });
 
   it("shows what a bot did and asks before removing it", async () => {
