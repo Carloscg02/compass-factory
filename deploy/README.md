@@ -37,9 +37,221 @@ python3 scripts/renew_github_token.py ubuntu@servidor -i ~/.ssh/clave
 
 Pide el token sin mostrarlo, prueba en el servidor lo que hace kband con él, dice cuándo caduca y solo lo guarda si todo funciona. No crea ramas ni PR, no reinicia servicios y no toca el temporizador. La entrega lee el token nuevo en su siguiente ciclo; worker, web y Telegram, al reiniciarse, y cada entrega los reinicia. Un ciclo correcto del temporizador no demuestra que el token valga: sin una revisión nueva no lo usa.
 
+## Imagen de verificación con Harness fijado
+
+La revisión desplegada de Factory decide qué commit de `compass-harness` usa la imagen `compass-factory-verify:latest`. La fijación está en `docker/compass-harness.json` del repositorio y la receta fina en `docker/Dockerfile.verify-harness`. Un push a `compass-harness` no cambia nada por sí solo: el cambio llega al actualizar el SHA fijado y entregar esa revisión de Factory.
+
+### Automático frente a manual
+
+- **Automático, con `~/kband/verify-image.json` presente**: en cada `poll`, después de dejar lista la versión y antes de anunciar su SHA, se ejecuta el `scripts/verify_image.py` de esa versión (`prepare`). Si las entradas (SHA fijado, ID de la base y receta fina) ya tienen una imagen validada, se reutiliza sin descargar, construir ni validar. La etiqueta definitiva solo se crea tras superar la comprobación de Factory sin red y la prueba de Harness con el UID/GID reales. Un fallo o interrupción no anuncia el SHA, no detiene servicios y no mueve `latest`; se espera 30 minutos antes de reintentar sin reconstruir la versión de Factory. Al activar una versión, `switch` mueve `latest` mientras el worker está detenido, guarda la activa como `compass-factory-verify:previous` y registra la imagen de cada versión para que el rollback recupere versión e imagen. Los avisos y registros van a `stderr`; `stdout` de `poll` solo contiene el SHA anunciado.
+- **Manual**: la primera activación (debajo), actualizar el SHA de Harness, renovar la base, recuperar solo la imagen y desactivar la integración. Parar temporizador y worker antes de cualquier `prepare`/`activate` manual y confirmar que no hay tareas activas ni entrega en curso. `activate` exige el ID de una imagen existente; si el ID no existe o falla el movimiento de `latest`, `latest` sigue apuntando a la imagen anterior. `status` no modifica nada y devuelve `0` si está al día, `3` si hay desfase y `1` si no puede comprobarlo.
+
+Configuración que habilita la integración, como `factory`, modo `0600`:
+
+```json
+{
+  "docker_host": "unix:///run/user/<uid>/docker.sock",
+  "base": "compass-factory-verify-base:latest",
+  "image": "compass-factory-verify:latest"
+}
+```
+
+Las tres claves son obligatorias. Sin el fichero, `release.py` conserva la entrega actual y no ejecuta Docker. Un fichero presente pero inválido detiene la preparación con un error claro. Retirarlo desactiva la integración.
+
+### Primera activación en el servidor (solo con autorización de Carlos)
+
+1. Entregar primero la revisión con la integración deshabilitada (sin `~/kband/verify-image.json`). Comprobar CI, la revisión activa y las tres unidades.
+2. Parar el temporizador, esperar a que termine su servicio y confirmar que no hay tareas activas, entrega en curso ni cola pendiente. Detener el worker.
+
+```bash
+set -euo pipefail
+sudo systemctl stop kband-delivery.timer
+deadline=$((SECONDS + 900))
+while true; do
+  state=$(systemctl show -p ActiveState --value kband-delivery.service)
+  case "$state" in
+    active|activating|deactivating)
+      if (( SECONDS >= deadline )); then
+        echo "kband-delivery.service sigue en $state; espera agotada" >&2
+        exit 1
+      fi
+      sleep 1
+      ;;
+    inactive|failed)
+      break
+      ;;
+    *)
+      echo "Estado inesperado: $state" >&2
+      exit 1
+      ;;
+  esac
+done
+pending_status=0
+sudo test -e /var/lib/kband-delivery/pending || pending_status=$?
+case "$pending_status" in
+  0)
+    echo "Hay una entrega pendiente" >&2
+    exit 1
+    ;;
+  1)
+    ;;
+  *)
+    echo "No se pudo comprobar pending (rc=$pending_status)" >&2
+    exit 1
+    ;;
+esac
+active_tasks=$(sudo -Hu factory sqlite3 /home/factory/data/factory.db \
+  "SELECT status, count(*) FROM tasks WHERE status IN ('RUNNING','QUEUED','AWAITING_APPROVAL','PAUSED_COOLDOWN') GROUP BY status;") || {
+  echo "No se pudo consultar la cola de tareas" >&2
+  exit 1
+}
+if [ -n "$active_tasks" ]; then
+  echo "Hay tareas activas o en cola; no se detiene el worker:" >&2
+  printf '%s\n' "$active_tasks" >&2
+  exit 1
+fi
+sudo systemctl stop compass-worker
+```
+
+El bloque anterior aborta si falla alguna orden, si el servicio no sale de `active`/`activating`/`deactivating` antes del límite, si aparece un estado inesperado, si hay una entrega pendiente o si queda cualquier tarea en esos estados; en ese caso no se detiene el worker.
+
+3. Como `factory`, comprobar Docker, Git, `gh`, espacio, acceso al socket y que `verify_docker.image` y `docker_host` coinciden con la futura configuración. Confirmar que `compass check` no usa una ruta ajena a `/opt/verify-venv`.
+
+```bash
+uid=$(id -u factory)
+export DOCKER_HOST="unix:///run/user/${uid}/docker.sock"
+sudo -Hu factory env DOCKER_HOST="$DOCKER_HOST" bash -s <<'EOF'
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+docker version
+git --version
+gh --version
+df -h "$HOME"
+ls -l "${DOCKER_HOST#unix://}"
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  compass-factory-verify:latest bash -ec \
+  'command -v compass; /opt/verify-venv/bin/python -c "import compass_harness; print(compass_harness.__file__)"'
+EOF
+```
+
+4. Anotar el ID, usuario y etiquetas de `latest`; conservarlo como `compass-factory-verify:pre-97` y etiquetarlo como base. No reconstruir Chromium.
+
+```bash
+uid=$(id -u factory)
+export DOCKER_HOST="unix:///run/user/${uid}/docker.sock"
+sudo -Hu factory env DOCKER_HOST="$DOCKER_HOST" bash -s <<'EOF'
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+docker image inspect compass-factory-verify:latest \
+  --format '{{.Id}} user={{.Config.User}} labels={{json .Config.Labels}}'
+docker tag compass-factory-verify:latest compass-factory-verify:pre-97
+docker tag compass-factory-verify:latest compass-factory-verify-base:latest
+EOF
+```
+
+5. Desde `~/kband/current`, preparar dos veces con el mismo resultado (la segunda no debe construir), capturar el ID, activarlo y consultar `status` (debe devolver `0`). Antes, confirmar que el commit de la versión actual está en el clon `~/repos/compass-factory`.
+
+```bash
+sudo -Hu factory git -C /home/factory/repos/compass-factory rev-parse HEAD
+sudo -Hu factory env DOCKER_HOST="$DOCKER_HOST" bash -c '
+  set -euo pipefail
+  export PATH="$HOME/.local/bin:$PATH"
+  cd /home/factory/kband/current
+  revision=$(basename "$(readlink -f /home/factory/kband/current)")
+  /home/factory/.venv/bin/python -I scripts/verify_image.py prepare \
+    --revision "$revision" --repo /home/factory/repos/compass-factory
+'
+# Repetir el comando anterior y comprobar que imprime el mismo ID sin línea de build.
+image_id=$(sudo -Hu factory env DOCKER_HOST="$DOCKER_HOST" bash -c '
+  set -euo pipefail
+  export PATH="$HOME/.local/bin:$PATH"
+  cd /home/factory/kband/current
+  revision=$(basename "$(readlink -f /home/factory/kband/current)")
+  /home/factory/.venv/bin/python -I scripts/verify_image.py prepare \
+    --revision "$revision" --repo /home/factory/repos/compass-factory
+')
+sudo -Hu factory env DOCKER_HOST="$DOCKER_HOST" bash -s -- "${image_id}" <<'EOF'
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+cd /home/factory/kband/current
+image_id=$1
+/home/factory/.venv/bin/python -I scripts/verify_image.py activate "$image_id"
+/home/factory/.venv/bin/python -I scripts/verify_image.py status
+EOF
+```
+
+6. Ensayar la vuelta a `pre-97` y el retorno a la imagen validada.
+
+```bash
+pre97_id=$(sudo -Hu factory env DOCKER_HOST="$DOCKER_HOST" bash -c '
+  set -euo pipefail
+  export PATH="$HOME/.local/bin:$PATH"
+  docker image inspect compass-factory-verify:pre-97 --format "{{.Id}}"
+')
+sudo -Hu factory env DOCKER_HOST="$DOCKER_HOST" bash -s -- "$pre97_id" "$image_id" <<'EOF'
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+cd /home/factory/kband/current
+pre97_id=$1
+image_id=$2
+active_id() { docker image inspect compass-factory-verify:latest --format '{{.Id}}'; }
+test "$(active_id)" = "$image_id"
+/home/factory/.venv/bin/python -I scripts/verify_image.py activate "$pre97_id"
+test "$(active_id)" = "$pre97_id"
+/home/factory/.venv/bin/python -I scripts/verify_image.py status || test $? -eq 3
+/home/factory/.venv/bin/python -I scripts/verify_image.py activate "$image_id"
+test "$(active_id)" = "$image_id"
+/home/factory/.venv/bin/python -I scripts/verify_image.py status
+EOF
+```
+
+7. Guardar una copia del ayudante instalado, comparar e instalar como root la nueva copia de `release.py` en `/opt/kband-delivery`. No hace falta reemplazar `promote.py` por esta spec.
+
+```bash
+sudo cp -a /opt/kband-delivery/release.py /opt/kband-delivery/release.py.pre-97
+diff -u /opt/kband-delivery/release.py /home/factory/kband/current/scripts/release.py
+sudo install -o root -g root -m 0644 \
+  /home/factory/kband/current/scripts/release.py /opt/kband-delivery/release.py
+```
+
+8. Crear `~/kband/verify-image.json` como `factory`, modo `0600`, con el socket del usuario real y las tres claves.
+
+```bash
+uid=$(id -u factory)
+sudo -Hu factory bash -c 'umask 077; cat > /home/factory/kband/verify-image.json' <<JSON
+{
+  "docker_host": "unix:///run/user/${uid}/docker.sock",
+  "base": "compass-factory-verify-base:latest",
+  "image": "compass-factory-verify:latest"
+}
+JSON
+sudo chmod 600 /home/factory/kband/verify-image.json
+sudo ls -l /home/factory/kband/verify-image.json
+```
+
+9. Arrancar worker y temporizador. Revisar el diario, las tres unidades y la siguiente entrega.
+
+```bash
+sudo systemctl start compass-worker
+sudo systemctl start kband-delivery.timer
+sudo systemctl is-active compass-worker compass-serve compass-telegram
+sudo systemctl list-timers kband-delivery.timer
+sudo journalctl -u kband-delivery.service -n 50 --no-pager
+```
+
+**Condiciones de parada**: si `prepare` falla o se agota el tiempo, no se anuncia el SHA y la imagen activa, la anterior y la base quedan intactas; revisar el diario y no arrancar el temporizador hasta aclararlo. Si `status` devuelve `1`, Docker o la base no responden. Si devuelve `3`, hay desfase de entradas o SHA activo. No mover `latest` con el worker en marcha. Un fallo de Docker al avanzar a una versión nueva impide activarla; durante un retorno a una versión que ya sirvió se recupera la versión con un aviso de desfase de imagen.
+
+### Actualizar Harness, base o recuperar
+
+**Actualizar Harness**: cambiar `sha` en `docker/compass-harness.json`, revisar el diff entre commits, pasar CI y entregar Factory. La siguiente entrega construye y valida la imagen nueva; no tocar el SHA sin revisión.
+
+**Actualizar la base**: construir una imagen base nueva con otra etiqueta usando `docker/Dockerfile.verify` (`INSTALL_COMPASS=false`), validarla, parar entregas, conservar la base anterior y mover después la etiqueta `compass-factory-verify-base:latest`. Un cambio de base se aplica en la siguiente entrega o con `prepare` y `activate` manuales; las imágenes derivadas antiguas no se reutilizan porque las entradas incluyen el ID de la base.
+
+**Recuperar versión e imagen**: el rollback normal de `promote.py` recupera versión e imagen, también cuando la versión anterior es previa a esta spec. Para recuperar solo la imagen: parar temporizador y worker, activar el ID anterior con `verify_image.py activate`, consultar `status` y reanudar servicios. Para desactivar la integración: renombrar `~/kband/verify-image.json` (por ejemplo a `verify-image.json.disabled`), y si procede restaurar la copia de `/opt/kband-delivery/release.py.pre-97`. Conservar las imágenes activa, anterior, base y `pre-97` hasta que Carlos autorice retirarlas; la limpieza de imágenes finas antiguas es manual.
+
 ## Recuperación
 
-La preparación fallida deja el servicio actual intacto. Durante un cambio, el controlador registra `pending` en `/var/lib/kband-delivery`. Si falla la validación intenta recuperar la versión anterior, verifica su servicio y bloquea ese SHA en `blocked`. Si se interrumpe el proceso, la siguiente ejecución intenta la recuperación pendiente. Revisar el diario y publicar una corrección con otro SHA.
+La preparación fallida deja el servicio actual intacto. Durante un cambio, el controlador registra `pending` en `/var/lib/kband-delivery`. Si falla la validación intenta recuperar la versión anterior, verifica su servicio y bloquea ese SHA en `blocked`. Si se interrumpe el proceso, la siguiente ejecución intenta la recuperación pendiente. Revisar el diario y publicar una corrección con otro SHA. Si una interrupción deja un enlace temporal `~/kband/.next-*` antes de reemplazar `current`, el siguiente `switch` lo limpia; también puede retirarse a mano tras confirmar que `current` apunta a la versión esperada.
 
 Para volver manualmente una versión, comprobar antes que no hay tareas activas ni una entrega en curso y que `previous` es la versión deseada. Pausar el temporizador también evita una nueva entrega mientras se investiga.
 

@@ -1,0 +1,10 @@
+ARG BASE_IMAGE=compass-factory-verify-base:latest
+FROM ${BASE_IMAGE}
+ARG RUNNER_USER=compass
+USER root
+ADD compass-harness.tar /tmp/compass-harness/
+RUN /opt/verify-venv/bin/python -m pip install --no-cache-dir --no-deps --force-reinstall /tmp/compass-harness \
+    && rm -rf /tmp/compass-harness \
+    && /opt/verify-venv/bin/python -m pip check \
+    && /opt/verify-venv/bin/compass --help >/dev/null
+USER ${RUNNER_USER}

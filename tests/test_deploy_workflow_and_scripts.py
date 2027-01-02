@@ -1169,3 +1169,64 @@ def test_workflow_publishes_only_the_checked_master_push_bundle() -> None:
         "${{ runner.temp }}/web.sha256",
     ]
     assert artifact["if-no-files-found"] == "error"
+
+
+def test_deploy_readme_manual_image_procedure_waits_checks_queue_and_active_ids() -> None:
+    text = (PROJECT_ROOT / "deploy" / "README.md").read_text(encoding="utf-8")
+    section = text.split("### Primera activación en el servidor", 1)[1].split(
+        "### Actualizar Harness", 1
+    )[0]
+    for status in ("RUNNING", "QUEUED", "AWAITING_APPROVAL", "PAUSED_COOLDOWN"):
+        assert f"'{status}'" in section
+
+    assert "while systemctl is-active --quiet kband-delivery.service" not in section
+    assert "systemctl show -p ActiveState --value kband-delivery.service" in section
+    for state in ("active", "activating", "deactivating", "inactive", "failed"):
+        assert state in section
+    assert "SECONDS" in section
+
+    preflight_start = section.index(
+        "```bash\nset -euo pipefail\nsudo systemctl stop kband-delivery.timer"
+    )
+    preflight = section[preflight_start : section.index("```", preflight_start + 8)]
+    assert "state=$(systemctl show -p ActiveState --value kband-delivery.service)" in preflight
+    assert re.search(r"inactive\|failed\)\s*\n\s*break", preflight)
+    assert re.search(
+        r"\*\)\s*\n\s*echo \"Estado inesperado: \$state\" >&2\s*\n\s*exit 1",
+        preflight,
+    )
+    assert (
+        "pending_status=0\n"
+        "sudo test -e /var/lib/kband-delivery/pending || pending_status=$?\n"
+        'case "$pending_status" in\n'
+        "  0)\n"
+        '    echo "Hay una entrega pendiente" >&2\n'
+        "    exit 1\n"
+        "    ;;\n"
+        "  1)\n"
+        "    ;;\n"
+        "  *)\n"
+        '    echo "No se pudo comprobar pending (rc=$pending_status)" >&2\n'
+        "    exit 1\n"
+        "    ;;\n"
+        "esac"
+    ) in preflight
+    assert "if sudo test -e /var/lib/kband-delivery/pending" not in preflight
+    assert "sudo test ! -e /var/lib/kband-delivery/pending" not in preflight
+
+    task_query = section.index("SELECT status, count(*) FROM tasks")
+    stop_worker = section.index("systemctl stop compass-worker")
+    abort = section.index("exit 1", task_query)
+    assert task_query < abort < stop_worker
+    assert "if [ -n \"$active_tasks\" ]" in section
+
+    step4 = section.split("4. Anotar", 1)[1].split("5. Desde", 1)[0]
+    step5 = section.split("5. Desde", 1)[1].split("6. Ensayar", 1)[0]
+    step6 = section.split("6. Ensayar", 1)[1].split("7. Guardar", 1)[0]
+    assert step4.count('export PATH="$HOME/.local/bin:$PATH"') >= 1
+    assert step5.count('export PATH="$HOME/.local/bin:$PATH"') >= 3
+    assert step6.count('export PATH="$HOME/.local/bin:$PATH"') >= 2
+    assert "set -euo pipefail" in section
+    assert section.count('test "$(active_id)" = ') == 3
+    assert "docker image inspect compass-factory-verify:latest --format '{{.Id}}'" in section
+    assert ".next-*" in text

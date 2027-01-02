@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -25,9 +26,15 @@ REPO = HOME / "repos/compass-factory"
 DB = HOME / "data/factory.db"
 UV = HOME / ".local/bin/uv"
 SHA = re.compile("[0-9a-f]{40}")
+IMAGE_ID = re.compile("sha256:[0-9a-f]{64}")
+DOCKER_HOST_RE = re.compile(r"unix://\S+")
+DOCKER_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]*")
+IMAGE_CONFIG_KEYS = frozenset({"docker_host", "base", "image"})
+IMAGE_ATTEMPT_DELAY = 1800
+IMAGE_PREPARE_TIMEOUT = 750
 
 
-def run(*args, cwd=REPO, github=False, timeout=180):
+def run(*args, cwd=REPO, github=False, timeout=180, docker_host=None):
     # Only the GitHub CLI needs the service's GitHub configuration.
     env = {
         "HOME": str(HOME),
@@ -39,7 +46,162 @@ def run(*args, cwd=REPO, github=False, timeout=180):
         for key in ("GH_TOKEN", "GITHUB_TOKEN"):
             if key in os.environ:
                 env[key] = os.environ[key]
+    if docker_host is not None:
+        env["DOCKER_HOST"] = docker_host
     return subprocess.check_output(args, cwd=cwd, env=env, text=True, timeout=timeout).strip()
+
+
+def _regular_file_kind(path):
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return "absent"
+    return "regular" if stat.S_ISREG(mode) else "invalid"
+
+
+def _image_config_kind():
+    path = BASE / "verify-image.json"
+    try:
+        return _regular_file_kind(path)
+    except OSError as exc:
+        raise ValueError(f"Invalid {path}: {exc}") from exc
+
+
+def _canonical_ref(value):
+    name, separator, digest = value.partition("@")
+    first, has_slash, rest = name.partition("/")
+    if not has_slash or (first != "localhost" and "." not in first and ":" not in first):
+        name = f"docker.io/library/{name}" if not has_slash else f"docker.io/{name}"
+    else:
+        if first == "index.docker.io":
+            first = "docker.io"
+        if first == "docker.io" and "/" not in rest:
+            rest = f"library/{rest}"
+        name = f"{first}/{rest}"
+    if separator:
+        return f"{name}@{digest}"
+    slash = name.rfind("/")
+    colon = name.rfind(":")
+    return name if colon > slash else f"{name}:latest"
+
+
+def _previous_ref(image):
+    return f"{_docker_repository(image)}:previous"
+
+
+def image_config():
+    path = BASE / "verify-image.json"
+    kind = _image_config_kind()
+    if kind == "absent":
+        return None
+    if kind != "regular":
+        raise ValueError(f"Invalid {path}: must be a regular file, not a symlink or directory")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Invalid {path}: {exc}") from exc
+    if not isinstance(data, dict) or set(data) != IMAGE_CONFIG_KEYS:
+        raise ValueError(f"Invalid {path}: expected exactly docker_host, base and image")
+    for key in IMAGE_CONFIG_KEYS:
+        if not isinstance(data[key], str) or not data[key]:
+            raise ValueError(f"Invalid {path}: {key} must be a non-empty string")
+    if not DOCKER_HOST_RE.fullmatch(data["docker_host"]):
+        raise ValueError(f"Invalid {path}: docker_host must be a unix:// socket")
+    for key in ("base", "image"):
+        if not DOCKER_REF_RE.fullmatch(data[key]):
+            raise ValueError(f"Invalid {path}: invalid {key} reference")
+    canonical_base = _canonical_ref(data["base"])
+    canonical_image = _canonical_ref(data["image"])
+    canonical_previous = _canonical_ref(_previous_ref(data["image"]))
+    if canonical_base == canonical_image:
+        raise ValueError(f"Invalid {path}: base and image must be different references")
+    if canonical_base == canonical_previous:
+        raise ValueError(f"Invalid {path}: base and previous must be different references")
+    if canonical_image == canonical_previous:
+        raise ValueError(f"Invalid {path}: image and previous must be different references")
+    return data
+
+
+def _version_image_files(release):
+    fixture = release / "docker" / "compass-harness.json"
+    script = release / "scripts" / "verify_image.py"
+    kinds = []
+    for path in (fixture, script):
+        try:
+            kinds.append(_regular_file_kind(path))
+        except OSError as exc:
+            raise ValueError(f"Invalid verify image file {path}: {exc}") from exc
+    if all(kind == "absent" for kind in kinds):
+        return False
+    if all(kind == "regular" for kind in kinds):
+        return True
+    raise ValueError(f"Incomplete or invalid verify image files in release {release.name}")
+
+
+def _write_json_atomic(path, payload):
+    temporary = path.with_name(f".{path.name}.{time.time_ns()}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _image_record(release):
+    path = release / ".verify-image.json"
+    try:
+        kind = _regular_file_kind(path)
+    except OSError as exc:
+        raise ValueError(f"Invalid image record {path}: {exc}") from exc
+    if kind == "absent":
+        return None
+    if kind != "regular":
+        raise ValueError(f"Invalid image record {path}: must be a regular file")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Invalid image record {path}: {exc}") from exc
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"image", "served"}
+        or not isinstance(data["image"], str)
+        or not IMAGE_ID.fullmatch(data["image"])
+        or not isinstance(data["served"], bool)
+    ):
+        raise ValueError(f"Invalid image record {path}")
+    return data
+
+
+def _docker_repository(image):
+    slash = image.rfind("/")
+    colon = image.rfind(":")
+    return image[:colon] if colon > slash else image
+
+
+def _docker(cfg, *args, timeout=15):
+    return run("docker", *args, docker_host=cfg["docker_host"], timeout=timeout)
+
+
+def _docker_inspect(cfg, ref):
+    output = _docker(cfg, "image", "inspect", ref)
+    try:
+        data = json.loads(output)
+        image_id = data[0]["Id"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"Invalid docker inspect output for {ref}") from exc
+    if not isinstance(image_id, str) or not image_id:
+        raise RuntimeError(f"Invalid docker inspect output for {ref}")
+    return image_id
+
+
+def _move_latest(cfg, target_id):
+    active_id = _docker_inspect(cfg, cfg["image"])
+    target_id = _docker_inspect(cfg, target_id)
+    if target_id == active_id:
+        return
+    previous = _previous_ref(cfg["image"])
+    _docker(cfg, "tag", active_id, previous)
+    _docker(cfg, "tag", target_id, cfg["image"])
 
 
 def busy():
@@ -164,13 +326,95 @@ def sync(sha):
             print(f"Backlog refresh skipped: {exc}")
 
 
+def prepare_image(sha):
+    if _image_config_kind() == "absent":
+        return True
+    config = image_config()
+    dest = RELEASES / sha
+    if not _version_image_files(dest):
+        return True
+    marker = dest / ".image-attempt"
+    now = time.time()
+    if marker.is_file():
+        try:
+            stamp = float(marker.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            stamp = marker.stat().st_mtime
+        if now - stamp < IMAGE_ATTEMPT_DELAY:
+            print("Verify image preparation deferred for 30 minutes", file=sys.stderr)
+            return False
+    marker.write_text(f"{now}\n", encoding="utf-8")
+    image_id = run(
+        sys.executable,
+        "-I",
+        str(dest / "scripts" / "verify_image.py"),
+        "prepare",
+        "--revision",
+        sha,
+        "--repo",
+        str(REPO),
+        "--base",
+        config["base"],
+        "--image",
+        config["image"],
+        github=True,
+        timeout=IMAGE_PREPARE_TIMEOUT,
+        docker_host=config["docker_host"],
+    ).strip()
+    if not IMAGE_ID.fullmatch(image_id):
+        raise RuntimeError("Invalid verification image ID")
+    _write_json_atomic(dest / ".verify-image.json", {"image": image_id, "served": False})
+    marker.unlink(missing_ok=True)
+    return True
+
+
+def _switch_current(target):
+    for stale in BASE.glob(".next-*"):
+        if stale.is_symlink():
+            stale.unlink(missing_ok=True)
+    link = BASE / f".next-{time.time_ns()}"
+    link.symlink_to(target)
+    try:
+        link.replace(CURRENT)
+    finally:
+        link.unlink(missing_ok=True)
+
+
 def switch(sha):
     target = RELEASES / sha
     if not (target / ".ready").is_file():
         raise ValueError("Unprepared release")
-    link = BASE / f".next-{time.time_ns()}"
-    link.symlink_to(target)
-    link.replace(CURRENT)
+    if _image_config_kind() == "absent":
+        _switch_current(target)
+        return
+    complete = _version_image_files(target)
+    record = _image_record(target)
+    if complete and record is None:
+        raise ValueError(f"Release {sha} lacks verify image record")
+    served = bool(record and record["served"])
+    try:
+        config = image_config()
+        if config is None:
+            raise ValueError("Missing verify image configuration")
+        current_release = CURRENT.resolve(strict=True)
+        if current_release != target.resolve():
+            active_id = _docker_inspect(config, config["image"])
+            _write_json_atomic(
+                current_release / ".verify-image.json",
+                {"image": active_id, "served": True},
+            )
+        if record is not None:
+            _move_latest(config, record["image"])
+    except Exception as exc:
+        if not served:
+            raise
+        print(f"Warning: verify image not updated: {exc}", file=sys.stderr)
+    _switch_current(target)
+    if record is not None:
+        _write_json_atomic(
+            target / ".verify-image.json",
+            {"image": record["image"], "served": True},
+        )
 
 
 def record_assets(release):
@@ -229,7 +473,8 @@ def main(action, *args):
         run_id = approved(runs, sha)
         if run_id:
             prepare(sha, run_id)
-            print(sha)
+            if prepare_image(sha):
+                print(sha)
         return
     sha = args[0]
     if not SHA.fullmatch(sha) and sha != "legacy":
