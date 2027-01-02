@@ -422,13 +422,20 @@ class ChatEngine:
             quiet = not self._turns and not self._closing
             if self._sweep and quiet and (not self._sweeping or self._sweeping.done()):
                 self._sweep = False
-                self._sweeping = asyncio.create_task(self._forget_leftovers())
+                try:
+                    pending = self.store.leftovers()
+                except Exception:
+                    log.exception("leftover sessions could not be read; it will be tried again")
+                else:
+                    if pending:
+                        self._sweeping = asyncio.create_task(self._forget_leftovers(pending))
 
-    async def _forget_leftovers(self) -> None:
+    async def _forget_leftovers(self, pending: list[tuple[str, str]] | None = None) -> None:
         """What fails waits for the next deletion or start: each try costs a whole process."""
-        for name, session_id in self.store.leftovers():
-            if self._turns:
-                self._sweep = True  # An answer goes first: later.
+        items = list(pending) if pending is not None else self.store.leftovers()
+        for name, session_id in items:
+            if self._turns or self._closing:
+                self._sweep = True  # An answer or close goes first: later.
                 return
             forget = self.agents[name].forget if name in self.agents else None
             aside = self._aside(name)

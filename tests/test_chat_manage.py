@@ -255,6 +255,27 @@ async def test_a_session_that_cannot_be_deleted_waits_for_the_next_start(tmp_pat
 
 
 @async_test
+async def test_startup_sweep_does_not_duplicate_deletion_attempt(tmp_path, caplog):
+    async def broken(session_id: str) -> None:
+        tries.append(session_id)
+        raise RuntimeError("sin espacio")
+
+    tries: list[str] = []
+    caplog.set_level(logging.CRITICAL)
+    async with running_engine(tmp_path, SOON) as engine:
+        engine.agents["fake"] = replace(engine.agents["fake"], forget=broken)
+        await until(lambda: not engine._sweep)
+        assert engine._sweeping is None
+        tid = await begin(engine, "hola")
+        await engine.delete(tid)
+        # An empty snapshot taken before delete() must not race and call forget().
+        await engine._forget_leftovers([])
+        await until(lambda: tries)
+        await asyncio.sleep(0.3)
+        assert len(tries) == 1 and engine.store.threads() == []
+
+
+@async_test
 async def test_sessions_a_thread_stopped_using_are_deleted_too(tmp_path):
     async with running_engine(tmp_path, SOON) as engine:
         tid = await begin(engine, "la clave es ZAFIRO")

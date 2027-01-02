@@ -202,7 +202,9 @@ def _build_test_context(
     return ctx, store, orchestrator, artifact_store, repo_path
 
 
-def test_web_app_auth_fail_closed_cookie_and_bearer(tmp_path: Path) -> None:
+def test_web_app_auth_fail_closed_cookie_and_bearer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Missing token without --insecure-dev must fail-closed
     ctx_missing, *_ = _build_test_context(tmp_path / "m1", auth_token=None, insecure_dev=False)
     with pytest.raises(WebAuthConfigError):
@@ -276,14 +278,21 @@ def test_web_app_auth_fail_closed_cookie_and_bearer(tmp_path: Path) -> None:
     assert replay_client.get("/api/auth/me").status_code == 401
 
     # Expired cookie must be rejected
+    fake_now = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: fake_now[0])
     ctx_exp, *_ = _build_test_context(tmp_path / "exp", cookie_secure=False)
-    ctx_exp.session_ttl_sec = 1
+    ctx_exp.session_ttl_sec = 60
     app_exp = create_web_app(ctx_exp)
     exp_client = TestClient(app_exp)
     assert exp_client.post("/api/auth/login", json={"token": TEST_TOKEN}).status_code == 200
+    exp_cookie = exp_client.cookies.get("compass_session")
+    assert exp_cookie
     assert exp_client.get("/api/auth/me").status_code == 200
-    time.sleep(1.1)
-    assert exp_client.get("/api/auth/me").status_code == 401
+    fake_now[0] += 61.0
+    expired_replay = TestClient(app_exp)
+    expired_replay.cookies.set("compass_session", exp_cookie)
+    assert expired_replay.get("/api/auth/me").status_code == 401
+    monkeypatch.undo()
 
     # MAJOR-2: Forged/unsigned cookies sent to /api/auth/logout must NOT bloat revocation store
     for i in range(5):
