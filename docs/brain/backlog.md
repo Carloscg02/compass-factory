@@ -66,6 +66,15 @@ Hoy `verify` ejecuta la suite de Python en fila dentro de un contenedor con `cpu
 - Comprobar que el chat y kband responden mientras corren las pruebas. Valorar si conviene dejarles parte de una CPU.
 - Ajustar `command_timeout_sec` a la duración medida, con margen.
 
+### [P2] Automatizar la limpieza periódica (`factory prune`) en la VPS con timer systemd [OPEN]
+<!-- key: timer-diario-factory-prune -->
+Complementa `artifacts.auto_prune_on_complete: true` (que borra fotos y vídeos al instante en `COMPLETED` y `CANCELLED`, conservando `diff.patch` y `captured_labels`).
+
+Añadir `deploy/compass-prune.service` y `deploy/compass-prune.timer` (ejecución diaria con `factory prune --global-config /home/factory/factory.yaml --repo /home/factory/repos/compass-factory`) y documentar instalación manual como `root` y verificación en `deploy/README.md`.
+
+- Antes de habilitar el timer, revisar `factory prune --dry-run` para confirmar qué worktrees, ramas locales y artefactos `> 7` días se eliminarían y verificar que las tareas `FAILED` recuperables y las protegidas del relevo (`task-ed2d6e15dd`, `task-a482b61388`) quedan a salvo.
+- Mantener el timer idempotente y sin efecto cuando no haya elementos vencidos.
+
 ### [P1] Aislamiento de dependencias en verify (DockerChecker) por proyecto [DONE]
 <!-- key: spec-16-isolated-docker-verify -->
 Implementado en Spec 16 (`DockerChecker`, `VerifyDockerConfig`, `docker/Dockerfile.verify`, Docker Rootless dedicado en VPS).
