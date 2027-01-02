@@ -68,12 +68,18 @@ from compass_factory.core.contract import RUNNER as CONTRACT_RUNNER
 from compass_factory.core.criteria import (
     active_acceptance_scenarios,
     audit_criteria_command_coverage,
+    capture_tags,
     criterion_ids_from_issues,
     extract_criteria_from_context_brief,
     extract_criteria_from_worktree,
     format_criteria_prompt_context,
     format_discovery_invariants_context,
     merge_criteria_contracts,
+    visual_capture_slugs,
+)
+from compass_factory.core.criterion_evidence import (
+    is_sha256_digest,
+    missing_visual_slugs_for_ready_receipt,
 )
 from compass_factory.core.criterion_tests import (
     cited_tests,
@@ -166,6 +172,7 @@ from compass_factory.core.models import (
     TaskRetryDiagnostics,
     TaskStatus,
     VerificationEvidence,
+    VerificationVehicleKind,
     WorktreeInfo,
     WorktreeInspection,
     WorktreeIntegrityStatus,
@@ -1650,7 +1657,7 @@ class SddPipelineOrchestrator:
                 at=datetime.now(UTC).isoformat(),
                 invariants=[s.id for s in active_acceptance_scenarios(config.acceptance)],
             )
-        return self._store.create_task(
+        created = self._store.create_task(
             task_id=resolved_id,
             repo_path=str(repo_path.resolve()),
             title=title,
@@ -1679,6 +1686,7 @@ class SddPipelineOrchestrator:
                 else {}
             ),
         )
+        return created
 
     def _cascade_dependency_failure(self, parent_task_id: str, reason: str) -> list[TaskRecord]:
         """Transitively fail QUEUED/PAUSED_COOLDOWN tasks depending on a failed/cancelled parent."""
@@ -2502,6 +2510,7 @@ class SddPipelineOrchestrator:
         reason: str | None = None,
         *,
         cleanup_worktree: bool = False,
+        config: FactoryConfig | None = None,
     ) -> TaskRecord:
         """Cancel a non-terminal task and optionally remove its isolated Git worktree."""
         task = self._store.get_task(task_id)
@@ -2532,6 +2541,17 @@ class SddPipelineOrchestrator:
         )
         self._emit_notification(cancelled, "task_cancelled", resolved_reason)
         self._cascade_dependency_failure(task_id, resolved_reason)
+        if config is not None and self._artifact_store is not None:
+            try:
+                effective_config = self._settings_of(cancelled, config)
+            except Exception:
+                effective_config = config
+            try:
+                cancelled = self._maybe_auto_prune_media_artifacts(
+                    cancelled, effective_config
+                )
+            except Exception:
+                pass
         return cancelled
 
     def _inspect_task_worktree(
@@ -4382,10 +4402,13 @@ class SddPipelineOrchestrator:
             self._invalidate_evidence(task)
             if (worktree_path / "web/tests/e2e/helpers/agentEyes.ts").is_file():
                 prompt += (
-                    "\nFor UI changes, use captureMobileEvidence(page, 'label') in a relevant "
-                    "mobile test after assertions on synthetic data. Start your final summary "
-                    "with [capture:label] for each requested view (1-2 lowercase slugs). "
-                    "Never capture credentials or real user data."
+                    "\nFor UI changes, honor the canonical visual objective "
+                    "`capture:<slug>` or `capture:<slug-a>,capture:<slug-b>` from the criteria "
+                    "contract with captureMobileEvidence(page, 'label') in a relevant mobile "
+                    "test after assertions on datos sintéticos (synthetic data). Start your "
+                    "final summary with [capture:label] for each requested view (1-2 lowercase "
+                    "slugs); bracketed tags remain compatible requests. Never capture "
+                    "credentials or real user data."
                 )
         streamed_lines = 0
 
@@ -5014,8 +5037,24 @@ class SddPipelineOrchestrator:
             raise PrDeliveryError("Cannot publish uncommitted acceptance candidate.")
         return refreshed
 
-    def _capture_labels(self, task: TaskRecord) -> tuple[str, ...]:
-        """Resolve explicit mobile selections, with task requests taking priority."""
+    def _capture_labels(
+        self,
+        task: TaskRecord,
+        criteria: CriteriaContract | None = None,
+    ) -> tuple[str, ...]:
+        """Resolve up to two capture slugs: contract views, title tags, latest Builder."""
+        ordered: list[str] = []
+
+        def _add(values: Sequence[str]) -> None:
+            for value in values:
+                if value not in ordered:
+                    ordered.append(value)
+
+        if criteria is not None:
+            for criterion in criteria.criteria:
+                if criterion.vehicle_kind is VerificationVehicleKind.VISUAL_CHECK:
+                    _add(visual_capture_slugs(criterion.target))
+        _add(capture_tags(task.title or ""))
         steps = reversed(self._store.list_step_runs(task.task_id))
         builder = next(
             (
@@ -5027,9 +5066,9 @@ class SddPipelineOrchestrator:
             ),
             None,
         )
-        selection = task.title + " " + ((builder.summary or "") if builder else "")
-        labels = re.findall(r"\[capture:([a-z0-9][a-z0-9-]{0,63})\]", selection)
-        return tuple(dict.fromkeys(labels))[:2]
+        if builder is not None:
+            _add(capture_tags(builder.summary or ""))
+        return tuple(ordered)[:2]
 
     def _stage_commands(
         self, stage: PipelineStageConfig, worktree_path: Path, base_ref: str
@@ -5072,7 +5111,6 @@ class SddPipelineOrchestrator:
         # A crash during this attempt must not leave the previous receipt current.
         self._invalidate_evidence(task)
         source_digest = self._worktree_manager.candidate_digest(worktree_path)
-        labels = self._capture_labels(task)
         fresh_task = self._store.get_task(task.task_id) or task
         prior_evidence = self._load_task_evidence(fresh_task)
         prior_artifacts = prior_evidence.artifacts if prior_evidence is not None else ()
@@ -5089,6 +5127,7 @@ class SddPipelineOrchestrator:
                 (fresh_task.title or "").strip() or (fresh_task.context_brief or "").strip()
             ):
                 command_criteria = CriteriaContract()
+        labels = self._capture_labels(fresh_task, command_criteria)
         cited = cited_tests(command_criteria) if command_criteria is not None else ()
         web_cited = tuple(c for c in cited if is_web_test(c))
         py_cited = tuple(c for c in cited if not is_web_test(c))
@@ -5213,7 +5252,6 @@ class SddPipelineOrchestrator:
         exit_code = 0 if report.passed else next(iter(judged or failed_codes), 1)
         tampering = self._inspect_tampering(worktree_path, base_ref)
         selected = {f"{label}.png" for label in labels}
-        captured = {a.path for a in collected_media if a.build_digest and not a.diagnostic}
         collected_media = tuple(
             replace(
                 media, stage_id=stage.id, attempt=attempt,
@@ -5221,6 +5259,16 @@ class SddPipelineOrchestrator:
             )
             for media in collected_media
         )
+        captured = {
+            artifact.path
+            for artifact in collected_media
+            if artifact.kind == "screenshot"
+            and artifact.path.endswith(".png")
+            and is_sha256_digest(artifact.build_digest)
+            and not artifact.diagnostic
+        }
+        captured_labels = tuple(label for label in labels if f"{label}.png" in captured)
+        missing_captures = tuple(label for label in labels if f"{label}.png" not in captured)
         merged_artifacts = (
             merge_evidence_artifacts(
                 prior_artifacts,
@@ -5263,7 +5311,8 @@ class SddPipelineOrchestrator:
             evidence,
             candidate_digest=source_digest,
             contract_revision=agreed.revision if agreed is not None else None,
-            missing_captures=tuple(label for label in labels if f"{label}.png" not in captured),
+            captured_labels=captured_labels,
+            missing_captures=missing_captures,
             attempt=attempt,
             evidence_stale=source_digest != self._worktree_manager.candidate_digest(worktree_path),
         )
@@ -5328,6 +5377,9 @@ class SddPipelineOrchestrator:
             tampering=tampering,
             criteria=active_criteria,
             evidence_gap=evidence_gap(prior_evidence),
+            missing_captures=missing_visual_slugs_for_ready_receipt(
+                prior_evidence, active_criteria
+            ),
             contract_rules=contract_rules(
                 self._contract(task),
                 changed_files,
@@ -5935,17 +5987,18 @@ class SddPipelineOrchestrator:
         task: TaskRecord,
         config: FactoryConfig | None,
     ) -> TaskRecord:
-        """Delete heavy media artifacts on completion when auto_prune_on_complete is enabled."""
+        """Delete heavy media artifacts on terminal completion/cancel when enabled."""
         if (
             self._artifact_store is None
             or config is None
             or not config.artifacts.auto_prune_on_complete
-            or task.status != TaskStatus.COMPLETED
+            or task.status not in {TaskStatus.COMPLETED, TaskStatus.CANCELLED}
         ):
             return task
         try:
             self._artifact_store.delete_media_artifacts(task.task_id)
-            latest_evidence = self._load_task_evidence(task)
+            fresh = self._store.get_task(task.task_id) or task
+            latest_evidence = self._load_task_evidence(fresh)
             if latest_evidence is not None:
                 remaining = self._artifact_store.list_artifacts(task.task_id)
                 updated = self._save_task_evidence(

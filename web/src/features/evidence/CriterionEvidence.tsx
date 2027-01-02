@@ -14,6 +14,7 @@ type StateView = { label: string; tone: SignalTone };
 
 const STATE_VIEWS: Record<string, StateView> = {
   pass: { label: "Superado", tone: "pass" },
+  captured: { label: "Captura acreditada · revisión visual pendiente", tone: "attention" },
   fail: { label: "Fallo", tone: "fail" },
   error: { label: "Error", tone: "fail" },
   skipped: { label: "Omitido", tone: "idle" },
@@ -40,7 +41,7 @@ const PROJECT_LABELS: Record<string, string> = {
 
 function stateView(state: string, validEvidence: boolean): StateView {
   const view = Object.hasOwn(STATE_VIEWS, state) ? STATE_VIEWS[state] : UNKNOWN_STATE;
-  if (state === "pass" && !validEvidence) {
+  if ((state === "pass" || state === "captured") && !validEvidence) {
     return { label: "Sin vigencia confirmada", tone: "idle" };
   }
   return view;
@@ -82,7 +83,9 @@ function CriterionRow({
             {item.criterion}
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-text-secondary">
-            <span className={cn("font-mono uppercase tracking-wide", labelClass)}>{view.label}</span>
+            <span className={cn("min-w-0 font-mono uppercase tracking-wide wrap-anywhere", labelClass)}>
+              {view.label}
+            </span>
             <MetaSep />
             <span className="font-mono wrap-anywhere text-text-muted">{item.criterion_id}</span>
             {item.essential && (

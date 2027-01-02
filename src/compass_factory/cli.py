@@ -1504,6 +1504,7 @@ def cancel_command(
             task_id,
             reason=reason,
             cleanup_worktree=cleanup_worktree,
+            config=cfg,
         )
     except (
         LookupError,

@@ -1684,9 +1684,11 @@ def create_web_app(
         with task_guard.acquire_or_conflict(
             task_id, f"Task '{task_id}' already has an operation in flight."
         ):
-            _require_task_and_cfg(task_id)
+            _, repo_cfg = _require_task_and_cfg(task_id)
             try:
-                updated = ctx.orchestrator.cancel_task(task_id, reason=body.reason)
+                updated = ctx.orchestrator.cancel_task(
+                    task_id, reason=body.reason, config=repo_cfg
+                )
             except Exception as exc:
                 raise _map_domain_error(exc) from exc
             if hasattr(ctx.store, "list_backlog_items"):

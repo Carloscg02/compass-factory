@@ -18,6 +18,10 @@ from compass_factory.core.models import (
 )
 
 _INVARIANT_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+CAPTURE_SLUG_PATTERN = r"[a-z0-9][a-z0-9-]{0,63}"
+CAPTURE_SLUG_RE = re.compile(rf"^{CAPTURE_SLUG_PATTERN}$")
+CAPTURE_TAG_RE = re.compile(rf"\[capture:({CAPTURE_SLUG_PATTERN})\]")
+_VISUAL_CAPTURE_PREFIX = "capture:"
 _FENCE_OPEN = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _PENDING_HEADING_RE = re.compile(
     r"^\s*(?:#{1,4}\s*(?:\d+(?:\.\d+)*\.?\s+)?)?"
@@ -60,6 +64,78 @@ _BRIEF_STOP_MARKERS = (
 
 class CriteriaContractError(ValueError):
     """Raised when strict criteria parsing encounters an invalid verification vehicle."""
+
+
+@dataclass(frozen=True, slots=True)
+class VisualCaptureDeclaration:
+    """Parsed explicit visual capture objective; free text stays unlinked."""
+
+    status: str
+    slugs: tuple[str, ...] = ()
+    problem: str = ""
+
+
+def parse_visual_capture_declaration(raw: str) -> VisualCaptureDeclaration:
+    """Validate the strict `capture:<slug>[,capture:<slug>]` objective grammar."""
+    cleaned = (raw or "").strip()
+    if not cleaned.startswith(_VISUAL_CAPTURE_PREFIX):
+        return VisualCaptureDeclaration("free")
+    tokens = [token.strip() for token in cleaned.split(",")]
+    if len(tokens) > 2:
+        return VisualCaptureDeclaration(
+            "invalid",
+            problem=(
+                f"El objetivo visual «{cleaned}» no es válido: admite uno o dos slugs "
+                "separados por coma."
+            ),
+        )
+    slugs: list[str] = []
+    for token in tokens:
+        if not token.startswith(_VISUAL_CAPTURE_PREFIX):
+            return VisualCaptureDeclaration(
+                "invalid",
+                problem=(
+                    f"El objetivo visual «{cleaned}» no es válido: «{token}» no cumple "
+                    "capture:<slug> con [a-z0-9][a-z0-9-]{0,63}."
+                ),
+            )
+        slug = token[len(_VISUAL_CAPTURE_PREFIX) :]
+        if not CAPTURE_SLUG_RE.fullmatch(slug):
+            return VisualCaptureDeclaration(
+                "invalid",
+                problem=(
+                    f"El objetivo visual «{cleaned}» no es válido: «{token}» no cumple "
+                    "capture:<slug> con [a-z0-9][a-z0-9-]{0,63}."
+                ),
+            )
+        if slug not in slugs:
+            slugs.append(slug)
+    return VisualCaptureDeclaration("valid", tuple(slugs))
+
+
+def visual_capture_slugs(raw: str) -> tuple[str, ...]:
+    """Contractual slugs of a valid explicit objective, or empty for free/malformed text."""
+    declaration = parse_visual_capture_declaration(raw)
+    return declaration.slugs if declaration.status == "valid" else ()
+
+
+def visual_capture_problem(raw: str) -> str:
+    """Deterministic problem of an explicit malformed visual objective, if any."""
+    declaration = parse_visual_capture_declaration(raw)
+    return declaration.problem if declaration.status == "invalid" else ""
+
+
+def visual_capture_issue(criterion: AcceptanceCriterion) -> str:
+    """Stable criterion-prefixed issue for an explicitly malformed visual objective."""
+    if criterion.vehicle_kind is not VerificationVehicleKind.VISUAL_CHECK:
+        return ""
+    problem = visual_capture_problem(criterion.target)
+    return f"{criterion.id}: {problem}" if problem else ""
+
+
+def capture_tags(text: str) -> tuple[str, ...]:
+    """Valid `[capture:<slug>]` tags in order of first appearance."""
+    return tuple(dict.fromkeys(CAPTURE_TAG_RE.findall(text or "")))
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,7 +355,7 @@ def _build_criterion(
         return None
 
     pending = "" if _is_placeholder_pending(raw_pending) else raw_pending.strip()
-    return AcceptanceCriterion(
+    criterion = AcceptanceCriterion(
         id=crit_id,
         criterion=criterion_text.strip(),
         vehicle_kind=kind,
@@ -291,6 +367,10 @@ def _build_criterion(
         source_stage=source_stage,
         target_literal=literal_fields,
     )
+    issue = visual_capture_issue(criterion)
+    if issue:
+        validation_issues.append(issue)
+    return criterion
 
 
 def criterion_from_fields(
@@ -398,6 +478,9 @@ def _parse_criteria_markdown_details(
             validation_issues[:] = [
                 issue for issue in validation_issues if not issue.startswith(f"{crit.id}:")
             ]
+            visual_issue = visual_capture_issue(crit)
+            if visual_issue:
+                validation_issues.append(visual_issue)
         elif crit_id in parsed_by_id:
             parsed_by_id.pop(crit_id, None)
             parsed_order[:] = [cid for cid in parsed_order if cid != crit_id]
@@ -981,6 +1064,12 @@ def format_discovery_invariants_context(
         "reported. A file alone proves nothing.",
         "- For Vitest and Playwright it is `web/x.test.ts::group > full title`, with the path from "
         "the root of the repository. Quote it in the `contrato` block.",
+        "- For `visual-check`, write the canonical explicit objective in `objetivo`: "
+        "`capture:<slug>` or up to two comma-separated `capture:<slug-a>,capture:<slug-b>` "
+        "(slug `[a-z0-9][a-z0-9-]{0,63}`). Capture datos sintéticos (synthetic data) with "
+        "`captureMobileEvidence(page, 'slug')`. Historical free objectives, `[capture:<slug>]`, "
+        "commands and `.spec.ts` paths stay accepted; bracketed tags in title/summary request "
+        "captures without creating contractual links.",
     ]
     if not scenarios:
         lines.append(
@@ -1014,6 +1103,12 @@ def format_criteria_prompt_context(
         lines.append(
             "Respect the exact test identifiers listed below in `target`/`objetivo`; create "
             "tests with those exact names and do not rename or substitute them."
+        )
+        lines.append(
+            "For `visual-check`, honor the canonical objective `capture:<slug>` or "
+            "`capture:<slug-a>,capture:<slug-b>` with `captureMobileEvidence(page, 'slug')` and "
+            "datos sintéticos (synthetic data). `[capture:<slug>]` tags in title or summary "
+            "remain compatible capture requests."
         )
     for item in contract.criteria:
         ess_label = "essential" if item.essential else "non-essential"

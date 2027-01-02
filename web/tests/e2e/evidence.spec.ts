@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import taskFailed from "../fixtures/api/task-failed.json" with { type: "json" };
 import taskCompleted from "../fixtures/api/task-completed.json" with { type: "json" };
-import { attachConsoleGuard, expectHealthyView } from "./helpers/agentEyes";
+import { attachConsoleGuard, captureMobileEvidence, expectHealthyView } from "./helpers/agentEyes";
 import { mockApi } from "./helpers/mockApi";
 
 const ONE_BY_ONE_PNG = Buffer.from(
@@ -278,4 +278,110 @@ test("criterion details distinguish a mobile failure from desktop and require a 
   await button.press("Enter");
   await expect(result).not.toBeVisible();
   expect(guard.errors).toEqual([]);
+});
+
+test("shows captured and absent visual evidence with the missing slug before a passed control", async ({ page }) => {
+  const digest = "be".repeat(32);
+  const capturedCriterion = "La vista acreditada conserva su cabecera.";
+  const absentCriterion = "La vista pendiente muestra el resumen.";
+  const controlCriterion = "La prueba de control supera la verificación.";
+  await mockApi(page, {
+    "GET /api/tasks/task-completed-004": {
+      body: {
+        ...taskCompleted,
+        evidence_stale: false,
+        task: {
+          ...taskCompleted.task,
+          title: "Evidencia contractual visual",
+        },
+        verification_evidence: {
+          ...taskCompleted.verification_evidence,
+          candidate_digest: digest,
+          attempt: 3,
+          all_checks_passed: true,
+          check_outcome: "passed",
+          artifacts: [],
+          captured_labels: ["vista-acreditada"],
+          missing_captures: ["vista-pendiente"],
+        },
+        criterion_evidence: {
+          attempt: 3,
+          candidate_digest: digest,
+          pending_coverage: [],
+          validation_issues: [],
+          items: [
+            {
+              checked_digest: digest,
+              criterion_id: "CA-1",
+              criterion: capturedCriterion,
+              state: "captured",
+              detail: "",
+              test: null,
+              scenario_id: null,
+              projects: [],
+              pending_coverage: "",
+              vehicle_raw: "visual-check",
+              essential: true,
+            },
+            {
+              checked_digest: null,
+              criterion_id: "CA-2",
+              criterion: absentCriterion,
+              state: "absent",
+              detail: "Faltan capturas: vista-pendiente",
+              test: null,
+              scenario_id: null,
+              projects: [],
+              pending_coverage: "",
+              vehicle_raw: "visual-check",
+              essential: true,
+            },
+            {
+              checked_digest: digest,
+              criterion_id: "CA-3",
+              criterion: controlCriterion,
+              state: "pass",
+              detail: "",
+              test: "web/tests/e2e/evidence.spec.ts::control",
+              scenario_id: null,
+              projects: [],
+              pending_coverage: "",
+              vehicle_raw: "new-seam-test",
+              essential: true,
+            },
+          ],
+        },
+      },
+    },
+  });
+  const guard = attachConsoleGuard(page);
+  await page.goto("/tasks/task-completed-004/evidence");
+
+  const capturedButton = page.getByRole("button", { name: new RegExp(capturedCriterion) });
+  const absentButton = page.getByRole("button", { name: new RegExp(absentCriterion) });
+  const controlButton = page.getByRole("button", { name: new RegExp(controlCriterion) });
+  await expect(capturedButton).toContainText("Captura acreditada · revisión visual pendiente");
+  await expect(capturedButton).not.toContainText("Superado");
+  await expect(absentButton).not.toContainText("Superado");
+  await expect(page.getByText(/Falta la captura/)).toContainText("vista-pendiente");
+
+  // HTTP/projection order keeps captured before the passed test control.
+  const rows = page.getByRole("list", { name: "Criterios de la orden" }).getByRole("listitem");
+  await expect(rows.nth(0)).toContainText(capturedCriterion);
+  await expect(rows.nth(1)).toContainText(absentCriterion);
+  await expect(rows.nth(2)).toContainText(controlCriterion);
+  await expect(controlButton).toContainText("Superado");
+
+  await absentButton.click();
+  await expect(absentButton).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("Faltan capturas: vista-pendiente")).toBeVisible();
+  await expect(absentButton).toContainText("Ausente");
+
+  await capturedButton.scrollIntoViewIfNeeded();
+  await expect(capturedButton).toBeInViewport();
+  await expect(absentButton).toBeInViewport();
+  await captureMobileEvidence(page, "evidencia-visual");
+  const snapshot = await expectHealthyView(page, "evidence-visual", guard);
+  expect(snapshot).toContain("Captura acreditada · revisión visual pendiente");
+  expect(snapshot).toContain("vista-pendiente");
 });

@@ -858,12 +858,22 @@ class CriteriaContract:
         )
 
     @property
+    def has_essential_visual_check(self) -> bool:
+        """Return True if any essential criterion requires a human visual check."""
+        return any(
+            item.essential and item.vehicle_kind is VerificationVehicleKind.VISUAL_CHECK
+            for item in self.criteria
+        )
+
+    @property
     def auto_merge_veto_reason(self) -> str | None:
         """Return deterministic risk rule name when criteria forbid auto_merge."""
         if self.has_essential_manual_only:
             return "criteria:essential-manual-only"
         if self.validation_issues:
             return "criteria:validation-issues"
+        if self.has_essential_visual_check:
+            return "criteria:essential-visual-check"
         return None
 
 
@@ -1484,6 +1494,7 @@ class VerificationEvidence:
     checked_digest: str | None = None
     # It was valid until a delivery brought what others had merged. A retry needs to know it.
     stale_by_sync: bool = False
+    captured_labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

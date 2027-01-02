@@ -7,7 +7,12 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
-from compass_factory.core.criteria import CriteriaContractError, parse_verification_vehicle
+from compass_factory.core.criteria import (
+    CAPTURE_SLUG_RE,
+    CriteriaContractError,
+    parse_verification_vehicle,
+    visual_capture_slugs,
+)
 from compass_factory.core.criterion_tests import STATUS_RANK, cited_tests, has_unread_citation
 from compass_factory.core.models import (
     AcceptanceCriterion,
@@ -26,6 +31,7 @@ _TEST_KINDS = frozenset(
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _STATE_LABELS = {
     "pass": ("PASS", "PASS"),
+    "captured": ("CAPTURA ACREDITADA — revisión visual pendiente", "capturada"),
     "fail": ("FAIL — fallo", "FAIL(fallo)"),
     "error": ("ERROR — error", "ERROR"),
     "skipped": ("OMITIDO — omisión", "omitido"),
@@ -59,6 +65,7 @@ class CriterionAcceptanceEvidence:
 class CriterionEvidenceProjection:
     items: tuple[CriterionAcceptanceEvidence, ...]
     has_invariants: bool
+    has_visuals: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +157,126 @@ def _index_receipt(evidence: VerificationEvidence, receipt: AcceptanceReceipt) -
     return _ReceiptIndex(results_by_id, None, "", receipt.status == "error", used_checked)
 
 
+def _accredited_png_slug(artifact: object, evidence: VerificationEvidence) -> str | None:
+    path = getattr(artifact, "path", "")
+    if getattr(artifact, "kind", "") != "screenshot":
+        return None
+    if not isinstance(path, str) or not path.endswith(".png"):
+        return None
+    slug = path[:-4]
+    if not CAPTURE_SLUG_RE.fullmatch(slug):
+        return None
+    if getattr(artifact, "diagnostic", True):
+        return None
+    if not is_sha256_digest(getattr(artifact, "build_digest", None)):
+        return None
+    if (
+        getattr(artifact, "stage_id", None) != evidence.stage_id
+        or getattr(artifact, "attempt", None) != evidence.attempt
+    ):
+        return None
+    return slug
+
+
+def accredited_visual_labels(evidence: VerificationEvidence) -> tuple[str, ...]:
+    """Slugs accredited by persisted labels or valid non-diagnostic PNGs of this receipt."""
+    if not evidence.all_checks_passed:
+        return ()
+    missing = set(evidence.missing_captures)
+    accredit: list[str] = []
+
+    def _add(slug: str) -> None:
+        if (
+            CAPTURE_SLUG_RE.fullmatch(slug)
+            and slug not in missing
+            and slug not in accredit
+        ):
+            accredit.append(slug)
+
+    for slug in evidence.captured_labels:
+        _add(slug)
+    if evidence.all_checks_passed:
+        for artifact in evidence.artifacts:
+            slug = _accredited_png_slug(artifact, evidence)
+            if slug is not None:
+                _add(slug)
+    return tuple(accredit)
+
+
+def contractual_visual_slugs(
+    criteria: CriteriaContract | None,
+    *,
+    essential_only: bool = False,
+) -> tuple[str, ...]:
+    """Valid contractual visual slugs in criterion and token order."""
+    if criteria is None:
+        return ()
+    found: list[str] = []
+    for criterion in criteria.criteria:
+        if criterion.vehicle_kind is not VerificationVehicleKind.VISUAL_CHECK:
+            continue
+        if essential_only and not criterion.essential:
+            continue
+        for slug in visual_capture_slugs(criterion.target):
+            if slug not in found:
+                found.append(slug)
+    return tuple(found)
+
+
+def missing_visual_slugs(
+    evidence: VerificationEvidence | None,
+    criteria: CriteriaContract | None = None,
+    *,
+    essential_only: bool = False,
+) -> tuple[str, ...]:
+    """Missing contractual visual views, sharing the projection accreditation rule."""
+    if evidence is None:
+        return ()
+    contract = criteria if criteria is not None else evidence.criteria
+    required = contractual_visual_slugs(contract, essential_only=essential_only)
+    if not required:
+        return ()
+    accredited = set(accredited_visual_labels(evidence))
+    missing = [slug for slug in required if slug not in accredited]
+    for slug in evidence.missing_captures:
+        if slug in required and slug not in accredited and slug not in missing:
+            missing.append(slug)
+    return tuple(missing)
+
+
+def missing_visual_slugs_for_ready_receipt(
+    evidence: VerificationEvidence | None,
+    criteria: CriteriaContract | None,
+) -> tuple[str, ...]:
+    """Missing essential views only for a current, green verification receipt."""
+    if evidence is None or not evidence.all_checks_passed:
+        return ()
+    problem_kind, _ = _evidence_vigencia_problem(evidence)
+    if problem_kind is not None:
+        return ()
+    return missing_visual_slugs(evidence, criteria, essential_only=True)
+
+
+def _decide_visual(
+    criterion: AcceptanceCriterion,
+    duplicate_id: bool,
+    evidence: VerificationEvidence,
+) -> tuple[str, bool, str]:
+    if duplicate_id:
+        return "duplicate", False, ""
+    required = visual_capture_slugs(criterion.target)
+    if not required:
+        return "pending", False, "Sin vínculo exigible"
+    problem_kind, problem_detail = _evidence_vigencia_problem(evidence)
+    if problem_kind is not None:
+        return problem_kind, False, problem_detail
+    accredited = set(accredited_visual_labels(evidence))
+    missing = [slug for slug in required if slug not in accredited]
+    if missing:
+        return "absent", False, "Faltan capturas: " + ", ".join(missing)
+    return "captured", True, ""
+
+
 def _decide_test(
     criterion: AcceptanceCriterion,
     cited: tuple[str, ...],
@@ -220,6 +347,9 @@ def project_criterion_evidence(
     has_invariants = any(
         item.vehicle_kind is VerificationVehicleKind.INVARIANT for item in criteria
     )
+    has_visuals = any(
+        item.vehicle_kind is VerificationVehicleKind.VISUAL_CHECK for item in criteria
+    )
     receipt = evidence.acceptance
     receipt_index = _index_receipt(evidence, receipt) if receipt is not None else None
     tests = evidence.criterion_tests
@@ -248,6 +378,10 @@ def project_criterion_evidence(
                         for result in tests_index.get(test_id, ())
                         if result.project
                     )
+        elif criterion.vehicle_kind is VerificationVehicleKind.VISUAL_CHECK:
+            state, linked, detail = _decide_visual(
+                criterion, criterion_id_counts[criterion.id] > 1, evidence
+            )
         else:
             state, linked, detail = _decide(
                 criterion,
@@ -269,7 +403,7 @@ def project_criterion_evidence(
                 projects=projects,
             )
         )
-    return CriterionEvidenceProjection(tuple(items), has_invariants)
+    return CriterionEvidenceProjection(tuple(items), has_invariants, has_visuals)
 
 
 def format_criterion_evidence_markdown(projection: CriterionEvidenceProjection) -> str:

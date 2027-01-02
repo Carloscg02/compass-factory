@@ -119,6 +119,12 @@ class TelegramBotService:
             return None
         return self._config_resolver(Path(task.repo_path))
 
+    def _resolve_task_config_for_cancel(self, task_id: str) -> FactoryConfig | None:
+        try:
+            return self._resolve_task_config(task_id)
+        except Exception:
+            return None
+
     def _safe_answer_callback(self, callback_query_id: str, text: str | None = None) -> None:
         try:
             self._client.answer_callback_query(callback_query_id, text=text)
@@ -774,7 +780,9 @@ class TelegramBotService:
             raise ValueError("Usage: /cancel <task_id> [reason]")
         task_id = parts[0]
         reason = parts[1] if len(parts) > 1 else None
-        cancelled = self._orchestrator.cancel_task(task_id, reason=reason)
+        cancelled = self._orchestrator.cancel_task(
+            task_id, reason=reason, config=self._resolve_task_config_for_cancel(task_id)
+        )
         return f"🛑 Task {cancelled.task_id} -> {cancelled.status.value} ({cancelled.error or ''})"
 
     def _cmd_retry(self, chat_id: int, arg: str) -> str:
@@ -1110,7 +1118,9 @@ class TelegramBotService:
             return
 
         if action == "cancel":
-            cancelled = self._orchestrator.cancel_task(task_id)
+            cancelled = self._orchestrator.cancel_task(
+                task_id, config=self._resolve_task_config_for_cancel(task_id)
+            )
             self._safe_answer_callback(callback_id, f"Cancelled {task_id}")
             self._client.send_message(
                 update.chat_id, f"🛑 Task {cancelled.task_id} -> {cancelled.status.value}."

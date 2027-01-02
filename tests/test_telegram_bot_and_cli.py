@@ -187,6 +187,7 @@ def _build_bot_stack(
     allowed_chat_ids: list[int] | tuple[int, ...] = (1001,),
     scripted_batches: list[list[TelegramUpdate] | Exception] | None = None,
     cfg: FactoryConfig | None = None,
+    config_resolver: Callable[[Path], FactoryConfig] | None = None,
 ) -> tuple[TelegramBotService, FakeTelegramClient, SqliteTaskStore, SddPipelineOrchestrator]:
     effective_cfg = cfg or _make_config(tmp_path)
     store = SqliteTaskStore(effective_cfg.db_path)
@@ -217,7 +218,7 @@ def _build_bot_stack(
         client=client,
         store=store,
         orchestrator=orch,
-        config_resolver=lambda _repo: effective_cfg,
+        config_resolver=config_resolver or (lambda _repo: effective_cfg),
         allowed_chat_ids=allowed_chat_ids,
         repo_aliases=repo_aliases,
         default_repo=default_repo,
@@ -395,6 +396,57 @@ def test_bot_service_callbacks_and_two_step_feedback_and_abort(tmp_path: Path) -
     assert store.get_task(t1.task_id).status == TaskStatus.COMPLETED  # type: ignore[union-attr]
     assert store.get_task(t2.task_id).status == TaskStatus.QUEUED  # type: ignore[union-attr]
     assert store.get_task(t3.task_id).status == TaskStatus.CANCELLED  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    "resolver_error",
+    [OSError("repo inaccessible"), RuntimeError("corrupt factory.yaml")],
+    ids=["oserror", "runtime-error"],
+)
+def test_cancel_command_and_callback_cancel_succeed_when_config_resolution_fails(
+    tmp_path: Path, resolver_error: Exception
+) -> None:
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    cfg = _make_config(tmp_path)
+
+    def _broken_resolver(_repo: Path) -> FactoryConfig:
+        raise resolver_error
+
+    bot, client, store, orch = _build_bot_stack(
+        tmp_path,
+        repo_aliases={"main": repo},
+        default_repo=repo,
+        allowed_chat_ids=(1001,),
+        cfg=cfg,
+        config_resolver=_broken_resolver,
+    )
+    t_text = orch.enqueue_task(repo, "Cancel text", cfg, task_id="t-cancel-text")
+    t_cb = orch.enqueue_task(repo, "Cancel callback", cfg, task_id="t-cancel-cb")
+    client.batches.append(
+        [
+            TelegramUpdate(update_id=1, chat_id=1001, text=f"/cancel {t_text.task_id} Stop"),
+            TelegramUpdate(
+                update_id=2,
+                chat_id=1001,
+                callback_query_id="cb-cancel",
+                callback_data=f"cancel:{t_cb.task_id}",
+            ),
+        ]
+    )
+
+    summary = bot.poll_once()
+
+    assert summary.errors == 0
+    assert summary.commands_executed == 1
+    assert summary.callbacks_executed == 1
+    assert store.get_task(t_text.task_id).status == TaskStatus.CANCELLED  # type: ignore[union-attr]
+    assert store.get_task(t_cb.task_id).status == TaskStatus.CANCELLED  # type: ignore[union-attr]
+    assert any(t_text.task_id in msg["text"] for msg in client.sent_messages)
+    assert any(
+        callback["text"] == f"Cancelled {t_cb.task_id}"
+        for callback in client.callback_answers
+    )
 
 
 def test_bot_service_run_loop_offset_backoff_and_stop(tmp_path: Path) -> None:

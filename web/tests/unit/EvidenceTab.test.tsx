@@ -616,6 +616,7 @@ it("never paints a passing criterion green when validity is stale, unknown or hi
 
 it.each([
   ["pass", "Superado"],
+  ["captured", "Captura acreditada · revisión visual pendiente"],
   ["fail", "Fallo"],
   ["error", "Error"],
   ["skipped", "Omitido"],
@@ -635,4 +636,66 @@ it.each([
   );
   const button = screen.getByRole("button", { name: /El botón de guardar responde en móvil/ });
   expect(button).toHaveAccessibleName(new RegExp(label));
+});
+
+it("distinguishes captured visual evidence from passed and guards uncertain validity", () => {
+  const evidence = criterionEvidence({
+    items: [
+      {
+        checked_digest: revision,
+        criterion_id: "CA-1",
+        criterion: "La vista contractual está acreditada.",
+        state: "captured",
+        detail: "",
+        test: null,
+        scenario_id: null,
+        projects: [],
+        pending_coverage: "",
+        vehicle_raw: "visual-check",
+        essential: true,
+      },
+    ],
+  });
+  const { rerender } = render(tab(receipt, false, null, evidence));
+  const button = screen.getByRole("button", { name: /La vista contractual está acreditada/ });
+  expect(button).toHaveAccessibleName(/Captura acreditada · revisión visual pendiente/);
+  expect(button).not.toHaveAccessibleName(/Superado/);
+  expect(button.querySelector("svg[data-tone]")).toHaveAttribute("data-tone", "attention");
+
+  rerender(tab(receipt, false, null, { ...evidence, candidate_digest: "af".repeat(32) }));
+  expect(button).toHaveAccessibleName(/Sin vigencia confirmada/);
+  expect(button).not.toHaveAccessibleName(/Captura acreditada/);
+
+  rerender(tab(receipt, true, null, evidence));
+  expect(button).toHaveAccessibleName(/Sin vigencia confirmada/);
+  expect(button.querySelector("svg[data-tone]")).toHaveAttribute("data-tone", "idle");
+
+  rerender(tab(receipt, "unknown", null, evidence));
+  expect(button).toHaveAccessibleName(/Sin vigencia confirmada/);
+
+  rerender(tab({ ...receipt, attempt: 3 }, false, null, evidence));
+  expect(button).toHaveAccessibleName(/Sin vigencia confirmada/);
+  expect(button).not.toHaveAccessibleName(/Captura acreditada/);
+
+  rerender(tab({ ...receipt, candidate_digest: null }, false, null, evidence));
+  expect(button).toHaveAccessibleName(/Sin vigencia confirmada/);
+});
+
+it("highlights absent visual slugs only for current valid evidence", () => {
+  const { rerender } = render(
+    tab({ ...receipt, missing_captures: ["vista-pendiente"] }),
+  );
+  const notice = screen.getByText(/Falta la captura/).closest("[role='status']") as HTMLElement;
+  expect(notice).toHaveTextContent("vista-pendiente");
+
+  rerender(tab({ ...receipt, missing_captures: ["vista-pendiente"] }, true));
+  expect(screen.queryByText(/Falta la captura/)).toBeNull();
+
+  rerender(
+    tab({ ...receipt, candidate_digest: null, missing_captures: ["vista-pendiente"] }, false),
+  );
+  expect(screen.queryByText(/Falta la captura/)).toBeNull();
+
+  rerender(tab({ ...receipt, missing_captures: ["vista-pendiente"] }, "unknown"));
+  expect(screen.queryByText(/Falta la captura/)).toBeNull();
 });

@@ -210,6 +210,7 @@ export interface MergeGovernanceReceipt {
 }
 
 export interface VerificationEvidence {
+  captured_labels?: string[];
   missing_captures?: string[];
   candidate_digest?: string | null;
   attempt?: number | null;

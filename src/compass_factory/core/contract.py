@@ -30,6 +30,8 @@ from compass_factory.core.criteria import (
     parse_criteria_markdown,
     parse_verification_vehicle,
     scan_fenced_blocks,
+    visual_capture_problem,
+    visual_capture_slugs,
 )
 from compass_factory.core.fsm import InvalidStateTransitionError
 from compass_factory.core.merge_governance import (
@@ -67,6 +69,7 @@ criterios:
     texto: <binary observable criterion>
     prueba: new-seam-test
     objetivo: "<exact test: tests/test_x.py::test_name or web/x.test.ts::full title>"
+    # visual-check: objetivo "capture:<slug>" or "capture:<slug-a>,capture:<slug-b>"
     esencial: sí
 decisiones:
   - pregunta: <product choice>
@@ -818,9 +821,16 @@ def find_errors(terms: Terms, invariants: Collection[str] = ()) -> tuple[str, ..
             errors.append(f"El identificador {name} está repetido.")
         elif criterion.proof:
             try:
-                parse_verification_vehicle(criterion.proof, available_invariants=invariants)
+                kind, _, _ = parse_verification_vehicle(
+                    criterion.proof, available_invariants=invariants
+                )
             except CriteriaContractError:
                 errors.append(f"No se reconoce cómo se comprueba {name}.")
+            else:
+                if kind is VerificationVehicleKind.VISUAL_CHECK:
+                    problem = visual_capture_problem(criterion.target)
+                    if problem:
+                        errors.append(f"{name}: {problem}")
     for path in (*terms.allowed, *terms.forbidden):
         if problem := _path_problem(path):
             errors.append(f"La ruta «{path}» {problem}.")
@@ -1006,6 +1016,13 @@ def effective_contract(
     return EffectiveContract(contract, answers)
 
 
+def _visual_restore_issue(criterion: AcceptanceCriterion) -> str:
+    return (
+        f"{criterion.id}: el plan no conserva el criterio visual esencial acordado; "
+        "se restaura el compromiso."
+    )
+
+
 def protect_criteria(
     contract: EffectiveContract | None, planned: CriteriaContract
 ) -> tuple[CriteriaContract, tuple[str, ...]]:
@@ -1043,6 +1060,22 @@ def protect_criteria(
                 agreed[criterion.id] = _with_literal_target_required(frozen, criterion)
                 continue
             agreed.pop(criterion.id)
+            frozen_is_visual = frozen.vehicle_kind is kinds.VISUAL_CHECK
+            frozen_views = (
+                visual_capture_slugs(frozen.target) if frozen_is_visual else ()
+            )
+            planned_views = (
+                visual_capture_slugs(criterion.target)
+                if criterion.vehicle_kind is kinds.VISUAL_CHECK
+                else ()
+            )
+            visual_weakened = frozen_is_visual and (
+                criterion.vehicle_kind is not kinds.VISUAL_CHECK
+                or (
+                    bool(frozen_views)
+                    and not set(frozen_views).issubset(set(planned_views))
+                )
+            )
             weaker = (
                 criterion.vehicle_kind is kinds.MANUAL_ONLY
                 or (frozen.vehicle_kind in tests and criterion.vehicle_kind not in tests)
@@ -1050,20 +1083,28 @@ def protect_criteria(
                     frozen.vehicle_kind is kinds.INVARIANT
                     and criterion.invariant_id != frozen.invariant_id
                 )
+                or visual_weakened
             )
             kept = frozen if weaker else replace(
                 criterion, criterion=frozen.criterion, essential=True
             )
             kept = _with_literal_target_required(kept, frozen, criterion)
-            if (
+            needs_restore = (
                 (weaker and criterion.vehicle_kind is not frozen.vehicle_kind)
                 or (weaker and criterion.invariant_id != frozen.invariant_id)
+                or visual_weakened
                 or not criterion.essential
                 or " ".join(criterion.criterion.split()) != " ".join(frozen.criterion.split())
-            ):
+            )
+            if needs_restore:
                 restored.append(criterion.id)
+                if frozen_is_visual:
+                    issues.append(_visual_restore_issue(frozen))
             criterion = kept
         result.append(criterion)
+    for frozen in agreed.values():
+        if frozen.vehicle_kind is kinds.VISUAL_CHECK and frozen.id not in auto_matches:
+            issues.append(_visual_restore_issue(frozen))
     restored.extend(agreed)
     result.extend(agreed.values())
     return replace(

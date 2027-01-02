@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import PurePosixPath
 
 from compass_factory.core.contract import ASSISTED
+from compass_factory.core.criterion_evidence import contractual_visual_slugs
 from compass_factory.core.models import (
     CriteriaContract,
     RddReviewPlan,
@@ -71,6 +72,7 @@ def evaluate_risk(
     contract_rules: Sequence[str] = (),
     declared_high_risk: tuple[int, str] | None = None,
     evidence_gap: str | None = None,
+    missing_captures: Sequence[str] = (),
 ) -> RiskEvaluation:
     """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""
     normalized_files = tuple(
@@ -103,11 +105,18 @@ def evaluate_risk(
     if criteria is not None:
         if criteria.has_essential_manual_only:
             criteria_rules.append("criteria:essential-manual-only")
+        if criteria.has_essential_visual_check:
+            criteria_rules.append("criteria:essential-visual-check")
         if criteria.validation_issues:
             criteria_rules.append("criteria:validation-issues")
     if evidence_gap is not None:
         # Missing proof does not make the change dangerous, but a person has to accept it.
         criteria_rules.append(evidence_gap)
+    if evidence_gap is None and criteria is not None and missing_captures:
+        essential_views = set(contractual_visual_slugs(criteria, essential_only=True))
+        if essential_views and any(slug in essential_views for slug in missing_captures):
+            if "evidence:missing-capture" not in criteria_rules:
+                criteria_rules.append("evidence:missing-capture")
     for rule in contract_rules:
         # Assisted work only loses the automatic merge. Leaving the agreed scope stops the task.
         (criteria_rules if rule == ASSISTED else risk_triggered).append(rule)

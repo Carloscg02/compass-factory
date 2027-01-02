@@ -13,9 +13,11 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from compass_factory.core.acceptance import format_feedback
+from compass_factory.core.criteria import CAPTURE_TAG_RE
 from compass_factory.core.criterion_evidence import (
     format_criterion_evidence_compact,
     format_criterion_evidence_markdown,
+    missing_visual_slugs,
     project_criterion_evidence,
 )
 from compass_factory.core.models import (
@@ -316,6 +318,7 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
         "contract_revision": evidence.contract_revision,
         "attempt": evidence.attempt,
         "evidence_stale": evidence.evidence_stale,
+        "captured_labels": list(evidence.captured_labels),
         "missing_captures": list(evidence.missing_captures),
         "recorded_at": evidence.recorded_at,
     }
@@ -699,6 +702,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
         candidate_digest=data.get("candidate_digest"),
         attempt=data.get("attempt"),
         evidence_stale=bool(data.get("evidence_stale")),
+        captured_labels=_as_str_tuple(data.get("captured_labels")),
         missing_captures=_as_str_tuple(data.get("missing_captures")),
         operational_context=_deserialize_operational_context(data.get("operational_context")),
         criteria=_deserialize_criteria_contract(data.get("criteria")),
@@ -842,6 +846,30 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
     if evidence.triggered_risk_rules:
         rules_md = ", ".join(f"`{r}`" for r in evidence.triggered_risk_rules)
         lines.append(f"- **Triggered Risk Rules**: {rules_md}")
+        explained_rules = [
+            rule
+            for rule in evidence.triggered_risk_rules
+            if rule
+            in {
+                "criteria:essential-visual-check",
+                "evidence:missing-capture",
+            }
+        ]
+        if explained_rules:
+            missing_views = missing_visual_slugs(
+                evidence, evidence.criteria, essential_only=True
+            )
+            lines.append("- **Verification Rule Details**:")
+            for rule in explained_rules:
+                detail = explain_risk_rule(rule)
+                suffix = ""
+                if rule == "evidence:missing-capture" and missing_views:
+                    suffix = (
+                        " Vistas ausentes: "
+                        + ", ".join(f"`{slug}`" for slug in missing_views)
+                        + "."
+                    )
+                lines.append(f"  - `{rule}`: {detail.explanation}{suffix}")
     lines.append("")
     if evidence.checks:
         lines.extend(
@@ -934,7 +962,9 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
                 )
             projection = project_criterion_evidence(evidence)
             if projection is not None and (
-                projection.has_invariants or evidence.criterion_tests is not None
+                projection.has_invariants
+                or projection.has_visuals
+                or evidence.criterion_tests is not None
             ):
                 lines.extend(["", format_criterion_evidence_markdown(projection)])
             else:
@@ -945,6 +975,12 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
                         "el éxito de los comandos no acredita cada criterio.",
                     ]
                 )
+        missing_views = missing_visual_slugs(evidence, contract, essential_only=True)
+        if missing_views:
+            lines.append(
+                "- **Missing visual captures**: "
+                + ", ".join(f"`{slug}`" for slug in missing_views)
+            )
         if contract.pending_coverage:
             lines.append("- **Pending Coverage**: " + "; ".join(contract.pending_coverage))
         if contract.auto_merge_veto_reason:
@@ -1042,7 +1078,9 @@ def format_evidence_compact_summary(
                 crit_part += f" (issues={len(contract.validation_issues)})"
             projection = project_criterion_evidence(evidence)
             hidden = for_agent and evidence.acceptance and evidence.acceptance.mode != "enforce"
-            if projection is not None and projection.has_invariants:
+            if projection is not None and (
+                projection.has_invariants or projection.has_visuals
+            ):
                 if hidden:
                     crit_part += " cobertura_individual=sin_acreditar"
                 else:
@@ -1130,7 +1168,7 @@ def is_docs_only_consolidation_paths(paths: Sequence[str] | None) -> bool:
 
 
 _MAX_DIFF_RULE_RE = re.compile(r"^max_diff_lines:(\d+)>(\d+)$")
-_CAPTURE_TAG_RE = re.compile(r"\[capture:[a-z0-9_-]+\]", re.IGNORECASE)
+_CAPTURE_TAG_RE = CAPTURE_TAG_RE
 _CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 _MD_HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s*")
 _MD_BULLET_RE = re.compile(r"(?m)^[ \t]*[-*+][ \t]+")
@@ -1344,6 +1382,26 @@ def explain_risk_rule(rule: str) -> ExplainedRiskRule:
             explanation=(
                 "Lo acordado se amplió después de comprobar el cambio. "
                 "Hay que comprobarlo otra vez."
+            ),
+        )
+
+    if raw == "criteria:essential-visual-check":
+        return ExplainedRiskRule(
+            code=raw,
+            label="Revisión visual esencial",
+            explanation=(
+                "Incluye un criterio visual esencial; la captura acreditada deja la revisión "
+                "visual pendiente y exige aprobación humana sin permitir el merge automático."
+            ),
+        )
+
+    if raw == "evidence:missing-capture":
+        return ExplainedRiskRule(
+            code=raw,
+            label="Captura visual ausente",
+            explanation=(
+                "Falta al menos una captura de una vista visual esencial del contrato; "
+                "no se permite el merge automático."
             ),
         )
 

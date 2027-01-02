@@ -161,8 +161,11 @@ def build_discovery_prompt(
             "product choice still open is a `pregunta` with an empty `respuesta`. Never answer "
             "it yourself. Explain any missing terms in your visible reply. Do not say the order "
             "is ready if you did not return a readable contract with outcome, criteria, proof "
-            "and scope, or if a decision is open. Leave `objetivo` empty unless you can name "
-            "the actual test. "
+            "and scope, or if a decision is open. For tests, leave `objetivo` empty unless you "
+            "can name the actual test. For `visual-check`, declare the canonical objective "
+            "`capture:<slug>` or up to two comma-separated `capture:<slug-a>,capture:<slug-b>` "
+            "with datos sintéticos via `captureMobileEvidence(page, 'slug')`; historical "
+            "`[capture:<slug>]` tags stay compatible without creating contractual links. "
             "`permitir` and `prohibir` take concrete files or folders, without wildcards. Keep "
             "the ids and the wording of criteria already present in the idea."
         ),

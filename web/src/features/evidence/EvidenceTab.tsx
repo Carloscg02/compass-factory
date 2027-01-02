@@ -119,12 +119,12 @@ export function EvidenceTab() {
           </div>
         </div>
       )}
-      {validEvidence && missing.length > 0 && (
+      {validEvidence && !historicalNoDigest && missing.length > 0 && (
         <div role="status" className="flex items-start gap-3 border-b border-border-subtle px-4 py-3 lg:px-6">
           <SignalGlyph tone="attention" className="mt-1 shrink-0" />
           <p className="min-w-0 text-meta wrap-anywhere text-text-secondary">
             {missing.length === 1 ? "Falta la captura" : "Faltan las capturas"}{" "}
-            <span className="font-mono">{missing.join(", ")}</span>
+            <span className="font-mono wrap-anywhere">{missing.join(", ")}</span>
           </p>
         </div>
       )}
