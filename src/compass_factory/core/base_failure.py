@@ -39,7 +39,14 @@ _CONFIGS = ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "pyproje
             "tox.ini", "setup.cfg")
 _OPTIONS = re.compile(r"\b(?:addopts|log_file|cache_dir)\b")
 _VALUED = frozenset({"-k", "-m", "-p", "-n", "-W", "-r"})
-_FLAG = re.compile(r"-[qvxsl]+|-[kmpnWr].+|--(?:tb|maxfail|color|import-mode|durations)=.*")
+_XDIST_DIST_MODES = frozenset(
+    {"load", "loadscope", "loadfile", "loadgroup", "worksteal", "each", "no"}
+)
+_XDIST_WORKERS = re.compile(r"^(?:auto|logical|[0-9]+)$")
+_FLAG = re.compile(
+    r"-[qvxsl]+|-[kmpWr][^-@].*|-n(?:auto|logical|[0-9]+)"
+    r"|--(?:tb|maxfail|color|import-mode|durations)=[^-@].*"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,14 +132,33 @@ def base_command(command: str, files: Sequence[str]) -> str | None:
     start = pytest_at(command)
     if start is None or not files:
         return None
+    if any(not file or file.startswith(("-", "@")) for file in files):
+        return None
     words = shlex.split(command)
-    kept, rest = words[: start + 1], iter(words[start + 1 :])
+    args = words[start + 1 :]
+    if any(word.startswith("@") for word in args):
+        return None
+    kept, rest = words[: start + 1], iter(args)
     for word in rest:
         if word in _VALUED:
-            kept += [word, next(rest, "")]
+            value = next(rest, None)
+            if not value or value.startswith(("-", "@")):
+                return None
+            if word == "-n" and not _XDIST_WORKERS.fullmatch(value):
+                return None
+            kept += [word, value]
+        elif word == "--dist":
+            mode = next(rest, None)
+            if mode not in _XDIST_DIST_MODES:
+                return None
+            kept += [word, mode]
+        elif word.startswith("--dist="):
+            if word.partition("=")[2] not in _XDIST_DIST_MODES:
+                return None
+            kept.append(word)
         elif _FLAG.fullmatch(word):
             kept.append(word)
-        elif word.startswith("-") or "::" in word:
+        elif word.startswith(("-", "@")) or "::" in word:
             return None  # The next word may be its value, or the rest of the file is left out.
     # What failed last time is the memory of the candidate, and it may live in a shared folder.
     return shlex.join([*kept, "-p", "no:cacheprovider", *files])

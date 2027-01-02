@@ -1,4 +1,4 @@
-# Relevo de kband · 1 de enero de 2027
+# Relevo de kband · 2 de enero de 2027
 
 [Rumbo y prioridades](ejecucion-bloques-3-4.md#preparación-y-aprendizaje-sin-nuevas-fases) · [Backlog](backlog.md) · [Historial](historial-hasta-80.md)
 
@@ -8,6 +8,7 @@ La referencia es la [pirámide de Lauren Tan, de SpaceX](ejecucion-bloques-3-4.m
 
 - **4.2 acordada, sin activar.** La ficha `bl-6d1963eb04` de la VPS y el [backlog local](backlog.md) recogen el [diseño de automejora](ejecucion-bloques-3-4.md#cómo-descubrir-oportunidades-de-mejora-42). Comprobar que la importación mantiene la clave `incidentes-regresiones-reincidencia` sin conflictos.
 - **Spec 90 integrada sobre `87b784c`.** El [lector del plan](modules/criteria-contract.md#del-plan-a-verify) incorpora `parse_planned_criteria`, encabezados numerados (`### 4. Criteria Verification Contract`) y `target_literal`, recuperando los criterios reales sin duplicarlos. [Verificación y límites](../../specs/90-criterios-verificables/tasks.md#cierre-local).
+- **Spec 96 integrada en `master` (`bl-b1fde58679`).** `verify` en VPS queda en `cpus: 1.5`, `-n 2 --dist loadfile` y `command_timeout_sec: 1200` (`868.32 s` → `561.08 s` en benchmark `1.55×`; `2753 passed, 103 skipped` en `545.40 s`, `2.200×` en imagen activa). Diff limpio (`+220/-8` en `src/`+`tests/`) revisado por Claude Opus 5.6 Medium (`LISTO PARA INTEGRAR`); backup del repo movido fuera del clon (`/home/factory/compass-factory.factory.yaml.bak-bl-b1fde58679`). [Spec](../../specs/96-pruebas-vps-dos-procesadores/spec.md) · [Tareas](../../specs/96-pruebas-vps-dos-procesadores/tasks.md) · [Verify](modules/isolated-docker-verify.md#ejecución-paralela-en-vps-spec-96) · [Ideas CI](deferred.md#5-optimizaciones-futuras-del-ci-en-vps-payg-4-ocpu-tmpfs-worksteal-y-top-tests-lentos).
 - **Spec 95 integrada en `master`.** Refactor limpio de protección de controles (3.5 · C) y precisión Anti-Gaming bajo lista positiva *fail-closed* ([ADR 0005](decisions/0005-control-protection-fail-closed.md)) en 3 módulos puros (`1.447` líneas): `inline_suppressions.py`, `python_test_guard.py` y `control_protection.py`, más lectura Git segura por bytes (`--literal-pathspecs`, `cat-file blob`). Tests preexistentes JS/TS en modo conservador *fail-closed*. Auditoría independiente **APPROVED** (Claude Opus 5.6 High sobre `e62cd94`) + `import yaml` diferido para modo `-S`. [Spec](../../specs/95-proteger-controles-y-antigaming/spec.md) · [Módulo](modules/verification-harness-and-evidence-loop.md#6-protección-de-controles-y-precisión-anti-gaming-spec-95).
 - **Spec 92 integrada sobre `c9109f9`.** UX de revisión de entrega y aprobación: resumen real desde `consolidate`, enlace seguro a PR, `DeliverySummary` con guardas de vigencia, `AUDIT_V1` legible, colapso del ruido y reintentos del Hilo, capturas primero y `test_tampering` agrupado, notas en Markdown seguro, `DiffTab` agrupado y fix de falso timeout en `base_red.py`. Auditoría **APPROVED** (`80f55cd`). [Spec](../../specs/92-ux-revision-entrega/spec.md).
 - **Límite único entregado.** `task-16cc6f28ec` quedó COMPLETED: 10 llamadas por tarea por defecto, ajuste en la web; sin límite mensual ni bolsa de experimentos; Discovery no descuenta de la tarea; pausa unificada por llamadas y revisión; «Continuar con 5 más» idempotente y solo para persona operadora; compatibilidad con configuración y tareas anteriores. Verify: 6/6 PASS. [Detalle](modules/call-budget.md).
@@ -19,7 +20,7 @@ La referencia es la [pirámide de Lauren Tan, de SpaceX](ejecucion-bloques-3-4.m
 ## Operación y cola
 
 - Carlos aprueba cada fusión y despliegue de Factory y Harness. Subir a master despliega. No reiniciar servicios ni publicar con tareas activas o en cola. No relanzar ni cambiar configuración sin permiso.
-- Siguen en la PWA `bl-b1fde58679` (2 CPU), `bl-a029e2aadd` (entornos) y `bl-6d99584dff` (informe).
+- Siguen en la PWA `bl-a029e2aadd` (entornos) y `bl-6d99584dff` (informe).
 - VPS con imagen `compass-factory-verify:latest`, constructor OpenCode con DeepSeek y revisor Gemini con Antigravity. Claude sin preparar por decisión de Carlos. Tope único de 10 llamadas por tarea, configurable en la web. Ruff temprano solo en Factory.
 - [Renovar la credencial de GitHub](../../deploy/README.md) antes del 30 de enero de 2027. Conservar copias de configuración y la imagen `9b7b3a2fc2f5` hasta autorización.
 - Conservar árboles y registros de `task-ed2d6e15dd` y `task-a482b61388` sin relanzar ni registrar resolución. Sin autorizar el aviso de truncado de la nota de reintento, C y D.

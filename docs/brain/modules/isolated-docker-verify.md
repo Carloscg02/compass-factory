@@ -53,3 +53,12 @@ Para activar, exigir aprobación de la revisión y de la sustitución de imagen,
 ### Cuando no se pueden recoger las pruebas
 
 Solo se interrumpe el retorno al constructor si el único comando fallido es pytest con salida 2, todos los errores de recogida coinciden por archivo y paquete en la base aislada y las dependencias figuran en el mismo pyproject.toml sin modificar. El contraste usa los archivos fallidos. Los módulos propios sin declarar, otros fallos y los informes ambiguos mantienen el flujo normal. El recibo nuevo conserva la salida 2, queda fallido y se identifica como entorno en el Hilo y el informe. Para una tarea nueva detenida así, corregir el entorno y reintentar desde la comprobación. La auditoría sigue siendo obligatoria. Los recibos antiguos conservan su interpretación original.
+
+### Ejecución paralela en VPS (Spec 96)
+
+En el VPS ARM ampliado (2 OCPU / 12 GB RAM), `verify` ejecuta la suite en paralelo dejando margen a `kband`, `kband-chat` y Telegram:
+
+- **Configuración efectiva** (`CascadeConfigLoader` como `factory`): `verify_docker.cpus: 1.5` en `/home/factory/factory.yaml` (preservando la edición externa `artifacts.auto_prune_on_complete: True`), `commands.test_cmd: 'PYTHONPATH=src pytest -q -n 2 --dist loadfile'` y `timeouts.command_timeout_sec: 1200` en `/home/factory/repos/compass-factory/factory.yaml`.
+- **Backups preservados** (`factory:factory`, `0600`): `/home/factory/factory.yaml.bak-bl-b1fde58679` (global previo) y `/home/factory/compass-factory.factory.yaml.bak-bl-b1fde58679` (repo previo, movido fuera del clon de trabajo para que `scripts/release.py` pueda hacer fast-forward).
+- **Mediciones y paridad**: en `sha256:958176ddd4263b10f108552627455be27639e6b363568acf2a97e818e250747e`, `1.0` CPU serie tardó `868.32 s` frente a `561.08 s` (`1.55×`, `189/189` HTTP `200`) con `1.5` CPU y `519.98 s` (`1.67×`, solo `-7.3 %`) con `2.0` CPU (`2722 passed, 103 skipped` en los tres casos). En la imagen activa `sha256:0dc5c505048f...`, la suite limpia dio `2753 passed, 103 skipped` en `545.40 s` (`1200 / 545.40 = 2.200×`).
+- **Compatibilidad del motor** ([`base_failure.py`](../../../src/compass_factory/core/base_failure.py), [`criterion_tests.py`](../../../src/compass_factory/core/criterion_tests.py) y [`orchestrator.py`](../../../src/compass_factory/core/orchestrator.py)): `base_command()` conserva `-n` y `--dist <modo>` válidos en el contraste contra base; `ran_every_case(stdout, command="")` rechaza filtros y cortes parciales (en `command` y `PYTEST_ADDOPTS`) antes de acreditar tests parametrizados.

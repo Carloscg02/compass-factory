@@ -10,6 +10,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from order_contract_support import confirmed
 from test_criteria_integration import (
     _init_git_repo,
@@ -1113,3 +1114,86 @@ def test_pytest_end_of_options_runs_original_command_once(tmp_path, monkeypatch)
     assert runs.read_text(encoding="utf-8").splitlines() == ["run"]
     assert evidence.all_checks_passed and evidence.criterion_tests is None
     assert evidence.checks[0].command == command
+
+
+def test_with_report_and_read_report_support_xdist_loadfile() -> None:
+    command = "PYTHONPATH=src pytest -q -n 2 --dist loadfile"
+    expected_suffix = (
+        ' --junitxml="${COMPASS_ARTIFACTS_DIR:-/tmp}/criterion-tests.xml"'
+        " -o junit_family=xunit1"
+    )
+    assert with_report(command) == f"{command}{expected_suffix}"
+    xml = (
+        "<testsuite>"
+        '<testcase classname="tests.test_app" name="test_ok"/>'
+        '<testcase classname="tests.test_app" name="test_skip"><skipped/></testcase>'
+        '<testcase classname="tests.test_app" name="test_p[a]"/>'
+        '<testcase classname="tests.test_app" name="test_p[b]"><failure/></testcase>'
+        "</testsuite>"
+    )
+    assert read_report(
+        xml,
+        (
+            "tests/test_app.py::test_ok",
+            "tests/test_app.py::test_skip",
+            "tests/test_app.py::test_p",
+        ),
+        complete=True,
+    ) == (
+        CriterionTest("tests/test_app.py::test_ok", "pass"),
+        CriterionTest("tests/test_app.py::test_skip", "skipped"),
+        CriterionTest("tests/test_app.py::test_p", "fail"),
+    )
+    assert read_report(
+        '<testsuite><testcase classname="tests.test_app" name="test_p[a]"/></testsuite>',
+        ("tests/test_app.py::test_p", "tests/test_app.py::test_p[a]"),
+        complete=False,
+    ) == (CriterionTest("tests/test_app.py::test_p[a]", "pass"),)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "command", "expected"),
+    [
+        (
+            "2722 passed, 103 skipped in 560.35s (0:09:20)\n",
+            "PYTHONPATH=src pytest -q -n 2 --dist loadfile",
+            True,
+        ),
+        (
+            "2720 passed, 2 deselected in 10.0s\n",
+            "PYTHONPATH=src pytest -q -n 2 --dist loadfile",
+            False,
+        ),
+        (
+            "!!! Interrupted: 1 error during collection !!!\n1 error in 0.2s\n",
+            "pytest -q -n 2 --dist loadfile",
+            False,
+        ),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile -k uno", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile -m fast", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile -x", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile --maxfail=1", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile --lf", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile --deselect t.py::test_b", False),
+        ("1 passed in 0.3s\n", "pytest -qn2 -k loadfile", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile tests/test_a.py::test_p[a]", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile @args.txt", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile -c custom.ini", False),
+        ("1 passed in 0.3s\n", "pytest -q -n 2 --dist loadfile -n", False),
+    ],
+)
+def test_ran_every_case_rejects_xdist_filters_and_cuts(
+    monkeypatch, stdout, command, expected
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    assert ran_every_case(stdout, command) is expected
+
+
+def test_ran_every_case_rejects_filter_in_pytest_addopts(monkeypatch) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k uno")
+    assert (
+        ran_every_case(
+            "1 passed in 0.3s\n", "PYTHONPATH=src pytest -q -n 2 --dist loadfile"
+        )
+        is False
+    )

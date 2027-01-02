@@ -56,15 +56,13 @@ Separar limpiamente la **Capa 1** (herramientas de la fábrica: `compass-harness
 
 Ver análisis detallado en `docs/VERIFY_DEPENDENCY_PACKAGING.md`.
 
-### [P2] Repartir las pruebas del VPS entre dos procesadores [OPEN]
+### [P2] Repartir las pruebas del VPS entre dos procesadores [DONE]
 <!-- key: pruebas-vps-dos-procesadores -->
-**Requisito previo del operador**: ampliar el VPS a 2 CPU y comprobar tras el reinicio que siguen activos los servicios. No lanzar esta ficha antes: con una CPU repartir no acorta la espera. La memoria actual basta.
+Implementado en [Spec 96](../../specs/96-pruebas-vps-dos-procesadores/spec.md) (`bl-b1fde58679`): VPS ampliado a 2 OCPU / 12 GB, `verify_docker.cpus: 1.5`, `commands.test_cmd: 'PYTHONPATH=src pytest -q -n 2 --dist loadfile'` y `timeouts.command_timeout_sec: 1200` (`2.200×` sobre `545.40 s`), preservando `artifacts.auto_prune_on_complete: True` y los backups `.bak-bl-b1fde58679` (`factory:factory`, `0600`) fuera del clon de trabajo.
 
-Hoy `verify` ejecuta la suite de Python en fila dentro de un contenedor con `cpus: 1.0` y 2 GB. Subir `verify_docker.cpus` a 2, añadir `pytest-xdist` a la imagen de `verify` y usar en el VPS el reparto de GitHub Actions (`-n 2 --dist loadfile`).
-
-- Medir la suite completa antes y después en el mismo contenedor. Comparar el número de pruebas recogidas, aprobadas y omitidas.
-- Comprobar que el chat y kband responden mientras corren las pruebas. Valorar si conviene dejarles parte de una CPU.
-- Ajustar `command_timeout_sec` a la duración medida, con margen.
+- Medición histórica (`sha256:958176ddd426...`, `2825` recogidas): serie `1.0` CPU `868.32 s` → `1.5` CPU `561.08 s` (`1.55×`, `189/189` HTTP `200` en `kband`/`kband-chat`) frente a `2.0` CPU `519.98 s` (`1.67×`, solo `-7.3 %`).
+- Revalidación en imagen activa (`sha256:0dc5c505048f...`): `2753 passed, 103 skipped` en `545.40 s` (`exit 0`).
+- Soporte limpio (`+220/-8` líneas) en `core/base_failure.py`, `core/criterion_tests.py` y `core/orchestrator.py` para conservar `-n 2 --dist loadfile` en el contraste contra base y rechazar filtros/cortes parciales en `ran_every_case()`. Revisión pragmática (Claude Opus 5.6 Medium): `LISTO PARA INTEGRAR`. Ver [ficha](modules/isolated-docker-verify.md#ejecución-paralela-en-vps-spec-96) e [ideas futuras CI](deferred.md#5-optimizaciones-futuras-del-ci-en-vps-payg-4-ocpu-tmpfs-worksteal-y-top-tests-lentos).
 
 ### [P2] Automatizar la limpieza periódica (`factory prune`) en la VPS con timer systemd [OPEN]
 <!-- key: timer-diario-factory-prune -->

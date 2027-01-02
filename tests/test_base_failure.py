@@ -16,6 +16,7 @@ from compass_factory.adapters.local_artifact_store import LocalArtifactStore
 from compass_factory.adapters.subprocess_checker import SubprocessChecker
 from compass_factory.core.base_failure import (
     base_command,
+    can_contrast,
     explain_base_failures,
     failures_on_base,
 )
@@ -529,3 +530,34 @@ def test_dependencies_that_load_the_candidate_make_the_contrast_unusable(tmp_pat
     (root / "node_modules" / "@app").mkdir()
     (root / "node_modules" / "@app" / "ui").symlink_to("../../packages/ui")
     assert not manager.base_checkout_is_isolated(root)
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["load", "loadscope", "loadfile", "loadgroup", "worksteal", "each", "no"],
+)
+def test_base_command_keeps_valid_xdist_dist_modes(tmp_path, mode):
+    for command in (
+        f"PYTHONPATH=src pytest -q -n 2 --dist {mode}",
+        f"PYTHONPATH=src pytest -q -n2 --dist={mode}",
+    ):
+        assert base_command(command, ["t.py"]) == f"{command} -p no:cacheprovider t.py"
+        assert can_contrast(result(ONE, command=command), tmp_path / "task")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q --dist",
+        "pytest -q --dist bogus",
+        "pytest -q --dist=bogus",
+        "pytest -q -n bogus",
+        "pytest -q -n --dist",
+        "pytest -q -k --dist=bad",
+        "pytest -q -n 2 --dist loadfile @args.txt",
+        "pytest -q -n 2 --dist ../evil",
+    ],
+)
+def test_base_command_rejects_invalid_xdist_options(tmp_path, command):
+    assert base_command(command, ["t.py"]) is None
+    assert not can_contrast(result(ONE, command=command), tmp_path / "task")

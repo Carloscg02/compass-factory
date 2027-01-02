@@ -33,6 +33,17 @@
 
 ---
 
-## 5. Backlog Activo
+## 5. Optimizaciones futuras del CI en VPS (PAYG 4 OCPU, tmpfs, worksteal y top tests lentos)
+- **Origen**: Cierre de la Spec 96 (`bl-b1fde58679`, 2027-01-02). Tras bajar la suite en VPS de `868.32 s` (serie `1.0` CPU) a `545.40 s` (`1.5` CPU, `-n 2 --dist loadfile`), quedan cuatro palancas independientes para explorar si la espera de `~9 min` vuelve a molestar.
+- **Palancas identificadas**:
+  1. **Comprobar cuota PAYG de Oracle (4 OCPU / 24 GB vs 2 OCPU / 12 GB)**: la política pública Always Free cambió en junio de 2026 a `1.500` OCPU-h / `9.000` GB-h al mes (`2` OCPU / `12` GB 24/7), pero algunas cuentas PAYG podrían conservar `3.000` OCPU-h / `18.000` GB-h (`4` OCPU / `24` GB). Antes de probar más de `2` OCPU, configurar una alerta de presupuesto de `1 €` en *Billing → Budgets*.
+  2. **`tmpfs` / RAM para `tmp_path` de pytest**: reducir latencia de E/S en pruebas que crean cientos de repositorios Git temporales dentro del contenedor efímero (con 12 GB de RAM disponibles).
+  3. **`--dist worksteal`**: probar si el robo de trabajo equilibra mejor el final de la cola que `--dist loadfile` en los dos workers.
+  4. **Perfilar los tests más lentos (`pytest --durations=25`)**: reutilizar una plantilla `git` inicializada en vez de ejecutar `git init` repetidamente y recortar `sleep` / subprocesos innecesarios. Inventario actual (`156` archivos, `73.478` líneas, `1.705` `def test_`): principales focos en `test_human_approval_merge.py` (2.973 líneas, 23 `subprocess`, 22 `git`), `test_backlog_store_and_service.py` (2.453 líneas, 21 `git`), `test_verify_image.py` (1.537 líneas, 26 `subprocess`, 7 `sleep`), `test_deploy_workflow_and_scripts.py` (1.232 líneas, 55 `subprocess`) y `test_discovery_service.py` (1.080 líneas, 15 `subprocess`, 18 `git`).
+- **Cuándo retomarlo**: Cuando la espera de `verify` (`~9 min`) sea un cuello de botella real en el flujo diario o tras verificar la cuota exacta de la cuenta Oracle PAYG.
+
+---
+
+## 6. Backlog Activo
 
 El backlog comprometido se ha migrado al formato canónico en **[`docs/brain/backlog.md`](backlog.md)** (compatible con `factory backlog import`/`export` y el espacio **Backlog** de la PWA `kband`).

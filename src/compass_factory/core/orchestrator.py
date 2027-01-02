@@ -5183,7 +5183,7 @@ class SddPipelineOrchestrator:
                 pytest_results = read_report(
                     self._candidate_report(staging_dir / "criterion-tests.xml"),
                     py_cited,
-                    complete=ran_every_case(stdout),
+                    complete=ran_every_case(stdout, original_cmd),
                 )
             web_results = None
             if web_cited and staging_dir is not None:

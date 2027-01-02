@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import xml.etree.ElementTree as ET
@@ -115,14 +116,83 @@ def _matches(cited: str, classname: str, name: str) -> bool:
     return name == function or name.partition("[")[0] == function
 
 
-def ran_every_case(stdout: str) -> bool:
+_VALUED_LONG_SAFE = frozenset(
+    {"--numprocesses", "--dist", "--tb", "--color", "--durations", "--import-mode"}
+)
+_PARTIAL_LONG = frozenset(
+    {
+        "--deselect", "--lf", "--last-failed", "--ff", "--failed-first", "--nf", "--new-first",
+        "--lfnf", "--last-failed-no-failures", "--sw", "--stepwise", "--stepwise-skip",
+        "--exitfirst", "--maxfail", "--ignore", "--ignore-glob", "--override-ini",
+    }
+)
+_VALUED_SHORT_SAFE = frozenset("npWr")
+_PARTIAL_SHORT = frozenset("kmxoc")
+
+
+def _has_partial_selection(tokens: Sequence[str]) -> bool:
+    """Return True when pytest args may filter, deselect, or stop the suite early."""
+    if any(not tok or tok.startswith("@") for tok in tokens):
+        return True
+    it = iter(tokens)
+    for token in it:
+        if token == "--":
+            return any(
+                rest.startswith("@") or ("::" in rest and "[" in rest) for rest in it
+            )
+        if token.startswith("--"):
+            opt = token.partition("=")[0]
+            if opt in _PARTIAL_LONG:
+                return True
+            if opt in _VALUED_LONG_SAFE and "=" not in token:
+                val = next(it, None)
+                if not val or val.startswith("-"):
+                    return True
+            continue
+        if token.startswith("-") and len(token) > 1:
+            for i, ch in enumerate(token[1:]):
+                if ch in _PARTIAL_SHORT:
+                    return True
+                if ch in _VALUED_SHORT_SAFE:
+                    if i + 1 == len(token[1:]):
+                        val = next(it, None)
+                        if not val or val.startswith("-"):
+                            return True
+                    break
+            continue
+        if "::" in token and "[" in token:
+            return True
+    return False
+
+
+def ran_every_case(stdout: str, command: str = "") -> bool:
     """The report leaves out the cases of a test that were deselected or never reached."""
+    from compass_factory.core.base_failure import pytest_at
+
     summary = _SUMMARY_RE.findall(stdout)
-    return (
+    if not (
         bool(summary)
         and "deselected" not in summary[-1]
         and not _CUT_SHORT_RE.search(stdout)
-    )
+    ):
+        return False
+    addopts = os.environ.get("PYTEST_ADDOPTS", "").strip()
+    if addopts:
+        try:
+            if _has_partial_selection(shlex.split(addopts)):
+                return False
+        except ValueError:
+            return False
+    if not command.strip():
+        return True
+    start = pytest_at(command)
+    if start is None:
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return not _has_partial_selection(words[start + 1 :])
 
 
 def _node_status(node: ET.Element) -> str:
