@@ -13,12 +13,16 @@ import subprocess
 import tempfile
 import tomllib
 from collections.abc import Iterator, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from compass_factory.adapters.file_digest import cached_digest
 from compass_factory.adapters.runner_common import sanitize_subprocess_env
 from compass_factory.core.acceptance_gate import digest_entries
+from compass_factory.core.control_protection import (
+    is_control_surface_path,
+    is_production_code_path,
+)
 from compass_factory.core.incremental_review import ReviewDelta
 from compass_factory.core.merge_governance import (
     PROTECTED_PACKAGE_MARKERS,
@@ -43,6 +47,7 @@ from compass_factory.core.verification import is_test_path
 from compass_factory.ports.worktree_manager import WorktreeError, WorktreeSyncError
 
 _SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_MAX_DIFF_CONTENT_BYTES = 512_000
 _FACTORY_BRANCH_PREFIX = "refs/heads/factory/"
 _GIT_COMMIT_IDENTITY = ("-c", "user.name=Compass Factory", "-c", "user.email=factory@localhost")
 _SSH_SCP_REMOTE_RE = re.compile(r"^[^@/\s]+@([A-Za-z0-9.-]+):(.+)$")
@@ -100,12 +105,25 @@ def _sanitize_task_id(task_id: str) -> str:
 
 def _validate_git_ref_token(value: str, label: str) -> str:
     """Validate a Git remote, branch, or ref token against unsafe forms."""
-    if not value or any(ch.isspace() for ch in value) or ".." in value or value.startswith("-"):
+    if (
+        not value
+        or "\x00" in value
+        or any(ch.isspace() for ch in value)
+        or ".." in value
+        or value.startswith("-")
+    ):
         raise WorktreeSyncError(
             f"Invalid Git {label}: {value!r} must be non-empty without "
-            "whitespace, '..', or '-' prefix."
+            "NUL, whitespace, '..', or '-' prefix."
         )
     return value
+
+
+def _validate_commit_ref(worktree_path: Path, ref: str) -> None:
+    """Ensure a validated ref resolves to a commit object."""
+    proc = _run_git(worktree_path, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise WorktreeSyncError(f"Invalid Git base_ref: {ref!r} does not resolve to a commit.")
 
 
 def _validate_remote_and_branch(remote: str, default_branch: str | None) -> tuple[str, str | None]:
@@ -138,6 +156,69 @@ def _run_git(
         raise WorktreeSyncError(
             f"Git command 'git {' '.join(args)}' timed out after {timeout_sec}s."
         ) from exc
+
+
+def _run_git_bytes(
+    repo_path: Path,
+    args: list[str],
+    *,
+    timeout_sec: int | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Execute a git command returning raw bytes for safe content decoding."""
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo_path), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout_sec,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise WorktreeSyncError(
+            f"Git command 'git {' '.join(args)}' timed out after {timeout_sec}s."
+        ) from exc
+
+
+def _run_git_bytes_bounded(
+    repo_path: Path,
+    args: list[str],
+    *,
+    limit: int,
+    timeout_sec: int | None = None,
+) -> tuple[int, bytes, bytes, bool]:
+    """Run Git capturing at most limit stdout bytes; bool signals size overflow."""
+    try:
+        proc = subprocess.Popen(
+            ["git", "-C", str(repo_path), *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise WorktreeError(f"Failed to execute git: {exc}") from exc
+    try:
+        raw = proc.stdout.read(limit + 1) if proc.stdout is not None else b""
+        if len(raw) > limit:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return 1, b"", b"", True
+        stderr = proc.stderr.read() if proc.stderr is not None else b""
+        try:
+            returncode = proc.wait(timeout=timeout_sec)
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.wait()
+            raise WorktreeSyncError(
+                f"Git command 'git {' '.join(args)}' timed out after {timeout_sec}s."
+            ) from exc
+        return returncode, raw, stderr, False
+    finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
 
 
 def _ensure_git_repo(repo_path: Path) -> Path:
@@ -204,16 +285,17 @@ def _parse_porcelain_worktrees(porcelain: str) -> list[dict[str, str]]:
 
 def _list_git_paths(worktree_path: Path, args: list[str]) -> list[str]:
     """Run a git path-listing command using -z and return relative POSIX paths."""
-    proc = _run_git(worktree_path, args)
+    proc = _run_git_bytes(worktree_path, args)
     if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip()
+        detail = (
+            proc.stderr.decode("utf-8", errors="replace").strip()
+            or proc.stdout.decode("utf-8", errors="replace").strip()
+        )
         raise WorktreeError(f"Git command {' '.join(args)} failed: {detail}")
-    return [entry for entry in proc.stdout.split("\0") if entry]
+    return [os.fsdecode(entry) for entry in proc.stdout.split(b"\0") if entry]
 
 
-def _source_files(
-    root: Path, names: list[str]
-) -> Iterator[tuple[str, Path, os.stat_result]]:
+def _source_files(root: Path, names: list[str]) -> Iterator[tuple[str, Path, os.stat_result]]:
     """Read links as links and never descend through a replaced tracked directory."""
     checked = {root}
     for name in sorted(set(names)):
@@ -230,9 +312,7 @@ def _source_files(
             yield name, path, info
 
 
-def _read_worktree_files(
-    root: Path, names: list[str], symlinks: set[str]
-) -> dict[str, bytes]:
+def _read_worktree_files(root: Path, names: list[str], symlinks: set[str]) -> dict[str, bytes]:
     files = {}
     for name, path, info in _source_files(root, names):
         if stat.S_ISLNK(info.st_mode):
@@ -261,23 +341,33 @@ def inspect_worktree_diff(
 ) -> tuple[tuple[str, ...], int, int]:
     """Inspect tracked diff against base_ref plus untracked non-ignored files."""
     resolved_wt = _ensure_git_repo(worktree_path)
+    clean_base_ref = _validate_git_ref_token(base_ref, "base_ref")
+    _validate_commit_ref(resolved_wt, clean_base_ref)
 
-    diff_proc = _run_git(resolved_wt, ["diff", "--numstat", "-z", "--no-renames", base_ref])
+    diff_proc = _run_git_bytes(
+        resolved_wt, ["diff", "--numstat", "-z", "--no-renames", clean_base_ref, "--"]
+    )
     if diff_proc.returncode != 0:
-        detail = diff_proc.stderr.strip() or diff_proc.stdout.strip()
-        raise WorktreeError(f"Failed to inspect git diff against {base_ref}: {detail}")
+        detail = (
+            diff_proc.stderr.decode("utf-8", errors="replace").strip()
+            or diff_proc.stdout.decode("utf-8", errors="replace").strip()
+        )
+        raise WorktreeError(f"Failed to inspect git diff against {clean_base_ref}: {detail}")
 
     changed: set[str] = set()
     added_lines = 0
     deleted_lines = 0
 
-    for entry in diff_proc.stdout.split("\0"):
+    for entry in diff_proc.stdout.split(b"\0"):
         if not entry:
             continue
-        parts = entry.split("\t", 2)
+        parts = entry.split(b"\t", 2)
         if len(parts) != 3:
             continue
-        raw_add, raw_del, rel_path = parts
+        raw_add_bytes, raw_del_bytes, raw_path = parts
+        rel_path = os.fsdecode(raw_path)
+        raw_add = raw_add_bytes.decode("ascii", errors="ignore")
+        raw_del = raw_del_bytes.decode("ascii", errors="ignore")
         changed.add(rel_path)
         if raw_add.isdigit():
             added_lines += int(raw_add)
@@ -298,96 +388,291 @@ def inspect_worktree_diff(
     return tuple(sorted(changed)), added_lines, deleted_lines
 
 
-def _extract_added_lines_for_file(
+def _extract_changed_lines_for_file(
     worktree_path: Path,
     base_ref: str,
     rel_path: str,
-) -> tuple[str, ...]:
-    """Extract added '+' lines (without leading '+') for a single tracked file diff."""
-    proc = _run_git(
+) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+    """Extract bounded UTF-8 added/deleted lines for one tracked file diff."""
+    returncode, raw, stderr_bytes, overflow = _run_git_bytes_bounded(
         worktree_path,
-        ["-c", "core.quotePath=false", "diff", "-U0", "--no-renames", base_ref, "--", rel_path],
+        [
+            "-c",
+            "core.quotePath=false",
+            "--literal-pathspecs",
+            "diff",
+            "-U0",
+            "--no-renames",
+            base_ref,
+            "--",
+            rel_path,
+        ],
+        limit=_MAX_DIFF_CONTENT_BYTES,
     )
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip()
-        raise WorktreeError(f"Failed to inspect added lines for {rel_path}: {detail}")
+    if overflow:
+        return (), (), True
+    if returncode != 0:
+        detail = (
+            stderr_bytes.decode("utf-8", errors="replace").strip()
+            or raw.decode("utf-8", errors="replace").strip()
+        )
+        raise WorktreeError(f"Failed to inspect changed lines for {rel_path}: {detail}")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return (), (), True
 
     added: list[str] = []
+    deleted: list[str] = []
     in_hunk = False
-    for line in proc.stdout.splitlines():
+    for line in text.splitlines():
         if line.startswith("diff --git "):
             in_hunk = False
             continue
         if line.startswith("@@ "):
             in_hunk = True
             continue
-        if in_hunk and line.startswith("+"):
+        if not in_hunk:
+            continue
+        if line.startswith("+"):
             added.append(line[1:])
-    return tuple(added)
+        elif line.startswith("-"):
+            deleted.append(line[1:])
+    return tuple(added), tuple(deleted), False
+
+
+def _extract_added_lines_for_file(
+    worktree_path: Path,
+    base_ref: str,
+    rel_path: str,
+) -> tuple[str, ...]:
+    """Extract added '+' lines (without leading '+') for a single tracked file diff."""
+    added, _deleted, _truncated = _extract_changed_lines_for_file(worktree_path, base_ref, rel_path)
+    return added
+
+
+def _needs_diff_content(rel_path: str) -> bool:
+    return (
+        is_control_surface_path(rel_path)
+        or is_test_path(rel_path)
+        or is_production_code_path(rel_path)
+    )
+
+
+def _decode_bounded_bytes(raw: bytes) -> tuple[str | None, bool]:
+    if len(raw) > _MAX_DIFF_CONTENT_BYTES or b"\x00" in raw:
+        return None, True
+    try:
+        return raw.decode("utf-8"), False
+    except UnicodeDecodeError:
+        return None, True
+
+
+def _read_git_base_content(
+    worktree_path: Path, base_ref: str, rel_path: str
+) -> tuple[str | None, bool]:
+    """Read a bounded UTF-8 base blob, flagging symlink/binary/oversize as truncated."""
+    tree_proc = _run_git_bytes(
+        worktree_path,
+        [
+            "-c",
+            "core.quotePath=false",
+            "--literal-pathspecs",
+            "ls-tree",
+            base_ref,
+            "--",
+            rel_path,
+        ],
+    )
+    if tree_proc.returncode != 0:
+        return None, True
+    tree_line = tree_proc.stdout.strip()
+    if not tree_line:
+        return None, False
+    if tree_line.split(None, 1)[0] == b"120000":
+        return None, True
+    size_proc = _run_git_bytes(worktree_path, ["cat-file", "-s", f"{base_ref}:{rel_path}"])
+    if size_proc.returncode != 0:
+        return None, True
+    raw_size = size_proc.stdout.strip().decode("ascii", errors="ignore")
+    if not raw_size.isdigit() or int(raw_size) > _MAX_DIFF_CONTENT_BYTES:
+        return None, True
+    blob_proc = _run_git_bytes(worktree_path, ["cat-file", "blob", f"{base_ref}:{rel_path}"])
+    if blob_proc.returncode != 0:
+        return None, True
+    return _decode_bounded_bytes(blob_proc.stdout)
+
+
+def _read_candidate_content(worktree_path: Path, rel_path: str) -> tuple[str | None, bool]:
+    """Read a bounded candidate file inside worktree, fail-closed on symlinks/escape."""
+    posix = PurePosixPath(rel_path)
+    if not posix.parts or posix.is_absolute() or ".." in posix.parts:
+        return None, True
+    root = worktree_path.resolve()
+    current = root
+    info: os.stat_result | None = None
+    for part in posix.parts:
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            return None, False
+        except OSError:
+            return None, True
+        if stat.S_ISLNK(info.st_mode):
+            return None, True
+    if info is None or not stat.S_ISREG(info.st_mode):
+        return None, True
+    try:
+        resolved = current.resolve(strict=True)
+    except OSError:
+        return None, True
+    if resolved != root and root not in resolved.parents:
+        return None, True
+    if info.st_size > _MAX_DIFF_CONTENT_BYTES:
+        return None, True
+    try:
+        raw = current.read_bytes()
+    except OSError:
+        return None, True
+    return _decode_bounded_bytes(raw)
 
 
 def inspect_worktree_diff_details(
     worktree_path: Path,
     base_ref: str = "HEAD",
 ) -> tuple[FileDiffDetail, ...]:
-    """Inspect per-file diff statuses, line counts, and added content lines for test files."""
+    """Inspect per-file diff statuses, line counts, and bounded base/candidate contents."""
     resolved_wt = _ensure_git_repo(worktree_path)
+    clean_base_ref = _validate_git_ref_token(base_ref, "base_ref")
+    _validate_commit_ref(resolved_wt, clean_base_ref)
 
-    status_proc = _run_git(
+    status_proc = _run_git_bytes(
         resolved_wt,
-        ["-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", base_ref],
+        [
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            clean_base_ref,
+            "--",
+        ],
     )
     if status_proc.returncode != 0:
-        detail = status_proc.stderr.strip() or status_proc.stdout.strip()
+        detail = status_proc.stderr.decode("utf-8", errors="replace").strip() or (
+            status_proc.stdout.decode("utf-8", errors="replace").strip()
+        )
         raise WorktreeError(
-            f"Failed to inspect git diff --name-status against {base_ref}: {detail}"
+            f"Failed to inspect git diff --name-status against {clean_base_ref}: {detail}"
         )
 
-    numstat_proc = _run_git(
+    numstat_proc = _run_git_bytes(
         resolved_wt,
-        ["-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", base_ref],
+        [
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            clean_base_ref,
+            "--",
+        ],
     )
     if numstat_proc.returncode != 0:
-        detail = numstat_proc.stderr.strip() or numstat_proc.stdout.strip()
-        raise WorktreeError(f"Failed to inspect git diff --numstat against {base_ref}: {detail}")
+        detail = numstat_proc.stderr.decode("utf-8", errors="replace").strip() or (
+            numstat_proc.stdout.decode("utf-8", errors="replace").strip()
+        )
+        raise WorktreeError(
+            f"Failed to inspect git diff --numstat against {clean_base_ref}: {detail}"
+        )
 
     counts_by_path: dict[str, tuple[int, int]] = {}
-    for line in numstat_proc.stdout.splitlines():
-        if not line.strip():
+    for entry in numstat_proc.stdout.split(b"\0"):
+        if not entry:
             continue
-        parts = line.split("\t", 2)
+        parts = entry.split(b"\t", 2)
         if len(parts) != 3:
             continue
-        raw_add, raw_del, rel_path = parts
+        raw_add_bytes, raw_del_bytes, raw_path = parts
+        rel_path = os.fsdecode(raw_path)
+        raw_add = raw_add_bytes.decode("ascii", errors="ignore")
+        raw_del = raw_del_bytes.decode("ascii", errors="ignore")
         add_count = int(raw_add) if raw_add.isdigit() else 0
         del_count = int(raw_del) if raw_del.isdigit() else 0
         counts_by_path[rel_path] = (add_count, del_count)
 
     details_by_path: dict[str, FileDiffDetail] = {}
-    for line in status_proc.stdout.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t", 1)
-        if len(parts) != 2:
-            continue
-        raw_status, rel_path = parts
+    status_entries = status_proc.stdout.split(b"\0")
+    if status_entries and status_entries[-1] == b"":
+        status_entries.pop()
+    for index in range(0, len(status_entries), 2):
+        if index + 1 >= len(status_entries):
+            raise WorktreeError(f"Malformed git diff --name-status output against {clean_base_ref}")
+        raw_status = status_entries[index].decode("ascii", errors="replace")
+        rel_path = os.fsdecode(status_entries[index + 1])
         status_code = raw_status.strip()[:1].upper() or "M"
         add_count, del_count = counts_by_path.get(rel_path, (0, 0))
         added_content: tuple[str, ...] = ()
-        if status_code != "D" and is_test_path(rel_path):
-            added_content = _extract_added_lines_for_file(resolved_wt, base_ref, rel_path)
+        deleted_content: tuple[str, ...] = ()
+        base_content: str | None = None
+        candidate_content: str | None = None
+        content_truncated = False
+        if _needs_diff_content(rel_path):
+            base_content, base_truncated = _read_git_base_content(
+                resolved_wt, clean_base_ref, rel_path
+            )
+            content_truncated = base_truncated
+            if status_code != "D":
+                candidate_content, candidate_truncated = _read_candidate_content(
+                    resolved_wt, rel_path
+                )
+                content_truncated = content_truncated or candidate_truncated
+            if not content_truncated:
+                added_content, deleted_content, diff_truncated = _extract_changed_lines_for_file(
+                    resolved_wt, clean_base_ref, rel_path
+                )
+                if diff_truncated:
+                    content_truncated = True
+                    added_content = ()
+                    deleted_content = ()
         details_by_path[rel_path] = FileDiffDetail(
             path=rel_path,
             status=status_code,
             added_lines=add_count,
             deleted_lines=del_count,
             added_content_lines=added_content,
+            deleted_content_lines=deleted_content,
+            base_content=base_content,
+            candidate_content=candidate_content,
+            content_truncated=content_truncated,
         )
 
     untracked = _list_git_paths(resolved_wt, ["ls-files", "-z", "--others", "--exclude-standard"])
     for rel_path in untracked:
         target = resolved_wt / rel_path
         if not (target.is_file() or target.is_symlink()):
+            continue
+        if _needs_diff_content(rel_path):
+            candidate_content, content_truncated = _read_candidate_content(resolved_wt, rel_path)
+            text_lines = (
+                tuple(candidate_content.splitlines())
+                if candidate_content is not None and not content_truncated
+                else ()
+            )
+            details_by_path[rel_path] = FileDiffDetail(
+                path=rel_path,
+                status="??",
+                added_lines=len(text_lines),
+                deleted_lines=0,
+                added_content_lines=text_lines,
+                deleted_content_lines=(),
+                base_content=None,
+                candidate_content=candidate_content,
+                content_truncated=content_truncated,
+            )
             continue
         data = os.readlink(target).encode() if target.is_symlink() else target.read_bytes()
         if b"\x00" in data:
@@ -396,7 +681,7 @@ def inspect_worktree_diff_details(
         else:
             text_lines = tuple(data.decode("utf-8", errors="replace").splitlines()) if data else ()
             add_count = len(text_lines)
-            added_content = text_lines if is_test_path(rel_path) else ()
+            added_content = ()
         details_by_path[rel_path] = FileDiffDetail(
             path=rel_path,
             status="??",
@@ -437,12 +722,21 @@ def capture_worktree_unified_diff(
     """Capture a bounded no-color unified diff (tracked + untracked text) vs base_ref."""
     resolved_wt = _ensure_git_repo(worktree_path)
     clean_base_ref = _validate_git_ref_token(base_ref, "base_ref")
+    _validate_commit_ref(resolved_wt, clean_base_ref)
     if max_bytes <= 0:
         raise WorktreeError("'max_bytes' must be > 0.")
 
     diff_proc = _run_git(
         resolved_wt,
-        ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", clean_base_ref],
+        [
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            clean_base_ref,
+            "--",
+        ],
     )
     if diff_proc.returncode != 0:
         detail = diff_proc.stderr.strip() or diff_proc.stdout.strip()
@@ -483,12 +777,21 @@ def capture_worktree_test_diff(
     """Capture a bounded no-color unified diff restricted to test files vs base_ref."""
     resolved_wt = _ensure_git_repo(worktree_path)
     clean_base_ref = _validate_git_ref_token(base_ref, "base_ref")
+    _validate_commit_ref(resolved_wt, clean_base_ref)
     if max_bytes <= 0:
         raise WorktreeError("'max_bytes' must be > 0.")
 
     name_proc = _run_git(
         resolved_wt,
-        ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", clean_base_ref],
+        [
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            clean_base_ref,
+            "--",
+        ],
     )
     if name_proc.returncode != 0:
         detail = name_proc.stderr.strip() or name_proc.stdout.strip()
@@ -509,6 +812,7 @@ def capture_worktree_test_diff(
             [
                 "-c",
                 "core.quotePath=false",
+                "--literal-pathspecs",
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
@@ -907,7 +1211,8 @@ class GitWorktreeManager:
             link = stat.S_ISLNK(info.st_mode)
             digest = (
                 hashlib.sha256(os.fsencode(os.readlink(path))).digest()
-                if link else cached_digest(path, info)
+                if link
+                else cached_digest(path, info)
             )
             entries.append((name, digest, link))
         return digest_entries(entries)
@@ -961,7 +1266,10 @@ class GitWorktreeManager:
         """Compare two recorded trees, without the files that only the main branch changed."""
         resolved_wt = _ensure_git_repo(worktree_path)
         options = [
-            "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
             "--ignore-submodules=none",
         ]
 
@@ -1271,9 +1579,7 @@ class GitWorktreeManager:
             clean_remote, clean_default = _validate_remote_and_branch(remote, default_branch)
             target_ref = "HEAD"
             if _has_remote(resolved_repo, clean_remote):
-                detected = _detect_remote_default_branch(
-                    resolved_repo, clean_remote, clean_default
-                )
+                detected = _detect_remote_default_branch(resolved_repo, clean_remote, clean_default)
                 if detected is not None and _remote_ref_exists(
                     resolved_repo, clean_remote, detected
                 ):
@@ -1578,14 +1884,13 @@ class GitWorktreeManager:
                         "diff",
                         "--name-only",
                         f"{diff_base}..{clean_branch}",
+                        "--",
                     ],
                 )
                 if names_proc.returncode == 0:
                     changed_files = tuple(
                         sorted(
-                            line.strip()
-                            for line in names_proc.stdout.splitlines()
-                            if line.strip()
+                            line.strip() for line in names_proc.stdout.splitlines() if line.strip()
                         )
                     )
             issues.append(
@@ -1841,9 +2146,7 @@ class GitWorktreeManager:
         normalized_remote: str | None = None
         if git_common_dir is not None:
             fetch_proc = _run_git(resolved_repo, ["remote", "get-url", "--all", remote])
-            push_proc = _run_git(
-                resolved_repo, ["remote", "get-url", "--push", "--all", remote]
-            )
+            push_proc = _run_git(resolved_repo, ["remote", "get-url", "--push", "--all", remote])
             fetch_urls = (
                 [line.strip() for line in fetch_proc.stdout.splitlines() if line.strip()]
                 if fetch_proc.returncode == 0
@@ -1866,8 +2169,8 @@ class GitWorktreeManager:
                     if fetch_norms and push_norms and fetch_norms != push_norms:
                         issues.append("push_remote_mismatch")
                 elif None in norm_set:
-                    remote_url = combined_urls[0] if len(combined_urls) == 1 else "; ".join(
-                        combined_urls
+                    remote_url = (
+                        combined_urls[0] if len(combined_urls) == 1 else "; ".join(combined_urls)
                     )
                     normalized_remote = None
                     issues.append("unnormalizable_remote")

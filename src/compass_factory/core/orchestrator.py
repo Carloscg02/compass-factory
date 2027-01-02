@@ -3475,7 +3475,7 @@ class SddPipelineOrchestrator:
                 ev is not None
                 and ev.risk_level == RiskLevel.LOW_RISK
                 and config.risk_policy.auto_merge_low_risk
-                and not ev.tampering.flagged
+                and not ev.tampering.is_flagged
                 and not (ev.criteria is not None and ev.criteria.auto_merge_veto_reason)
                 and gov_eval.auto_merge_allowed
                 and not reviews_block_merge(self._store.list_step_runs(task.task_id), config.stages)

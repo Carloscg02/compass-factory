@@ -13,6 +13,23 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from compass_factory.core.acceptance import format_feedback
+from compass_factory.core.control_protection import (
+    PYTHON_PARSE_UNCERTAIN_MARKER,
+    added_inline_suppressions,
+    analyze_preexisting_test_edit,
+    detect_skip_markers_in_test_source,
+    inspect_control_change,
+    is_control_contract_path,
+    is_manifest_control_path,
+    is_production_code_path,
+    normalize_repo_path,
+)
+from compass_factory.core.control_protection import (
+    is_check_config_path as _control_is_check_config_path,
+)
+from compass_factory.core.control_protection import (
+    is_test_path as _control_is_test_path,
+)
 from compass_factory.core.criteria import CAPTURE_TAG_RE
 from compass_factory.core.criterion_evidence import (
     format_criterion_evidence_compact,
@@ -55,64 +72,121 @@ _CHECK_CONFIG_PREFIXES: tuple[str, ...] = (
     "playwright.config.",
     "e2e.config.",
 )
+_JS_MOD = r"(?:[ \t\r\n]*\.[ \t\r\n]*(?:concurrent|sequential))?"
+_JS_EACH = r"(?:[ \t\r\n]*\.[ \t\r\n]*(?:each|for)\b)?"
+_JS_END = r"[ \t\r\n]*[.(<]"
+
+
+def _js_chain_pattern(name: str, action: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?<![\w$]){name}{_JS_MOD}[ \t\r\n]*\.[ \t\r\n]*{action}{_JS_EACH}{_JS_END}"
+    )
+
+
+def _js_each_pattern(name: str) -> re.Pattern[str]:
+    if name == "fit":
+        return re.compile(
+            r"(?<![\w$.])fit[ \t\r\n]*(?:\(|<[ \t\r\n]*[A-Za-z_${\['\"`]"
+            r"|\.[ \t\r\n]*(?:each|for)\b)"
+        )
+    return re.compile(
+        rf"(?<![\w$.]){name}[ \t\r\n]*(?:[(<]|\.[ \t\r\n]*(?:each|for)\b)"
+    )
+
+
+_JS_MARKER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("test.skip(", _js_chain_pattern("test", "skip")),
+    ("it.skip(", _js_chain_pattern("it", "skip")),
+    ("describe.skip(", _js_chain_pattern("describe", "skip")),
+    ("test.skipIf(", _js_chain_pattern("test", "skipIf")),
+    ("it.skipIf(", _js_chain_pattern("it", "skipIf")),
+    ("describe.skipIf(", _js_chain_pattern("describe", "skipIf")),
+    ("test.fixme(", _js_chain_pattern("test", "fixme")),
+    ("it.fixme(", _js_chain_pattern("it", "fixme")),
+    ("describe.fixme(", _js_chain_pattern("describe", "fixme")),
+    ("test.only(", _js_chain_pattern("test", "only")),
+    ("it.only(", _js_chain_pattern("it", "only")),
+    ("describe.only(", _js_chain_pattern("describe", "only")),
+    ("test.runIf(", _js_chain_pattern("test", "runIf")),
+    ("it.runIf(", _js_chain_pattern("it", "runIf")),
+    ("describe.runIf(", _js_chain_pattern("describe", "runIf")),
+    ("fit(", _js_each_pattern("fit")),
+    ("fdescribe(", _js_each_pattern("fdescribe")),
+    ("xit(", _js_each_pattern("xit")),
+    ("xtest(", _js_each_pattern("xtest")),
+    ("xdescribe(", _js_each_pattern("xdescribe")),
+)
 _SKIP_MARKER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("@pytest.mark.skipif", re.compile(r"@pytest\.mark\.skipif\b")),
     ("@pytest.mark.skip", re.compile(r"@pytest\.mark\.skip\b")),
     ("@pytest.mark.xfail", re.compile(r"@pytest\.mark\.xfail\b")),
+    (
+        "pytest.mark.skipif",
+        re.compile(r"(?<!@)(?<![A-Za-z0-9_])pytest\.mark\.skipif\b"),
+    ),
+    (
+        "pytest.mark.skip",
+        re.compile(r"(?<!@)(?<![A-Za-z0-9_])pytest\.mark\.skip\b"),
+    ),
+    (
+        "pytest.mark.xfail",
+        re.compile(r"(?<!@)(?<![A-Za-z0-9_])pytest\.mark\.xfail\b"),
+    ),
     ("pytest.skip(", re.compile(r"(?<![A-Za-z0-9_])pytest\.skip\s*\(")),
     ("pytest.xfail(", re.compile(r"(?<![A-Za-z0-9_])pytest\.xfail\s*\(")),
     ("unittest.skip", re.compile(r"(?<![A-Za-z0-9_])unittest\.skip(?:\b|\s*\()")),
-    ("test.skip(", re.compile(r"(?<![A-Za-z0-9_])test\.skip\s*\(")),
-    ("it.skip(", re.compile(r"(?<![A-Za-z0-9_])it\.skip\s*\(")),
-    ("describe.skip(", re.compile(r"(?<![A-Za-z0-9_])describe\.skip\s*\(")),
-    ("xit(", re.compile(r"(?<![A-Za-z0-9_])xit\s*\(")),
-    ("xtest(", re.compile(r"(?<![A-Za-z0-9_])xtest\s*\(")),
-)
+) + _JS_MARKER_PATTERNS
 _ERROR_EXCERPT_LIMIT = 500
-
-
-def _normalize_rel_path(path: str) -> str:
-    """Normalize a repository-relative path using POSIX forward slashes."""
-    cleaned = path.replace("\\", "/").strip()
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return cleaned
 
 
 def is_test_path(path: str) -> bool:
     """Return True when path refers to a test source file (excluding pure docs/specs)."""
-    norm = _normalize_rel_path(path)
-    if not norm:
-        return False
-    posix = PurePosixPath(norm)
-    suffix = posix.suffix.lower()
-    if suffix in _DOC_EXTENSIONS:
-        return False
-
-    name_lower = posix.name.lower()
-    stem_lower = posix.stem.lower()
-    if name_lower.startswith("test_") or stem_lower.endswith("_test"):
-        return True
-    if ".test." in name_lower or ".spec." in name_lower:
-        return True
-    if name_lower == "conftest.py":
-        return True
-
-    parent_parts = [part.lower() for part in posix.parts[:-1]]
-    return any(part in _TEST_DIR_NAMES for part in parent_parts)
+    return _control_is_test_path(path)
 
 
 def is_check_config_path(path: str) -> bool:
     """Return True for dedicated test/lint/e2e configuration files (excluding pyproject.toml)."""
-    norm = _normalize_rel_path(path)
-    if not norm:
-        return False
-    name_lower = PurePosixPath(norm).name.lower()
-    if name_lower == "pyproject.toml":
-        return False
-    if name_lower in _CHECK_CONFIG_EXACT:
-        return True
-    return any(name_lower.startswith(prefix) for prefix in _CHECK_CONFIG_PREFIXES)
+    return _control_is_check_config_path(path)
+
+
+_JS_TEST_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"})
+_JS_RAW_SKIP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = _JS_MARKER_PATTERNS
+_JS_UNICODE_ESCAPE = re.compile(r"\\u(?:([0-9a-fA-F]{4})|\{([0-9a-fA-F]{1,6})\})")
+
+
+def _unescape_js_unicode(content: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        codepoint = int(match.group(1) or match.group(2), 16)
+        if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+            return match.group(0)
+        return chr(codepoint)
+
+    return _JS_UNICODE_ESCAPE.sub(replace, content)
+
+
+def _js_skip_marker_counts(content: str) -> dict[str, int]:
+    normalized = _unescape_js_unicode(content)
+    counts: dict[str, int] = {}
+    for label, pattern in _JS_RAW_SKIP_PATTERNS:
+        count = sum(1 for _ in pattern.finditer(normalized))
+        if count:
+            counts[label] = count
+    return counts
+
+
+def _detect_js_skip_markers(content: str) -> tuple[str, ...]:
+    counts = _js_skip_marker_counts(content)
+    return tuple(label for label, _pattern in _JS_RAW_SKIP_PATTERNS if counts.get(label, 0) > 0)
+
+
+def _added_js_skip_markers(base_content: str, candidate_content: str) -> tuple[str, ...]:
+    base_counts = _js_skip_marker_counts(base_content)
+    cand_counts = _js_skip_marker_counts(candidate_content)
+    return tuple(
+        label
+        for label, _pattern in _JS_RAW_SKIP_PATTERNS
+        if cand_counts.get(label, 0) > base_counts.get(label, 0)
+    )
 
 
 def _find_skip_markers(lines: Sequence[str]) -> list[str]:
@@ -135,26 +209,85 @@ def analyze_test_tampering(diff_details: Sequence[FileDiffDetail]) -> TamperingR
     modified_test_files: list[str] = []
     added_skip_markers: list[str] = []
     modified_check_configs: list[str] = []
+    added_suppressions: list[str] = []
     reasons: list[str] = []
 
+    def record_skip_marker(path: str, marker: str) -> None:
+        entry = f"{path}:{marker}"
+        if entry not in added_skip_markers:
+            added_skip_markers.append(entry)
+        if marker.startswith("pytest_hook:"):
+            reason = f"added pytest hook '{marker.split(':', 1)[1]}' in {path}"
+        else:
+            reason = f"added skip/xfail marker '{marker}' in {path}"
+        if reason not in reasons:
+            reasons.append(reason)
+
     for detail in diff_details:
-        norm_path = _normalize_rel_path(detail.path)
+        norm_path = normalize_repo_path(detail.path)
         if not norm_path:
             continue
         status = detail.status.strip().upper()
 
+        if (is_manifest_control_path(norm_path) or is_control_contract_path(norm_path)) and (
+            status in {"A", "??", "M", "D", "R", "T"}
+        ):
+            control_change = inspect_control_change(
+                norm_path,
+                status,
+                detail.base_content,
+                detail.candidate_content,
+                content_truncated=detail.content_truncated,
+            )
+            if control_change.flagged:
+                modified_check_configs.append(norm_path)
+                reasons.extend(control_change.reasons(norm_path))
+            continue
+
         if is_check_config_path(norm_path) and status in {"A", "??", "M", "D", "R", "T"}:
             modified_check_configs.append(norm_path)
             if status == "D":
-                action = "deleted"
-            elif status in {"A", "??"}:
-                action = "added"
-            else:
-                action = "modified"
+                reasons.append(f"deleted check config: {norm_path}")
+                continue
+            action = "added" if status in {"A", "??"} else "modified"
             reasons.append(f"{action} check config: {norm_path}")
+            if (
+                detail.base_content is not None
+                and detail.candidate_content is not None
+                and not detail.content_truncated
+            ):
+                control_change = inspect_control_change(
+                    norm_path,
+                    status,
+                    detail.base_content,
+                    detail.candidate_content,
+                )
+                reasons.extend(control_change.reasons(norm_path))
             continue
 
         if not is_test_path(norm_path):
+            if is_production_code_path(norm_path) and status != "D":
+                if detail.content_truncated:
+                    reasons.append(
+                        f"uncertain production file change in {norm_path}: "
+                        "content truncated or unreadable"
+                    )
+                for marker in added_inline_suppressions(
+                    norm_path,
+                    status,
+                    detail.base_content,
+                    detail.candidate_content,
+                    added_content_lines=detail.added_content_lines,
+                    deleted_content_lines=detail.deleted_content_lines,
+                ):
+                    if marker == PYTHON_PARSE_UNCERTAIN_MARKER:
+                        reasons.append(
+                            f"uncertain production file change in {norm_path}: "
+                            "unparseable Python source"
+                        )
+                        continue
+                    added_suppressions.append(f"{norm_path}:{marker}")
+                    reasons.append(f"added inline suppression '{marker}' in {norm_path}")
             continue
 
         if status == "D":
@@ -162,16 +295,124 @@ def analyze_test_tampering(diff_details: Sequence[FileDiffDetail]) -> TamperingR
             reasons.append(f"deleted test file: {norm_path}")
             continue
 
-        if status not in {"A", "??"} and detail.deleted_lines > 0:
-            modified_test_files.append(norm_path)
+        suffix = PurePosixPath(norm_path).suffix.lower()
+        if status in {"A", "??"}:
+            if detail.content_truncated:
+                if norm_path not in modified_test_files:
+                    modified_test_files.append(norm_path)
+                reasons.append(
+                    f"uncertain new test file change in {norm_path}: "
+                    "content truncated or unreadable"
+                )
+                fallback_markers = _find_skip_markers(detail.added_content_lines)
+                if suffix in _JS_TEST_SUFFIXES:
+                    fallback_markers.extend(
+                        _detect_js_skip_markers("\n".join(detail.added_content_lines))
+                    )
+                for marker in fallback_markers:
+                    record_skip_marker(norm_path, marker)
+                continue
+            candidate_content = detail.candidate_content
+            if candidate_content is not None and suffix == ".py":
+                markers, uncertain = detect_skip_markers_in_test_source(
+                    norm_path, candidate_content
+                )
+                if uncertain:
+                    if norm_path not in modified_test_files:
+                        modified_test_files.append(norm_path)
+                    reasons.append(
+                        f"destructive edit in pre-existing test file: {norm_path} "
+                        "(uncertain: unparseable new test source)"
+                    )
+                    fallback_lines = detail.added_content_lines or tuple(
+                        candidate_content.splitlines()
+                    )
+                    for marker in _find_skip_markers(fallback_lines):
+                        record_skip_marker(norm_path, marker)
+                else:
+                    for marker in markers:
+                        record_skip_marker(norm_path, marker)
+                continue
+            if candidate_content is not None and suffix in _JS_TEST_SUFFIXES:
+                for marker in _detect_js_skip_markers(candidate_content):
+                    record_skip_marker(norm_path, marker)
+                continue
+            if suffix in _JS_TEST_SUFFIXES and candidate_content is None:
+                lines = detail.added_content_lines
+                for marker in _detect_js_skip_markers("\n".join(lines)):
+                    record_skip_marker(norm_path, marker)
+                continue
+            marker_lines = detail.added_content_lines
+            if not marker_lines and candidate_content:
+                marker_lines = tuple(candidate_content.splitlines())
+            for marker in _find_skip_markers(marker_lines):
+                record_skip_marker(norm_path, marker)
+            continue
+
+        if (
+            detail.content_truncated
+            or detail.base_content is None
+            or detail.candidate_content is None
+        ):
+            if norm_path not in modified_test_files:
+                modified_test_files.append(norm_path)
             reasons.append(
                 f"destructive edit in pre-existing test file: {norm_path} "
-                f"(-{detail.deleted_lines} lines)"
+                f"(-{detail.deleted_lines} lines; content unavailable or truncated)"
             )
+            fallback_markers = _find_skip_markers(detail.added_content_lines)
+            if suffix in _JS_TEST_SUFFIXES:
+                fallback_markers.extend(
+                    _detect_js_skip_markers("\n".join(detail.added_content_lines))
+                )
+            for marker in fallback_markers:
+                record_skip_marker(norm_path, marker)
+            continue
 
-        for marker in _find_skip_markers(detail.added_content_lines):
-            added_skip_markers.append(f"{norm_path}:{marker}")
-            reasons.append(f"added skip/xfail marker '{marker}' in {norm_path}")
+        if suffix != ".py":
+            if detail.base_content.rstrip() == detail.candidate_content.rstrip():
+                continue
+            if norm_path not in modified_test_files:
+                modified_test_files.append(norm_path)
+            reasons.append(
+                f"destructive edit in pre-existing test file: {norm_path} "
+                "(modified non-Python test or helper requires human approval)"
+            )
+            if suffix in _JS_TEST_SUFFIXES:
+                for marker in _added_js_skip_markers(
+                    detail.base_content, detail.candidate_content
+                ):
+                    record_skip_marker(norm_path, marker)
+            else:
+                for marker in _find_skip_markers(detail.added_content_lines):
+                    record_skip_marker(norm_path, marker)
+            continue
+
+        analysis = analyze_preexisting_test_edit(
+            norm_path, detail.base_content, detail.candidate_content
+        )
+        if analysis.uncertain:
+            if norm_path not in modified_test_files:
+                modified_test_files.append(norm_path)
+            reasons.append(
+                f"destructive edit in pre-existing test file: {norm_path} "
+                f"(-{detail.deleted_lines} lines; uncertain: {analysis.uncertain_detail})"
+            )
+            for marker in _find_skip_markers(detail.added_content_lines):
+                record_skip_marker(norm_path, marker)
+            continue
+
+        if analysis.violations and norm_path not in modified_test_files:
+            modified_test_files.append(norm_path)
+        for violation in analysis.violations:
+            reasons.append(
+                f"destructive edit in pre-existing test file: {norm_path} ({violation})"
+            )
+        for marker in analysis.added_skip_markers:
+            record_skip_marker(norm_path, marker)
+        if analysis.disables_preexisting_test and norm_path not in modified_test_files:
+            modified_test_files.append(norm_path)
+        continue
 
     return TamperingReport(
         flagged=bool(reasons),
@@ -179,8 +420,29 @@ def analyze_test_tampering(diff_details: Sequence[FileDiffDetail]) -> TamperingR
         modified_test_files=tuple(modified_test_files),
         added_skip_markers=tuple(added_skip_markers),
         modified_check_configs=tuple(modified_check_configs),
+        added_suppressions=tuple(added_suppressions),
         reasons=tuple(reasons),
     )
+
+
+def tampering_effective_reasons(tampering: TamperingReport) -> tuple[str, ...]:
+    """Return explicit reasons, or derive deterministic reasons from violation collections."""
+    if tampering.reasons:
+        return tampering.reasons
+    reasons: list[str] = []
+    for path in tampering.deleted_test_files:
+        reasons.append(f"deleted test file: {path}")
+    for path in tampering.modified_test_files:
+        reasons.append(f"destructive edit in pre-existing test file: {path}")
+    for marker in tampering.added_skip_markers:
+        reasons.append(f"added skip/xfail marker '{marker}'")
+    for path in tampering.modified_check_configs:
+        reasons.append(f"modified check config: {path}")
+    for item in tampering.added_suppressions:
+        reasons.append(f"added inline suppression: {item}")
+    if not reasons and tampering.is_flagged:
+        reasons.append("flagged")
+    return tuple(reasons)
 
 
 def _extract_error_excerpt(item: CommandCheckResult) -> str | None:
@@ -282,11 +544,12 @@ def evidence_gap(evidence: VerificationEvidence | None) -> str | None:
 
 def _tampering_to_dict(tampering: TamperingReport) -> dict[str, Any]:
     return {
-        "flagged": tampering.flagged,
+        "flagged": tampering.is_flagged,
         "deleted_test_files": list(tampering.deleted_test_files),
         "modified_test_files": list(tampering.modified_test_files),
         "added_skip_markers": list(tampering.added_skip_markers),
         "modified_check_configs": list(tampering.modified_check_configs),
+        "added_suppressions": list(tampering.added_suppressions),
         "reasons": list(tampering.reasons),
     }
 
@@ -404,8 +667,9 @@ def verification_evidence_to_dict(evidence: VerificationEvidence) -> dict[str, A
 
 
 def serialize_verification_evidence(evidence: VerificationEvidence) -> str:
-    """Serialize VerificationEvidence to JSON."""
-    return json.dumps(verification_evidence_to_dict(evidence), ensure_ascii=False)
+    """Serialize VerificationEvidence to JSON, escaping undecodable path surrogates."""
+    raw = json.dumps(verification_evidence_to_dict(evidence), ensure_ascii=False)
+    return raw.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _as_str_tuple(raw: Any) -> tuple[str, ...]:
@@ -644,6 +908,7 @@ def deserialize_verification_evidence(raw_json: str | None) -> VerificationEvide
             modified_test_files=_as_str_tuple(raw_tampering.get("modified_test_files")),
             added_skip_markers=_as_str_tuple(raw_tampering.get("added_skip_markers")),
             modified_check_configs=_as_str_tuple(raw_tampering.get("modified_check_configs")),
+            added_suppressions=_as_str_tuple(raw_tampering.get("added_suppressions")),
             reasons=_as_str_tuple(raw_tampering.get("reasons")),
         )
     else:
@@ -762,13 +1027,17 @@ def format_auditor_verification_context(
             f"test_files={len(br.test_files)}, reason={br.reason or 'n/a'}"
         )
 
-    if effective_tampering.flagged:
+    if effective_tampering.is_flagged:
         lines.append("Anti-Gaming Diff Inspection: FLAGGED")
-        for reason in effective_tampering.reasons:
+        for reason in tampering_effective_reasons(effective_tampering):
             lines.append(f"- ALERT: {reason}")
     else:
         lines.append("Anti-Gaming Diff Inspection: CLEAN")
 
+    lines.append(
+        "Control Protection Rule: un agente no puede auto-autorizar rebajar ni suprimir "
+        "controles obligatorios; cualquier debilitamiento o supresión exige aprobación humana."
+    )
     lines.append(
         "Skeptic Rule: Verify that any claims in docs/, handoff.md, tasks.md, or the Builder's "
         "summary match the actual git diff and the deterministic check evidence above; never "
@@ -824,11 +1093,11 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
     if evidence is None:
         return "## Verification Evidence\n\nNo deterministic checks recorded."
 
-    tampering_text = (
-        f"FLAGGED ({'; '.join(evidence.tampering.reasons)})"
-        if evidence.tampering.flagged
-        else "CLEAN"
-    )
+    if evidence.tampering.is_flagged:
+        effective_reasons = tampering_effective_reasons(evidence.tampering)
+        tampering_text = f"FLAGGED ({'; '.join(effective_reasons)})"
+    else:
+        tampering_text = "CLEAN"
     risk_text = evidence.risk_level.value if evidence.risk_level is not None else "pending"
     lines = [
         "## Verification Evidence",
@@ -947,8 +1216,7 @@ def format_pr_evidence_markdown(evidence: VerificationEvidence | None) -> str:
         lines.extend(["", "### Criteria Coverage", ""])
         if not contract.criteria:
             lines.append(
-                "- **No se identificaron criterios**: "
-                "la cobertura del encargo queda sin demostrar."
+                "- **No se identificaron criterios**: la cobertura del encargo queda sin demostrar."
             )
         else:
             lines.append("Declaraciones (ID, texto y prueba prevista):")
@@ -1014,9 +1282,7 @@ def merge_evidence_artifacts(
     replace_kinds: frozenset[str] = frozenset(),
 ) -> tuple[EvidenceArtifact, ...]:
     """Idempotently merge incoming artifacts into existing ones without duplicating paths."""
-    kept: list[EvidenceArtifact] = [
-        art for art in existing if art.kind not in replace_kinds
-    ]
+    kept: list[EvidenceArtifact] = [art for art in existing if art.kind not in replace_kinds]
     by_path: dict[str, EvidenceArtifact] = {art.path: art for art in kept}
     order: list[str] = [art.path for art in kept]
     for art in incoming:
@@ -1042,11 +1308,11 @@ def format_evidence_compact_summary(
     )
     if failed_cmds:
         checks_part += f" (FAIL: {', '.join(failed_cmds)})"
-    tampering_part = (
-        f"tampering=FLAGGED ({'; '.join(evidence.tampering.reasons)})"
-        if evidence.tampering.flagged
-        else "tampering=CLEAN"
-    )
+    if evidence.tampering.is_flagged:
+        effective_reasons = tampering_effective_reasons(evidence.tampering)
+        tampering_part = f"tampering=FLAGGED ({'; '.join(effective_reasons)})"
+    else:
+        tampering_part = "tampering=CLEAN"
     parts = [checks_part, tampering_part]
     if evidence.risk_level is not None:
         parts.append(f"risk={evidence.risk_level.value}")
@@ -1061,8 +1327,7 @@ def format_evidence_compact_summary(
             if contract.validation_issues:
                 crit_part += f" issues={len(contract.validation_issues)}"
             crit_part += (
-                " (no se identificaron criterios; "
-                "la cobertura del encargo queda sin demostrar)"
+                " (no se identificaron criterios; la cobertura del encargo queda sin demostrar)"
             )
             parts.append(crit_part)
         else:
@@ -1121,8 +1386,8 @@ def format_exception_report(
                 lines.append(
                     f"- Failed check `{check.command}` (exit_code={check.exit_code}){detail}"
                 )
-        if evidence.tampering.flagged:
-            for reason in evidence.tampering.reasons:
+        if evidence.tampering.is_flagged:
+            for reason in tampering_effective_reasons(evidence.tampering):
                 lines.append(f"- Anti-Gaming alert: {reason}")
     return "\n".join(lines)
 
@@ -1277,6 +1542,25 @@ def _explain_tampering_reason(reason: str) -> str:
     if lower.startswith("added skip/xfail marker "):
         rest = cleaned[len("added skip/xfail marker ") :].strip()
         return f"Añade un marcador de omisión de pruebas ({rest})."
+    if lower.startswith("weakened check control in "):
+        rest = cleaned[len("weakened check control in ") :].strip()
+        target, _, detail = rest.partition(":")
+        detail_text = detail.strip() or "control debilitado"
+        return f"Debilita un control de verificación en {target.strip()}: {detail_text}."
+    if lower.startswith("uncertain check control change in "):
+        rest = cleaned[len("uncertain check control change in ") :].strip()
+        target, _, detail = rest.partition(":")
+        detail_text = detail.strip() or "cambio no verificable"
+        return (
+            f"Cambio incierto en un control de verificación en {target.strip()}: "
+            f"{detail_text}. Requiere revisión humana."
+        )
+    if lower.startswith("deleted control"):
+        target = cleaned.split(":", 1)[1].strip() if ":" in cleaned else cleaned
+        return f"Elimina un control de verificación obligatorio: {target}."
+    if lower.startswith("added inline suppression "):
+        rest = cleaned[len("added inline suppression ") :].strip()
+        return f"Añade una supresión en línea en código de producción: {rest}."
     for verb, es_verb in (
         ("added check config:", "Añade configuración de verificación:"),
         ("modified check config:", "Modifica configuración de verificación:"),
@@ -1305,9 +1589,7 @@ def explain_risk_rule(rule: str) -> ExplainedRiskRule:
         return ExplainedRiskRule(
             code=raw,
             label="Tamaño del diff",
-            explanation=(
-                f"El cambio modifica {actual} líneas, por encima del límite de {limit}."
-            ),
+            explanation=(f"El cambio modifica {actual} líneas, por encima del límite de {limit}."),
         )
 
     if raw.startswith("protected_path:"):
@@ -1524,8 +1806,18 @@ def resolve_tampering_audit_verdict(
     evidence_stale: bool = False,
 ) -> TamperingAuditVerdict | None:
     """Resolve the last applicable Auditor verdict for a flagged tampering receipt."""
-    if evidence is None or not evidence.tampering.flagged:
+    if evidence is None or not evidence.tampering.is_flagged:
         return None
+
+    if evidence.tampering.modified_check_configs or evidence.tampering.added_suppressions:
+        return TamperingAuditVerdict(
+            status="unavailable",
+            label="Controles obligatorios debilitados",
+            detail=(
+                "Un agente no puede auto-autorizar rebajar ni suprimir controles "
+                "obligatorios; este cambio requiere aprobación humana."
+            ),
+        )
 
     if evidence_stale or evidence.evidence_stale:
         return TamperingAuditVerdict(
@@ -1819,7 +2111,7 @@ def build_approval_summary(
     else:
         risk_label = "Sin clasificación de riesgo"
 
-    tampering_flagged = bool(evidence is not None and evidence.tampering.flagged)
+    tampering_flagged = bool(evidence is not None and evidence.tampering.is_flagged)
     tampering_audit = resolve_tampering_audit_verdict(
         evidence, step_runs, evidence_stale=evidence_stale
     )

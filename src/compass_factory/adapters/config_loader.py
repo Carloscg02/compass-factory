@@ -24,6 +24,10 @@ from compass_factory.adapters.workflow_loader import (
     validate_workflow_name,
 )
 from compass_factory.core.acceptance import ACCEPTANCE_MODES, is_literal_command
+from compass_factory.core.control_protection import (
+    parse_architecture_commands_text,
+    parse_architecture_extra_checks_text,
+)
 from compass_factory.core.fsm import DEFAULT_PIPELINE_STAGES, validate_pipeline_stages
 from compass_factory.core.models import (
     AcceptanceConfig,
@@ -66,26 +70,6 @@ class ConfigLoadError(ValueError):
     """Raised when configuration files are missing, malformed, or schema-invalid."""
 
 
-_ARCH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "test_cmd",
-        re.compile(r"Unit\s*&\s*Integration\s+Tests[^:]*:\s*`?([^`\n]+?)`?\s*$", re.IGNORECASE),
-    ),
-    (
-        "lint_cmd",
-        re.compile(r"Static\s*/\s*Lint\s+Gate[^:]*:\s*`?([^`\n]+?)`?\s*$", re.IGNORECASE),
-    ),
-    (
-        "e2e_cmd",
-        re.compile(r"E2E\s*/\s*Browser\s+UI\s+Tests[^:]*:\s*`?([^`\n]+?)`?\s*$", re.IGNORECASE),
-    ),
-)
-
-_ARCH_EXTRA_CHECK_PATTERN = re.compile(
-    r"(?:Frontend\s+(?:Unit|Static)|Extra\s+Check)[^:]*:\s*`?([^`\n]+?)`?\s*$",
-    re.IGNORECASE,
-)
-
 _DEFAULT_ROLES: dict[str, RoleRoutingConfig] = {
     "spec_writer": RoleRoutingConfig(runner="agy", model="default"),
     "builder": RoleRoutingConfig(runner="agy", model="default"),
@@ -102,36 +86,14 @@ def parse_architecture_commands(arch_path: Path) -> dict[str, str]:
     """Extract verification commands from a compass-harness architecture.md file."""
     if not arch_path.is_file():
         return {}
-
-    content = arch_path.read_text(encoding="utf-8")
-    extracted: dict[str, str] = {}
-    for line in content.splitlines():
-        stripped = line.strip()
-        for key, pattern in _ARCH_PATTERNS:
-            match = pattern.search(stripped)
-            if match:
-                value = match.group(1).strip().strip("`").strip()
-                if value:
-                    extracted[key] = value
-    return extracted
+    return parse_architecture_commands_text(arch_path.read_text(encoding="utf-8"))
 
 
 def parse_architecture_extra_checks(arch_path: Path) -> tuple[str, ...]:
     """Extract additional verification commands from architecture.md in order."""
     if not arch_path.is_file():
         return ()
-
-    content = arch_path.read_text(encoding="utf-8")
-    extracted: list[str] = []
-    for line in content.splitlines():
-        stripped = line.strip()
-        match = _ARCH_EXTRA_CHECK_PATTERN.search(stripped)
-        if not match:
-            continue
-        value = match.group(1).strip().strip("`").strip()
-        if value and value.upper() != "N/A":
-            extracted.append(value)
-    return tuple(extracted)
+    return parse_architecture_extra_checks_text(arch_path.read_text(encoding="utf-8"))
 
 
 def _parse_extra_checks(raw_value: Any) -> tuple[str, ...]:

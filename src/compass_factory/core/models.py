@@ -1392,6 +1392,10 @@ class FileDiffDetail:
     added_lines: int
     deleted_lines: int
     added_content_lines: tuple[str, ...] = ()
+    deleted_content_lines: tuple[str, ...] = ()
+    base_content: str | None = None
+    candidate_content: str | None = None
+    content_truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1403,7 +1407,21 @@ class TamperingReport:
     modified_test_files: tuple[str, ...] = ()
     added_skip_markers: tuple[str, ...] = ()
     modified_check_configs: tuple[str, ...] = ()
+    added_suppressions: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
+
+    @property
+    def is_flagged(self) -> bool:
+        """Return True if flagged or any violation collection/reason indicates tampering."""
+        return bool(
+            self.flagged
+            or self.deleted_test_files
+            or self.modified_test_files
+            or self.added_skip_markers
+            or self.modified_check_configs
+            or self.added_suppressions
+            or self.reasons
+        )
 
 
 @dataclass(frozen=True, slots=True)

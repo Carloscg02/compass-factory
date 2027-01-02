@@ -80,11 +80,16 @@ def test_analyze_test_tampering_allows_clean_tdd_additions_and_prod_refactors() 
         FileDiffDetail(
             path="tests/test_existing.py",
             status="M",
-            added_lines=6,
+            added_lines=4,
             deleted_lines=0,
             added_content_lines=(
                 "def test_extra_case() -> None:",
                 "    sys.exit(0)",  # must NOT false-positive on 'xit('
+            ),
+            base_content="def test_existing() -> None:\n    assert True\n",
+            candidate_content=(
+                "def test_existing() -> None:\n    assert True\n\n\n"
+                "def test_extra_case() -> None:\n    sys.exit(0)\n"
             ),
         ),
         FileDiffDetail(
@@ -99,6 +104,13 @@ def test_analyze_test_tampering_allows_clean_tdd_additions_and_prod_refactors() 
             status="M",
             added_lines=2,
             deleted_lines=1,
+            base_content=(
+                '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["pyyaml>=6.0"]\n'
+            ),
+            candidate_content=(
+                '[project]\nname = "demo"\nversion = "0.1.0"\n'
+                'dependencies = ["pyyaml>=6.0", "rich>=13.0"]\n'
+            ),
         ),
     )
 
@@ -109,6 +121,24 @@ def test_analyze_test_tampering_allows_clean_tdd_additions_and_prod_refactors() 
     assert report.added_skip_markers == ()
     assert report.modified_check_configs == ()
     assert report.reasons == ()
+
+
+def test_analyze_test_tampering_fails_closed_on_pyproject_without_content() -> None:
+    report = analyze_test_tampering(
+        (
+            FileDiffDetail(
+                path="pyproject.toml",
+                status="M",
+                added_lines=1,
+                deleted_lines=2,
+            ),
+        )
+    )
+    assert report.flagged is True
+    assert "pyproject.toml" in report.modified_check_configs
+    assert any(
+        "uncertain check control change in pyproject.toml" in reason for reason in report.reasons
+    )
 
 
 @pytest.mark.parametrize(
@@ -179,6 +209,46 @@ def test_analyze_test_tampering_flags_violations(
     assert report.flagged is True
     assert len(getattr(report, expected_field)) >= 1
     assert len(report.reasons) >= 1
+
+
+def test_tampering_report_added_suppressions_roundtrip_and_historical_compat() -> None:
+    import json
+
+    detail = FileDiffDetail(
+        path="src/app.py",
+        status="M",
+        added_lines=1,
+        deleted_lines=1,
+        added_content_lines=("value = 1  # noqa: TID251",),
+        deleted_content_lines=("value = 1",),
+        base_content="value = 1\n",
+        candidate_content="value = 1  # noqa: TID251\n",
+        content_truncated=False,
+    )
+    assert detail.deleted_content_lines == ("value = 1",)
+    assert detail.base_content == "value = 1\n"
+    assert detail.candidate_content == "value = 1  # noqa: TID251\n"
+    assert detail.content_truncated is False
+
+    tampering = TamperingReport(
+        flagged=True,
+        added_suppressions=("src/app.py:# noqa",),
+        reasons=("added inline suppression '# noqa' in src/app.py",),
+    )
+    evidence = build_verification_evidence(
+        stage_id="verify",
+        tampering=tampering,
+        recorded_at="2027-01-02T10:00:00+00:00",
+    )
+    payload = json.loads(serialize_verification_evidence(evidence))
+    assert payload["tampering"]["added_suppressions"] == ["src/app.py:# noqa"]
+    assert deserialize_verification_evidence(json.dumps(payload)) == evidence
+
+    payload["tampering"].pop("added_suppressions")
+    historical = deserialize_verification_evidence(json.dumps(payload))
+    assert historical is not None
+    assert historical.tampering.added_suppressions == ()
+    assert historical.tampering.flagged is True
 
 
 def test_risk_gate_and_rdd_escalate_on_tampering() -> None:
@@ -447,6 +517,138 @@ def test_explain_risk_rule_preserves_codes_and_handles_unknown_rules() -> None:
     unknown_rule = explain_risk_rule("custom_policy:foo_bar")
     assert unknown_rule.code == "custom_policy:foo_bar"
     assert "custom_policy:foo_bar" in unknown_rule.explanation
+
+
+def test_explain_risk_rule_translates_control_weakening_and_suppression_reasons() -> None:
+    cases = (
+        (
+            "test_tampering:weakened check control in pyproject.toml: "
+            "removed or narrowed selected lint rule 'TID251'",
+            "pyproject.toml",
+            ("control", "debilit"),
+            "weakened",
+        ),
+        (
+            "test_tampering:uncertain check control change in web/package.json: "
+            "invalid package.json",
+            "web/package.json",
+            ("inciert", "revisión"),
+            "uncertain",
+        ),
+        (
+            "test_tampering:deleted control: factory.yaml",
+            "factory.yaml",
+            ("elimina",),
+            "deleted",
+        ),
+        (
+            "test_tampering:added inline suppression '# noqa' in src/app.py",
+            "src/app.py",
+            ("supresión",),
+            "added inline suppression",
+        ),
+    )
+    for code, path, expected_words, forbidden_english in cases:
+        explained = explain_risk_rule(code)
+        lowered = explained.explanation.lower()
+        assert path in explained.explanation
+        assert any(word in lowered for word in expected_words), explained.explanation
+        assert forbidden_english not in lowered
+
+
+def test_risk_gate_forces_high_risk_for_controls_or_suppressions_even_if_flag_missing() -> None:
+    policy = RiskPolicyConfig(auto_merge_low_risk=True)
+    for tampering in (
+        TamperingReport(
+            flagged=False,
+            modified_check_configs=("docs/brain/architecture.md",),
+            reasons=("weakened check control in docs/brain/architecture.md: changed",),
+        ),
+        TamperingReport(
+            flagged=False,
+            added_suppressions=("src/app.py:# noqa",),
+            reasons=("added inline suppression '# noqa' in src/app.py",),
+        ),
+    ):
+        risk = evaluate_risk(
+            changed_files=("docs/brain/architecture.md",),
+            added_lines=1,
+            deleted_lines=1,
+            policy=policy,
+            tampering=tampering,
+        )
+        assert risk.level == RiskLevel.HIGH_RISK
+        assert risk.requires_human_approval is True
+        assert risk.auto_merge_allowed is False
+        rdd = evaluate_rdd_review_plan(
+            changed_files=("docs/brain/architecture.md",),
+            added_lines=1,
+            deleted_lines=1,
+            policy=policy,
+            tampering=tampering,
+        )
+        assert rdd.tier == RddReviewTier.HIGH
+        assert rdd.skip_reviewer is False
+
+
+def test_resolve_tampering_audit_verdict_never_approves_control_weakening_or_suppression() -> None:
+    steps = (
+        _make_step(
+            step_id=1,
+            stage_id="verify",
+            runner="subprocess_checker",
+            created_at="2026-12-16T10:05:00+00:00",
+        ),
+        _make_step(
+            step_id=2,
+            stage_id="code_audit",
+            role="auditor",
+            runner="opencode",
+            status="success",
+            summary="VERDICT: APPROVED",
+            created_at="2026-12-16T10:06:00+00:00",
+        ),
+    )
+    for tampering in (
+        TamperingReport(
+            flagged=True,
+            modified_check_configs=("pyproject.toml",),
+            reasons=("weakened check control in pyproject.toml: removed selected rule 'TID251'",),
+        ),
+        TamperingReport(
+            flagged=True,
+            added_suppressions=("src/app.py:# noqa",),
+            reasons=("added inline suppression '# noqa' in src/app.py",),
+        ),
+    ):
+        evidence = build_verification_evidence(
+            stage_id="verify",
+            tampering=tampering,
+            recorded_at="2026-12-16T10:05:00+00:00",
+        )
+        verdict = resolve_tampering_audit_verdict(evidence, steps)
+        assert verdict is not None
+        assert verdict.status == "unavailable"
+        combined = f"{verdict.label} {verdict.detail}".lower()
+        assert "agente" in combined
+        assert "control" in combined or "autorizar" in combined
+
+
+def test_format_auditor_verification_context_has_explicit_control_protection_rule() -> None:
+    tampering = TamperingReport(
+        flagged=True,
+        modified_check_configs=("pyproject.toml",),
+        reasons=("weakened check control in pyproject.toml: removed selected rule 'TID251'",),
+    )
+    evidence = build_verification_evidence(
+        stage_id="verify",
+        tampering=tampering,
+        recorded_at="2026-12-16T10:05:00+00:00",
+    )
+    context = format_auditor_verification_context(evidence, tampering)
+    lowered = context.lower()
+    assert "no puede auto-autorizar" in lowered
+    assert "controles obligatorios" in lowered
 
 
 def test_build_approval_summary_is_deterministic_and_handles_missing_or_partial_receipts() -> None:
@@ -1495,3 +1697,128 @@ def test_resolve_tampering_audit_verdict_treats_ambiguous_failure_mentions_as_un
     explicit_verdict = resolve_tampering_audit_verdict(evidence, explicit_steps)
     assert explicit_verdict is not None
     assert explicit_verdict.status == "changes_requested"
+
+
+def test_inconsistent_tampering_receipts_are_never_clean_or_unflagged() -> None:
+    cases = (
+        TamperingReport(flagged=False, added_suppressions=("src/app.py:# noqa",)),
+        TamperingReport(flagged=False, modified_check_configs=("web/package.json",)),
+        TamperingReport(flagged=False, deleted_test_files=("tests/test_removed.py",)),
+    )
+    policy = RiskPolicyConfig(auto_merge_low_risk=True)
+    for tampering in cases:
+        assert tampering.is_flagged is True
+        evidence = build_verification_evidence(
+            stage_id="verify",
+            tampering=tampering,
+            recorded_at="2026-12-16T10:05:00+00:00",
+        )
+        risk = evaluate_risk(
+            changed_files=("src/app.py",),
+            added_lines=1,
+            deleted_lines=1,
+            policy=policy,
+            tampering=tampering,
+        )
+        assert risk.level == RiskLevel.HIGH_RISK
+        assert risk.requires_human_approval is True
+        assert any(rule.startswith("test_tampering:") for rule in risk.triggered_rules)
+
+        context = format_auditor_verification_context(evidence)
+        assert "Anti-Gaming Diff Inspection: FLAGGED" in context
+        assert "Anti-Gaming Diff Inspection: CLEAN" not in context
+
+        pr_md = format_pr_evidence_markdown(evidence)
+        assert "**Anti-Gaming**: FLAGGED" in pr_md
+
+        compact = format_evidence_compact_summary(evidence)
+        assert "tampering=FLAGGED" in compact
+        assert "tampering=CLEAN" not in compact
+
+        exception_report = format_exception_report(
+            task_id="task-inconsistent",
+            stage_id="verify",
+            error="failed",
+            evidence=evidence,
+        )
+        assert "Anti-Gaming alert:" in exception_report
+
+        verdict = resolve_tampering_audit_verdict(evidence, ())
+        assert verdict is not None
+        assert verdict.status != "approved"
+
+        summary = build_approval_summary("Tarea", evidence, ())
+        assert summary.tampering_flagged is True
+        assert summary.tampering_audit is not None
+        assert summary.tampering_audit.status != "approved"
+
+        payload = approval_summary_to_dict(summary)
+        assert payload["tampering_flagged"] is True
+        assert payload["tampering_audit"] is not None
+
+
+def test_truncated_tests_fail_closed_for_preexisting_and_new_files() -> None:
+    preexisting = analyze_test_tampering(
+        (
+            FileDiffDetail(
+                path="tests/test_existing.py",
+                status="M",
+                added_lines=0,
+                deleted_lines=0,
+                content_truncated=True,
+            ),
+        )
+    )
+    assert preexisting.flagged is True
+    assert "tests/test_existing.py" in preexisting.modified_test_files
+    assert any("truncated" in reason.lower() for reason in preexisting.reasons)
+
+    new_file = analyze_test_tampering(
+        (
+            FileDiffDetail(
+                path="tests/test_new.py",
+                status="A",
+                added_lines=1,
+                deleted_lines=0,
+                content_truncated=True,
+            ),
+        )
+    )
+    assert new_file.flagged is True
+    assert "tests/test_new.py" in new_file.modified_test_files
+    assert any("truncated" in reason.lower() for reason in new_file.reasons)
+
+
+def test_posix_backslash_paths_are_preserved_and_production_suppressions_flagged() -> None:
+    for path in ("src/evals\\name.py", "src/tests\\name.py"):
+        report = analyze_test_tampering(
+            (
+                FileDiffDetail(
+                    path=path,
+                    status="M",
+                    added_lines=1,
+                    deleted_lines=1,
+                    base_content="value = 1\n",
+                    candidate_content="value = 1  # noqa: TID251\n",
+                ),
+            )
+        )
+        assert report.flagged is True
+        assert report.added_suppressions == (f"{path}:# noqa: tid251",)
+
+    receipt_report = analyze_test_tampering(
+        (
+            FileDiffDetail(
+                path="src/weird\\name.py",
+                status="M",
+                added_lines=1,
+                deleted_lines=1,
+                base_content="value = 1\n",
+                candidate_content="value = 1  # noqa: TID251\n",
+            ),
+        )
+    )
+    assert receipt_report.flagged is True
+    assert receipt_report.added_suppressions == ("src/weird\\name.py:# noqa: tid251",)
+    assert is_check_config_path("pyproject.toml") is False
+    assert RiskPolicyConfig().protected_paths == ("AGENTS.md", "pyproject.toml", ".github/")

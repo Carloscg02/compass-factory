@@ -10,6 +10,8 @@ kband permite encargar software, comprobar qué ha construido la fábrica y deci
 
 - **Mientras el agente edita** → [Qué comprueba Ruff, qué recibe el constructor y la regla hexagonal TID251](modules/early-feedback.md).
 
+- **Cómo se protegen controles y tests** → [Lista positiva *fail-closed*, 3 módulos puros y límites](modules/verification-harness-and-evidence-loop.md#6-protección-de-controles-y-precisión-anti-gaming-spec-95).
+
 - **Antes de delegar en otro proyecto** → [Comprobar el plan y sus avisos](modules/project-preparation.md).
 
 - **Cómo se coordinan Harness y Factory (reglas, evidencia visual y CLI en VPS)** → [Los tres planos de sincronización](modules/harness-factory-coordination.md).

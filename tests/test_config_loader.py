@@ -302,3 +302,43 @@ def test_parse_architecture_extra_checks_and_cascade_precedence(tmp_path: Path) 
             encoding="utf-8",
         )
         CascadeConfigLoader().load(repo)
+
+
+def test_parse_architecture_commands_accepts_numbered_and_compact_labels(tmp_path: Path) -> None:
+    arch = tmp_path / "architecture.md"
+    arch.write_text(
+        """# Arquitectura
+
+## 2. Verification Commands
+1. Unit & Integration Tests: `pytest -q`
+Static/Lint Gate: `ruff check .`
+E2E/Browser UI Tests: `playwright test`
+1. Extra Check: `npm test`
+""",
+        encoding="utf-8",
+    )
+    assert parse_architecture_commands(arch) == {
+        "test_cmd": "pytest -q",
+        "lint_cmd": "ruff check .",
+        "e2e_cmd": "playwright test",
+    }
+    assert parse_architecture_extra_checks(arch) == ("npm test",)
+
+
+def test_parse_architecture_commands_rejects_colonless_and_long_lines(
+    tmp_path: Path,
+) -> None:
+    arch = tmp_path / "architecture.md"
+    arch.write_text(
+        "Unit & Integration Tests sin dos puntos\n"
+        "Static / Lint Gate sin dos puntos\n"
+        "Extra Check " + "x" * 5000 + "\n",
+        encoding="utf-8",
+    )
+    assert parse_architecture_commands(arch) == {}
+    assert parse_architecture_extra_checks(arch) == ()
+    arch.write_text(
+        "Extra Check: " + " " * 5000 + "x`!\n",
+        encoding="utf-8",
+    )
+    assert parse_architecture_extra_checks(arch) == ()

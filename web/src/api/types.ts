@@ -148,6 +148,7 @@ export interface TamperingReport {
   modified_test_files: string[];
   added_skip_markers: string[];
   modified_check_configs: string[];
+  added_suppressions?: string[];
   reasons: string[];
 }
 

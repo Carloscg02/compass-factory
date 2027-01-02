@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import PurePosixPath
 
 from compass_factory.core.contract import ASSISTED
+from compass_factory.core.control_protection import normalize_repo_path
 from compass_factory.core.criterion_evidence import contractual_visual_slugs
 from compass_factory.core.models import (
     CriteriaContract,
@@ -17,6 +18,7 @@ from compass_factory.core.models import (
     RiskPolicyConfig,
     TamperingReport,
 )
+from compass_factory.core.verification import tampering_effective_reasons
 
 CANONICAL_4R_LENSES: tuple[str, ...] = ("risk", "resilience", "readability", "reliability")
 _PASSIVE_DOC_EXTENSIONS: frozenset[str] = frozenset({".md", ".txt", ".rst", ".adoc"})
@@ -38,18 +40,10 @@ def parse_odd_risk_signal(text: str | None) -> tuple[int, str] | None:
     return (item_num, reason or f"item {item_num}")
 
 
-def _normalize_rel_path(path: str) -> str:
-    """Normalize a repository-relative path using POSIX forward slashes."""
-    cleaned = path.replace("\\", "/").strip()
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return cleaned
-
-
 def _matches_protected_path(file_path: str, pattern: str) -> bool:
     """Return True if file_path matches an exact path, directory prefix, or basename."""
-    norm_file = _normalize_rel_path(file_path)
-    norm_pat = _normalize_rel_path(pattern)
+    norm_file = normalize_repo_path(file_path)
+    norm_pat = normalize_repo_path(pattern.strip())
     if not norm_file or not norm_pat:
         return False
 
@@ -76,7 +70,7 @@ def evaluate_risk(
 ) -> RiskEvaluation:
     """Classify a changeset as LOW_RISK or HIGH_RISK without I/O."""
     normalized_files = tuple(
-        sorted({_normalize_rel_path(path) for path in changed_files if _normalize_rel_path(path)})
+        sorted({normalize_repo_path(path) for path in changed_files if normalize_repo_path(path)})
     )
     safe_added = max(0, added_lines)
     safe_deleted = max(0, deleted_lines)
@@ -94,9 +88,10 @@ def evaluate_risk(
     if total_diff_lines > policy.max_diff_lines:
         risk_triggered.append(f"max_diff_lines:{total_diff_lines}>{policy.max_diff_lines}")
 
-    if tampering is not None and tampering.flagged:
-        if tampering.reasons:
-            for reason in tampering.reasons:
+    if tampering is not None and tampering.is_flagged:
+        effective_reasons = tampering_effective_reasons(tampering)
+        if effective_reasons:
+            for reason in effective_reasons:
                 risk_triggered.append(f"test_tampering:{reason}")
         else:
             risk_triggered.append("test_tampering:flagged")

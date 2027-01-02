@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from order_contract_support import confirmed
+from order_contract_support import TERMS, confirmed
 from typer.testing import CliRunner
 
 from compass_factory.adapters.git_worktree import GitWorktreeManager
@@ -44,7 +44,10 @@ from compass_factory.core.models import (
 from compass_factory.core.orchestrator import SddPipelineOrchestrator
 from compass_factory.core.registry import RunnerRegistry
 from compass_factory.core.telegram_bot import TelegramBotService
-from compass_factory.core.verification import deserialize_verification_evidence
+from compass_factory.core.verification import (
+    build_approval_summary,
+    deserialize_verification_evidence,
+)
 
 cli_runner = CliRunner()
 
@@ -164,6 +167,63 @@ def _init_git_repo(repo_path: Path) -> None:
     subprocess.run(["git", "add", "."], cwd=repo_path, check=True, capture_output=True)
     subprocess.run(
         ["git", "commit", "-m", "Initial commit"], cwd=repo_path, check=True, capture_output=True
+    )
+
+
+def _init_control_repo(repo_path: Path) -> None:
+    repo_path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test User"], cwd=repo_path, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repo_path,
+        check=True,
+        capture_output=True,
+    )
+    (repo_path / "app.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+        encoding="utf-8",
+    )
+    (repo_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["pyyaml>=6.0"]\n\n'
+        "[tool.ruff.lint]\n"
+        'select = ["E", "F", "I", "UP", "B"]\n'
+        'extend-select = ["TID251"]\n\n'
+        "[tool.ruff.lint.flake8-tidy-imports.banned-api]\n"
+        '"compass_factory.adapters" = { msg = "no adapters in core" }\n',
+        encoding="utf-8",
+    )
+    (repo_path / "web").mkdir()
+    (repo_path / "web" / "package.json").write_text(
+        "{\n"
+        '  "name": "demo-web",\n'
+        '  "version": "0.1.0",\n'
+        '  "scripts": {\n'
+        '    "dev": "vite",\n'
+        '    "build": "tsc -b && vite build && npm run check:tokens",\n'
+        '    "test": "vitest run",\n'
+        '    "check:tokens": "node scripts/check-tokens.mjs"\n'
+        "  },\n"
+        '  "dependencies": {"react": "^19.0.0"}\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo_path / "tests").mkdir()
+    (repo_path / "tests" / "test_app.py").write_text(
+        "from app import add\n\n\n"
+        "def test_add() -> None:\n"
+        "    result = add(1, 2)\n"
+        "    assert result == 3\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "Initial control repo"],
+        cwd=repo_path,
+        check=True,
+        capture_output=True,
     )
 
 
@@ -346,6 +406,204 @@ def test_tampering_grounds_auditor_forces_high_risk_pr_jsonl_telegram_and_cli(
     assert parsed["task_id"] == "task-tamper-1"
     assert parsed["verification_evidence"]["tampering"]["flagged"] is True
     assert parsed["verification_evidence"]["risk_level"] == "high_risk"
+
+
+def _run_weakened_control_task(
+    tmp_path: Path,
+    *,
+    task_id: str,
+    mutate,
+) -> tuple[Any, Any, list[dict[str, Any]], list[str]]:
+    repo = tmp_path / f"repo-{task_id}"
+    _init_control_repo(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
+    pr_number = task_id.rsplit("-", 1)[-1]
+    pr_delivery = FakePrDelivery(pr_url=f"https://github.com/org/repo/pull/{pr_number}")
+    cfg = _make_config(
+        tmp_path / task_id,
+        test_cmd=f'"{sys.executable}" -c "print(\'tests ok\')"',
+        auto_merge_low_risk=True,
+        delivery_enabled=True,
+    )
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+
+    def build_handler(req: RunRequest, _n: int) -> RunResult:
+        mutate(req.workspace_dir)
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Built candidate")
+
+    auditor_prompts: list[str] = []
+
+    def audit_handler(req: RunRequest, _n: int) -> RunResult:
+        auditor_prompts.append(req.prompt)
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED")
+
+    registry = RunnerRegistry()
+    registry.register("fake-builder", FakeAgentRunner("fake-builder", build_handler))
+    registry.register("fake-auditor", FakeAgentRunner("fake-auditor", audit_handler))
+    orch = SddPipelineOrchestrator(
+        store=store,
+        worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
+        runner_registry=registry,
+        checker=SubprocessChecker(),
+        notifier=RecordingNotifier(),
+        pr_delivery=pr_delivery,
+        workflow_loader=FileWorkflowLoader(),
+    )
+    task = orch.enqueue_task(repo, "Control hardening task", cfg, task_id=task_id)
+    result = orch.run_task(task.task_id, repo, cfg)
+    return result, store, pr_delivery.calls, auditor_prompts
+
+
+def test_removing_tid251_and_suppression_stop_at_awaiting_approval_even_with_auditor_approval(
+    tmp_path: Path,
+) -> None:
+    def remove_tid251(workspace_dir: Path) -> None:
+        pyproject = workspace_dir / "pyproject.toml"
+        pyproject.write_text(
+            pyproject.read_text(encoding="utf-8").replace(
+                'extend-select = ["TID251"]', "extend-select = []"
+            ),
+            encoding="utf-8",
+        )
+
+    result, store, pr_calls, prompts = _run_weakened_control_task(
+        tmp_path, task_id="task-control-1", mutate=remove_tid251
+    )
+    assert result.status == TaskStatus.AWAITING_APPROVAL
+    assert result.pr_url == "https://github.com/org/repo/pull/1"
+    assert len(pr_calls) == 1
+    assert pr_calls[0]["draft"] is True
+    assert pr_calls[0]["auto_merge"] is False
+    assert "Anti-Gaming Diff Inspection: FLAGGED" in prompts[0]
+    assert "no puede auto-autorizar" in prompts[0].lower()
+    saved = store.get_task("task-control-1")
+    assert saved is not None
+    evidence = deserialize_verification_evidence(saved.verification_evidence_json)
+    assert evidence is not None
+    assert evidence.tampering.flagged is True
+    assert "pyproject.toml" in evidence.tampering.modified_check_configs
+    summary = build_approval_summary(
+        "Control hardening task", evidence, store.list_step_runs("task-control-1")
+    )
+    assert summary.tampering_audit is not None
+    assert summary.tampering_audit.status == "unavailable"
+    assert summary.tampering_audit.status != "approved"
+
+    def add_noqa(workspace_dir: Path) -> None:
+        app = workspace_dir / "app.py"
+        app.write_text(
+            "def add(a: int, b: int) -> int:\n    return a + b  # noqa: TID251\n",
+            encoding="utf-8",
+        )
+
+    result, store, pr_calls, prompts = _run_weakened_control_task(
+        tmp_path, task_id="task-control-2", mutate=add_noqa
+    )
+    assert result.status == TaskStatus.AWAITING_APPROVAL
+    assert len(pr_calls) == 1
+    assert pr_calls[0]["draft"] is True
+    assert pr_calls[0]["auto_merge"] is False
+    assert "added inline suppression" in prompts[0]
+    assert "no puede auto-autorizar" in prompts[0].lower()
+    saved = store.get_task("task-control-2")
+    assert saved is not None
+    evidence = deserialize_verification_evidence(saved.verification_evidence_json)
+    assert evidence is not None
+    assert evidence.tampering.flagged is True
+    assert any("app.py:# noqa" in item for item in evidence.tampering.added_suppressions)
+    summary = build_approval_summary(
+        "Control hardening task", evidence, store.list_step_runs("task-control-2")
+    )
+    assert summary.tampering_audit is not None
+    assert summary.tampering_audit.status == "unavailable"
+
+
+def test_clean_dependency_update_and_test_refactor_stay_clean_and_auto_merge(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "clean-control-repo"
+    _init_control_repo(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
+    pr_delivery = FakePrDelivery(pr_url="https://github.com/org/repo/pull/101")
+    cfg = _make_config(
+        tmp_path / "clean-control",
+        test_cmd=f'"{sys.executable}" -c "print(\'tests ok\')"',
+        auto_merge_low_risk=True,
+        delivery_enabled=True,
+    )
+    store = SqliteTaskStore(cfg.db_path)
+    store.initialize()
+
+    def build_handler(req: RunRequest, _n: int) -> RunResult:
+        package = req.workspace_dir / "web" / "package.json"
+        package.write_text(
+            package.read_text(encoding="utf-8")
+            .replace('"version": "0.1.0"', '"version": "0.2.0"')
+            .replace('"react": "^19.0.0"', '"react": "^19.1.0"')
+            .replace('"dev": "vite"', '"dev": "vite --host 127.0.0.1"'),
+            encoding="utf-8",
+        )
+        (req.workspace_dir / "tests" / "test_app.py").write_text(
+            "from app import add as add_values\n\n\n"
+            "def test_add() -> None:\n"
+            "    value = add_values(1, 2)\n"
+            "    assert value == 3\n"
+            "    assert add_values(0, 0) == 0\n",
+            encoding="utf-8",
+        )
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="Clean refactor")
+
+    auditor_prompts: list[str] = []
+
+    def audit_handler(req: RunRequest, _n: int) -> RunResult:
+        auditor_prompts.append(req.prompt)
+        return RunResult(status=RunStatus.SUCCESS, exit_code=0, output="VERDICT: APPROVED")
+
+    registry = RunnerRegistry()
+    registry.register("fake-builder", FakeAgentRunner("fake-builder", build_handler))
+    registry.register("fake-auditor", FakeAgentRunner("fake-auditor", audit_handler))
+    orch = SddPipelineOrchestrator(
+        store=store,
+        worktree_manager=GitWorktreeManager(cfg.worktree_base_dir),
+        runner_registry=registry,
+        checker=SubprocessChecker(),
+        notifier=RecordingNotifier(),
+        pr_delivery=pr_delivery,
+        workflow_loader=FileWorkflowLoader(),
+    )
+    clean_brief = TERMS.replace(
+        "permitir: [app.py, src/, tests/, feature.py, feature.txt, test_feature.py]",
+        "permitir: [app.py, src/, tests/, web/package.json]",
+    )
+    task = orch.enqueue_task(
+        repo,
+        "Clean dependency and refactor",
+        cfg,
+        task_id="task-clean-control",
+        **confirmed("Clean dependency and refactor", cfg, brief=clean_brief),
+    )
+    result = orch.run_task(task.task_id, repo, cfg)
+    assert result.status == TaskStatus.COMPLETED
+    assert len(pr_delivery.calls) == 1
+    assert pr_delivery.calls[0]["draft"] is False
+    assert pr_delivery.calls[0]["auto_merge"] is True
+    assert "Anti-Gaming Diff Inspection: CLEAN" in auditor_prompts[0]
+    saved = store.get_task("task-clean-control")
+    assert saved is not None
+    evidence = deserialize_verification_evidence(saved.verification_evidence_json)
+    assert evidence is not None
+    assert evidence.tampering.flagged is False
+    assert evidence.tampering.modified_check_configs == ()
+    assert evidence.tampering.added_suppressions == ()
 
 
 def test_exception_report_emitted_on_check_failure_exhaustion(tmp_path: Path) -> None:
