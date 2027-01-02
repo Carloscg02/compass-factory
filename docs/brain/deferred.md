@@ -12,7 +12,7 @@
 
 ## 2. Checks Condicionales al Riesgo y Políticas de Bloqueo Estricto (`high_risk_checks` / `tampering_policy: block`)
 - **Origen**: Diseño exploratorio de la Spec 11 (2026-12-05).
-- **Qué es**: Añadir `extra_checks` / `high_risk_checks` declarativos (p. ej. *mutation testing* acotado al diff como `mutmut` solo en cambios `HIGH_RISK`, o *property-based testing* pesado) y un modo `tampering_policy: block` con escape hatch `--allow-check-edits`.
+- **Qué es**: Añadir `high_risk_checks` declarativos (p. ej. *mutation testing* acotado al diff como `mutmut` solo en cambios `HIGH_RISK`, o *property-based testing* pesado) y un modo estricto `tampering_policy: block` con escape hatch `--allow-check-edits`. *(Nota: `extra_checks` ya se entregó en Spec 29 y la protección dirigida de controles obligatorios se sigue como incremento **C** en `3.5`.)*
 - **Por qué se pospone**: Evitar sobreingeniería y perillas de configuración prematuras antes de observar patrones reales de fallo en proyectos externos (Spec 12).
 - **Cuándo retomarlo**: Si tras varias semanas de *dogfooding* en repos reales se detectan regresiones recurrentes que `test_cmd` + `lint_cmd` + `e2e_cmd` + Anti-Gaming (`HIGH_RISK`) + Auditor no atrapen.
 
@@ -27,6 +27,12 @@
 
 ---
 
-## 4. Backlog Activo
+## 4. Validación comercial y primer encargo de pago
+- **Estado**: en pausa por decisión registrada en [`ejecucion-bloques-3-4.md`](ejecucion-bloques-3-4.md) (las entradas `phase-validacion-comercial` y `validar-primer-encargo` quedan `[ARCHIVED]` en [`docs/brain/backlog.md`](backlog.md)).
+- **Cuándo retomarlo**: cuando los Bloques 3 y 4 estén estabilizados con entregas reales y se decida abrir un experimento comercial acotado.
+
+---
+
+## 5. Backlog Activo
 
 El backlog comprometido se ha migrado al formato canónico en **[`docs/brain/backlog.md`](backlog.md)** (compatible con `factory backlog import`/`export` y el espacio **Backlog** de la PWA `kband`).

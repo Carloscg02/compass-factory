@@ -48,8 +48,10 @@ Mostrar Markdown en el Hilo y distinguir el resumen móvil, las instrucciones qu
 <!-- key: duracion-total-taskheader-aislamiento-stream -->
 Sumar `duration_sec` de `stepRuns` en cabecera y limpiar el estado de consola al cambiar de tarea en vivo (integrado desde `origin/factory/task-41bae11485`).
 
-### [P2] Empaquetado universal "clonar y listo" de dependencias en verify_docker [OPEN]
+### [P2] Empaquetado universal "clonar y listo" de dependencias en verify_docker [ARCHIVED]
 <!-- key: empaquetado-universal-dependencias-verify-docker -->
+Archivada el 2 de enero de 2027: reemplazada por la dirección de un entorno unificado por proyecto para agentes y Verify (`bl-a029e2aadd` en la PWA).
+
 Separar limpiamente la **Capa 1** (herramientas de la fábrica: `compass-harness` instalable desde PyPI/Git, imagen base oficial con Playwright) de la **Capa 2** (dependencias propias de cada repo objetivo como `pyproject.toml` o `package-lock.json`, sin reconstruir imágenes a mano ni depender de overlays locales).
 
 Ver análisis detallado en `docs/VERIFY_DEPENDENCY_PACKAGING.md`.
@@ -138,6 +140,7 @@ Priorizar el límite por encargo antes de ampliar la autonomía. Hoy `max_task_t
 - Aplicar límites por encargo y mes con reserva separada para experimentos. Incluir Discovery, subtareas, rechazos y reintentos. Si falta precio, exigir límites explícitos de consumo o llamadas. No contratar ni subir de plan automáticamente.
 - Reservar antes de invocar y reconciliar después. Probar dos solicitudes sobre el último saldo, reinicio, respuesta sin consumo y cambio de mes. Una reserva incierta no se libera dos veces ni se interpreta como gasto cero.
 - Mostrar saldo, unidad, motivo de parada y cómo reanudar desde CLI y kband. Verificar con proveedor simulado que no se inicia otra llamada al agotar el límite.
+- **Nota de vigencia (Spec 89)**: el tope mensual y la bolsa de experimentos se sustituyeron por un límite único de 10 llamadas por tarea (configurable en la web), sin descontar Discovery. Ver [`modules/call-budget.md`](modules/call-budget.md).
 
 ### [P0] 3.2b · Conservar hallazgos de auditoría y pruebas de corrección [DONE]
 <!-- key: hallazgos-auditoria-verificables -->
@@ -178,20 +181,16 @@ Tras una corrección, comprobar el diff desde la revisión rechazada, las superf
 ### [P0] 3.4 · Demostrar cada requisito con pruebas ejecutadas [OPEN]
 <!-- key: evidencia-ejecutada-por-criterio -->
 Partir de 3.3 y 3.3b. Al revisar una entrega quiero ver qué se probó, en qué versión y qué sigue sin demostrar.
-- **A · Preparación antes de delegar**. Desplegada en Factory 81 y Harness 11. [Guía](modules/project-preparation.md). Comprobar discrepancias en copias de proyectos reales, controles inactivos y órdenes sustituidas o fuera del plan. Sin ejecutar comandos del proyecto. Pendiente contrastar el plan con recibos reales.
-- La spec 65 distingue pruebas ausentes de éxito y conserva bloqueos válidos aunque sobren escenarios en el informe. Mantener estas regresiones en ODD y SDD. La spec 68 aborda el caso de cero criterios y separa el resultado de comandos de la cobertura individual. Conservar lectura histórica y permisos de fusión.
-- La spec 70 enlaza los criterios invariant con resultados de aceptación registrados y distingue observación de autorización. Ampliar la evidencia al resto de vehículos. Vincular cada criterio esencial a una aserción ejecutada con identificador, resultado, intento, origen y huellas del candidato y verificador. Reutilizar informes de pytest, aceptación, Vitest y Playwright, incluido navegador. Sin repetir la suite por criterio. El Auditor contrasta pertinencia y cobertura. Para un defecto, demostrar la misma causa en base y su corrección en candidato.
-- En kband mostrar qué funcionó y los huecos. Reutilizar rutas y pruebas para localizar la función. Demostrar una interacción móvil y su control con JavaScript roto. Una captura, otro navegador, skip, fallo de importación, prueba inexistente, suite ajena o evidencia caducada nunca bastan para autorizar. Ensayar sin llamadas extra a modelos.
+- **Ya entregado**: preparación **A** (Factory 81 y Harness 11, [guía](modules/project-preparation.md)), ausencias y bloqueos en recibos (Specs 65 y 68), enlace de invariantes y pruebas por criterio incluyendo web (Specs 70, 71 y 72), evidencia visible y UX de revisión en `kband` (Specs 77 y 92) y lectura fiel de criterios del plan con encabezados numerados y `target_literal` (Spec 90).
+- **Pendiente**: contrastar la preparación **A** con recibos reales en un encargo de producción (controles inactivos y órdenes sustituidas o fuera del plan), ampliar la cobertura automática de `visual-check`/Playwright donde corresponda (ver investigación en curso sobre pruebas visuales en Harness/Factory) y comprobar en un caso real la demostración de interacción móvil con control de JavaScript roto sin llamadas extra a modelos.
 
 ### [P0] 3.5 · Resolver fallos y reanudar sin supervisión continua [OPEN]
 <!-- key: autonomia-excepciones-presupuesto -->
-Con 3.4 y los topes de 3.5b, delegar decisiones técnicas reversibles dentro del alcance. Empezar por reproducir un rechazo de verify y decidir el siguiente paso en core/retry.py y core/decision_gate.py.
-- **B · Devolver errores durante la implementación**. [Ruff en Claude Code y OpenCode](modules/early-feedback.md) para proyectos Python elegidos por el operador, con registro en el Hilo. Ensayos controlados superados. La 84 está activa en compass-factory. Pendiente medirla en un encargo real con OpenCode y DeepSeek: defectos desaparecidos dentro del turno, ruido y defectos que llegan a Verify. Solo si resulta útil, valorar los demás proveedores. Sin hacer obligatorios los hooks.
-- **C · Proteger las comprobaciones** (pendiente de autorización). Comparar base y candidato en un caso real de control retirado o debilitado. Distinguir una actualización normal de dependencia. Ante incertidumbre, revisión. Impedir que el agente se autorice a rebajar una protección obligatoria. Sin prohibir archivos enteros.
-- Corregir defectos reproducibles dentro del tope. Repetir solo la comprobación si falla la infraestructura. Ante cuota temporal esperar o usar una alternativa autorizada. Parar ante la misma causa sin progreso. Mantener el freno de revisión y la auditoría final.
-- Antes de gastar otro turno identificar etapa y causa. Contrastar el fallo concreto con la base y el mismo entorno. Si también falla allí, conservar el candidato y aislar la reparación previa sin editar pruebas ajenas ni omitir checks. Si falla el protocolo de auditoría, intentar recuperar el informe guardado contra la misma revisión. No repetir una auditoría completa por defecto. Revalidar tras cambios y escalar si falta evidencia.
-- Pausar ante producto, permisos, irreversibilidad o presupuesto. Notificar por kband o Telegram con opciones y consecuencias. Probar reinicio, respuesta duplicada, silencio y saldo agotado. Solo una reanudación, sin ampliar permisos por omisión.
-- Después ensayar dos fichas ya autorizadas en orden, con tope conjunto, parada y recuperación. Antes de avanzar verificar integración y versión necesaria. Una PR pendiente, cambio de alcance o rechazo detiene la secuencia. Sin aprobaciones en lote ni grafo general de dependencias.
+Con 3.4 y el tope único de llamadas (Spec 89), delegar decisiones técnicas reversibles dentro del alcance y cerrar las barreras de análisis estático y verificación.
+- **Ya entregado**: recuperación de auditoría cortada (Spec 74), causa determinista de reintento (Spec 78), Ruff temprano en Claude Code y OpenCode con regla hexagonal `TID251` activa en `compass-factory` ([módulo](modules/early-feedback.md), Spec 84) y pausa unificada por llamadas/revisión con «Continuar con 5 más» idempotente (Spec 89).
+- **Activo ahora · medir B**: observar en un encargo real con OpenCode y DeepSeek (`TID251` activo) cuántos defectos desaparecen dentro del turno, cuánto ruido genera y qué llega a Verify antes de valorar otros proveedores.
+- **Activo ahora · C · Proteger las comprobaciones** (pendiente de autorización): comparar base y candidato en un caso real de control retirado o debilitado (`TID251`, Ruff, `check:tokens` o comandos obligatorios). Distinguir una actualización normal de dependencia. Ante incertidumbre, revisión. Impedir que el agente se autorice a rebajar una protección obligatoria sin prohibir archivos enteros.
+- **Siguiente tras B y C**: contrastar fallos concretos con la base en el mismo entorno (aislar la reparación previa sin editar pruebas ajenas ni omitir checks), manejar cuota temporal con espera o alternativa autorizada y ensayar dos fichas ya autorizadas en orden con tope conjunto, parada y recuperación (sin aprobaciones en lote ni grafo general de dependencias).
 
 ### [P1] 3.6 · Decidir el riesgo por impacto y calibrarlo antes de activar [OPEN]
 <!-- key: riesgo-por-impacto-y-alcance -->
@@ -240,9 +239,9 @@ Después de 4.2 y 3.7, partir de una hipótesis medible con datos de 3.1. Ejempl
 - Congelar encargo, base, entorno y verificador, reservar casos independientes y variar un factor. Medir primer intento, reintentos, intervención, errores, tokens y coste por entrega útil. Separar cuota y coste desconocido de gasto cero.
 - Ensayar sin proveedor real. Exigir cero llamadas sin reserva, corte al límite y ninguna promoción automática ante incertidumbre o pérdida de calidad. Experimentos de pago solo con autorización aparte. Publicar comandos, resultados y límites.
 
-## Phase: [P2] Validación comercial · Primer encargo de pago [OPEN]
+## Phase: [P2] Validación comercial · Primer encargo de pago [ARCHIVED]
 <!-- key: phase-validacion-comercial -->
-Investigar en paralelo mientras los bloques 3 y 4 avanzan con casos propios. La prioridad es mejorar kband. Mantener contactos y datos comerciales fuera del repositorio público.
+Archivada el 2 de enero de 2027: la búsqueda de un producto comercial queda en pausa según [`ejecucion-bloques-3-4.md`](ejecucion-bloques-3-4.md) y pasa a [`deferred.md`](deferred.md#4-validación-comercial-y-primer-encargo-de-pago). Mantener contactos y datos comerciales fuera del repositorio público.
 
 ### [P2] Comparar demanda, alternativas y canales para el primer piloto [DONE]
 <!-- key: estudio-inicial-demanda-piloto -->
@@ -257,8 +256,10 @@ Explorar la adopción temprana de asistentes de compra o reserva en webs existen
 - Proponer una demo privada previa al contacto con una muestra del catálogo público. Distinguir lo que se puede enseñar sin acceso de lo que exige colaboración. Identificar un resultado medible para el negocio.
 - Comparar pago único, cuota y servicio a medida. Estimar coste por demo, instalación y soporte con y sin planes adicionales. Dejar una recomendación de sector, plataforma, acción, precio de prueba y criterio de descarte, o explicar por qué conviene esperar.
 
-### [P2] Validar una necesidad antes de construir [OPEN]
+### [P2] Validar una necesidad antes de construir [ARCHIVED]
 <!-- key: validar-primer-encargo -->
+Archivada el 2 de enero de 2027: en pausa junto a la fase comercial ([`deferred.md`](deferred.md#4-validación-comercial-y-primer-encargo-de-pago)).
+
 Tras elegir el experimento, el operador decide si preparar la demo, abrir un proyecto e iniciar contactos. Priorizar presentaciones de confianza y agencias. Conservar los pedidos personalizados como alternativa.
 - Comparar la tarea con y sin ayuda en ejemplos equivalentes. Medir pasos, tiempo, errores y resultado. No ejecutar compras, reservas ni mensajes reales en la demostración.
 - Contrastar el valor con negocios y proponer un piloto acotado. Distinguir interés por la demo, aceptación de precio, cobro y repetición.

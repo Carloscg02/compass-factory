@@ -18,7 +18,7 @@ La referencia es la [pirámide de Lauren Tan, de SpaceX](ejecucion-bloques-3-4.m
 ## Operación y cola
 
 - Carlos aprueba cada fusión y despliegue de Factory y Harness. Subir a master despliega. No reiniciar servicios ni publicar con tareas activas o en cola. No relanzar ni cambiar configuración sin permiso.
-- Siguen en la PWA `bl-b1fde58679` (2 CPU), `bl-a029e2aadd` (entornos), `bl-6d99584dff` (informe) y `bl-cfa798006f` (Carlos decide si archivar).
+- Siguen en la PWA `bl-b1fde58679` (2 CPU), `bl-a029e2aadd` (entornos) y `bl-6d99584dff` (informe).
 - VPS con imagen `compass-factory-verify:latest`, constructor OpenCode con DeepSeek y revisor Gemini con Antigravity. Claude sin preparar por decisión de Carlos. Tope único de 10 llamadas por tarea, configurable en la web. Ruff temprano solo en Factory.
 - [Renovar la credencial de GitHub](../../deploy/README.md) antes del 30 de enero de 2027. Conservar copias de configuración y la imagen `9b7b3a2fc2f5` hasta autorización.
 - Conservar árboles y registros de `task-ed2d6e15dd` y `task-a482b61388` sin relanzar ni registrar resolución. Sin autorizar el aviso de truncado de la nota de reintento, C y D.
